@@ -198,6 +198,66 @@ extension AntigravityRPCClient {
         let targetInstanceOverride: String? = isCloud
             ? nil
             : Self.nonEmptyString(draft.targetHostId)
+        let resolvedHostName: String = {
+            if isCloud { return "Antigravity" }
+            let explicit = draft.targetHostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return explicit.isEmpty ? (targetHostName.isEmpty ? initialHostName : targetHostName) : explicit
+        }()
+        let trimmedFolder = isCloud ? "" : draft.localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderUri: String? = (!isCloud && !trimmedFolder.isEmpty)
+            ? RemoteFolderPathUtils.pathToFileUri(trimmedFolder)
+            : nil
+
+        // Real Antigravity Desktop LanguageServerService uses `CreateProject` (`BACKEND_TYPE_LOCAL`).
+        // Try it first and fall back to Companion Bridge `CreateProjectWorkspace` only on 404/501/unimplemented.
+        if !isCloud {
+            let newProjectId = UUID().uuidString.lowercased()
+            var projectObj: [String: JSONValue] = [
+                "id": .string(newProjectId),
+                "name": .string(slug),
+                "backendType": .string("BACKEND_TYPE_LOCAL")
+            ]
+            if let folderUri {
+                projectObj["projectResources"] = .object([
+                    "resources": .array([
+                        .object(["folderUri": .string(folderUri)])
+                    ])
+                ])
+            }
+            do {
+                let res = try await callUnaryJSON(
+                    method: "CreateProject",
+                    body: [
+                        "backend": .string("BACKEND_TYPE_LOCAL"),
+                        "project": .object(projectObj)
+                    ],
+                    instanceUuidOverride: targetInstanceOverride
+                )
+                let returnedProj = res["project"]?.objectValue
+                let finalId = Self.nonEmptyString(returnedProj?["id"]?.stringValue) ?? newProjectId
+                let finalName = Self.nonEmptyString(returnedProj?["name"]?.stringValue) ?? slug
+                let resolvedUri = folderUri ?? draft.resolvedLocalWorkspaceURI(slug: slug)
+                let resolvedPath = !trimmedFolder.isEmpty
+                    ? RemoteFolderPathUtils.fileUriToPath(resolvedUri)
+                    : draft.resolvedLocalPathDisplay(slug: slug)
+                return ProjectWorkspace(
+                    id: finalId,
+                    name: finalName,
+                    pathDisplay: resolvedPath,
+                    workspaceUri: resolvedUri,
+                    runtime: draft.runsOn,
+                    hostName: resolvedHostName,
+                    activeBranch: "main",
+                    localProjectId: finalId,
+                    originInstanceUuid: targetInstanceOverride ?? resolvedInstanceUuid
+                )
+            } catch {
+                if !Self.isMethodUnimplementedError(error) {
+                    throw error
+                }
+            }
+        }
+
         var body: [String: JSONValue] = [
             "name": .string(slug),
             "runtime": .string(isCloud ? "cloud" : "local")
@@ -215,7 +275,6 @@ extension AntigravityRPCClient {
                 body["envSetupScript"] = .string(draft.envSetupScript)
             }
         } else {
-            let trimmedFolder = draft.localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedFolder.isEmpty {
                 body["folderPath"] = .string(trimmedFolder)
             }
@@ -226,12 +285,7 @@ extension AntigravityRPCClient {
             instanceUuidOverride: targetInstanceOverride
         )
         let workspaceUri = res["workspaceUri"]?.stringValue
-            ?? (isCloud ? "cloud://\(repoName)" : draft.resolvedLocalWorkspaceURI(slug: slug))
-        let resolvedHostName: String = {
-            if isCloud { return "Antigravity" }
-            let explicit = draft.targetHostName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return explicit.isEmpty ? (targetHostName.isEmpty ? initialHostName : targetHostName) : explicit
-        }()
+            ?? (isCloud ? "cloud://\(repoName)" : (folderUri ?? draft.resolvedLocalWorkspaceURI(slug: slug)))
         return ProjectWorkspace(
             id: slug,
             name: slug,
@@ -242,6 +296,168 @@ extension AntigravityRPCClient {
             activeBranch: effectiveGithubRepo?.defaultBranch ?? "main",
             originInstanceUuid: isCloud ? nil : (targetInstanceOverride ?? resolvedInstanceUuid)
         )
+    }
+
+    // MARK: - Remote Directory Browser RPCs (`GetLocalUserInfo`, `ReadDir`, `StatUri`, `CreateDirectory`)
+
+    /// Queries the target desktop host's home directory via `LanguageServerService/GetLocalUserInfo`.
+    /// Returns `nil` when unimplemented so callers can gracefully fall back to `/`.
+    public func fetchRemoteHomeDirectory(instanceUuidOverride: String? = nil) async throws -> String? {
+        let targetUuid = Self.nonEmptyString(instanceUuidOverride)
+        do {
+            let res = try await callUnaryJSON(
+                method: "GetLocalUserInfo",
+                body: [:],
+                instanceUuidOverride: targetUuid,
+                timeoutInterval: 8.0
+            )
+            let rawUri = Self.nonEmptyString(res["homeDirUri"]?.stringValue)
+                ?? Self.nonEmptyString(res["home_dir_uri"]?.stringValue)
+            return rawUri.map { RemoteFolderPathUtils.fileUriToPath($0) }
+        } catch {
+            if Self.isMethodUnimplementedError(error) {
+                return nil
+            }
+            throw error
+        }
+    }
+
+    /// Lists immediate subdirectories of `pathOrUri` on the target desktop host via `LanguageServerService/ReadDir`.
+    /// Mirrors Antigravity Browser's `InteractiveFolderPicker` (directories only, excluding `.`, `..`, and self).
+    public func readRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = nil
+    ) async throws -> [RemoteDirectoryEntry] {
+        let targetUuid = Self.nonEmptyString(instanceUuidOverride)
+        let normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        let requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        let res = try await callUnaryJSON(
+            method: "ReadDir",
+            body: [
+                "uri": .string(requestUri),
+                "userInitiated": .bool(true)
+            ],
+            instanceUuidOverride: targetUuid,
+            timeoutInterval: 10.0
+        )
+        let entries = res["entries"]?.arrayValue ?? []
+        let mapped: [RemoteDirectoryEntry] = entries.compactMap { elem in
+            guard let obj = elem.objectValue else { return nil }
+            let rawType = obj["fileType"] ?? obj["file_type"]
+            guard Self.isDirectoryFileType(rawType) else { return nil }
+            guard let entryUri = Self.nonEmptyString(obj["uri"]?.stringValue) else { return nil }
+            let entryPath = RemoteFolderPathUtils.fileUriToPath(entryUri)
+            let entryName = RemoteFolderPathUtils.basename(of: entryUri)
+            guard !entryName.isEmpty, entryName != ".", entryName != "..", entryPath != normalizedPath else {
+                return nil
+            }
+            return RemoteDirectoryEntry(
+                uri: entryUri,
+                path: entryPath,
+                name: entryName,
+                isDirectory: true
+            )
+        }
+        return mapped.sorted { lhs, rhs in
+            if lhs.isHidden != rhs.isHidden {
+                return !lhs.isHidden
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    /// Checks whether `pathOrUri` exists and is a directory on the target desktop host via `LanguageServerService/StatUri`.
+    public func resolveRemotePathStat(
+        pathOrUri: String,
+        instanceUuidOverride: String? = nil
+    ) async throws -> RemotePathStat {
+        let targetUuid = Self.nonEmptyString(instanceUuidOverride)
+        let normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        let requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        do {
+            let res = try await callUnaryJSON(
+                method: "StatUri",
+                body: [
+                    "uri": .string(requestUri),
+                    "userInitiated": .bool(true)
+                ],
+                instanceUuidOverride: targetUuid,
+                timeoutInterval: 8.0
+            )
+            let rawType = res["fileType"] ?? res["file_type"]
+            let returnedUri = Self.nonEmptyString(res["normalizedUri"]?.stringValue)
+                ?? Self.nonEmptyString(res["normalized_uri"]?.stringValue)
+                ?? requestUri
+            return RemotePathStat(
+                exists: true,
+                isDirectory: Self.isDirectoryFileType(rawType),
+                normalizedUri: returnedUri,
+                path: RemoteFolderPathUtils.fileUriToPath(returnedUri)
+            )
+        } catch {
+            if Self.isMissingFilesystemPathError(error) {
+                return RemotePathStat(
+                    exists: false,
+                    isDirectory: false,
+                    normalizedUri: requestUri,
+                    path: normalizedPath
+                )
+            }
+            throw error
+        }
+    }
+
+    /// Creates a new directory on the target desktop host via `LanguageServerService/CreateDirectory`.
+    public func createRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = nil
+    ) async throws -> String {
+        let targetUuid = Self.nonEmptyString(instanceUuidOverride)
+        let normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        let requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        _ = try await callUnaryJSON(
+            method: "CreateDirectory",
+            body: ["uri": .string(requestUri)],
+            instanceUuidOverride: targetUuid,
+            timeoutInterval: 10.0
+        )
+        return normalizedPath
+    }
+
+    internal static func isDirectoryFileType(_ value: JSONValue?) -> Bool {
+        guard let value else { return false }
+        if let intVal = value.intValue {
+            return intVal == 2
+        }
+        if let strVal = value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+            return strVal == "2" || strVal == "FILE_TYPE_DIRECTORY" || strVal == "DIRECTORY"
+        }
+        return false
+    }
+
+    internal static func isMissingFilesystemPathError(_ error: Error) -> Bool {
+        if case let AntigravityRPCError.httpError(code, body) = error {
+            if ProtocolCompatibilityEngine.isMethodUnimplementedResponse(statusCode: code, body: body) {
+                return false
+            }
+            let lower = body.lowercased()
+            return lower.contains("not_found")
+                || lower.contains("no such file")
+                || lower.contains("enoent")
+                || lower.contains("does not exist")
+                || lower.contains("cannot find the path")
+                || lower.contains("cannot find the file")
+        }
+        let lower = error.localizedDescription.lowercased()
+        if lower.contains("unimplemented") || lower.contains("unknown method") || lower.contains("method not found") {
+            return false
+        }
+        return lower.contains("not_found")
+            || lower.contains("no such file")
+            || lower.contains("enoent")
+            || lower.contains("does not exist")
+            || lower.contains("cannot find the path")
+            || lower.contains("cannot find the file")
     }
 
     public func openWorkspaceInFinder(workspaceUri: String) async throws {
@@ -256,9 +472,7 @@ extension AntigravityRPCClient {
 
     internal static func isMethodUnimplementedError(_ error: Error) -> Bool {
         guard case let AntigravityRPCError.httpError(code, body) = error else { return false }
-        if code == 404 || code == 501 { return true }
-        let lower = body.lowercased()
-        return lower.contains("unimplemented") || lower.contains("unknown method") || lower.contains("method not found")
+        return ProtocolCompatibilityEngine.isMethodUnimplementedResponse(statusCode: code, body: body)
     }
 
     public static func parseInt64Millis(_ value: JSONValue?) -> Int64? {

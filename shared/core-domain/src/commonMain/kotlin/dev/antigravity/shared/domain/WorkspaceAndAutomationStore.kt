@@ -10,6 +10,9 @@ import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
+import dev.antigravity.shared.model.RemoteDirectoryEntry
+import dev.antigravity.shared.model.RemoteFolderPathUtils
+import dev.antigravity.shared.model.RemotePathStat
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -66,6 +69,7 @@ public class WorkspaceAndAutomationStore(
         ),
     )
     public val state: StateFlow<WorkspaceAndAutomationState> = _state.asStateFlow()
+    private val verificationCreatedDirectories: MutableSet<String> = mutableSetOf()
 
     public fun seedFixture(
         projects: List<ProjectWorkspace>,
@@ -279,6 +283,18 @@ public class WorkspaceAndAutomationStore(
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
+        private val VERIFICATION_SEED_DIRECTORIES: Set<String> = setOf(
+            "/",
+            "/Users",
+            "/Users/dev",
+            "/Users/dev/workspace",
+            "/Users/dev/workspace/ledger-svc",
+            "/Users/dev/workspace/web-console",
+            "/Users/dev/workspace/design-tokens",
+            "/Users/dev/Documents",
+            "/Users/dev/Desktop",
+            "/Users/dev/.config",
+        )
 
         public fun scopePersistenceKey(scope: AgentsHostFilterScope): String = when (scope) {
             AgentsHostFilterScope.AllHosts -> SCOPE_KEY_ALL
@@ -447,6 +463,84 @@ public class WorkspaceAndAutomationStore(
             return remote
         }
         return optimistic
+    }
+
+    private fun allVerificationDirectories(): Set<String> =
+        VERIFICATION_SEED_DIRECTORIES + verificationCreatedDirectories
+
+    @Throws(Throwable::class)
+    public suspend fun fetchRemoteHomeDirectory(
+        client: AntigravityKmpRpcClient?,
+        targetHostId: String? = null,
+        isVerificationMode: Boolean = false,
+    ): String {
+        if (isVerificationMode || client == null) return "/Users/dev"
+        val home = client.fetchRemoteHomeDirectory(instanceUuidOverride = targetHostId)
+        return home?.trim()?.takeIf { it.isNotEmpty() } ?: "/"
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun readRemoteDirectory(
+        client: AntigravityKmpRpcClient?,
+        path: String,
+        targetHostId: String? = null,
+        isVerificationMode: Boolean = false,
+    ): List<RemoteDirectoryEntry> {
+        val normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        if (isVerificationMode || client == null) {
+            return allVerificationDirectories()
+                .filter { candidate ->
+                    candidate != normalized && RemoteFolderPathUtils.parentPath(candidate) == normalized
+                }
+                .map { candidate ->
+                    RemoteDirectoryEntry(
+                        uri = RemoteFolderPathUtils.pathToFileUri(candidate),
+                        path = candidate,
+                        name = RemoteFolderPathUtils.basename(candidate),
+                        isDirectory = true,
+                    )
+                }
+                .sortedWith(
+                    compareBy<RemoteDirectoryEntry> { it.isHidden }
+                        .thenBy { it.name.lowercase() },
+                )
+        }
+        return client.readRemoteDirectory(pathOrUri = normalized, instanceUuidOverride = targetHostId)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun resolveRemotePathStat(
+        client: AntigravityKmpRpcClient?,
+        path: String,
+        targetHostId: String? = null,
+        isVerificationMode: Boolean = false,
+    ): RemotePathStat {
+        val normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        val uri = RemoteFolderPathUtils.pathToFileUri(normalized)
+        if (isVerificationMode || client == null) {
+            val exists = allVerificationDirectories().contains(normalized)
+            return RemotePathStat(exists = exists, isDirectory = exists, normalizedUri = uri, path = normalized)
+        }
+        return client.resolveRemotePathStat(pathOrUri = normalized, instanceUuidOverride = targetHostId)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun createRemoteDirectory(
+        client: AntigravityKmpRpcClient?,
+        path: String,
+        targetHostId: String? = null,
+        isVerificationMode: Boolean = false,
+    ): String {
+        val normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        if (isVerificationMode || client == null) {
+            var cursor: String? = normalized
+            while (cursor != null) {
+                verificationCreatedDirectories.add(cursor)
+                cursor = RemoteFolderPathUtils.parentPath(cursor)
+            }
+            return normalized
+        }
+        return client.createRemoteDirectory(pathOrUri = normalized, instanceUuidOverride = targetHostId)
     }
 
     @Throws(Throwable::class)

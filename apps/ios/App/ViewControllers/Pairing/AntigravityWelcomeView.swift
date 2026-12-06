@@ -9,27 +9,49 @@ import UIKit
 /// `Connect to Remote Host` card (QR pairing + subtle offline demo entry, no manual setup clutter),
 /// and a bottom-left floating Settings button so appearance and language can be configured before pairing.
 public struct AntigravityWelcomeView: View {
+    private enum WelcomeModalSheet: String, Identifiable {
+        case qrScanner
+        case googleSignIn
+
+        var id: String { rawValue }
+    }
+
+    private struct PendingCloudSignInPayload {
+        let targetRelayURL: String
+        let cookieHeader: String
+        let finalURL: String?
+        let authUser: String?
+        let relayApiKey: String?
+    }
+
     @Bindable public var store: AntigravitySessionStore
     public var onConnected: (() -> Void)?
+    public var onModalPresentationChanged: ((Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
+    @State private var pendingCloudSignInPayload: PendingCloudSignInPayload? = nil
     @State private var isShowingConnectSheet: Bool = false
     @State private var connectSheetDragOffset: CGFloat = 0
     @State private var isShowingSettingsSheet: Bool = false
-    @State private var isShowingQRScanner: Bool = false
-    @State private var isShowingGoogleSignIn: Bool = false
+    @State private var activeModalSheet: WelcomeModalSheet? = nil
     @State private var shouldClearGoogleCookiesOnSignIn: Bool = false
+    #if canImport(UIKit)
+    @State private var popGestureHandler = InteractivePopGestureHandler()
+    #endif
 
     public init(
         store: AntigravitySessionStore,
         initialShowConnectSheet: Bool = false,
-        onConnected: (() -> Void)? = nil
+        onConnected: (() -> Void)? = nil,
+        onModalPresentationChanged: ((Bool) -> Void)? = nil
     ) {
         self.store = store
         self._isShowingConnectSheet = State(initialValue: initialShowConnectSheet)
         self.onConnected = onConnected
+        self.onModalPresentationChanged = onModalPresentationChanged
     }
 
     private var lang: AppLanguage {
@@ -55,9 +77,12 @@ public struct AntigravityWelcomeView: View {
 
     public var body: some View {
         NavigationStack {
-            welcomeRootContent
-                .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $isShowingSettingsSheet) {
+            withInteractivePopGesture(
+                welcomeRootContent
+                    .toolbar(.hidden, for: .navigationBar)
+            )
+            .navigationDestination(isPresented: $isShowingSettingsSheet) {
+                withInteractivePopGesture(
                     RemotePairingViewController(
                         store: store,
                         onConnected: {
@@ -66,12 +91,32 @@ public struct AntigravityWelcomeView: View {
                         },
                         onBack: {
                             isShowingSettingsSheet = false
-                        }
+                        },
+                        onModalPresentationChanged: onModalPresentationChanged
                     )
                     .toolbar(.hidden, for: .navigationBar)
                     .navigationBarBackButtonHidden(true)
-                }
+                )
+            }
         }
+    }
+
+    @ViewBuilder
+    private func withInteractivePopGesture<Content: View>(_ content: Content) -> some View {
+        #if canImport(UIKit)
+        content.antigravityInteractivePopGesture(
+            handler: popGestureHandler,
+            stackDepth: isShowingSettingsSheet ? 1 : 0,
+            allowsInteractivePop: isShowingSettingsSheet,
+            onPopFallback: {
+                withAnimation(AntigravityMotion.navigationPop(reduceMotion: reduceMotion)) {
+                    isShowingSettingsSheet = false
+                }
+            }
+        )
+        #else
+        content
+        #endif
     }
 
     private var welcomeRootContent: some View {
@@ -206,6 +251,7 @@ public struct AntigravityWelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("welcome-screen")
         .onChange(of: store.isConnectingToBackend) { _, connecting in
             if connecting && isShowingConnectSheet {
@@ -216,74 +262,60 @@ public struct AntigravityWelcomeView: View {
             if newStatus.contains("Expired"),
                !store.hasPairedBackend,
                !store.lastScannedRelayURL.isEmpty,
-               !isShowingGoogleSignIn {
+               activeModalSheet == nil {
                 dismissConnectSheet()
                 pendingRelayURL = store.lastScannedRelayURL
                 shouldClearGoogleCookiesOnSignIn = false
-                isShowingGoogleSignIn = true
+                presentModalSheet(.googleSignIn)
             }
+        }
+        .onDisappear {
+            onModalPresentationChanged?(false)
         }
         .sheet(
-            isPresented: $isShowingQRScanner,
+            item: $activeModalSheet,
             onDismiss: {
-                if let scanned = pendingScannedQRCode {
-                    pendingScannedQRCode = nil
-                    handleScannedQRValue(scanned)
-                }
+                handleModalSheetDismissed()
             }
-        ) {
-            RemoteControlQRScannerSheet(
-                onScannedQR: { scannedValue in
-                    pendingScannedQRCode = scannedValue
-                    isShowingQRScanner = false
-                },
-                onDismiss: {
-                    pendingScannedQRCode = nil
-                    isShowingQRScanner = false
-                }
-            )
-        }
-        .sheet(isPresented: $isShowingGoogleSignIn) {
-            CloudRelaySignInSheet(
-                targetRelayURLString: pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL,
-                clearExistingSession: shouldClearGoogleCookiesOnSignIn,
-                onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                    isShowingGoogleSignIn = false
-                    shouldClearGoogleCookiesOnSignIn = false
-                    let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
-                        scannedInput: pendingRelayURL,
-                        webViewFinalURL: finalURL
-                    )
-                    let activeStore = store
-                    let onConnectedCallback = onConnected
-                    let parsed = RemoteHostInstance.parseRemoteControlTarget(effectiveURL)
-                    let displayHost = parsed?.instanceId.isEmpty == false ? parsed!.instanceId : "Antigravity Desktop"
-                    activeStore.beginOptimisticConnectingSession(
-                        hostName: displayHost,
-                        channel: .cloudRelay,
-                        endpointURLString: effectiveURL,
-                        instanceId: parsed?.instanceId,
-                        deepLinkedConversationId: parsed?.conversationId
-                    )
-                    onConnectedCallback?()
-                    Task {
-                        let ok = await activeStore.connectCloudRelay(
-                            relayURLString: effectiveURL,
-                            sessionCookie: cookieHeader,
-                            authUser: detectedAuthUser,
-                            relayApiKey: detectedRelayApiKey,
-                            ignoreCachedRelayApiKey: true
-                        )
-                        if ok {
-                            onConnectedCallback?()
-                        }
+        ) { sheet in
+            switch sheet {
+            case .qrScanner:
+                RemoteControlQRScannerSheet(
+                    onScannedQR: { scannedValue in
+                        pendingScannedQRCode = scannedValue
+                        activeModalSheet = nil
+                    },
+                    onDismiss: {
+                        pendingScannedQRCode = nil
+                        activeModalSheet = nil
                     }
-                },
-                onDismiss: {
-                    isShowingGoogleSignIn = false
-                    shouldClearGoogleCookiesOnSignIn = false
-                }
-            )
+                )
+            case .googleSignIn:
+                let targetRelayURL = pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL
+                CloudRelaySignInSheet(
+                    targetRelayURLString: targetRelayURL,
+                    clearExistingSession: shouldClearGoogleCookiesOnSignIn,
+                    onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
+                        // Defer flipping `store.hasPairedBackend = true` until `onDismiss` fires so
+                        // `AntigravityRootContainerView` never destroys this presenting view while
+                        // UIKit is still dismissing the sheet (which can orphan a touch-blocking modal layer).
+                        pendingCloudSignInPayload = PendingCloudSignInPayload(
+                            targetRelayURL: pendingRelayURL,
+                            cookieHeader: cookieHeader,
+                            finalURL: finalURL,
+                            authUser: detectedAuthUser,
+                            relayApiKey: detectedRelayApiKey
+                        )
+                        shouldClearGoogleCookiesOnSignIn = false
+                        activeModalSheet = nil
+                    },
+                    onDismiss: {
+                        pendingCloudSignInPayload = nil
+                        shouldClearGoogleCookiesOnSignIn = false
+                        activeModalSheet = nil
+                    }
+                )
+            }
         }
     }
 
@@ -435,7 +467,7 @@ public struct AntigravityWelcomeView: View {
                         dismissConnectSheet()
                         pendingRelayURL = store.lastScannedRelayURL
                         shouldClearGoogleCookiesOnSignIn = false
-                        isShowingGoogleSignIn = true
+                        presentModalSheet(.googleSignIn)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "person.crop.circle.badge.checkmark")
@@ -453,7 +485,7 @@ public struct AntigravityWelcomeView: View {
 
                 Button {
                     dismissConnectSheet()
-                    isShowingQRScanner = true
+                    presentModalSheet(.qrScanner)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "qrcode")
@@ -546,6 +578,56 @@ public struct AntigravityWelcomeView: View {
         #endif
     }
 
+    private func presentModalSheet(_ sheet: WelcomeModalSheet) {
+        onModalPresentationChanged?(true)
+        activeModalSheet = sheet
+    }
+
+    private func handleModalSheetDismissed() {
+        if activeModalSheet == nil {
+            onModalPresentationChanged?(false)
+        }
+        if let scanned = pendingScannedQRCode {
+            pendingScannedQRCode = nil
+            handleScannedQRValue(scanned)
+            return
+        }
+        if let auth = pendingCloudSignInPayload {
+            pendingCloudSignInPayload = nil
+            completeCloudRelayAuthentication(auth)
+        }
+    }
+
+    private func completeCloudRelayAuthentication(_ payload: PendingCloudSignInPayload) {
+        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+            scannedInput: payload.targetRelayURL,
+            webViewFinalURL: payload.finalURL
+        )
+        let activeStore = store
+        let onConnectedCallback = onConnected
+        let parsed = RemoteHostInstance.parseRemoteControlTarget(effectiveURL)
+        let displayHost = parsed?.instanceId.isEmpty == false ? parsed!.instanceId : "Antigravity Desktop"
+        activeStore.beginOptimisticConnectingSession(
+            hostName: displayHost,
+            channel: .cloudRelay,
+            endpointURLString: effectiveURL,
+            instanceId: parsed?.instanceId,
+            deepLinkedConversationId: parsed?.conversationId
+        )
+        onConnectedCallback?()
+        Task {
+            let ok = await activeStore.connectCloudRelay(
+                relayURLString: effectiveURL,
+                sessionCookie: payload.cookieHeader,
+                authUser: payload.authUser,
+                relayApiKey: payload.relayApiKey,
+                ignoreCachedRelayApiKey: true
+            )
+            if ok {
+                onConnectedCallback?()
+            }
+        }
+    }
     private func handleScannedQRValue(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -593,13 +675,13 @@ public struct AntigravityWelcomeView: View {
             if store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false) {
                 shouldClearGoogleCookiesOnSignIn = false
-                isShowingGoogleSignIn = true
+                presentModalSheet(.googleSignIn)
             }
             return
         }
 
         shouldClearGoogleCookiesOnSignIn = false
-        isShowingGoogleSignIn = true
+        presentModalSheet(.googleSignIn)
     }
 }
 

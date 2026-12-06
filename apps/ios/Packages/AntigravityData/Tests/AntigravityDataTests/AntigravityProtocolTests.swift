@@ -1764,16 +1764,16 @@ final class AntigravityProtocolTests: XCTestCase {
             1.0
         )
 
-        // 3. Offline exponential backoff sequence (3s -> 6s -> 12s -> 24s -> 45s -> 60s cap; x2 in Low Power Mode)
+        // 3. Offline exponential backoff sequence (2s -> 4s -> 8s -> 16s -> 32s -> 60s cap; x2 in Low Power Mode)
         let normalSchedule = (0...7).map {
             ConnectionPowerPolicy.offlineBackoffBaseDelay(attempt: $0, isLowPowerMode: false)
         }
-        XCTAssertEqual(normalSchedule, [3.0, 6.0, 12.0, 24.0, 45.0, 60.0, 60.0, 60.0])
+        XCTAssertEqual(normalSchedule, [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0])
 
         let lowPowerSchedule = (0...6).map {
             ConnectionPowerPolicy.offlineBackoffBaseDelay(attempt: $0, isLowPowerMode: true)
         }
-        XCTAssertEqual(lowPowerSchedule, [6.0, 12.0, 24.0, 48.0, 90.0, 120.0, 120.0])
+        XCTAssertEqual(lowPowerSchedule, [4.0, 8.0, 16.0, 32.0, 64.0, 120.0, 120.0])
 
         let jittered = ConnectionPowerPolicy.offlineBackoffDelay(
             attempt: 2,
@@ -1781,7 +1781,7 @@ final class AntigravityProtocolTests: XCTestCase {
             applyJitter: true,
             jitterFactor: 1.15
         )
-        XCTAssertEqual(jittered, 13.8, accuracy: 0.001)
+        XCTAssertEqual(jittered, 9.2, accuracy: 0.001)
 
         // 4. Failure debounce thresholds
         XCTAssertEqual(

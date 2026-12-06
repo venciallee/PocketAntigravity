@@ -1,7 +1,7 @@
 package dev.antigravity.android.ui
 
 import android.util.Log
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -56,6 +56,7 @@ import dev.antigravity.android.core.ui.components.AntigravityTopNoticeBanner
 import dev.antigravity.android.core.ui.components.DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS
 import dev.antigravity.android.core.ui.components.DefaultTopBarNoticeClearance
 import dev.antigravity.android.core.ui.motion.AntigravityMotion
+import dev.antigravity.android.core.ui.motion.rememberInteractiveImeScrubber
 import dev.antigravity.android.core.ui.theme.AntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.AntigravityTheme
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -102,6 +103,7 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private sealed interface AppRoute {
@@ -166,6 +168,8 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
+    deepLinkCascadeId: String? = null,
+    deepLinkNavigationNonce: Int = 0,
     noticeAutoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
@@ -195,6 +199,7 @@ fun AntigravityAppRoot(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val interactiveImeScrubber = rememberInteractiveImeScrubber()
 
     val appearance = settingsState.appearance
     val resolvedDark = darkThemeOverride ?: when (appearance.appearanceMode) {
@@ -331,6 +336,48 @@ fun AntigravityAppRoot(
     fun isCloudConversation(cascadeId: String, summary: CascadeSummary?): Boolean =
         coordinator.isSummaryCloudRuntime(cascadeId, summary)
 
+    LaunchedEffect(deepLinkCascadeId, deepLinkNavigationNonce) {
+        val targetCid = deepLinkCascadeId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (deepLinkNavigationNonce <= 0 || coordinator.isVerificationMode) return@LaunchedEffect
+        dismissKeyboard()
+        isDrawerOpen = false
+        dragDrawerProgress = null
+        activeChatOverlay = ChatOverlaySheet.NONE
+        previewFileDiffTarget = null
+        val summary = coordinator.syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCid ||
+                dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCid = summary?.cascadeId ?: targetCid
+        val targetIsCloud = isCloudConversation(resolvedCid, summary)
+        val conn = coordinator.connectionState.value
+        val hasReachableRelay = conn.availableRelayInstances.any { it.status.isReachable }
+        val canSyncTargetCloud = targetIsCloud &&
+            conn.hasPairedBackend &&
+            conn.isDeviceNetworkReachable &&
+            conn.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+        val canRefreshNow = conn.isConnected || hasReachableRelay || canSyncTargetCloud
+        val shouldMarkRefreshing = (conn.hasPairedBackend || conn.isConnected) &&
+            conn.isDeviceNetworkReachable &&
+            (canRefreshNow || conn.isConnecting)
+        coordinator.chatStore.setActiveCascade(
+            cascadeId = resolvedCid,
+            markLoadingIfEmpty = shouldMarkRefreshing,
+            markSyncingLatest = shouldMarkRefreshing,
+        )
+        currentRoute = AppRoute.CascadeChat(resolvedCid)
+        if (!coordinator.isUnsentLocalNewConversation(resolvedCid) && canRefreshNow) {
+            runCatching {
+                coordinator.refreshLatestSteps(
+                    cascadeId = resolvedCid,
+                    knownStepCount = summary?.stepCount ?: 0,
+                    isCloud = targetIsCloud,
+                    instanceUuidOverride = summary?.originInstanceUuid,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(chatState.activeCascadeId, currentRoute) {
         val route = currentRoute
         val activeCid = chatState.activeCascadeId
@@ -388,6 +435,9 @@ fun AntigravityAppRoot(
         }
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
+        if (!isManualRetry && !recoveredHostOnline && cid in coordinator.chatState.value.inFlightForegroundSyncCascadeIds) {
+            return@LaunchedEffect
+        }
         if (!isManualRetry && !recoveredHostOnline && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
             return@LaunchedEffect
         }
@@ -410,7 +460,7 @@ fun AntigravityAppRoot(
                         runCatching { coordinator.reconnectNow() }
                     }
                 }
-                coordinator.forceSyncSteps(
+                coordinator.refreshLatestSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
                     isCloud = resolvedIsCloud,
@@ -418,7 +468,7 @@ fun AntigravityAppRoot(
                 )
             } else if (recoveredHostOnline) {
                 coordinator.chatStore.clearStepLoadError()
-                coordinator.forceSyncSteps(
+                coordinator.refreshLatestSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
                     isCloud = resolvedIsCloud,
@@ -664,6 +714,7 @@ fun AntigravityAppRoot(
     val isPairedOrVerifyMode = connectionState.hasPairedBackend || coordinator.isVerificationMode
 
     fun navigateBack() {
+        dismissKeyboard()
         if (isDrawerOpen) {
             closeDrawer()
             return
@@ -721,13 +772,33 @@ fun AntigravityAppRoot(
         }
     }
 
-    BackHandler(
+    PredictiveBackHandler(
         enabled = isDrawerOpen ||
             (currentRoute != AppRoute.NewConversationHome && !(currentRoute == AppRoute.Pairing && !isPairedOrVerifyMode)) ||
             activeChatOverlay != ChatOverlaySheet.NONE ||
             previewFileDiffTarget != null,
-    ) {
-        navigateBack()
+    ) { backEvents ->
+        var startedImeScrub = false
+        try {
+            backEvents.collect { backEvent ->
+                val progress = backEvent.progress.coerceIn(0f, 1f)
+                if (!startedImeScrub && progress > 0f) {
+                    startedImeScrub = interactiveImeScrubber.beginInteractiveDismissIfVisible()
+                }
+                if (startedImeScrub) {
+                    interactiveImeScrubber.updateDismissProgress(progress)
+                }
+            }
+            if (startedImeScrub) {
+                interactiveImeScrubber.finishInteractiveDismiss(dismiss = true)
+            }
+            navigateBack()
+        } catch (e: CancellationException) {
+            if (startedImeScrub) {
+                interactiveImeScrubber.finishInteractiveDismiss(dismiss = false)
+            }
+            throw e
+        }
     }
 
     val canSwipeOpenDrawer = !isDrawerOpen && isPairedOrVerifyMode && when (currentRoute) {
@@ -1130,6 +1201,7 @@ fun AntigravityAppRoot(
                             coordinator = coordinator,
                             onSelectCommand = { cmd ->
                                 coordinator.chatStore.setDraftInputText("$cmd ")
+                                coordinator.chatStore.setHomeDraftInputText("$cmd ")
                                 navigateTo(AppRoute.NewConversationHome)
                             },
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },

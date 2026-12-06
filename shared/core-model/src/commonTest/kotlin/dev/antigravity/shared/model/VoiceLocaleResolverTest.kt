@@ -451,5 +451,27 @@ class VoiceLocaleResolverTest {
         val step2 = VoiceWaveformNormalizer.appendSample(step1, 0.25f)
         assertEquals(0.72f, step2[step2.size - 2])
         assertEquals(0.25f, step2.last())
+
+        // Frame-rate-independent smoothing converges consistently across 120Hz sub-steps vs 55ms step
+        var level120Hz = 0f
+        repeat(7) {
+            level120Hz = VoiceWaveformNormalizer.smoothLevelForDelta(
+                previous = level120Hz,
+                incoming = 0.8f,
+                deltaSeconds = VoiceWaveformNormalizer.STEP_INTERVAL_SECONDS / 7.0,
+            )
+        }
+        val levelSingleStep = VoiceWaveformNormalizer.smoothLevelForDelta(
+            previous = 0f,
+            incoming = 0.8f,
+            deltaSeconds = VoiceWaveformNormalizer.STEP_INTERVAL_SECONDS,
+        )
+        assertTrue(
+            kotlin.math.abs(level120Hz - levelSingleStep) < 0.01f,
+            "120Hz sub-stepping ($level120Hz) should match single-step ($levelSingleStep)",
+        )
+        assertEquals(0.5f, VoiceWaveformNormalizer.smoothLevelForDelta(0.5f, 0.9f, 0.0))
+        assertEquals(0.5f, VoiceWaveformNormalizer.smoothLevelForDelta(0.5f, 0.9f, Double.NaN))
+        assertEquals(0f, VoiceWaveformNormalizer.smoothLevelForDelta(0.01f, 0f, 0.016))
     }
 }
