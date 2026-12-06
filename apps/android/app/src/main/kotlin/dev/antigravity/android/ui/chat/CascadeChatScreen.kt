@@ -91,6 +91,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,6 +102,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -142,6 +146,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.ui.platform.LocalUriHandler
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -198,6 +203,7 @@ import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
 import dev.antigravity.shared.model.canRevertUserStep
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -210,12 +216,65 @@ import kotlinx.coroutines.launch
 private const val ENABLE_SIDE_QUESTION_BTW: Boolean = false
 
 /**
+ * Pure policy governing pull-to-refresh eligibility on the conversation screen.
+ * Mirrors iOS `ChatPullToRefreshPolicy`: disables pull-to-refresh while initial loading,
+ * foreground sync, older-message pagination, streaming, or host reconnect is active so
+ * state and step data never collide.
+ */
+internal data class ChatPullToRefreshPolicy(
+    val canSupportPullToRefresh: Boolean,
+    val isBusy: Boolean,
+    val canStartRefresh: Boolean,
+    val isRefreshControlEnabled: Boolean,
+)
+
+internal fun evaluateChatPullToRefreshPolicy(
+    isVerificationMode: Boolean,
+    hasPendingDraft: Boolean,
+    activeCascadeId: String,
+    isUnsentLocalNewConversation: Boolean,
+    hasPairedOrConnectedBackend: Boolean,
+    isLoadingSteps: Boolean,
+    hasInFlightStepSync: Boolean,
+    isLoadingOlderMessages: Boolean,
+    hiddenPrefixCount: Int,
+    isCascadeStreaming: Boolean,
+    isConnectingToBackend: Boolean,
+    isRefreshingRelayHosts: Boolean,
+    isPullRefreshing: Boolean,
+): ChatPullToRefreshPolicy {
+    val canSupport = !isVerificationMode &&
+        !hasPendingDraft &&
+        activeCascadeId.isNotBlank() &&
+        !isUnsentLocalNewConversation &&
+        hasPairedOrConnectedBackend
+    val busy = isLoadingSteps ||
+        hasInFlightStepSync ||
+        isLoadingOlderMessages ||
+        hiddenPrefixCount > 0 ||
+        isCascadeStreaming ||
+        isConnectingToBackend ||
+        isRefreshingRelayHosts
+    val canStart = canSupport && !busy && !isPullRefreshing
+    // Keep the pull-to-refresh control enabled while an active pull-to-refresh is running
+    // so Compose doesn't dismiss the indicator mid-refresh when `isLoadingSteps` turns true.
+    val controlEnabled = canSupport && (isPullRefreshing || !busy)
+    return ChatPullToRefreshPolicy(
+        canSupportPullToRefresh = canSupport,
+        isBusy = busy,
+        canStartRefresh = canStart,
+        isRefreshControlEnabled = controlEnabled,
+    )
+}
+
+/**
  * UE07_CHAT_AND_COMPOSER: Primary Cascade Chat screen featuring Material 3 TopAppBar with diff
  * pill & Overview trigger, trajectory `LazyColumn` (collapsible thinking, Markdown prose,
  * Implementation Plan artifact card, 7-segment Task card, Amber Biometric command gate, v2.33
  * multi-agent cards, forward-compatible unknown step & generic fallback interaction gates),
  * live status strip with Stop button, and docked Material 3 `ChatComposer`.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CascadeChatScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -1221,8 +1280,10 @@ fun CascadeChatScreen(
     ) { innerPadding ->
         var visibleTailLimit by remember(activeCascadeId) { mutableIntStateOf(60) }
         var isLoadingOlderMessages by remember(activeCascadeId) { mutableStateOf(false) }
+        var isPullRefreshing by remember(activeCascadeId) { mutableStateOf(false) }
         var hasSettledInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }
         var olderMessagesLoadNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
+        val pullRefreshState = rememberPullToRefreshState()
 
         val hiddenPrefixCount = if (coordinator.isVerificationMode) {
             0
@@ -1234,6 +1295,77 @@ fun CascadeChatScreen(
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
+        val pullToRefreshPolicy = evaluateChatPullToRefreshPolicy(
+            isVerificationMode = coordinator.isVerificationMode,
+            hasPendingDraft = activePendingDraft != null,
+            activeCascadeId = activeCascadeId,
+            isUnsentLocalNewConversation = isUnsentLocalDraft,
+            hasPairedOrConnectedBackend = connectionState.hasPairedBackend || connectionState.isConnected,
+            isLoadingSteps = chatState.isLoadingSteps,
+            hasInFlightStepSync = activeCascadeId in chatState.inFlightForegroundSyncCascadeIds,
+            isLoadingOlderMessages = isLoadingOlderMessages,
+            hiddenPrefixCount = hiddenPrefixCount,
+            isCascadeStreaming = isCascadeStreaming,
+            isConnectingToBackend = !connectionState.isConnected && connectionState.isConnecting,
+            isRefreshingRelayHosts = connectionState.isRefreshingRelayHosts,
+            isPullRefreshing = isPullRefreshing,
+        )
+
+        val latestPullToRefreshPolicy by androidx.compose.runtime.rememberUpdatedState(pullToRefreshPolicy)
+
+        fun triggerPullRefresh() {
+            if (!latestPullToRefreshPolicy.canStartRefresh) return
+            val targetCascadeId = activeCascadeId
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                isPullRefreshing = true
+                try {
+                    if (coordinator.chatState.value.lastFailedSendByCascadeId[targetCascadeId] == null) {
+                        coordinator.chatStore.clearStepLoadError()
+                    }
+                    val connNow = coordinator.connectionState.value
+                    val summaryNow = coordinator.syncState.value.summaries.firstOrNull {
+                        it.cascadeId == targetCascadeId ||
+                            dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(
+                                it.cascadeId,
+                                targetCascadeId,
+                            )
+                    }
+                    val isCloudNow = coordinator.isSummaryCloudRuntime(targetCascadeId, summaryNow)
+                    val hostOnlineNow = if (isCloudNow) {
+                        connNow.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+                    } else {
+                        coordinator.isHostOnlineForSummary(summaryNow)
+                    }
+                    if (!isCloudNow && !hostOnlineNow && connNow.hasPairedBackend) {
+                        val probed = if (connNow.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+                            connNow.isDeviceNetworkReachable
+                        ) {
+                            runCatching { coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (probed == null) {
+                            runCatching { coordinator.reconnectNow() }
+                        }
+                    } else if (isCloudNow && !hostOnlineNow && connNow.hasPairedBackend) {
+                        runCatching { coordinator.reconnectNow() }
+                    }
+                    coordinator.forceSyncSteps(
+                        cascadeId = targetCascadeId,
+                        knownStepCount = summaryNow?.stepCount ?: 0,
+                        isCloud = isCloudNow,
+                        instanceUuidOverride = summaryNow?.originInstanceUuid,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Sync errors are surfaced via chatStore.stepLoadErrorText.
+                } finally {
+                    isPullRefreshing = false
+                }
+            }
+        }
+
         val isActivelyConnectingForChat = activePendingDraft == null &&
             !coordinator.isVerificationMode &&
             !isUnsentLocalDraft &&
@@ -1245,13 +1377,14 @@ fun CascadeChatScreen(
             !isUnsentLocalDraft &&
             (connectionState.hasPairedBackend || connectionState.isConnected) &&
             chatState.isSyncingLatestSteps
-        val isShowingHistoryLoadPill = activePendingDraft == null && !coordinator.isVerificationMode && (
+        val isShowingHistoryLoadPill = !isPullRefreshing && activePendingDraft == null && !coordinator.isVerificationMode && (
             isActivelyConnectingForChat ||
                 isShowingSyncingLatestPill ||
                 (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps || isCascadeStreaming)) ||
                 (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
             )
         val activeFloatingPillTitle: String? = when {
+            isPullRefreshing -> null
             isLoadingOlderMessages -> tr("Loading older messages...", "正在加载更早消息...")
             isActivelyConnectingForChat ->
                 tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
@@ -1279,7 +1412,14 @@ fun CascadeChatScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .pullToRefresh(
+                    isRefreshing = isPullRefreshing,
+                    state = pullRefreshState,
+                    enabled = pullToRefreshPolicy.isRefreshControlEnabled,
+                    onRefresh = ::triggerPullRefresh,
+                )
+                .testTag("chat-pull-refresh"),
         ) {
             val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
             val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
@@ -1451,6 +1591,7 @@ fun CascadeChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 16.dp),
                     contentAlignment = Alignment.TopCenter,
                 ) {
@@ -1546,6 +1687,7 @@ fun CascadeChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
                         .padding(20.dp)
                         .testTag("chat-step-load-error-card"),
                     contentAlignment = Alignment.TopCenter,
@@ -1623,6 +1765,7 @@ fun CascadeChatScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 16.dp),
                         contentAlignment = Alignment.TopCenter,
                     ) {
@@ -1983,17 +2126,15 @@ fun CascadeChatScreen(
                 }
 
                 LaunchedEffect(activeCascadeId, olderMessagesLoadNonce) {
-                    if (olderMessagesLoadNonce <= 0) return@LaunchedEffect
+                    if (olderMessagesLoadNonce <= 0 || isPullRefreshing) return@LaunchedEffect
                     val currentHidden = (displayItems.size - visibleTailLimit).coerceAtLeast(0)
                     if (currentHidden <= 0) return@LaunchedEffect
                     isLoadingOlderMessages = true
+                    isAutoScrollPinnedToBottom = false
                     val prevRenderedCount = renderedItems.size
                     val anchorIndex = listState.firstVisibleItemIndex
                     val anchorOffset = listState.firstVisibleItemScrollOffset
                     try {
-                        if (!coordinator.isVerificationMode) {
-                            delay(260L)
-                        }
                         val nextLimit = visibleTailLimit + 60
                         val nextRenderedCount = displayItems.size.coerceAtMost(nextLimit)
                         val addedCount = (nextRenderedCount - prevRenderedCount).coerceAtLeast(0)
@@ -2018,7 +2159,7 @@ fun CascadeChatScreen(
                         .distinctUntilChanged()
                         .filter { it == 0 }
                         .collect {
-                            if (!isLoadingOlderMessages && (displayItems.size - visibleTailLimit) > 0) {
+                            if (!isLoadingOlderMessages && !isPullRefreshing && (displayItems.size - visibleTailLimit) > 0) {
                                 olderMessagesLoadNonce += 1
                             }
                         }
@@ -2047,7 +2188,7 @@ fun CascadeChatScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(12.dp)
-                                    .clickable(enabled = !isLoadingOlderMessages) {
+                                    .clickable(enabled = !isLoadingOlderMessages && !isPullRefreshing) {
                                         olderMessagesLoadNonce += 1
                                     }
                                     .testTag("btn-load-earlier-messages"),
@@ -2055,11 +2196,12 @@ fun CascadeChatScreen(
                         }
                     }
 
+                    val trailingDisplayItemId = displayItems.lastOrNull()?.id
                     items(
                         items = renderedItems,
                         key = { it.id },
                     ) { item ->
-                        val isTrailingItem = item.id == lastRenderedItemId
+                        val isTrailingItem = item.id == trailingDisplayItemId
                         when (item) {
                             is CascadeDisplayItem.EvidenceGroup -> {
                                 EvidenceGroupCompactRow(
@@ -2261,6 +2403,18 @@ fun CascadeChatScreen(
                     modifier = Modifier.testTag(
                         if (activeFloatingPillTitle != null) activeFloatingPillTag else lastFloatingPillTag,
                     ),
+                )
+            }
+
+            if (pullToRefreshPolicy.isRefreshControlEnabled) {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = isPullRefreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .testTag("chat-pull-refresh-indicator"),
+                    containerColor = colors.surfaceElevated,
+                    color = colors.accentPeriwinkle,
                 )
             }
 
@@ -2534,8 +2688,12 @@ fun CascadeChatScreen(
                                                 .background(colors.surfaceCard)
                                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
+                                            AntigravityFileIcon(
+                                                path = file.displayPath,
+                                                size = 18.dp,
+                                            )
                                             Text(
                                                 text = file.displayPath,
                                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -2783,11 +2941,9 @@ private fun CascadeStepItemView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                    contentDescription = null,
-                    tint = colors.accentPeriwinkle,
-                    modifier = Modifier.size(14.dp),
+                AntigravityFileIcon(
+                    path = ca.targetFileUri.ifBlank { ca.fileName },
+                    size = 18.dp,
                 )
                 if (ca.hasResolvedFilePath) {
                     Text(
@@ -3273,13 +3429,11 @@ private fun EvidenceGroupCompactRow(
                                         .padding(vertical = 3.dp, horizontal = 2.dp)
                                         .testTag("evidence-code-action-${ev.stepIndex}"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                                        contentDescription = null,
-                                        tint = colors.accentPeriwinkle,
-                                        modifier = Modifier.size(13.dp),
+                                    AntigravityFileIcon(
+                                        path = ca.targetFileUri.ifBlank { ca.fileName },
+                                        size = 18.dp,
                                     )
                                     Text(
                                         text = if (ca.hasResolvedFilePath) ca.fileName else tr("Edited file", "已编辑文件"),
@@ -3330,13 +3484,12 @@ private fun EvidenceGroupCompactRow(
                                         }
                                         .padding(vertical = 3.dp, horizontal = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Description,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(13.dp),
+                                    AntigravityFileIcon(
+                                        path = vf.fileUri.ifBlank { vf.fileName },
+                                        isDirectory = ev.type == CortexStepType.LIST_DIRECTORY,
+                                        size = 18.dp,
                                     )
                                     Text(
                                         text = vf.fileName,
@@ -3477,8 +3630,10 @@ private fun PlannerResponseStepView(
         }
     }
     val planner = step.plannerResponse ?: return
-    val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
-    val isStreamingThought = isTrailingItem && isSessionStreaming && isStepActivelyStreaming && planner.response.isBlank()
+    val isStepActivelyStreaming = isTrailingItem &&
+        isSessionStreaming &&
+        (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING)
+    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -3499,11 +3654,13 @@ private fun PlannerResponseStepView(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (!planner.thinking.isNullOrBlank()) {
-            val thinkingElapsedSec = when {
+            val thinkingElapsedSec: Int? = when {
                 seconds != null && seconds > 0 -> seconds
-                step.createdAtEpochMs > 1_000_000_000_000L ->
-                    ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt().coerceAtLeast(1)
-                else -> 1
+                step.createdAtEpochMs > 1_000_000_000_000L -> {
+                    val delta = ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt()
+                    if (delta in 1..1800) delta else null
+                }
+                else -> null
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -3531,7 +3688,11 @@ private fun PlannerResponseStepView(
                             )
                         }
                         Text(
-                            text = tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…"),
+                            text = if (thinkingElapsedSec != null) {
+                                tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…")
+                            } else {
+                                tr("Thinking…", "思考中…")
+                            },
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,

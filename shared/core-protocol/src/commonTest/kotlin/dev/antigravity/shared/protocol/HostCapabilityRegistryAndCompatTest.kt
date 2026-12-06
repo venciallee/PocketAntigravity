@@ -44,7 +44,7 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun hostCapabilityRegistryCoversCoreAndOptionalMethods() {
-        assertEquals(19, HostCapability.entries.size)
+        assertEquals(20, HostCapability.entries.size)
         assertEquals(HostCapability.TURN_DIFF, HostCapability.capabilityForMethod("GetTurnDiff"))
         assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitCommit"))
         assertEquals(HostCapability.SIDE_QUESTION, HostCapability.capabilityForMethod("SendSideQuestion"))
@@ -52,6 +52,10 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(HostCapability.AGENT_STATE_PAGING, HostCapability.capabilityForMethod("RequestAgentStatePageUpdate"))
         assertEquals(HostCapability.ANALYTICS_FEEDBACK, HostCapability.capabilityForMethod("RecordAnalyticsEvent"))
         assertEquals(HostCapability.WORKSPACE_FILE_SEARCH, HostCapability.capabilityForMethod("SearchWorkspaceFiles"))
+        assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("GetLocalUserInfo"))
+        assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("ReadDir"))
+        assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("StatUri"))
+        assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("CreateDirectory"))
 
         // Core baseline methods must NEVER be permanently negative-cached
         assertFalse(HostCapability.shouldNegativeCacheOnUnimplemented("SendUserCascadeMessage"))
