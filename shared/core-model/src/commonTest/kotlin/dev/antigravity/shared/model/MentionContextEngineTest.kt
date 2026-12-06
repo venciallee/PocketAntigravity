@@ -58,8 +58,8 @@ class MentionContextEngineTest {
             CascadeSummary(
                 cascadeId = "cas-123",
                 title = "Rate limiter design",
-                projectSlug = "app",
                 workspaceUri = "file:///Users/dev/app",
+                projectSlug = "app",
                 status = CortexStepStatus.DONE,
                 stepCount = 3,
             ),

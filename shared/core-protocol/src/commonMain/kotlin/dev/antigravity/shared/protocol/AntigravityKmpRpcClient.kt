@@ -11869,9 +11869,11 @@ public class AntigravityKmpRpcClient(
             if (!projectNames.containsKey(pid)) projectNames[pid] = proj.name
         }
         val activeOrigin = currentResolvedInstanceUuid()
+        val activeRelayInstance = currentActiveRelayInstance()
+        val hasKnownRelayRoster = stateMutex.withLock { cachedRelayInstances.isNotEmpty() }
         val shouldQueryLocal = channel != RemoteConnectionChannel.CLOUD_RELAY ||
-            currentActiveRelayInstance() != null ||
-            activeOrigin != null
+            activeRelayInstance != null ||
+            (activeOrigin != null && !hasKnownRelayRoster)
 
         val (cloudResult, localOutcome) = coroutineScope {
             val cloudDeferred = async { fetchDirectCloudTriggers(projectNames, cloudProjectsSnapshot) }

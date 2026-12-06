@@ -941,7 +941,11 @@ extension AntigravityRPCClient {
 
         var localItems: [AutomationItem] = []
         var localError: Error? = nil
-        let shouldQueryLocal = channel != .cloudRelay || currentActiveRelayInstance() != nil || resolvedInstanceUuid != nil
+        let activeRelayInstance = currentActiveRelayInstance()
+        let hasKnownRelayRoster = !cachedRelayInstances.isEmpty
+        let shouldQueryLocal = channel != .cloudRelay
+            || activeRelayInstance != nil
+            || (resolvedInstanceUuid != nil && !hasKnownRelayRoster)
         if shouldQueryLocal {
             await ensureLocalProjectIndex()
             var projectNameById = cachedLocalProjectNameById

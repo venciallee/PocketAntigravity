@@ -23,6 +23,8 @@ What it does automatically on macOS:
 6. Supports `--standalone-sandbox` when testing without Antigravity Desktop open.
 """
 
+from __future__ import annotations
+
 import argparse
 import html
 import json

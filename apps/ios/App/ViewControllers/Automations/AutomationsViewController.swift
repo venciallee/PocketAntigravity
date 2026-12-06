@@ -341,30 +341,21 @@ public struct AutomationsViewController: View {
             Button {
                 createInlineAutomation()
             } label: {
-                Group {
-                    if isLiveMode && store.isMutatingAutomation {
-                        ProgressView()
-                            .tint(AntigravityTheme.textPrimary)
-                            .scaleEffect(0.8)
-                    } else {
-                        Text(lang.t("Create", "创建"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.textPrimary)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(minWidth: 74, minHeight: AntigravityTheme.minTouchTargetPt)
-                .background(
-                    Capsule()
-                        .fill(AntigravityTheme.surfaceBadge)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
-                )
+                Text(lang.t("Create", "创建"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 74, minHeight: AntigravityTheme.minTouchTargetPt)
+                    .background(
+                        Capsule()
+                            .fill(AntigravityTheme.surfaceBadge)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
-            .disabled(isLiveMode && store.isMutatingAutomation)
             .accessibilityIdentifier("btn-create-automation-inline")
         }
         .padding(.leading, 15)
@@ -631,25 +622,7 @@ public struct AutomationsViewController: View {
         }
 
         if store.automations.isEmpty {
-            if store.isLoadingAutomations {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .tint(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Loading automations from \(store.activeHost.hostname)...", "正在从 \(store.activeHost.hostname) 加载自动化任务..."))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(AntigravityTheme.surfaceCard)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-            } else if !store.hasPairedBackend && !store.isLiveBackendConnected {
+            if !store.hasPairedBackend && !store.isLiveBackendConnected {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         Image(systemName: "bolt.slash")
@@ -771,6 +744,19 @@ public struct AutomationsViewController: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("btn-empty-new-automation")
                     }
+
+                    if store.isLoadingAutomations {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AntigravityTheme.accentPeriwinkle)
+                            Text(lang.t("Syncing existing automations…", "正在同步已有自动化任务…"))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                        }
+                        .padding(.top, 2)
+                        .accessibilityIdentifier("automations-syncing-indicator")
+                    }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -784,6 +770,68 @@ public struct AutomationsViewController: View {
                 )
             }
         } else {
+            HStack(spacing: 10) {
+                Button {
+                    let seed = quickPromptText
+                    quickPromptText = ""
+                    store.openAutomationPromptDraft(prompt: seed)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(lang.t("Create with Prompt", "用提示词创建"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.88)
+                    }
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
+                    .background(
+                        Capsule().fill(AntigravityTheme.surfaceCard)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-automations-create-with-prompt")
+
+                Button {
+                    editingAutomation = nil
+                    isShowingEditorSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(lang.t("New", "新建"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                    .padding(.horizontal, 18)
+                    .frame(minWidth: 88, minHeight: AntigravityTheme.minTouchTargetPt)
+                    .background(
+                        Capsule().fill(AntigravityTheme.accentPeriwinkle)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-automations-new")
+            }
+
+            if store.isLoadingAutomations {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Syncing automations…", "正在同步自动化任务…"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                }
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("automations-syncing-indicator")
+            }
+
             let showScheduled = (sectionFilter == .all || sectionFilter == .scheduled) && !store.scheduledAutomations.isEmpty
             let showAlwaysOn = (sectionFilter == .all || sectionFilter == .alwaysOn) && !store.alwaysOnAutomations.isEmpty
             let showPaused = (sectionFilter == .all || sectionFilter == .paused) && !store.pausedAutomations.isEmpty
@@ -1285,13 +1333,8 @@ public struct AutomationsViewController: View {
     private func createInlineAutomation() {
         let trimmed = quickPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
         if isLiveMode {
-            if trimmed.isEmpty {
-                editingAutomation = nil
-                isShowingEditorSheet = true
-                return
-            }
-            _ = store.createAutomationFromPrompt(trimmed)
             quickPromptText = ""
+            store.openAutomationPromptDraft(prompt: trimmed)
             return
         }
         let title = trimmed.isEmpty ? "Weekday morning summary" : trimmed

@@ -164,8 +164,12 @@ extension AntigravitySessionStore {
         let mentionLabels = composerAttachments.map(\.label)
 
         // Materialize an unsent pending draft conversation (e.g. Automations "Create with Prompt") only on Send.
+        // If the target device is offline in paired live mode, block send cleanly without creating orphan sessions.
         var materializedDirectly = false
         if let draft = pendingDraftConversation, activeCascadeId.isEmpty {
+            guard isPendingDraftTargetHostOnline else {
+                return
+            }
             materializedDirectly = true
             pendingDraftConversation = nil
             let optimisticId = "cas-\(UUID().uuidString.prefix(8).lowercased())"
