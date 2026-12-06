@@ -627,6 +627,40 @@ extension AntigravitySessionStore {
             }
         }
 
+        // Reconcile any active unsent pending draft's target host UUID/name when a host rotates after restart.
+        if var draft = pendingDraftConversation, !draft.isCloud {
+            if let u = draft.originInstanceUuid {
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    draft.originInstanceUuid = replacement.uuid
+                    draft.originHostName = replacement.name
+                    pendingDraftConversation = draft
+                } else if activeUuidRotated && u == previousActiveId {
+                    draft.originInstanceUuid = activeHost.instanceId
+                    draft.originHostName = activeHost.hostname
+                    pendingDraftConversation = draft
+                } else if let freshName = newNameByUuid[u], draft.originHostName != freshName {
+                    draft.originHostName = freshName
+                    pendingDraftConversation = draft
+                }
+            }
+        }
+
+        // Keep Swift `rpcClient` relay topology in sync with KMP/store updates so Swift-backed
+        // RPCs (e.g. Automations fallback, ManageSidecar) never read a stale offline roster.
+        if activeHost.channel == .cloudRelay, let client = rpcClient {
+            let syncUuid = activeHost.instanceId
+            let syncAuthUser = activeAuthUser
+            let syncInstances = relayInstances
+            Task {
+                await client.seedRelayState(
+                    resolvedInstanceUuid: syncUuid,
+                    authUser: syncAuthUser,
+                    relayApiKey: nil,
+                    relayInstances: syncInstances
+                )
+            }
+        }
+
         if !isVerificationMode && (projectsChanged || summariesChanged) {
             let localHostsSnapshot = pairedLocalHosts
             let storeRef = projectionStore

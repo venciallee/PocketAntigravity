@@ -223,13 +223,14 @@ public class WorkspaceAndAutomationStore(
     public suspend fun refreshAutomations(
         client: AntigravityKmpRpcClient?,
         silent: Boolean = false,
+        includeAllOnlineLocalHosts: Boolean = false,
     ): List<AutomationItem> {
         if (client == null) return _state.value.automations
         if (!silent) {
             _state.update { it.copy(isLoadingAutomations = true) }
         }
         return try {
-            val remote = client.listAutomations()
+            val remote = client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
             _state.update { prev ->
                 prev.copy(
                     automations = remote,

@@ -1023,14 +1023,21 @@ public struct CascadeEvidenceGroupCardView: View {
                                     store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 8) {
                                     Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                    Text(ca.fileName)
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkReading)
-                                        .lineLimit(1)
+                                    if ca.hasResolvedFilePath {
+                                        Text(ca.fileName)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.inkReading)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(lang.t("Edited file", "已编辑文件"))
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                                            .lineLimit(1)
+                                    }
                                     Spacer()
                                     if ca.additions > 0 || ca.deletions > 0 {
                                         HStack(spacing: 3) {
@@ -1375,21 +1382,25 @@ public struct CascadeStepCellView: View {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "doc.badge.gearshape")
-                                .font(.system(size: 14))
+                        HStack(spacing: 8) {
+                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            VStack(alignment: .leading, spacing: 2) {
+                            if ca.hasResolvedFilePath {
+                                Text(lang.t("Edited", "已编辑"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
                                 Text(ca.fileName)
-                                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
                                     .lineLimit(1)
-                                Text(ca.description)
-                                    .font(.system(size: 12.5))
+                            } else {
+                                Text(lang.t("Edited file", "已编辑文件"))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(AntigravityTheme.inkSecondary)
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             if ca.additions > 0 || ca.deletions > 0 {
                                 HStack(spacing: 4) {
                                     if ca.additions > 0 {
@@ -1401,16 +1412,14 @@ public struct CascadeStepCellView: View {
                                             .foregroundStyle(AntigravityTheme.statusError)
                                     }
                                 }
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            } else if ca.isArtifactFile || ca.fileContent != nil {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
                         }
-                        .padding(12)
-                        .background(AntigravityTheme.surfaceCard)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
