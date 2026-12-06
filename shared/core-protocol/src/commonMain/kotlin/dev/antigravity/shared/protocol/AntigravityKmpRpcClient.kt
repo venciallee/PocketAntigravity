@@ -169,6 +169,8 @@ public data class AgentStateLiveUpdate(
     public val totalLength: Int? = null,
     public val runStatus: String? = null,
     public val isSnapshotComplete: Boolean = false,
+    public val pendingWaitingSteps: List<CascadeStep> = emptyList(),
+    public val hasWaitingStepsUpdate: Boolean = false,
 )
 
 /**
@@ -3510,33 +3512,15 @@ public class AntigravityKmpRpcClient(
         val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
         val effectiveHost = originHostName ?: host.hostname
 
-        val summaryMap = res["trajectorySummaries"] as? JsonObject
-        if (summaryMap != null) {
-            return summaryMap.entries.mapNotNull { (cid, value) ->
-                JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
-                    cascadeId = cid,
-                    value = value,
-                    nowEpochMs = nowMs,
-                    originInstanceUuid = effectiveUuid,
-                    originHostName = effectiveHost,
-                    authoritativeAnnotations = true,
-                )
-            }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
-        }
-
-        val list = res["trajectories"] as? JsonArray ?: return emptyList()
-        return list.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val cid = (obj["cascadeId"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
-                cascadeId = cid,
-                value = obj,
-                nowEpochMs = nowMs,
-                originInstanceUuid = effectiveUuid,
-                originHostName = effectiveHost,
-                authoritativeAnnotations = true,
-            )
-        }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
+        val (decodedSummaries, _) = JsonStepAndSummaryDecoder.decodeTrajectorySummariesResponse(
+            responseObj = res,
+            nowEpochMs = nowMs,
+            forceCloud = false,
+            originInstanceUuid = effectiveUuid,
+            originHostName = effectiveHost,
+            authoritativeAnnotations = true,
+        )
+        return decodedSummaries
     }
 
     @Throws(Throwable::class)
@@ -4197,34 +4181,15 @@ public class AntigravityKmpRpcClient(
         }
         val responseObj = res ?: return emptyList()
         val nowMs = currentTimeMillis()
-        val summaryMap = responseObj["trajectorySummaries"] as? JsonObject
-        if (summaryMap != null) {
-            return summaryMap.entries.mapNotNull { (cid, value) ->
-                JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
-                    cascadeId = cid,
-                    value = value,
-                    nowEpochMs = nowMs,
-                    forceCloud = true,
-                    originInstanceUuid = instanceUuidOverride,
-                    originHostName = "Antigravity",
-                    authoritativeAnnotations = true,
-                )
-            }
-        }
-        val list = responseObj["trajectories"] as? JsonArray ?: return emptyList()
-        return list.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val cid = (obj["cascadeId"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
-                cascadeId = cid,
-                value = obj,
-                nowEpochMs = nowMs,
-                forceCloud = true,
-                originInstanceUuid = instanceUuidOverride,
-                originHostName = "Antigravity",
-                authoritativeAnnotations = true,
-            )
-        }
+        val (decodedSummaries, _) = JsonStepAndSummaryDecoder.decodeTrajectorySummariesResponse(
+            responseObj = responseObj,
+            nowEpochMs = nowMs,
+            forceCloud = true,
+            originInstanceUuid = instanceUuidOverride,
+            originHostName = "Antigravity",
+            authoritativeAnnotations = true,
+        )
+        return decodedSummaries
     }
 
     @Throws(Throwable::class)
@@ -6642,9 +6607,10 @@ public class AntigravityKmpRpcClient(
 
     private suspend fun tryHandleInteractionDirectCloud(
         payload: CascadeUserInteractionPayload,
+        isCloudHint: Boolean = false,
     ): Boolean {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
-        if (!isKnownCloudCascade(payload.cascadeId)) return false
+        if (!isKnownCloudCascade(payload.cascadeId, isCloud = isCloudHint)) return false
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         val disabled = stateMutex.withLock {
             directOnePlatformCloudUnsupported || "HandleCascadeUserInteraction" in unsupportedDirectOnePlatformMethods
@@ -7002,6 +6968,28 @@ public class AntigravityKmpRpcClient(
                     val pbParser = DirectOnePlatformCodec.PbStreamFrameParser()
                     val byteChannel = response.bodyAsChannel()
                     val readBuf = ByteArray(16 * 1024)
+                    val subtrajWaitingByKey = linkedMapOf<String, List<CascadeStep>>()
+                    var latestMainWaiting: List<CascadeStep> = emptyList()
+
+                    fun buildMergedPendingWaiting(sortedSteps: List<CascadeStep>): List<CascadeStep> {
+                        val existingMainKeys = sortedSteps
+                            .filter { it.isWaitingForUser }
+                            .mapTo(HashSet()) { it.waitingInteractionKey }
+                        val merged = linkedMapOf<String, CascadeStep>()
+                        for (ws in latestMainWaiting) {
+                            if (ws.isWaitingForUser && ws.waitingInteractionKey !in existingMainKeys) {
+                                merged[ws.waitingInteractionKey] = ws
+                            }
+                        }
+                        for (list in subtrajWaitingByKey.values) {
+                            for (ws in list) {
+                                if (ws.isWaitingForUser) {
+                                    merged[ws.waitingInteractionKey] = ws
+                                }
+                            }
+                        }
+                        return merged.values.toList()
+                    }
 
                     while (!byteChannel.isClosedForRead) {
                         val n = byteChannel.readAvailable(readBuf, 0, readBuf.size)
@@ -7041,11 +7029,20 @@ public class AntigravityKmpRpcClient(
                                             s
                                         }
                                     }
+                                    if (upd.mainWaitingSteps.isNotEmpty() || upd.sawMainTrajectory) {
+                                        latestMainWaiting = upd.mainWaitingSteps
+                                    }
+                                    if (upd.hasSubtrajectoryUpdates) {
+                                        for ((k, list) in upd.subtrajectoryWaitingStepsByKey) {
+                                            if (list.isEmpty()) subtrajWaitingByKey.remove(k) else subtrajWaitingByKey[k] = list
+                                        }
+                                    }
                                     val totalLen = reportedTotalLength
                                     if (totalLen != null && totalLen >= 0) {
                                         stepsByIndex.keys.removeAll { it >= totalLen }
                                     }
-                                    if (upd.steps.isNotEmpty() || upd.sawMainTrajectory || upd.runStatus != null) {
+                                    val waitingUpdated = upd.hasSubtrajectoryUpdates || upd.mainWaitingSteps.isNotEmpty()
+                                    if (upd.steps.isNotEmpty() || upd.sawMainTrajectory || upd.runStatus != null || waitingUpdated) {
                                         if (!emittedAnyFrame) {
                                             emittedAnyFrame = true
                                             recordDirectCloudConversationMatch(cascadeId, candidate)
@@ -7053,13 +7050,20 @@ public class AntigravityKmpRpcClient(
                                         val sorted = stepsByIndex.values.sortedBy { it.stepIndex }
                                         val complete = (totalLen != null && sorted.size >= totalLen) ||
                                             (upd.sawMainTrajectory && (totalLen == 0 || (totalLen == null && sorted.isEmpty())))
+                                        val pendingWaiting = buildMergedPendingWaiting(sorted)
                                         onUpdate(
                                             AgentStateLiveUpdate(
                                                 cascadeId = cascadeId,
                                                 steps = sorted,
                                                 totalLength = totalLen,
-                                                runStatus = wireRunStatus(upd.runStatus, upd.fullyIdle),
+                                                runStatus = if (pendingWaiting.isNotEmpty()) {
+                                                    "CASCADE_RUN_STATUS_WAITING_FOR_USER"
+                                                } else {
+                                                    wireRunStatus(upd.runStatus, upd.fullyIdle)
+                                                },
                                                 isSnapshotComplete = complete,
+                                                pendingWaitingSteps = pendingWaiting,
+                                                hasWaitingStepsUpdate = waitingUpdated || upd.sawMainTrajectory,
                                             )
                                         )
                                     }
@@ -8336,6 +8340,8 @@ public class AntigravityKmpRpcClient(
                 var hasAppliedInitialStepsSnapshot = false
                 var reportedTotalLength: Int? = null
                 var emittedAnyFrame = false
+                val subtrajWaitingByKey = linkedMapOf<String, List<CascadeStep>>()
+                var latestMainWaiting: List<CascadeStep> = emptyList()
                 try {
                     subscribeEnvelopeStream(
                         method = "StreamAgentStateUpdates",
@@ -8367,17 +8373,47 @@ public class AntigravityKmpRpcClient(
                                 step
                             }
                         }
+                        if (decoded.hasMainWaitingStepsField) {
+                            latestMainWaiting = decoded.mainWaitingSteps
+                        }
+                        if (decoded.hasSubtrajectoryUpdates) {
+                            for ((subKey, list) in decoded.subtrajectoryWaitingStepsByKey) {
+                                if (list.isEmpty()) {
+                                    subtrajWaitingByKey.remove(subKey)
+                                } else {
+                                    subtrajWaitingByKey[subKey] = list
+                                }
+                            }
+                        }
                         val totalLen = reportedTotalLength
                         if (totalLen != null && totalLen >= 0) {
                             stepsByIndex.keys.removeAll { it >= totalLen }
                         }
-                        if (decoded.steps.isNotEmpty() || decoded.hasMainTrajectoryUpdate || decoded.runStatus != null) {
+                        val waitingUpdated = decoded.hasSubtrajectoryUpdates || decoded.hasMainWaitingStepsField
+                        if (decoded.steps.isNotEmpty() || decoded.hasMainTrajectoryUpdate || decoded.runStatus != null || waitingUpdated) {
                             if (!emittedAnyFrame) {
                                 emittedAnyFrame = true
                                 mutateCapabilityProfile(targetUuid) { it.recordMethodSupported("StreamAgentStateUpdates") }
                                 recordPinnedInstanceForCascade(cascadeId, targetUuid)
                             }
                             val sorted = stepsByIndex.values.sortedBy { it.stepIndex }
+                            val existingMainKeys = sorted
+                                .filter { it.isWaitingForUser }
+                                .mapTo(HashSet()) { it.waitingInteractionKey }
+                            val mergedWaiting = linkedMapOf<String, CascadeStep>()
+                            for (ws in latestMainWaiting) {
+                                if (ws.isWaitingForUser && ws.waitingInteractionKey !in existingMainKeys) {
+                                    mergedWaiting[ws.waitingInteractionKey] = ws
+                                }
+                            }
+                            for (list in subtrajWaitingByKey.values) {
+                                for (ws in list) {
+                                    if (ws.isWaitingForUser) {
+                                        mergedWaiting[ws.waitingInteractionKey] = ws
+                                    }
+                                }
+                            }
+                            val pendingWaiting = mergedWaiting.values.toList()
                             val complete = (totalLen != null && sorted.size >= totalLen) ||
                                 (decoded.hasMainTrajectoryUpdate && totalLen == 0)
                             emit(
@@ -8385,8 +8421,14 @@ public class AntigravityKmpRpcClient(
                                     cascadeId = cascadeId,
                                     steps = sorted,
                                     totalLength = totalLen,
-                                    runStatus = decoded.runStatus,
+                                    runStatus = if (pendingWaiting.isNotEmpty()) {
+                                        "CASCADE_RUN_STATUS_WAITING_FOR_USER"
+                                    } else {
+                                        decoded.runStatus
+                                    },
                                     isSnapshotComplete = complete,
+                                    pendingWaitingSteps = pendingWaiting,
+                                    hasWaitingStepsUpdate = waitingUpdated,
                                 )
                             )
                         }
@@ -10204,8 +10246,9 @@ public class AntigravityKmpRpcClient(
     public suspend fun handleCascadeUserInteraction(
         payload: CascadeUserInteractionPayload,
         instanceUuidOverride: String? = null,
+        isCloud: Boolean = false,
     ) {
-        if (tryHandleInteractionDirectCloud(payload)) {
+        if (tryHandleInteractionDirectCloud(payload, isCloudHint = isCloud)) {
             return
         }
         val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {

@@ -31,6 +31,7 @@ import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
 import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.ViewFilePayload
+import dev.antigravity.shared.model.WaitingInteractionPreviewFormatter
 import dev.antigravity.shared.model.WorkflowPhaseItem
 import dev.antigravity.shared.model.WorkflowScriptInteractionSpec
 import dev.antigravity.shared.model.WorkspaceInfo
@@ -53,9 +54,20 @@ import kotlin.math.max
  */
 public object JsonStepAndSummaryDecoder {
 
+    public data class ChildWaitingSummaryUpdate(
+        public val childCascadeId: String,
+        public val parentCascadeId: String,
+        public val rootCascadeId: String? = null,
+        public val subagentRole: String? = null,
+        public val subagentTypeName: String? = null,
+        public val waitingSteps: List<CascadeStep> = emptyList(),
+        public val isTerminalOrCleared: Boolean = false,
+    )
+
     public data class JetboxDecodedEvent(
         public val summaries: List<CascadeSummary>,
         public val removedCascadeIds: List<String> = emptyList(),
+        public val childWaitingUpdates: List<ChildWaitingSummaryUpdate> = emptyList(),
     )
 
     public fun normalizeProtoModelEnum(modelId: String): String {
@@ -251,11 +263,23 @@ public object JsonStepAndSummaryDecoder {
         val summaryRequestedInteraction = obj.obj("requestedInteraction")?.let { reqInt ->
             decodeJsonRequestedInteraction(reqInt)
         }
+        val resolvedTrajectoryId = nonEmpty(obj.str("trajectoryId"))
+            ?: nonEmpty(obj.str("trajectory_id"))
+        val summaryWaitingSteps = decodeWaitingStepsArray(
+            arr = obj.arr("waitingSteps") ?: obj.arr("waiting_steps"),
+            ownerCascadeId = cascadeId,
+            targetCascadeId = cascadeId,
+            defaultTrajectoryId = resolvedTrajectoryId,
+            subagentRole = null,
+            subagentTypeName = null,
+            nowEpochMs = nowEpochMs,
+        )
         val hasExplicitWaitingFlag = obj.bool("waitingForUser") == true ||
             obj.bool("hasPendingInteraction") == true ||
             obj.bool("needsUserAction") == true ||
             obj.bool("waitingForUserInput") == true ||
-            summaryRequestedInteraction != null
+            summaryRequestedInteraction != null ||
+            summaryWaitingSteps.isNotEmpty()
         if (hasExplicitWaitingFlag &&
             status != CortexStepStatus.ERROR &&
             status != CortexStepStatus.CANCELLED &&
@@ -457,9 +481,6 @@ public object JsonStepAndSummaryDecoder {
             obj.containsKey("isPinned") ||
             obj.containsKey("isArchived")
 
-        val resolvedTrajectoryId = nonEmpty(obj.str("trajectoryId"))
-            ?: nonEmpty(obj.str("trajectory_id"))
-
         val decoded = CascadeSummary(
             cascadeId = cascadeId,
             title = title,
@@ -478,6 +499,7 @@ public object JsonStepAndSummaryDecoder {
             isUnread = isUnread,
             pendingInteractionTitle = nonEmpty(obj.str("pendingInteractionTitle"))
                 ?: nonEmpty(obj.str("pendingCommand"))
+                ?: summaryWaitingSteps.lastOrNull()?.let { WaitingInteractionPreviewFormatter.formatPreview(it) }
                 ?: summaryRequestedInteraction?.let { req ->
                     nonEmpty(req.runCommand?.proposedCommandLine)
                         ?: nonEmpty(req.askQuestion?.question)
@@ -497,6 +519,8 @@ public object JsonStepAndSummaryDecoder {
             permissionPreset = permissionPreset,
             hasResolvedTitle = hasResolvedTitle,
             trajectoryId = resolvedTrajectoryId,
+            pendingWaitingSteps = summaryWaitingSteps,
+            blockedSubagentCount = summaryWaitingSteps.count { it.isSubagentWaitingStep },
             hasAuthoritativeAnnotations = hasAuthoritativeAnnotations,
         )
         if (!forceCloud) return decoded
@@ -530,6 +554,237 @@ public object JsonStepAndSummaryDecoder {
         }
     }
 
+    public fun decodeWaitingStepsArray(
+        arr: JsonArray?,
+        ownerCascadeId: String,
+        targetCascadeId: String?,
+        defaultTrajectoryId: String?,
+        subagentRole: String? = null,
+        subagentTypeName: String? = null,
+        nowEpochMs: Long = currentTimeMillis(),
+    ): List<CascadeStep> {
+        if (arr == null || arr.isEmpty()) return emptyList()
+        val out = ArrayList<CascadeStep>(arr.size)
+        for ((idx, el) in arr.withIndex()) {
+            val wrapper = el as? JsonObject ?: continue
+            val stepObj = wrapper.obj("step") ?: wrapper
+            val explicitIdx = wrapper.int("stepIndex")
+                ?: wrapper.int("step_index")
+                ?: stepObj.int("stepIndex")
+                ?: stepObj.int("step_index")
+                ?: idx
+            val decoded = decodeJsonStep(
+                element = stepObj,
+                cascadeId = ownerCascadeId,
+                fallbackIndex = explicitIdx,
+                nowEpochMs = nowEpochMs,
+            ) ?: continue
+            val effectiveTargetCascadeId = decoded.sourceCascadeId?.takeIf { it.isNotBlank() }
+                ?: targetCascadeId?.takeIf { it.isNotBlank() }
+            val effectiveTrajectoryId = decoded.sourceTrajectoryId?.takeIf { it.isNotBlank() }
+                ?: defaultTrajectoryId?.takeIf { it.isNotBlank() }
+            val effectiveStepIndex = decoded.sourceStepIndex ?: explicitIdx
+            val normalizedStatus = if (decoded.isWaitingForUser) decoded.status else CortexStepStatus.WAITING
+            out.add(
+                decoded.copy(
+                    cascadeId = ownerCascadeId,
+                    stepIndex = explicitIdx,
+                    status = normalizedStatus,
+                    sourceCascadeId = effectiveTargetCascadeId,
+                    sourceTrajectoryId = effectiveTrajectoryId,
+                    sourceStepIndex = effectiveStepIndex,
+                    subagentRole = decoded.subagentRole ?: subagentRole,
+                    subagentTypeName = decoded.subagentTypeName ?: subagentTypeName,
+                )
+            )
+        }
+        return out
+    }
+
+    public fun decodeChildWaitingSummary(
+        childCascadeId: String,
+        value: JsonElement,
+        nowEpochMs: Long = currentTimeMillis(),
+    ): ChildWaitingSummaryUpdate? {
+        val obj = value as? JsonObject ?: return null
+        val annotations = obj.obj("annotations") ?: obj.obj("conversationAnnotations")
+        val trajMeta = obj.obj("trajectoryMetadata") ?: obj.obj("trajectory_metadata")
+        val sourceMetadata = obj.obj("sourceMetadata") ?: obj.obj("source_metadata")
+        val containers = listOfNotNull(obj, trajMeta, sourceMetadata, annotations)
+        val parentCascadeId = containers.firstNotNullOfOrNull { container ->
+            nonEmpty(container.str("parentConversationId"))
+                ?: nonEmpty(container.str("parent_conversation_id"))
+                ?: nonEmpty(container.str("parentCascadeId"))
+                ?: nonEmpty(container.str("parent_cascade_id"))
+        } ?: return null
+        val rootCascadeId = containers.firstNotNullOfOrNull { container ->
+            nonEmpty(container.str("rootConversationId"))
+                ?: nonEmpty(container.str("root_conversation_id"))
+                ?: nonEmpty(container.str("rootCascadeId"))
+                ?: nonEmpty(container.str("root_cascade_id"))
+        }
+        val subagentSpec = trajMeta?.obj("subagentSpec")
+            ?: trajMeta?.obj("subagent_spec")
+            ?: obj.obj("subagentSpec")
+            ?: obj.obj("subagent_spec")
+        val subagentTypeName = nonEmpty(subagentSpec?.str("typeName"))
+            ?: nonEmpty(subagentSpec?.str("type_name"))
+        val subagentRole = nonEmpty(subagentSpec?.str("role"))
+            ?: nonEmpty(obj.str("summary"))
+            ?: subagentTypeName
+        val childTrajectoryId = nonEmpty(obj.str("trajectoryId"))
+            ?: nonEmpty(obj.str("trajectory_id"))
+            ?: childCascadeId
+        val isKilled = obj.bool("killed") == true ||
+            obj.bool("deleted") == true ||
+            obj.bool("isDeleted") == true
+        val statusEl = obj["status"] ?: obj["runStatus"] ?: obj["cascadeRunStatus"]
+        val statusRaw = (statusEl as? JsonPrimitive)?.contentOrNull ?: ""
+        val status = when (val code = (statusEl as? JsonPrimitive)?.intOrNull) {
+            null -> if (statusRaw.isNotEmpty()) CortexStepStatus.fromJsonName(statusRaw) else CortexStepStatus.UNSPECIFIED
+            else -> CortexStepStatus.fromCascadeRunStatusCode(code)
+        }
+        val waitingSteps = if (isKilled || status == CortexStepStatus.CANCELLED || status == CortexStepStatus.ERROR) {
+            emptyList()
+        } else {
+            decodeWaitingStepsArray(
+                arr = obj.arr("waitingSteps") ?: obj.arr("waiting_steps"),
+                ownerCascadeId = rootCascadeId ?: parentCascadeId,
+                targetCascadeId = childCascadeId,
+                defaultTrajectoryId = childTrajectoryId,
+                subagentRole = subagentRole,
+                subagentTypeName = subagentTypeName,
+                nowEpochMs = nowEpochMs,
+            )
+        }
+        val isTerminal = isKilled ||
+            waitingSteps.isEmpty() ||
+            status == CortexStepStatus.DONE ||
+            status == CortexStepStatus.CANCELLED ||
+            status == CortexStepStatus.ERROR
+        return ChildWaitingSummaryUpdate(
+            childCascadeId = childCascadeId,
+            parentCascadeId = parentCascadeId,
+            rootCascadeId = rootCascadeId,
+            subagentRole = subagentRole,
+            subagentTypeName = subagentTypeName,
+            waitingSteps = waitingSteps,
+            isTerminalOrCleared = isTerminal,
+        )
+    }
+
+    public fun rollUpChildWaitingStepsOntoSummaries(
+        summaries: List<CascadeSummary>,
+        childUpdates: List<ChildWaitingSummaryUpdate>,
+    ): List<CascadeSummary> {
+        if (summaries.isEmpty() || childUpdates.isEmpty()) return summaries
+        val activeChildrenByParent = linkedMapOf<String, MutableList<ChildWaitingSummaryUpdate>>()
+        for (child in childUpdates) {
+            if (child.waitingSteps.isEmpty() || child.isTerminalOrCleared) continue
+            activeChildrenByParent.getOrPut(child.parentCascadeId) { mutableListOf() }.add(child)
+            val root = child.rootCascadeId?.takeIf { it.isNotBlank() && it != child.parentCascadeId }
+            if (root != null) {
+                activeChildrenByParent.getOrPut(root) { mutableListOf() }.add(child)
+            }
+        }
+        if (activeChildrenByParent.isEmpty()) return summaries
+
+        return summaries.map { summary ->
+            val matchingChildren = activeChildrenByParent.entries
+                .filter { (parentKey, _) ->
+                    parentKey == summary.cascadeId ||
+                        AntigravityCloudDetector.matchesCascadeIdentifier(parentKey, summary.cascadeId)
+                }
+                .flatMap { it.value }
+                .distinctBy { it.childCascadeId }
+            if (matchingChildren.isEmpty()) return@map summary
+
+            val mergedByKey = linkedMapOf<String, CascadeStep>()
+            for (existing in summary.pendingWaitingSteps) {
+                mergedByKey[existing.waitingInteractionKey] = existing
+            }
+            for (child in matchingChildren) {
+                for (ws in child.waitingSteps) {
+                    val normalized = if (ws.cascadeId != summary.cascadeId) ws.copy(cascadeId = summary.cascadeId) else ws
+                    mergedByKey[normalized.waitingInteractionKey] = normalized
+                }
+            }
+            val mergedWaiting = mergedByKey.values.toList()
+            val blockedSubagentCount = matchingChildren.size
+            val nextStatus = if (summary.status != CortexStepStatus.ERROR &&
+                summary.status != CortexStepStatus.CANCELLED &&
+                summary.status != CortexStepStatus.BLOCKED
+            ) {
+                CortexStepStatus.WAITING
+            } else {
+                summary.status
+            }
+            val preview = summary.pendingInteractionTitle?.takeIf { it.isNotBlank() }
+                ?: mergedWaiting.lastOrNull()?.let { WaitingInteractionPreviewFormatter.formatPreview(it) }
+            summary.copy(
+                status = nextStatus,
+                isUnread = true,
+                pendingInteractionTitle = preview,
+                statusSubtitle = buildLiveStatusSubtitle(
+                    status = nextStatus,
+                    stepCount = summary.stepCount,
+                    isUnread = true,
+                    explicitSubtitle = null,
+                ),
+                pendingWaitingSteps = mergedWaiting,
+                blockedSubagentCount = maxOf(summary.blockedSubagentCount, blockedSubagentCount),
+            )
+        }
+    }
+
+    public fun decodeTrajectorySummariesResponse(
+        responseObj: JsonObject,
+        nowEpochMs: Long = currentTimeMillis(),
+        forceCloud: Boolean = false,
+        originInstanceUuid: String? = null,
+        originHostName: String? = null,
+        authoritativeAnnotations: Boolean = true,
+    ): Pair<List<CascadeSummary>, List<ChildWaitingSummaryUpdate>> {
+        val summaries = mutableListOf<CascadeSummary>()
+        val childUpdates = mutableListOf<ChildWaitingSummaryUpdate>()
+
+        val summaryMap = responseObj["trajectorySummaries"] as? JsonObject
+        if (summaryMap != null) {
+            for ((cid, value) in summaryMap.entries) {
+                decodeChildWaitingSummary(cid, value, nowEpochMs)?.let { childUpdates.add(it) }
+                decodeTrajectorySummaryEntry(
+                    cascadeId = cid,
+                    value = value,
+                    nowEpochMs = nowEpochMs,
+                    forceCloud = forceCloud,
+                    originInstanceUuid = originInstanceUuid,
+                    originHostName = originHostName,
+                    authoritativeAnnotations = authoritativeAnnotations,
+                )?.let { summaries.add(it) }
+            }
+        } else {
+            val list = responseObj["trajectories"] as? JsonArray
+            list?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val cid = (obj["cascadeId"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                decodeChildWaitingSummary(cid, obj, nowEpochMs)?.let { childUpdates.add(it) }
+                decodeTrajectorySummaryEntry(
+                    cascadeId = cid,
+                    value = obj,
+                    nowEpochMs = nowEpochMs,
+                    forceCloud = forceCloud,
+                    originInstanceUuid = originInstanceUuid,
+                    originHostName = originHostName,
+                    authoritativeAnnotations = authoritativeAnnotations,
+                )?.let { summaries.add(it) }
+            }
+        }
+
+        val rolledUp = rollUpChildWaitingStepsOntoSummaries(summaries, childUpdates)
+            .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
+        return rolledUp to childUpdates
+    }
+
     public fun decodeJetboxSummariesEvent(
         obj: JsonObject,
         nowEpochMs: Long = currentTimeMillis(),
@@ -539,11 +794,13 @@ public object JsonStepAndSummaryDecoder {
     ): JetboxDecodedEvent {
         val summaries = mutableListOf<CascadeSummary>()
         val removedIds = mutableListOf<String>()
+        val childUpdates = mutableListOf<ChildWaitingSummaryUpdate>()
 
         // Format 1: Native Jetbox `{"updates": {"<id>": {...}}, "removedCascadeIds": [...]}` or `trajectorySummaries`
         val updatesMap = obj.obj("updates") ?: obj.obj("trajectorySummaries")
         if (updatesMap != null) {
             for ((cid, entry) in updatesMap) {
+                decodeChildWaitingSummary(cid, entry, nowEpochMs)?.let { childUpdates.add(it) }
                 val entryObj = entry as? JsonObject
                 if (entryObj != null &&
                     entryObj.bool("killed") == true &&
@@ -566,6 +823,7 @@ public object JsonStepAndSummaryDecoder {
         (obj.arr("summaries") ?: obj.arr("trajectories"))?.forEach { item ->
             val itemObj = item as? JsonObject ?: return@forEach
             val cid = itemObj.str("cascadeId") ?: return@forEach
+            decodeChildWaitingSummary(cid, itemObj, nowEpochMs)?.let { childUpdates.add(it) }
             decodeTrajectorySummaryEntry(
                 cascadeId = cid,
                 value = itemObj,
@@ -580,6 +838,7 @@ public object JsonStepAndSummaryDecoder {
         obj.obj("delta")?.let { deltaObj ->
             val cid = deltaObj.str("cascadeId")
             if (!cid.isNullOrEmpty()) {
+                decodeChildWaitingSummary(cid, deltaObj, nowEpochMs)?.let { childUpdates.add(it) }
                 decodeTrajectorySummaryEntry(
                     cascadeId = cid,
                     value = deltaObj,
@@ -594,7 +853,12 @@ public object JsonStepAndSummaryDecoder {
         (obj.arr("removedCascadeIds") ?: obj.arr("deletes"))?.forEach { el ->
             (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { removedIds.add(it) }
         }
-        return JetboxDecodedEvent(summaries = summaries, removedCascadeIds = removedIds)
+        val rolledUp = rollUpChildWaitingStepsOntoSummaries(summaries, childUpdates)
+        return JetboxDecodedEvent(
+            summaries = rolledUp,
+            removedCascadeIds = removedIds,
+            childWaitingUpdates = childUpdates,
+        )
     }
 
     public data class AgentStateStepsUpdate(
@@ -602,11 +866,16 @@ public object JsonStepAndSummaryDecoder {
         public val totalLength: Int? = null,
         public val hasMainTrajectoryUpdate: Boolean = false,
         public val runStatus: String? = null,
+        public val mainWaitingSteps: List<CascadeStep> = emptyList(),
+        public val hasMainWaitingStepsField: Boolean = false,
+        public val subtrajectoryWaitingStepsByKey: Map<String, List<CascadeStep>> = emptyMap(),
+        public val hasSubtrajectoryUpdates: Boolean = false,
     )
 
     /**
      * Decodes a `StreamAgentStateUpdatesResponse` frame (`update.mainTrajectoryUpdate.stepsUpdate`
-     * with sparse `indices`, `steps`, and `totalLength`, plus defensive fallback layouts).
+     * with sparse `indices`, `steps`, and `totalLength`, plus `mainTrajectoryUpdate.waitingSteps`
+     * and `subtrajectoryUpdates` for subagent approvals).
      */
     public fun decodeAgentStateStepsUpdate(
         obj: JsonObject,
@@ -623,6 +892,8 @@ public object JsonStepAndSummaryDecoder {
         val runStatus = nonEmpty(updateObj.str("status"))
             ?: nonEmpty(updateObj.str("executableStatus"))
             ?: nonEmpty(updateObj.str("executable_status"))
+        val mainTrajectoryId = nonEmpty(updateObj.str("trajectoryId"))
+            ?: nonEmpty(updateObj.str("trajectory_id"))
 
         val mainTraj = updateObj.obj("mainTrajectoryUpdate")
             ?: updateObj.obj("main_trajectory_update")
@@ -704,11 +975,109 @@ public object JsonStepAndSummaryDecoder {
             }
         }
 
+        val mainWaitingArr = mainTraj?.arr("waitingSteps")
+            ?: mainTraj?.arr("waiting_steps")
+            ?: updateObj.arr("waitingSteps")
+            ?: updateObj.arr("waiting_steps")
+        val hasMainWaitingStepsField = mainWaitingArr != null ||
+            (mainTraj?.containsKey("waitingSteps") == true) ||
+            (mainTraj?.containsKey("waiting_steps") == true)
+        val mainWaitingSteps = decodeWaitingStepsArray(
+            arr = mainWaitingArr,
+            ownerCascadeId = cascadeId,
+            targetCascadeId = cascadeId,
+            defaultTrajectoryId = mainTrajectoryId,
+            subagentRole = null,
+            subagentTypeName = null,
+            nowEpochMs = nowEpochMs,
+        )
+
+        val subtrajMap = updateObj.obj("subtrajectoryUpdates")
+            ?: updateObj.obj("subtrajectory_updates")
+        val subtrajWaitingByKey = linkedMapOf<String, List<CascadeStep>>()
+        if (subtrajMap != null) {
+            for ((subKey, subEl) in subtrajMap.entries) {
+                val subObj = subEl as? JsonObject ?: continue
+                val subMeta = subObj.obj("metadata")
+                val subSpec = subMeta?.obj("subagentSpec") ?: subMeta?.obj("subagent_spec")
+                val subTypeName = nonEmpty(subSpec?.str("typeName")) ?: nonEmpty(subSpec?.str("type_name"))
+                val subRole = nonEmpty(subSpec?.str("role")) ?: subTypeName
+                val subParentId = nonEmpty(subMeta?.str("parentConversationId"))
+                    ?: nonEmpty(subMeta?.str("parent_conversation_id"))
+                    ?: nonEmpty(subMeta?.str("rootConversationId"))
+                    ?: nonEmpty(subMeta?.str("root_conversation_id"))
+                val subTargetCascadeId = if (subParentId != null) subKey else null
+                val subStatusRaw = nonEmpty(subObj.str("status"))
+                val subStatus = subStatusRaw?.let { CortexStepStatus.fromJsonName(it) }
+                val subKilledOrIdle = subObj.bool("killed") == true ||
+                    subObj.bool("fullyIdle") == true ||
+                    subObj.bool("fully_idle") == true ||
+                    subStatus == CortexStepStatus.DONE ||
+                    subStatus == CortexStepStatus.CANCELLED ||
+                    subStatus == CortexStepStatus.ERROR
+                if (subKilledOrIdle) {
+                    subtrajWaitingByKey[subKey] = emptyList()
+                    continue
+                }
+                val explicitSubWaiting = decodeWaitingStepsArray(
+                    arr = subObj.arr("waitingSteps") ?: subObj.arr("waiting_steps"),
+                    ownerCascadeId = cascadeId,
+                    targetCascadeId = subTargetCascadeId,
+                    defaultTrajectoryId = subKey,
+                    subagentRole = subRole,
+                    subagentTypeName = subTypeName,
+                    nowEpochMs = nowEpochMs,
+                )
+                if (explicitSubWaiting.isNotEmpty()) {
+                    subtrajWaitingByKey[subKey] = explicitSubWaiting
+                    continue
+                }
+                // Fallback: scan subtrajectory stepsUpdate when host omits explicit waitingSteps
+                val subStepsUpdate = subObj.obj("stepsUpdate") ?: subObj.obj("steps_update")
+                val subRawSteps = subStepsUpdate?.arr("steps") ?: subObj.arr("steps")
+                val subIndices = subStepsUpdate?.arr("indices")?.mapNotNull { el ->
+                    val prim = el as? JsonPrimitive ?: return@mapNotNull null
+                    prim.intOrNull ?: prim.contentOrNull?.toIntOrNull()
+                }.orEmpty()
+                val scannedWaiting = mutableListOf<CascadeStep>()
+                if (subRawSteps != null) {
+                    val useSubIdx = subIndices.isNotEmpty() && subIndices.size == subRawSteps.size
+                    subRawSteps.forEachIndexed { idx, sEl ->
+                        val targetIdx = if (useSubIdx) subIndices[idx] else idx
+                        val s = decodeJsonStep(sEl, cascadeId, targetIdx, nowEpochMs) ?: return@forEachIndexed
+                        if (s.isWaitingForUser) {
+                            scannedWaiting.add(
+                                s.copy(
+                                    cascadeId = cascadeId,
+                                    stepIndex = targetIdx,
+                                    sourceCascadeId = s.sourceCascadeId ?: subTargetCascadeId,
+                                    sourceTrajectoryId = s.sourceTrajectoryId ?: subKey,
+                                    sourceStepIndex = s.sourceStepIndex ?: targetIdx,
+                                    subagentRole = s.subagentRole ?: subRole,
+                                    subagentTypeName = s.subagentTypeName ?: subTypeName,
+                                )
+                            )
+                        }
+                    }
+                }
+                val hasSubWaitingField = subObj.containsKey("waitingSteps") ||
+                    subObj.containsKey("waiting_steps") ||
+                    subRawSteps != null
+                if (scannedWaiting.isNotEmpty() || hasSubWaitingField) {
+                    subtrajWaitingByKey[subKey] = scannedWaiting
+                }
+            }
+        }
+
         return AgentStateStepsUpdate(
             steps = decoded,
             totalLength = totalLength,
             hasMainTrajectoryUpdate = hasMainTrajectoryUpdate,
             runStatus = runStatus,
+            mainWaitingSteps = mainWaitingSteps,
+            hasMainWaitingStepsField = hasMainWaitingStepsField,
+            subtrajectoryWaitingStepsByKey = subtrajWaitingByKey,
+            hasSubtrajectoryUpdates = subtrajMap != null && subtrajWaitingByKey.isNotEmpty(),
         )
     }
 
@@ -1469,6 +1838,8 @@ public object JsonStepAndSummaryDecoder {
             ?: nonEmpty(srcStepInfo?.str("trajectory_id"))
         val sourceStepIndex = srcStepInfo?.int("stepIndex")
             ?: srcStepInfo?.int("step_index")
+        val sourceCascadeId = nonEmpty(srcStepInfo?.str("cascadeId"))
+            ?: nonEmpty(srcStepInfo?.str("cascade_id"))
 
         return CascadeStep(
             cascadeId = cascadeId,
@@ -1497,6 +1868,7 @@ public object JsonStepAndSummaryDecoder {
             fallbackSummary = resolvedFallbackSummary,
             sourceTrajectoryId = sourceTrajectoryId,
             sourceStepIndex = sourceStepIndex,
+            sourceCascadeId = sourceCascadeId,
         )
     }
 

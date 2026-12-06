@@ -350,6 +350,26 @@ public struct StepInlineApprovalCardView: View {
                     supportsScopedAllow: allowScopes
                 )
             }
+            if lowerAction == "execute_url" {
+                let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? spec!.actionDescription!
+                    : lang.t("Allow executing actions on this URL?", "允许在此网址执行操作？")
+                let pattern = spec?.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let detailText: String = {
+                    if let pattern, !pattern.isEmpty, target != "*", !target.isEmpty, target != pattern {
+                        return "\(target)  ·  \(pattern)"
+                    }
+                    return target == "*" ? (pattern ?? action) : target
+                }()
+                return CardDescriptor(
+                    icon: "lock.shield.fill",
+                    title: title,
+                    detail: detailText,
+                    secondaryNote: spec?.reason,
+                    primaryLabel: lang.t("Allow Once", "仅允许一次"),
+                    supportsScopedAllow: allowScopes
+                )
+            }
             let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? spec!.actionDescription!
                 : lang.t("Permission Request\(plugin)", "权限请求\(plugin)")
@@ -622,7 +642,20 @@ public struct StepInlineApprovalCardView: View {
             .accessibilityIdentifier("card-step-approval-desktop-required-\(step.stepIndex)")
         } else {
             let info = descriptor
+            let persistPatternLabel = requested.permission?.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
             VStack(alignment: .leading, spacing: 10) {
+                if let subRole = step.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !subRole.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: step.subagentTypeName?.lowercased() == "browser" ? "globe" : "cpu")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                        Text(subRole)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                }
+
                 HStack(spacing: 8) {
                     Image(systemName: info.icon)
                         .font(.system(size: 13.5, weight: .semibold))
@@ -657,7 +690,7 @@ public struct StepInlineApprovalCardView: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
                         Text(lang.t("Deny", "拒绝"))
                             .font(.system(size: 14, weight: .semibold))
@@ -675,7 +708,7 @@ public struct StepInlineApprovalCardView: View {
 
                     HStack(spacing: 1) {
                         Button {
-                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
+                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
                         } label: {
                             Text(info.primaryLabel)
                                 .font(.system(size: 14, weight: .bold))
@@ -687,16 +720,28 @@ public struct StepInlineApprovalCardView: View {
                         .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
 
                         if info.supportsScopedAllow {
+                            let chatScopeTitle: String = {
+                                if let p = persistPatternLabel, !p.isEmpty {
+                                    return lang.t("Allow \(p) in this chat", "本对话允许 \(p)")
+                                }
+                                return lang.t("Allow in this chat", "本对话允许")
+                            }()
+                            let globalScopeTitle: String = {
+                                if let p = persistPatternLabel, !p.isEmpty {
+                                    return lang.t("Always allow \(p)", "始终允许 \(p)")
+                                }
+                                return lang.t("Always allow", "始终允许")
+                            }()
                             Menu {
                                 Button {
-                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation)
+                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation, stepOverride: step)
                                 } label: {
-                                    Label(lang.t("Allow in this chat", "本对话允许"), systemImage: "bubble.left.and.bubble.right")
+                                    Label(chatScopeTitle, systemImage: "bubble.left.and.bubble.right")
                                 }
                                 Button {
-                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow)
+                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow, stepOverride: step)
                                 } label: {
-                                    Label(lang.t("Always allow", "始终允许"), systemImage: "checkmark.shield")
+                                    Label(globalScopeTitle, systemImage: "checkmark.shield")
                                 }
                             } label: {
                                 Image(systemName: "chevron.down")
@@ -792,7 +837,7 @@ internal struct InlineGenericInteractionCardView: View {
                     .lineLimit(3)
                 HStack(spacing: 10) {
                     Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
                         Text(lang.t("Deny", "拒绝"))
                             .font(.system(size: 14, weight: .semibold))
@@ -804,7 +849,7 @@ internal struct InlineGenericInteractionCardView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
                     } label: {
                         Text(lang.t("Allow Once", "仅允许一次"))
                             .font(.system(size: 14, weight: .bold))

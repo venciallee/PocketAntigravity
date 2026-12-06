@@ -74,15 +74,16 @@ public object InteractionBuilder {
         val requested = step.effectiveRequestedInteraction ?: return null
         if (requested.isUnrecognizedWireMember) return null
 
+        val targetCascadeId = step.effectiveApprovalTargetCascadeId
         val resolvedTrajectoryId = step.sourceTrajectoryId?.trim()?.takeIf { it.isNotEmpty() }
             ?: summaryTrajectoryId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: step.cascadeId
+            ?: targetCascadeId
         val resolvedStepIndex = step.sourceStepIndex ?: step.stepIndex
 
         if (decision == InteractionDecision.Reject) {
             return when (requested.kind) {
                 RequestedInteraction.MemberKind.PERMISSION -> CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.PERMISSION,
                     workspaceUri = workspaceUri,
@@ -94,7 +95,7 @@ public object InteractionBuilder {
                     trajectoryId = resolvedTrajectoryId,
                 )
                 RequestedInteraction.MemberKind.FILE_PERMISSION -> CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
                     workspaceUri = workspaceUri,
@@ -109,7 +110,7 @@ public object InteractionBuilder {
                 RequestedInteraction.MemberKind.RUN_COMMAND -> {
                     val proposed = resolveProposedCommandLine(step, requested)
                     CascadeUserInteractionPayload(
-                        cascadeId = step.cascadeId,
+                        cascadeId = targetCascadeId,
                         stepIndex = resolvedStepIndex,
                         kind = RequestedInteraction.MemberKind.RUN_COMMAND,
                         workspaceUri = workspaceUri,
@@ -124,7 +125,7 @@ public object InteractionBuilder {
                     )
                 }
                 else -> CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = requested.kind,
                     workspaceUri = workspaceUri,
@@ -167,7 +168,7 @@ public object InteractionBuilder {
                     emptyList()
                 }
                 CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.PERMISSION,
                     workspaceUri = workspaceUri,
@@ -182,7 +183,7 @@ public object InteractionBuilder {
                 )
             }
             RequestedInteraction.MemberKind.FILE_PERMISSION -> CascadeUserInteractionPayload(
-                cascadeId = step.cascadeId,
+                cascadeId = targetCascadeId,
                 stepIndex = resolvedStepIndex,
                 kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
                 workspaceUri = workspaceUri,
@@ -199,7 +200,7 @@ public object InteractionBuilder {
                 val proposed = resolveProposedCommandLine(step, requested)
                 val submitted = (decision as? InteractionDecision.AllowWithModifiedCommand)?.commandLine ?: proposed
                 CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.RUN_COMMAND,
                     workspaceUri = workspaceUri,
@@ -218,7 +219,7 @@ public object InteractionBuilder {
             RequestedInteraction.MemberKind.ELICITATION -> {
                 val answer = decision as? InteractionDecision.AnswerQuestion ?: return null
                 CascadeUserInteractionPayload(
-                    cascadeId = step.cascadeId,
+                    cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = requested.kind,
                     workspaceUri = workspaceUri,
@@ -232,7 +233,7 @@ public object InteractionBuilder {
             }
             RequestedInteraction.MemberKind.BROWSER_UPLOAD,
             RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> CascadeUserInteractionPayload(
-                cascadeId = step.cascadeId,
+                cascadeId = targetCascadeId,
                 stepIndex = resolvedStepIndex,
                 kind = requested.kind,
                 workspaceUri = workspaceUri,
@@ -242,7 +243,7 @@ public object InteractionBuilder {
                 trajectoryId = resolvedTrajectoryId,
             )
             else -> CascadeUserInteractionPayload(
-                cascadeId = step.cascadeId,
+                cascadeId = targetCascadeId,
                 stepIndex = resolvedStepIndex,
                 kind = requested.kind,
                 workspaceUri = workspaceUri,

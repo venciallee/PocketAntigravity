@@ -1266,6 +1266,8 @@ extension AntigravityRPCClient {
             ?? nonEmptyString(srcInfoObj?["trajectory_id"]?.stringValue)
         let sourceStepIndex = srcInfoObj?["stepIndex"]?.intValue
             ?? srcInfoObj?["step_index"]?.intValue
+        let sourceCascadeId = nonEmptyString(srcInfoObj?["cascadeId"]?.stringValue)
+            ?? nonEmptyString(srcInfoObj?["cascade_id"]?.stringValue)
 
         // Forward compatibility: if a newer Desktop host emits a step type we don't recognize yet,
         // preserve its raw type name & extract a readable fallback summary from any unknown sub-object.
@@ -1342,7 +1344,8 @@ extension AntigravityRPCClient {
             rawTypeName: rawTypeName,
             fallbackSummary: fallbackSummary,
             sourceTrajectoryId: sourceTrajectoryId,
-            sourceStepIndex: sourceStepIndex
+            sourceStepIndex: sourceStepIndex,
+            sourceCascadeId: sourceCascadeId
         )
     }
 
@@ -1933,18 +1936,77 @@ extension AntigravityRPCClient {
         public let totalLength: Int?
         public let hasMainTrajectoryUpdate: Bool
         public let runStatus: String?
+        public let mainWaitingSteps: [CascadeStep]
+        public let hasMainWaitingStepsField: Bool
+        public let subtrajectoryWaitingStepsByKey: [String: [CascadeStep]]
+        public let hasSubtrajectoryUpdates: Bool
 
         public init(
             steps: [CascadeStep] = [],
             totalLength: Int? = nil,
             hasMainTrajectoryUpdate: Bool = false,
-            runStatus: String? = nil
+            runStatus: String? = nil,
+            mainWaitingSteps: [CascadeStep] = [],
+            hasMainWaitingStepsField: Bool = false,
+            subtrajectoryWaitingStepsByKey: [String: [CascadeStep]] = [:],
+            hasSubtrajectoryUpdates: Bool = false
         ) {
             self.steps = steps
             self.totalLength = totalLength
             self.hasMainTrajectoryUpdate = hasMainTrajectoryUpdate
             self.runStatus = runStatus
+            self.mainWaitingSteps = mainWaitingSteps
+            self.hasMainWaitingStepsField = hasMainWaitingStepsField
+            self.subtrajectoryWaitingStepsByKey = subtrajectoryWaitingStepsByKey
+            self.hasSubtrajectoryUpdates = hasSubtrajectoryUpdates
         }
+    }
+
+    public static func decodeWaitingStepsArray(
+        _ arr: [JSONValue]?,
+        ownerCascadeId: String,
+        targetCascadeId: String?,
+        defaultTrajectoryId: String?,
+        subagentRole: String? = nil,
+        subagentTypeName: String? = nil
+    ) -> [CascadeStep] {
+        guard let arr, !arr.isEmpty else { return [] }
+        var out: [CascadeStep] = []
+        out.reserveCapacity(arr.count)
+        for (idx, el) in arr.enumerated() {
+            guard let wrapper = el.objectValue else { continue }
+            let stepObj = wrapper["step"]?.objectValue ?? wrapper
+            let explicitIdx = wrapper["stepIndex"]?.intValue
+                ?? wrapper["step_index"]?.intValue
+                ?? stepObj["stepIndex"]?.intValue
+                ?? stepObj["step_index"]?.intValue
+                ?? idx
+            guard var step = decodeJSONStep(.object(stepObj), cascadeId: ownerCascadeId, fallbackIndex: explicitIdx) else {
+                continue
+            }
+            step.cascadeId = ownerCascadeId
+            step.stepIndex = explicitIdx
+            if !step.isWaitingForUser {
+                step.status = .waiting
+            }
+            if step.sourceCascadeId?.isEmpty != false {
+                step.sourceCascadeId = targetCascadeId
+            }
+            if step.sourceTrajectoryId?.isEmpty != false {
+                step.sourceTrajectoryId = defaultTrajectoryId
+            }
+            if step.sourceStepIndex == nil {
+                step.sourceStepIndex = explicitIdx
+            }
+            if step.subagentRole?.isEmpty != false {
+                step.subagentRole = subagentRole
+            }
+            if step.subagentTypeName?.isEmpty != false {
+                step.subagentTypeName = subagentTypeName
+            }
+            out.append(step)
+        }
+        return out
     }
 
     /// Decodes a `StreamAgentStateUpdatesResponse` frame (`update.mainTrajectoryUpdate.stepsUpdate`
@@ -2047,11 +2109,75 @@ extension AntigravityRPCClient {
             }
         }
 
+        let mainTrajectoryId = nonEmptyString(updateObj["trajectoryId"]?.stringValue)
+            ?? nonEmptyString(updateObj["trajectory_id"]?.stringValue)
+        let mainWaitingArr = mainTraj?["waitingSteps"]?.arrayValue
+            ?? mainTraj?["waiting_steps"]?.arrayValue
+            ?? updateObj["waitingSteps"]?.arrayValue
+            ?? updateObj["waiting_steps"]?.arrayValue
+        let hasMainWaitingStepsField = mainWaitingArr != nil
+            || mainTraj?["waitingSteps"] != nil
+            || mainTraj?["waiting_steps"] != nil
+        let mainWaitingSteps = decodeWaitingStepsArray(
+            mainWaitingArr,
+            ownerCascadeId: cascadeId,
+            targetCascadeId: cascadeId,
+            defaultTrajectoryId: mainTrajectoryId
+        )
+
+        var subtrajWaitingByKey: [String: [CascadeStep]] = [:]
+        let subtrajMap = updateObj["subtrajectoryUpdates"]?.objectValue
+            ?? updateObj["subtrajectory_updates"]?.objectValue
+        if let subtrajMap {
+            for (subKey, subVal) in subtrajMap {
+                guard let subObj = subVal.objectValue else { continue }
+                let subMeta = subObj["metadata"]?.objectValue
+                let subSpec = subMeta?["subagentSpec"]?.objectValue ?? subMeta?["subagent_spec"]?.objectValue
+                let subTypeName = nonEmptyString(subSpec?["typeName"]?.stringValue)
+                    ?? nonEmptyString(subSpec?["type_name"]?.stringValue)
+                let subRole = nonEmptyString(subSpec?["role"]?.stringValue) ?? subTypeName
+                let subParentId = nonEmptyString(subMeta?["parentConversationId"]?.stringValue)
+                    ?? nonEmptyString(subMeta?["parent_conversation_id"]?.stringValue)
+                    ?? nonEmptyString(subMeta?["rootConversationId"]?.stringValue)
+                    ?? nonEmptyString(subMeta?["root_conversation_id"]?.stringValue)
+                let subTargetCascadeId = subParentId != nil ? subKey : nil
+                let subStatusRaw = nonEmptyString(subObj["status"]?.stringValue)
+                let subStatus = subStatusRaw.map { CortexStepStatus.from(jsonName: $0) }
+                let subTerminal = (subObj["killed"]?.boolValue == true)
+                    || (subObj["fullyIdle"]?.boolValue == true)
+                    || (subObj["fully_idle"]?.boolValue == true)
+                    || subStatus == .done
+                    || subStatus == .cancelled
+                    || subStatus == .error
+                if subTerminal {
+                    subtrajWaitingByKey[subKey] = []
+                    continue
+                }
+                let explicitSubWaiting = decodeWaitingStepsArray(
+                    subObj["waitingSteps"]?.arrayValue ?? subObj["waiting_steps"]?.arrayValue,
+                    ownerCascadeId: cascadeId,
+                    targetCascadeId: subTargetCascadeId,
+                    defaultTrajectoryId: subKey,
+                    subagentRole: subRole,
+                    subagentTypeName: subTypeName
+                )
+                if !explicitSubWaiting.isEmpty {
+                    subtrajWaitingByKey[subKey] = explicitSubWaiting
+                } else if subObj["waitingSteps"] != nil || subObj["waiting_steps"] != nil {
+                    subtrajWaitingByKey[subKey] = []
+                }
+            }
+        }
+
         return AgentStateStepsUpdate(
             steps: decoded,
             totalLength: totalLength,
             hasMainTrajectoryUpdate: hasMainTrajectoryUpdate,
-            runStatus: runStatus
+            runStatus: runStatus,
+            mainWaitingSteps: mainWaitingSteps,
+            hasMainWaitingStepsField: hasMainWaitingStepsField,
+            subtrajectoryWaitingStepsByKey: subtrajWaitingByKey,
+            hasSubtrajectoryUpdates: subtrajMap != nil && !subtrajWaitingByKey.isEmpty
         )
     }
 

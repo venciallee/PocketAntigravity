@@ -488,8 +488,24 @@ fun CascadeChatScreen(
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val isMidTurnStreaming = coordinator.isMidTurnStreamingForComposer(activeCascadeId)
-    val pendingWaitingStep = remember(chatState.activeSteps) {
-        chatState.activeSteps.lastOrNull { it.isWaitingForUser }
+    val pendingSubagentWaitingSteps = remember(
+        chatState.activeSteps,
+        chatState.pendingSubagentWaitingStepsByCascadeId,
+        activeSummary?.pendingWaitingSteps,
+        activeCascadeId,
+    ) {
+        val mainKeys = chatState.activeSteps
+            .filter { it.isWaitingForUser }
+            .mapTo(HashSet()) { it.waitingInteractionKey }
+        val fromChat = chatState.pendingSubagentWaitingStepsByCascadeId[activeCascadeId].orEmpty()
+        val fromSummary = activeSummary?.pendingWaitingSteps.orEmpty()
+        (fromChat + fromSummary)
+            .filter { it.isWaitingForUser && (it.isSubagentWaitingStep || it.waitingInteractionKey !in mainKeys) }
+            .distinctBy { it.waitingInteractionKey }
+    }
+    val pendingWaitingStep = remember(chatState.activeSteps, pendingSubagentWaitingSteps) {
+        pendingSubagentWaitingSteps.lastOrNull()
+            ?: chatState.activeSteps.lastOrNull { it.isWaitingForUser }
     }
 
     fun dispatchWaitingInteractionDecision(step: CascadeStep, decision: InteractionDecision) {
@@ -504,6 +520,7 @@ fun CascadeChatScreen(
                         cascadeId = activeCascadeId,
                         stepIndex = step.stepIndex,
                         approved = true,
+                        waitingInteractionKey = step.waitingInteractionKey,
                     )
                 }
             } else {
@@ -511,6 +528,7 @@ fun CascadeChatScreen(
                     cascadeId = activeCascadeId,
                     stepIndex = step.stepIndex,
                     approved = decision != InteractionDecision.Reject,
+                    waitingInteractionKey = step.waitingInteractionKey,
                 )
             }
             return
@@ -521,6 +539,7 @@ fun CascadeChatScreen(
             cascadeId = activeCascadeId,
             stepIndex = step.stepIndex,
             approved = decision != InteractionDecision.Reject,
+            waitingInteractionKey = step.waitingInteractionKey,
         )
         scope.launch {
             var approvalFailed = false
@@ -1297,11 +1316,22 @@ fun CascadeChatScreen(
                                     .clip(CircleShape)
                                     .background(colors.statusWaiting),
                             )
+                            val stripRole = waitingForStrip.subagentRole?.trim().orEmpty()
                             Text(
-                                text = tr(
-                                    "Approval needed · Step ${waitingForStrip.stepIndex + 1}",
-                                    "需要审批 · 第 ${waitingForStrip.stepIndex + 1} 步",
-                                ),
+                                text = when {
+                                    stripRole.isNotEmpty() -> tr(
+                                        "$stripRole · Needs approval",
+                                        "$stripRole · 需要审批",
+                                    )
+                                    waitingForStrip.isSubagentWaitingStep -> tr(
+                                        "Subagent needs approval",
+                                        "子代理需要审批",
+                                    )
+                                    else -> tr(
+                                        "Approval needed · Step ${waitingForStrip.stepIndex + 1}",
+                                        "需要审批 · 第 ${waitingForStrip.stepIndex + 1} 步",
+                                    )
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
@@ -2761,6 +2791,54 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                )
+                            }
+                        }
+                    }
+
+                    if (pendingSubagentWaitingSteps.isNotEmpty()) {
+                        item(key = "chat-subagent-blocked-header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("chat-subagent-blocked-header"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.statusWaiting),
+                                )
+                                Text(
+                                    text = if (pendingSubagentWaitingSteps.size == 1) {
+                                        tr("1 subagent blocked", "1 个子代理等待审批")
+                                    } else {
+                                        tr(
+                                            "${pendingSubagentWaitingSteps.size} subagents blocked",
+                                            "${pendingSubagentWaitingSteps.size} 个子代理等待审批",
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                        items(
+                            items = pendingSubagentWaitingSteps,
+                            key = { "subagent-waiting-${it.waitingInteractionKey}" },
+                        ) { subStep ->
+                            val req = subStep.effectiveRequestedInteraction
+                            if (req != null) {
+                                GenericFallbackInteractionCard(
+                                    step = subStep,
+                                    requested = req,
+                                    onResolve = { decision ->
+                                        dispatchWaitingInteractionDecision(step = subStep, decision = decision)
+                                    },
+                                    onRefresh = { onRetryLoadSteps() },
                                 )
                             }
                         }
@@ -5132,11 +5210,14 @@ private fun GenericFallbackInteractionCard(
     val isCommandPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
         (permLowerAction == "command" || permLowerAction == "unsandboxed")
     val isUnsandboxedPerm = isCommandPerm && permLowerAction == "unsandboxed"
+    val isExecuteUrlPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
+        permLowerAction == "execute_url"
 
     val cardIcon = when (requested.kind) {
         RequestedInteraction.MemberKind.PERMISSION -> when {
             isUnsandboxedPerm -> Icons.Rounded.Warning
             isCommandPerm -> Icons.Rounded.Terminal
+            isExecuteUrlPerm -> Icons.Rounded.Language
             else -> Icons.Rounded.Shield
         }
         RequestedInteraction.MemberKind.FILE_PERMISSION -> Icons.Rounded.Description
@@ -5160,6 +5241,7 @@ private fun GenericFallbackInteractionCard(
             val desc = permSpec?.actionDescription?.trim().orEmpty()
             when {
                 desc.isNotEmpty() -> desc
+                isExecuteUrlPerm -> tr("Allow executing actions on this URL?", "允许在此网址执行操作？")
                 isUnsandboxedPerm -> tr("Run unsandboxed command?", "在沙箱外运行此命令？")
                 isCommandPerm -> tr("Run this command?", "运行此命令？")
                 else -> {
@@ -5210,7 +5292,11 @@ private fun GenericFallbackInteractionCard(
         RequestedInteraction.MemberKind.PERMISSION -> {
             val target = permSpec?.target?.trim().orEmpty()
             val action = permSpec?.action?.trim().orEmpty()
+            val pattern = permSpec?.suggestedPersistPattern?.trim().orEmpty()
             when {
+                isExecuteUrlPerm && target.isNotEmpty() && target != "*" && pattern.isNotEmpty() && pattern != target ->
+                    "$target  ·  $pattern"
+                isExecuteUrlPerm && target.isNotEmpty() && target != "*" -> target
                 isCommandPerm && target.isNotEmpty() -> target
                 target.isNotEmpty() && target != "*" -> "$action: $target"
                 action.isNotEmpty() -> action
@@ -5296,6 +5382,34 @@ private fun GenericFallbackInteractionCard(
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(14.dp),
     ) {
+        val subRole = step.subagentRole?.trim().orEmpty()
+        if (subRole.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (step.subagentTypeName.equals("browser", ignoreCase = true)) {
+                        Icons.Rounded.Public
+                    } else {
+                        Icons.Rounded.DeviceHub
+                    },
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = subRole,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -5427,12 +5541,21 @@ private fun GenericFallbackInteractionCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
+                        val persistPattern = permSpec?.suggestedPersistPattern?.trim().orEmpty()
                         DropdownMenu(
                             expanded = scopeMenuExpanded,
                             onDismissRequest = { scopeMenuExpanded = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text(tr("Allow in this chat", "本对话允许")) },
+                                text = {
+                                    Text(
+                                        if (persistPattern.isNotEmpty()) {
+                                            tr("Allow $persistPattern in this chat", "本对话允许 $persistPattern")
+                                        } else {
+                                            tr("Allow in this chat", "本对话允许")
+                                        },
+                                    )
+                                },
                                 onClick = {
                                     scopeMenuExpanded = false
                                     onResolve(InteractionDecision.AllowInConversation)
@@ -5440,7 +5563,15 @@ private fun GenericFallbackInteractionCard(
                                 modifier = Modifier.testTag("menu-allow-in-chat-${step.stepIndex}"),
                             )
                             DropdownMenuItem(
-                                text = { Text(tr("Always allow", "始终允许")) },
+                                text = {
+                                    Text(
+                                        if (persistPattern.isNotEmpty()) {
+                                            tr("Always allow $persistPattern", "始终允许 $persistPattern")
+                                        } else {
+                                            tr("Always allow", "始终允许")
+                                        },
+                                    )
+                                },
                                 onClick = {
                                     scopeMenuExpanded = false
                                     onResolve(InteractionDecision.AlwaysAllow)

@@ -1570,4 +1570,187 @@ class CoreProtocolParityTest {
         assertEquals(listOf("AAA=", "BBB="), preserved[1].attachedMedia.map { it.inlineBase64Data })
         assertTrue(preserved[2].attachedMedia.isEmpty(), "Turn 2 with identical text must NOT inherit Turn 1's photos")
     }
+
+    @Test
+    fun testSubagentWaitingStepsRollUpAndInteractionRouting() {
+        val responseJson = Json.parseToJsonElement(
+            """
+            {
+              "trajectorySummaries": {
+                "cas-parent-ui": {
+                  "summary": "Optimize mobile chat UI",
+                  "status": "CASCADE_RUN_STATUS_IDLE",
+                  "stepCount": 14,
+                  "trajectoryId": "traj-parent-ui",
+                  "workspaces": [{ "workspaceFolderAbsoluteUri": "file:///Users/dev/code/demo-app" }]
+                },
+                "cas-sub-browser-1": {
+                  "summary": "Antigravity Web UI Inspector",
+                  "status": "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+                  "stepCount": 3,
+                  "trajectoryId": "traj-sub-browser-1",
+                  "trajectoryMetadata": {
+                    "parentConversationId": "cas-parent-ui",
+                    "rootConversationId": "cas-parent-ui",
+                    "subagentSpec": {
+                      "typeName": "browser",
+                      "role": "Antigravity Web UI Inspector"
+                    }
+                  },
+                  "waitingSteps": [
+                    {
+                      "stepIndex": 2,
+                      "step": {
+                        "type": "CORTEX_STEP_TYPE_GENERIC",
+                        "status": "CORTEX_STEP_STATUS_WAITING",
+                        "requestedInteraction": {
+                          "permission": {
+                            "resource": {
+                              "action": "execute_url",
+                              "target": "https://antigravity.google.com"
+                            },
+                            "suggestedPersistPattern": "google.com",
+                            "persistSuggestionType": "PERSIST_SUGGESTION_TYPE_SUGGESTED",
+                            "reason": "Inspect web UI DOM layout",
+                            "actionDescription": "Allow executing actions on this URL?"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val (summaries, childUpdates) = JsonStepAndSummaryDecoder.decodeTrajectorySummariesResponse(responseJson)
+        assertEquals(1, summaries.size, "Child subagent must remain hidden from top-level sidebar list")
+        assertEquals(1, childUpdates.size)
+        val parent = summaries.first()
+        assertEquals("cas-parent-ui", parent.cascadeId)
+        assertEquals(CortexStepStatus.WAITING, parent.status, "Blocked child subagent must elevate parent status to WAITING")
+        assertEquals(1, parent.blockedSubagentCount)
+        assertEquals(1, parent.pendingWaitingSteps.size)
+        assertTrue(
+            parent.pendingInteractionTitle?.contains("Antigravity Web UI Inspector") == true &&
+                parent.pendingInteractionTitle?.contains("google.com") == true,
+            "Unexpected pendingInteractionTitle: ${parent.pendingInteractionTitle}",
+        )
+
+        val waitingSubStep = parent.pendingWaitingSteps.first()
+        assertEquals("cas-sub-browser-1", waitingSubStep.sourceCascadeId)
+        assertEquals("traj-sub-browser-1", waitingSubStep.sourceTrajectoryId)
+        assertEquals(2, waitingSubStep.sourceStepIndex)
+        assertEquals("Antigravity Web UI Inspector", waitingSubStep.subagentRole)
+        assertEquals("browser", waitingSubStep.subagentTypeName)
+        assertTrue(waitingSubStep.isSubagentWaitingStep)
+
+        val payload = assertNotNull(
+            InteractionBuilder.buildPayload(
+                step = waitingSubStep,
+                decision = InteractionDecision.AllowInConversation,
+                summaryTrajectoryId = parent.trajectoryId,
+            )
+        )
+        assertEquals("cas-sub-browser-1", payload.cascadeId, "Must route HandleCascadeUserInteraction to child cascadeId")
+        assertEquals("traj-sub-browser-1", payload.effectiveTrajectoryId)
+        assertEquals(2, payload.stepIndex)
+        assertEquals(listOf("execute_url(google.com)"), payload.permission?.grantPatterns)
+        assertEquals("PERMISSION_SCOPE_CONVERSATION", payload.permission?.scope)
+    }
+
+    @Test
+    fun testStreamAgentStateUpdatesDecodesSubtrajectoryWaitingStepsJsonAndProtobuf() {
+        // 1. JSON subtrajectoryUpdates decoding (waiting + cleared on killed)
+        val jsonFrame = Json.parseToJsonElement(
+            """
+            {
+              "update": {
+                "conversationId": "cas-parent-stream",
+                "status": "CASCADE_RUN_STATUS_IDLE",
+                "subtrajectoryUpdates": {
+                  "cas-sub-2": {
+                    "metadata": {
+                      "parentConversationId": "cas-parent-stream",
+                      "subagentSpec": { "typeName": "browser", "role": "Browser UI Inspector" }
+                    },
+                    "waitingSteps": [
+                      {
+                        "stepIndex": 4,
+                        "step": {
+                          "type": "CORTEX_STEP_TYPE_GENERIC",
+                          "status": "CORTEX_STEP_STATUS_WAITING",
+                          "requestedInteraction": {
+                            "permission": {
+                              "resource": { "action": "execute_url", "target": "https://example.com" },
+                              "suggestedPersistPattern": "example.com",
+                              "actionDescription": "Allow executing actions on this URL?"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val decodedJson = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(jsonFrame, "cas-parent-stream")
+        assertTrue(decodedJson.hasSubtrajectoryUpdates)
+        val subWaitings = decodedJson.subtrajectoryWaitingStepsByKey["cas-sub-2"].orEmpty()
+        assertEquals(1, subWaitings.size)
+        assertEquals("cas-sub-2", subWaitings.first().sourceCascadeId)
+        assertEquals("Browser UI Inspector", subWaitings.first().subagentRole)
+        assertEquals("execute_url", subWaitings.first().requestedInteraction?.permission?.action)
+
+        val clearedFrame = Json.parseToJsonElement(
+            """
+            {
+              "update": {
+                "conversationId": "cas-parent-stream",
+                "subtrajectoryUpdates": {
+                  "cas-sub-2": { "killed": true }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val decodedCleared = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(clearedFrame, "cas-parent-stream")
+        assertTrue(decodedCleared.hasSubtrajectoryUpdates)
+        assertEquals(emptyList<CascadeStep>(), decodedCleared.subtrajectoryWaitingStepsByKey["cas-sub-2"])
+
+        // 2. Binary Protobuf AgentStateUpdate field 8 (subtrajectory_updates) + field 9 (waiting_steps) + SourceTrajectoryStepInfo field 4
+        fun pbVarint(field: Int, value: Int): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) + ProtobufStepCodec.encodeVarint(value.toULong())
+        fun pbBytes(field: Int, body: ByteArray): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                ProtobufStepCodec.encodeVarint(body.size.toULong()) + body
+        fun pbStr(field: Int, text: String): ByteArray = pbBytes(field, text.encodeToByteArray())
+
+        val permResource = pbStr(1, "execute_url") + pbStr(2, "https://example.com")
+        val permSpec = pbBytes(1, permResource) + pbStr(2, "example.com") + pbVarint(3, 1) + pbStr(5, "Allow executing actions on this URL?")
+        val reqInt = pbBytes(21, permSpec)
+        val srcInfo = pbStr(1, "traj-sub-pb") + pbVarint(2, 5) + pbStr(4, "cas-sub-pb")
+        val stepMeta = pbBytes(20, srcInfo)
+        val waitingStepBytes = pbVarint(1, 132) + pbVarint(4, 9) + pbBytes(5, stepMeta) + pbBytes(56, reqInt)
+        val stepWithIdx = pbBytes(1, waitingStepBytes) + pbVarint(2, 5)
+        val subSpec = pbStr(1, "browser") + pbStr(2, "PB Browser Inspector")
+        val trajMeta = pbStr(5, "cas-parent-pb") + pbBytes(8, subSpec)
+        val subTrajUpdate = pbBytes(5, trajMeta) + pbBytes(9, stepWithIdx)
+        val mapEntry = pbStr(1, "cas-sub-pb") + pbBytes(2, subTrajUpdate)
+        val agentStateUpdate = pbStr(1, "cas-parent-pb") + pbBytes(8, mapEntry)
+
+        val decodedPb = ProtobufStepCodec.decodeAgentStateUpdate(agentStateUpdate, "cas-parent-pb")
+        assertTrue(decodedPb.hasSubtrajectoryUpdates)
+        val pbSubWaitings = decodedPb.subtrajectoryWaitingStepsByKey["cas-sub-pb"].orEmpty()
+        assertEquals(1, pbSubWaitings.size)
+        assertEquals("cas-sub-pb", pbSubWaitings.first().sourceCascadeId)
+        assertEquals("traj-sub-pb", pbSubWaitings.first().sourceTrajectoryId)
+        assertEquals(5, pbSubWaitings.first().sourceStepIndex)
+        assertEquals("PB Browser Inspector", pbSubWaitings.first().subagentRole)
+        assertEquals("execute_url", pbSubWaitings.first().requestedInteraction?.permission?.action)
+    }
 }

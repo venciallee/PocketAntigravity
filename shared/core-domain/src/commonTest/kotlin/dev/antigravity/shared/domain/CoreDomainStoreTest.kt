@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
@@ -9756,6 +9757,156 @@ class CoreDomainStoreTest {
         assertTrue(trajectoriesCallCount > callsBeforeDrawer)
         coordinator.close()
         }
+    }
+
+    @Test
+    fun testIncrementalChildOnlyJetboxWaitingEmitsParentNotificationAndRoutesApproval() = runTest {
+        var capturedInteractionBody: String? = null
+        val mockEngine = MockEngine { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/HandleCascadeUserInteraction") -> {
+                    capturedInteractionBody = runCatching { request.body.toByteArray().decodeToString() }.getOrNull()
+                    respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond(
+                    content = "{}",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val coordinator = AntigravityCoreCoordinator(
+            scope = this,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+            enablePostConnectHydration = false,
+            clientFactory = { host, csrf, cookie, auth, uuid, key, tlsConfig ->
+                AntigravityKmpRpcClient(
+                    host = host,
+                    csrfToken = csrf,
+                    sessionCookie = cookie,
+                    authUser = auth,
+                    resolvedInstanceUuid = uuid,
+                    relayApiKey = key,
+                    tlsConfig = tlsConfig,
+                    httpClientOverride = HttpClient(mockEngine),
+                )
+            },
+        )
+        coordinator.isVerificationMode = false
+        coordinator.setAppForeground(false)
+        coordinator.connectDirectLan(
+            endpointUrlString = "http://127.0.0.1:42100",
+            csrfToken = "csrf-subagent-test",
+            hostName = "Demo-Mac",
+            startSummaryStream = false,
+        )
+        val parentSummary = CascadeSummary(
+            cascadeId = "cas-parent-notif",
+            title = "Optimize chat UI",
+            projectSlug = "demo-app",
+            workspaceUri = "file:///Users/dev/code/demo-app",
+            status = CortexStepStatus.DONE,
+            stepCount = 8,
+            trajectoryId = "traj-parent-notif",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = emptyList(),
+            summaries = listOf(parentSummary),
+        )
+
+        val notifications = mutableListOf<ConversationNotificationEvent>()
+        val notifJob = launch {
+            coordinator.notificationEvents.collect { notifications.add(it) }
+        }
+        kotlinx.coroutines.yield()
+
+        // Child-only incremental Jetbox event (parent is NOT included in this frame)
+        val childOnlyJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "updates": {
+                "cas-child-browser": {
+                  "summary": "Antigravity Browser UI Inspector",
+                  "status": "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+                  "trajectoryId": "traj-child-browser",
+                  "trajectoryMetadata": {
+                    "parentConversationId": "cas-parent-notif",
+                    "subagentSpec": { "typeName": "browser", "role": "Antigravity Browser UI Inspector" }
+                  },
+                  "waitingSteps": [
+                    {
+                      "stepIndex": 2,
+                      "step": {
+                        "type": "CORTEX_STEP_TYPE_GENERIC",
+                        "status": "CORTEX_STEP_STATUS_WAITING",
+                        "requestedInteraction": {
+                          "permission": {
+                            "resource": { "action": "execute_url", "target": "https://antigravity.google.com" },
+                            "suggestedPersistPattern": "google.com",
+                            "actionDescription": "Allow executing actions on this URL?"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val decodedEvent = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(childOnlyJson)
+        assertTrue(decodedEvent.summaries.isEmpty())
+        assertEquals(1, decodedEvent.childWaitingUpdates.size)
+
+        coordinator.conversationSyncStore.applyStreamEvent(decodedEvent)
+        kotlinx.coroutines.yield()
+
+        // 1. Parent summary is elevated to WAITING & chatStore hydrates subagent waiting step immediately
+        val updatedParent = coordinator.syncState.value.summaries.first { it.cascadeId == "cas-parent-notif" }
+        assertEquals(CortexStepStatus.WAITING, updatedParent.status)
+        assertEquals(1, updatedParent.blockedSubagentCount)
+        assertEquals(1, updatedParent.pendingWaitingSteps.size)
+        val chatSubWaitings = coordinator.chatStore.state.value.pendingSubagentWaitingStepsByCascadeId["cas-parent-notif"].orEmpty()
+        assertEquals(1, chatSubWaitings.size)
+
+        // 2. Notification event fired with approval flag and subagent preview
+        assertEquals(1, notifications.size, "Child-only Jetbox waiting delta must emit parent approval notification")
+        assertTrue(notifications.first().isApproval)
+        assertEquals("cas-parent-notif", notifications.first().cascadeId)
+        assertTrue(notifications.first().pendingActionPreview?.contains("Antigravity Browser UI Inspector") == true)
+
+        // 3. Approving routes HandleCascadeUserInteraction to child cascadeId + trajectoryId + stepIndex
+        val dispatched = coordinator.resolveWaitingInteraction(
+            cascadeId = "cas-parent-notif",
+            stepIndex = 2,
+            decision = InteractionDecision.AllowInConversation,
+            stepOverride = chatSubWaitings.first(),
+        )
+        assertEquals("cas-child-browser", dispatched.cascadeId)
+        assertEquals("traj-child-browser", dispatched.effectiveTrajectoryId)
+        assertEquals(2, dispatched.stepIndex)
+        assertTrue(
+            capturedInteractionBody?.contains("\"cascadeId\":\"cas-child-browser\"") == true,
+            "Wire request must target child cascadeId, got: $capturedInteractionBody",
+        )
+        assertTrue(
+            coordinator.chatStore.state.value.pendingSubagentWaitingStepsByCascadeId["cas-parent-notif"].isNullOrEmpty(),
+            "Resolved subagent waiting step must be cleared from chatStore",
+        )
+        assertEquals(
+            CortexStepStatus.DONE,
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-parent-notif" }.status,
+        )
+
+        notifJob.cancel()
+        coordinator.close()
     }
 }
 

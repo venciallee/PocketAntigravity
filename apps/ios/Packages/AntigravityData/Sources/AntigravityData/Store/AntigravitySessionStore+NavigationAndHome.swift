@@ -892,14 +892,87 @@ extension AntigravitySessionStore {
         activeSteps.last(where: { $0.type == .taskBoundary })?.taskBoundary
     }
 
+    public func syncSubagentWaitingStepsFromSummaries(_ updatedSummaries: [CascadeSummary]) {
+        guard !updatedSummaries.isEmpty else { return }
+        var next = pendingSubagentWaitingStepsByCascadeId
+        var changed = false
+        for summary in updatedSummaries where !summary.cascadeId.isEmpty {
+            let cid = summary.cascadeId
+            let mainKeys = Set((stepsByCascadeId[cid] ?? []).filter(\.isWaitingForUser).map(\.waitingInteractionKey))
+            var deduped: [CascadeStep] = []
+            var seenKeys = Set<String>()
+            for ws in summary.pendingWaitingSteps where ws.isWaitingForUser {
+                guard ws.isSubagentWaitingStep || !mainKeys.contains(ws.waitingInteractionKey) else { continue }
+                if seenKeys.insert(ws.waitingInteractionKey).inserted {
+                    deduped.append(ws)
+                }
+            }
+            let existing = next[cid] ?? []
+            if !deduped.isEmpty {
+                if existing != deduped {
+                    next[cid] = deduped
+                    changed = true
+                }
+            } else if !existing.isEmpty && summary.status != .waiting && summary.status != .blocked {
+                next.removeValue(forKey: cid)
+                changed = true
+            }
+        }
+        if changed {
+            pendingSubagentWaitingStepsByCascadeId = next
+        }
+    }
+
+    public func pendingSubagentWaitingSteps(for cascadeId: String) -> [CascadeStep] {
+        guard !cascadeId.isEmpty else { return [] }
+        let mainKeys = Set((stepsByCascadeId[cascadeId] ?? []).filter(\.isWaitingForUser).map(\.waitingInteractionKey))
+        var out: [CascadeStep] = []
+        var seen = Set<String>()
+        let fromMap = pendingSubagentWaitingStepsByCascadeId[cascadeId] ?? []
+        let fromSummary = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })?.pendingWaitingSteps ?? []
+        for ws in (fromMap + fromSummary) where ws.isWaitingForUser {
+            guard ws.isSubagentWaitingStep || !mainKeys.contains(ws.waitingInteractionKey) else { continue }
+            if seen.insert(ws.waitingInteractionKey).inserted {
+                out.append(ws)
+            }
+        }
+        return out
+    }
+
+    public var activeSubagentWaitingSteps: [CascadeStep] {
+        pendingSubagentWaitingSteps(for: activeCascadeId)
+    }
+
+    public func pendingWaitingSteps(for cascadeId: String) -> [CascadeStep] {
+        var out: [CascadeStep] = []
+        var seen = Set<String>()
+        for step in (stepsByCascadeId[cascadeId] ?? []) where step.isWaitingForUser {
+            if seen.insert(step.waitingInteractionKey).inserted {
+                out.append(step)
+            }
+        }
+        for step in pendingSubagentWaitingSteps(for: cascadeId) {
+            if seen.insert(step.waitingInteractionKey).inserted {
+                out.append(step)
+            }
+        }
+        return out
+    }
+
     public var pendingWaitingStep: CascadeStep? {
-        activeSteps.last(where: { $0.isWaitingForUser })
+        pendingWaitingSteps(for: activeCascadeId).last
     }
 
     public func waitingStep(at stepIndex: Int?) -> CascadeStep? {
-        if let stepIndex,
-           let matched = activeSteps.first(where: { $0.stepIndex == stepIndex && $0.isWaitingForUser }) {
-            return matched
+        if let stepIndex {
+            if let matched = activeSteps.first(where: { $0.stepIndex == stepIndex && $0.isWaitingForUser }) {
+                return matched
+            }
+            if let matchedSub = activeSubagentWaitingSteps.first(where: { $0.stepIndex == stepIndex && $0.isWaitingForUser }) {
+                return matchedSub
+            }
         }
         return pendingWaitingStep
     }

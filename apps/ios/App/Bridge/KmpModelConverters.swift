@@ -186,6 +186,8 @@ enum KmpModelConverters {
             },
             hasResolvedTitle: kmp.hasResolvedTitle,
             trajectoryId: kmp.trajectoryId,
+            pendingWaitingSteps: kmp.pendingWaitingSteps.map(toSwiftStep),
+            blockedSubagentCount: Int(kmp.blockedSubagentCount),
             hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
     }
@@ -435,7 +437,10 @@ enum KmpModelConverters {
             rawTypeName: kmp.rawTypeName,
             fallbackSummary: kmp.fallbackSummary,
             sourceTrajectoryId: kmp.sourceTrajectoryId,
-            sourceStepIndex: kmp.sourceStepIndex.map { Int($0.int32Value) }
+            sourceStepIndex: kmp.sourceStepIndex.map { Int($0.int32Value) },
+            sourceCascadeId: kmp.sourceCascadeId,
+            subagentRole: kmp.subagentRole,
+            subagentTypeName: kmp.subagentTypeName
         )
     }
 
@@ -747,7 +752,10 @@ enum KmpModelConverters {
             sourceTrajectoryId: step.sourceTrajectoryId,
             sourceStepIndex: step.sourceStepIndex.map { KotlinInt(value: Int32($0)) },
             permActionDescription: req?.permission?.actionDescription,
-            permShellName: req?.permission?.shellName
+            permShellName: req?.permission?.shellName,
+            sourceCascadeId: step.sourceCascadeId,
+            subagentRole: step.subagentRole,
+            subagentTypeName: step.subagentTypeName
         )
     }
 
