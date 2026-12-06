@@ -331,6 +331,9 @@ public final class VoiceInputManager {
 
         tearDownActiveAudio()
 
+        let micStartSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.voiceMicStart)
+        defer { AntigravityPerfSignpost.end(AntigravityPerfSignpost.voiceMicStart, micStartSignpost) }
+
         let keyboardLang = activeKeyboardPrimaryLanguage()
         let installedKeyboards = installedKeyboardLanguages()
         let resolution = Self.resolveSpeechRecognizerPair(

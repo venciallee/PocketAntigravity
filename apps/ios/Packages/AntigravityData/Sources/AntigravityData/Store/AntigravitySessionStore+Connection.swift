@@ -1561,11 +1561,10 @@ extension AntigravitySessionStore {
         customizationsScopeKey = "global"
         isRefreshingCustomizations = false
         hasLiveCustomizationsCatalog = false
-        composerAttachments = []
-        composerDraftText = ""
-
         isVerificationMode = true
         isInteractiveDemoMode = true
+        composerAttachments = []
+        clearAllComposerDrafts(clearPersisted: false)
         isInitialSessionCheckComplete = true
         hasPairedBackend = true
         isLiveBackendConnected = true
@@ -1701,7 +1700,7 @@ extension AntigravitySessionStore {
             planChanges = []
             planComments = []
             composerAttachments = []
-            composerDraftText = ""
+            clearAllComposerDrafts(clearPersisted: !wasInteractiveDemo)
             selectedProjectId = ""
             selectedWorkspaceUri = ""
             activeCascadeId = ""
@@ -3387,8 +3386,14 @@ extension AntigravitySessionStore {
         if !isEditingPendingDraft {
             pendingDraftConversation = nil
             composerWorkflowCommand = nil
-            composerDraftText = ""
             composerAttachments = []
+            if !wasAlreadyPaired {
+                hydratePersistedComposerDrafts()
+            } else {
+                withSuppressedDraftPersistence {
+                    composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+                }
+            }
         }
         if lastFailedSendByCascadeId[activeCascadeId] == nil {
             stepLoadErrorText = nil

@@ -14,6 +14,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidSharePayloadParser
+import dev.antigravity.android.core.platform.AntigravityPerfTrace
 import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.ui.AndroidShowcaseScene
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -39,8 +40,10 @@ class MainActivity : FragmentActivity() {
     private var darkThemeOverride by mutableStateOf<Boolean?>(null)
     private var deepLinkCascadeId by mutableStateOf<String?>(null)
     private var deepLinkNavigationNonce by mutableStateOf(0)
+    private var hasReportedFullyDrawn: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AntigravityPerfTrace.begin(AntigravityPerfTrace.SECTION_APP_LAUNCH_ACTIVITY)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
@@ -81,6 +84,13 @@ class MainActivity : FragmentActivity() {
                 },
             )
         }
+        window?.decorView?.post {
+            if (!hasReportedFullyDrawn) {
+                hasReportedFullyDrawn = true
+                runCatching { reportFullyDrawn() }
+            }
+        }
+        AntigravityPerfTrace.end()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -200,7 +210,11 @@ class MainActivity : FragmentActivity() {
                 }
             }.trim()
             if (formatted.isNotEmpty()) {
-                coordinator.chatStore.setDraftInputText(formatted)
+                if (coordinator.chatState.value.activeCascadeId.isBlank()) {
+                    coordinator.chatStore.setHomeDraftInputText(formatted)
+                } else {
+                    coordinator.chatStore.setDraftInputText(formatted)
+                }
             }
             return
         }

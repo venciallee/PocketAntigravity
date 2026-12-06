@@ -6890,6 +6890,90 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testStaleZombieStepsNeverFlipIdleSummaryToRunningAndSparseUpdatesPreserveTail() = runTest {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val cid = "cas-zombie-idle-regression"
+        val nowMs = dev.antigravity.shared.protocol.currentTimeMillis()
+        val ninetyFourMinAgoMs = nowMs - 5_653_000L
+        val thirtyMinAgoMs = nowMs - 1_800_000L
+        val twoMinAgoMs = nowMs - 120_000L
+
+        // 1. Authoritative idle summary with a 94-minute-old zombie IN_PROGRESS thinking step at tail
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Idle chat with zombie step",
+                workspaceUri = "file:///Users/dev/demo-repo",
+                status = CortexStepStatus.UNSPECIFIED, // CASCADE_RUN_STATUS_IDLE
+                stepCount = 2,
+                projectSlug = "demo",
+            ),
+        )
+        val zombieSteps = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix keyboard"),
+            CascadeStep(
+                cid,
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = ninetyFourMinAgoMs,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "", thinking = "Old thought"),
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.seedCachedSteps(cid, zombieSteps)
+
+        val stillRunningWithoutRunStatus = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = zombieSteps,
+            runStatus = null,
+            withinOptimisticSendWindow = false,
+        )
+        assertFalse(stillRunningWithoutRunStatus, "94m-old zombie step must not flip settled IDLE summary to RUNNING")
+        assertFalse(coordinator.isCascadeActivelyStreaming(cid), "Chat page must not show Working/Stop for idle summary with stale zombie step")
+
+        // Explicit server CASCADE_RUN_STATUS_IDLE also wins even over a brand-new IN_PROGRESS step
+        val freshZombieSteps = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = nowMs - 5_000L, userInput = "Check"),
+            CascadeStep(
+                cid,
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = nowMs - 3_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "", thinking = "Almost done"),
+            ),
+        )
+        val stillRunningOnExplicitIdle = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = freshZombieSteps,
+            runStatus = "CASCADE_RUN_STATUS_IDLE",
+            withinOptimisticSendWindow = false,
+        )
+        assertFalse(stillRunningOnExplicitIdle, "Explicit server CASCADE_RUN_STATUS_IDLE must override lingering IN_PROGRESS step")
+
+        // 2. Buried mid-turn IN_PROGRESS tool step followed by completed DONE replies stays non-streaming
+        val fullChat = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix bug"),
+            CascadeStep(cid, 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = thirtyMinAgoMs, fallbackSummary = "Stuck tool"),
+            CascadeStep(cid, 2, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload("All green!")),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, fullChat, isSnapshotComplete = true)
+        assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+        // 3. Sparse mid-history live update (stepIndex=1 only) MUST preserve existing tail stepIndex=2 (never truncate!)
+        val sparseMidUpdate = listOf(
+            CascadeStep(cid, 1, CortexStepType.GENERIC, CortexStepStatus.DONE, createdAtEpochMs = thirtyMinAgoMs, fallbackSummary = "Tool finished"),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, sparseMidUpdate, totalLengthHint = 3, isSnapshotComplete = false)
+        val afterSparse = coordinator.chatStore.state.value.stepsByCascadeId[cid].orEmpty()
+        assertEquals(listOf(0, 1, 2), afterSparse.map { it.stepIndex }, "Sparse mid-history update must never drop trailing steps")
+        assertEquals("All green!", afterSparse[2].plannerResponse?.response)
+
+        coordinator.close()
+    }
+
+    @Test
     fun testSyncStepsResolvesRotatedRelayInstanceUuidByHostFamily() = runTest {
         withContext(Dispatchers.Default) {
             val oldUuid = "inst-rotated-old-uuid"
@@ -7859,6 +7943,122 @@ class CoreDomainStoreTest {
             )
 
             coordinator.close()
+        }
+    }
+
+    @Test
+    fun testComposerDraftsPersistAcrossRestartsAndConversationSwitches() = runTest {
+        withContext(Dispatchers.Default) {
+            val prefs = InMemoryPreferencesStore()
+            val coordinator1 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+
+            // 1. Home draft & per-conversation drafts are isolated and persisted
+            coordinator1.chatStore.setHomeDraftInputText("Investigate checkout timeout ")
+            coordinator1.chatStore.setActiveCascade("cas-alpha")
+            coordinator1.chatStore.setDraftInputText("Add retry backoff for alpha")
+            coordinator1.chatStore.setActiveCascade("v1/6b2f9e0a-1234-5678")
+            assertEquals("", coordinator1.chatState.value.draftInputText)
+            coordinator1.chatStore.setDraftInputText("Audit cloud job")
+
+            // Switching back restores alpha's exact draft
+            coordinator1.chatStore.setActiveCascade("cas-alpha")
+            assertEquals("Add retry backoff for alpha", coordinator1.chatState.value.draftInputText)
+            coordinator1.close()
+
+            // 2. Cold restart with same KeyValuePreferencesStore restores Home + all conversation drafts
+            val coordinator2 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("Investigate checkout timeout ", coordinator2.chatState.value.homeDraftInputText)
+            coordinator2.chatStore.setActiveCascade("cas-alpha")
+            assertEquals("Add retry backoff for alpha", coordinator2.chatState.value.draftInputText)
+            // Bare UUID matches persisted `v1/<uuid>` Cloud draft
+            coordinator2.chatStore.setActiveCascade("6b2f9e0a-1234-5678")
+            assertEquals("Audit cloud job", coordinator2.chatState.value.draftInputText)
+
+            // 3. Sending a message clears that conversation's persisted draft (while preserveDraftInput=true keeps it)
+            coordinator2.chatStore.setActiveCascade("cas-alpha")
+            coordinator2.chatStore.sendMessage(
+                client = null,
+                cascadeId = "cas-alpha",
+                message = "Background queued send",
+                isDeviceNetworkReachable = false,
+                preserveDraftInput = true,
+            )
+            assertEquals("Add retry backoff for alpha", coordinator2.chatState.value.draftInputText)
+            coordinator2.chatStore.sendMessage(
+                client = null,
+                cascadeId = "cas-alpha",
+                message = "Add retry backoff for alpha",
+                isDeviceNetworkReachable = false,
+                preserveDraftInput = false,
+            )
+            assertEquals("", coordinator2.chatState.value.draftInputText)
+            assertEquals("", coordinator2.chatState.value.draftForCascade("cas-alpha"))
+
+            // 4. Deleting a conversation removes its persisted draft
+            coordinator2.deleteConversation("v1/6b2f9e0a-1234-5678")
+            assertEquals("", coordinator2.chatState.value.draftForCascade("6b2f9e0a-1234-5678"))
+
+            // 5. Verification / demo mode never mutates persisted live drafts
+            coordinator2.chatStore.setActiveCascade("cas-keep")
+            coordinator2.chatStore.setDraftInputText("Keep before demo")
+            coordinator2.enterInteractiveDemoMode()
+            coordinator2.chatStore.setHomeDraftInputText("Demo home draft")
+            coordinator2.chatStore.setDraftInputText("Demo chat draft")
+            coordinator2.close()
+
+            val coordinator3 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("Investigate checkout timeout ", coordinator3.chatState.value.homeDraftInputText)
+            coordinator3.chatStore.setActiveCascade("cas-keep")
+            assertEquals("Keep before demo", coordinator3.chatState.value.draftInputText)
+
+            // 6. LRU cap keeps latest 50 conversations and never evicts Home draft
+            for (i in 1..60) {
+                coordinator3.chatStore.setActiveCascade("cas-lru-$i")
+                coordinator3.chatStore.setDraftInputText("Draft #$i")
+            }
+            assertEquals(CascadeChatDomainStore.MAX_PERSISTED_CONVERSATION_DRAFTS, coordinator3.chatState.value.draftsByCascadeId.size)
+            assertEquals("", coordinator3.chatState.value.draftForCascade("cas-lru-1"))
+            assertEquals("Draft #60", coordinator3.chatState.value.draftForCascade("cas-lru-60"))
+            assertEquals("Investigate checkout timeout ", coordinator3.chatState.value.homeDraftInputText)
+
+            // 7. Sign-out / disconnect clears persisted drafts cleanly
+            coordinator3.disconnectAndClearCredentials()
+            assertEquals("", coordinator3.chatState.value.homeDraftInputText)
+            assertEquals("", coordinator3.chatState.value.draftInputText)
+            assertTrue(coordinator3.chatState.value.draftsByCascadeId.isEmpty())
+            assertNull(prefs.getString(CascadeChatDomainStore.KEY_COMPOSER_DRAFTS))
+            coordinator3.close()
+
+            // 8. Corrupt JSON payload degrades safely to empty without crashing
+            prefs.putString(CascadeChatDomainStore.KEY_COMPOSER_DRAFTS, "{corrupt-json")
+            val coordinator4 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("", coordinator4.chatState.value.homeDraftInputText)
+            assertTrue(coordinator4.chatState.value.draftsByCascadeId.isEmpty())
+            coordinator4.close()
         }
     }
 }
