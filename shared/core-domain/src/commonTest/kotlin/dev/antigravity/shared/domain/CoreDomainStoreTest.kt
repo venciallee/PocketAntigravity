@@ -9757,6 +9757,116 @@ class CoreDomainStoreTest {
         coordinator.close()
         }
     }
+
+    @Test
+    fun testForkConversationSeedsPrefixStepsStubSummaryAndSurfacesWarnings() = runTest {
+        withContext(Dispatchers.Default) {
+            var recordedForkBody: String? = null
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitBranch":"main"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"cas-orig":{"summary":"API Design","stepCount":4,"status":"CASCADE_RUN_STATUS_DONE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc","gitBranch":"main"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/ForkConversation") -> {
+                        recordedForkBody = request.body.toByteArray().decodeToString()
+                        respond(
+                            content = """{"newCascadeId":"cas-fork-42","newWorkspaceUri":"file:///Users/dev/sample-svc-wt","newWorkspaceName":"sample-svc-wt","forkedAtStepIndex":1,"warnings":["Worktree created from HEAD."]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:8788",
+                csrfToken = "csrf-fork-domain",
+                hostName = "demo-mac",
+                startSummaryStream = false,
+            )
+            coordinator.chatStore.putSteps(
+                "cas-orig",
+                listOf(
+                    CascadeStep(cascadeId = "cas-orig", stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Draft schema"),
+                    CascadeStep(
+                        cascadeId = "cas-orig",
+                        stepIndex = 1,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = PlannerResponsePayload(response = "Here is the schema."),
+                    ),
+                    CascadeStep(cascadeId = "cas-orig", stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Follow-up"),
+                    CascadeStep(
+                        cascadeId = "cas-orig",
+                        stepIndex = 3,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = PlannerResponsePayload(response = "Later turn."),
+                    ),
+                ),
+            )
+
+            val result = coordinator.forkConversation(
+                cascadeId = "cas-orig",
+                forkAtStepIndex = 1,
+                target = dev.antigravity.shared.model.ForkConversationTarget.NEW_WORKTREE,
+            )
+            assertNotNull(result)
+            assertEquals("cas-fork-42", result.newCascadeId)
+            assertEquals(1, result.forkedAtStepIndex)
+            assertTrue(recordedForkBody.orEmpty().contains("\"targetForkWorkspace\":\"FORK_TARGET_NEW_WORKTREE\""))
+            assertTrue(recordedForkBody.orEmpty().contains("\"forkAtStepIndex\":1"))
+
+            // Prefix steps up to stepIndex 1 are pre-seeded under newCascadeId
+            val seeded = coordinator.chatState.value.stepsByCascadeId["cas-fork-42"].orEmpty()
+            assertEquals(listOf(0, 1), seeded.map { it.stepIndex })
+            assertTrue(seeded.all { it.cascadeId == "cas-fork-42" })
+
+            // Optimistic summary stub is inserted immediately and warnings surfaced
+            val stub = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == "cas-fork-42" }
+            assertNotNull(stub)
+            assertEquals("sample-svc-wt", stub.projectSlug)
+            assertEquals("file:///Users/dev/sample-svc-wt", stub.workspaceUri)
+            assertEquals("Worktree created from HEAD.", coordinator.chatState.value.forkWarningText)
+            assertFalse(coordinator.chatState.value.isForkingConversation)
+
+            coordinator.dismissForkWarning()
+            assertNull(coordinator.chatState.value.forkWarningText)
+            coordinator.close()
+        }
+    }
 }
 
 

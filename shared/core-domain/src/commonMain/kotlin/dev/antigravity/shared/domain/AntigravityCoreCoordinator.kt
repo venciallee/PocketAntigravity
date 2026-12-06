@@ -20,6 +20,8 @@ import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.CustomizationsCatalog
+import dev.antigravity.shared.model.ForkConversationResult
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -4408,6 +4410,112 @@ public class AntigravityCoreCoordinator(
             }
         }
         return succeeded
+    }
+
+    public fun dismissForkWarning() {
+        chatStore.dismissForkWarning()
+    }
+
+    /**
+     * Forks [cascadeId] from assistant step [forkAtStepIndex] into a new independent conversation
+     * using `LanguageServerService/ForkConversation` (Desktop/Relay) or
+     * `JetskiRemoteAgentProxyService/ForkConversation` (Cloud Direct), matching Antigravity Browser 2.38.0.
+     *
+     * On success, inserts an immediate summary stub for `result.newCascadeId`, pre-seeds forked steps,
+     * and launches a background refresh so authoritative server metadata syncs cleanly.
+     */
+    @Throws(Throwable::class)
+    public suspend fun forkConversation(
+        cascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget = ForkConversationTarget.CURRENT_WORKSPACE,
+        isCloudOverride: Boolean? = null,
+        instanceUuidOverride: String? = null,
+    ): ForkConversationResult? {
+        val targetCascadeId = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }.trim()
+        if (targetCascadeId.isEmpty()) return null
+        val summary = syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCascadeId ||
+                AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCascadeId)
+        }
+        val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(targetCascadeId, summary)
+        val resolvedOriginUuid = instanceUuidOverride ?: summary?.originInstanceUuid
+        val sourceWorkspaceUris = listOfNotNull(
+            summary?.workspaceUri?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        val result = chatStore.forkConversation(
+            client = connectionStore.activeClient(),
+            cascadeId = targetCascadeId,
+            forkAtStepIndex = forkAtStepIndex,
+            target = target,
+            sourceWorkspaceUris = sourceWorkspaceUris,
+            isCloud = resolvedIsCloud,
+            instanceUuidOverride = resolvedOriginUuid,
+        ) ?: return null
+
+        val newId = result.newCascadeId.trim()
+        if (newId.isEmpty()) return null
+
+        val nowMs = currentTimeMillis()
+        val resolvedWorkspaceUri = result.newWorkspaceUri.ifBlank { summary?.workspaceUri.orEmpty() }
+        val resolvedProjectSlug = result.newWorkspaceName.ifBlank {
+            summary?.projectSlug?.takeIf { it.isNotBlank() }
+                ?: resolvedWorkspaceUri.substringAfterLast('/').ifBlank { "Workspace" }
+        }
+        val baseTitle = summary?.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Forked Conversation"
+        val stubSummary = CascadeSummary(
+            cascadeId = newId,
+            title = baseTitle,
+            projectSlug = resolvedProjectSlug,
+            workspaceUri = resolvedWorkspaceUri,
+            branchName = summary?.branchName.orEmpty().ifBlank { "main" },
+            status = CortexStepStatus.DONE,
+            stepCount = (if (result.forkedAtStepIndex >= 0) result.forkedAtStepIndex + 1 else (forkAtStepIndex + 1)).coerceAtLeast(1),
+            updatedAtEpochMs = nowMs,
+            relativeTimeLabel = "now",
+            statusSubtitle = "Forked conversation",
+            isUnread = false,
+            modelLabel = summary?.modelLabel
+                ?: settingsStore.state.value.selectedModel?.displayName
+                ?: settingsStore.state.value.selectedModelId,
+            isCloud = resolvedIsCloud,
+            cloudProjectId = if (resolvedIsCloud) {
+                result.newProjectId.ifBlank { summary?.cloudProjectId.orEmpty() }.takeIf { it.isNotBlank() }
+            } else {
+                summary?.cloudProjectId
+            },
+            localProjectId = if (!resolvedIsCloud) {
+                result.newProjectId.ifBlank { summary?.localProjectId.orEmpty() }.takeIf { it.isNotBlank() }
+            } else {
+                summary?.localProjectId
+            },
+            originInstanceUuid = resolvedOriginUuid,
+            originHostName = summary?.originHostName,
+            lastUserViewTimeEpochMs = nowMs,
+            permissionPreset = summary?.permissionPreset,
+        )
+        conversationSyncStore.updateSummaries { existing ->
+            if (existing.any { it.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, newId) }) {
+                existing
+            } else {
+                listOf(stubSummary) + existing
+            }
+        }
+        if (resolvedIsCloud) {
+            knownCloudCascadeIds.update { it + newId }
+        }
+        if (!isVerificationMode) {
+            scope.launch {
+                try {
+                    refreshWorkspacesAndSummaries()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    // Best-effort refresh; optimistic stub is already visible.
+                }
+            }
+        }
+        return result
     }
 
     public fun feedbackForStep(cascadeId: String, stepIndex: Int): MessageFeedbackKind? =

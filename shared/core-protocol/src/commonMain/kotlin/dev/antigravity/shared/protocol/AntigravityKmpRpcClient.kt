@@ -22,6 +22,8 @@ import dev.antigravity.shared.model.DiffCompareMode
 import dev.antigravity.shared.model.DiffLineComment
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.FilePatchDiff
+import dev.antigravity.shared.model.ForkConversationResult
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.GitCommitDraft
 import dev.antigravity.shared.model.GitCommitResult
 import dev.antigravity.shared.model.GitHubRepoItem
@@ -11617,6 +11619,185 @@ public class AntigravityKmpRpcClient(
             }
             throw e
         }
+    }
+
+    /**
+     * Forks an existing conversation from [forkAtStepIndex] into a new conversation, matching
+     * Antigravity Browser 2.38.0 (`Yhd` / `ForkConversation`).
+     *
+     * - Cloud sessions dispatch 1-hop Direct OnePlatform
+     *   `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/ForkConversation`.
+     * - Desktop / Relay sessions dispatch `exa.language_server_pb.LanguageServerService/ForkConversation`
+     *   with `allowStripUnknownFields = false` so older hosts never silently drop `targetForkWorkspace`
+     *   or `forkAtStepIndex`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun forkConversation(
+        sourceCascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget = ForkConversationTarget.CURRENT_WORKSPACE,
+        sourceWorkspaceUris: List<String> = emptyList(),
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): ForkConversationResult {
+        val trimmed = sourceCascadeId.trim()
+        val isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloud = isCloud)
+        val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            if (stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("fork conversation", "disabled")
+                }
+            } else {
+                val candidates = buildDirectCloudConversationCandidates(trimmed)
+                if (candidates.isEmpty() && !allowDesktopFallback) {
+                    throw toDirectCloudRpcError("fork conversation", "http-404:conversation-not-found")
+                }
+                val startMs = currentTimeMillis()
+                var lastReason = "not-found"
+                for (candidate in candidates) {
+                    val reqBytes = DirectOnePlatformCodec.encodeForkConversationRequest(
+                        sourceConversationId = candidate,
+                        target = target,
+                        forkStepIndex = forkAtStepIndex.takeIf { it >= 0 },
+                    )
+                    try {
+                        when (
+                            val res = callDirectOnePlatformUnary(
+                                rpcMethod = "ForkConversation",
+                                requestBody = reqBytes,
+                                perCallTimeoutMs = 30_000L,
+                                allowNotFoundOn400 = true,
+                            )
+                        ) {
+                            is DirectOnePlatformUnaryResult.Ok -> {
+                                val decoded = DirectOnePlatformCodec.decodeForkConversationResponse(res.body)
+                                val newId = decoded.newCascadeId.trim()
+                                if (newId.isEmpty()) {
+                                    throw AntigravityRpcError.HttpError(
+                                        502,
+                                        "The server returned no conversation to fork into.",
+                                    )
+                                }
+                                recordDirectCloudConversationMatch(trimmed, candidate)
+                                logStepSyncDiag("CloudFork(directCloud) OK cid=${trimmed.take(28)} -> ${newId.take(28)} step=$forkAtStepIndex target=${target.wireValue} t=${currentTimeMillis() - startMs}ms")
+                                return decoded.copy(newCascadeId = newId)
+                            }
+                            is DirectOnePlatformUnaryResult.NotFound -> {
+                                lastReason = res.detail
+                            }
+                            is DirectOnePlatformUnaryResult.Unavailable -> {
+                                lastReason = res.reason
+                                break
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: AntigravityRpcError) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastReason = if (isTransportTimeoutError(e)) "timeout" else (e.message ?: e::class.simpleName ?: "error").take(80)
+                        break
+                    }
+                    if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+                }
+                logStepSyncDiag("CloudFork(directCloud) failed cid=${trimmed.take(28)} reason=$lastReason t=${currentTimeMillis() - startMs}ms")
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("fork conversation", lastReason, timedOut = lastReason == "timeout")
+                }
+                val (allKnownDesktopsOffline, directDisabled) = stateMutex.withLock {
+                    (cachedRelayInstances.isNotEmpty() && cachedRelayInstances.none { it.status.isReachable }) to
+                        directOnePlatformCloudUnsupported
+                }
+                if (allKnownDesktopsOffline && !directDisabled) {
+                    throw AntigravityRpcError.HttpError(
+                        502,
+                        "Antigravity Cloud could not fork conversation ($lastReason).",
+                    )
+                }
+            }
+        }
+
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(trimmed) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val cleanWorkspaceUris = sourceWorkspaceUris
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val body = buildJsonObject {
+            put("sourceCascadeId", trimmed)
+            if (forkAtStepIndex >= 0) {
+                put("forkAtStepIndex", forkAtStepIndex)
+            }
+            if (target != ForkConversationTarget.UNSPECIFIED) {
+                put("targetForkWorkspace", target.wireValue)
+            }
+            if (cleanWorkspaceUris.isNotEmpty()) {
+                put(
+                    "sourceWorkspaceUris",
+                    buildJsonArray {
+                        for (uri in cleanWorkspaceUris) add(JsonPrimitive(uri))
+                    },
+                )
+            }
+        }
+        val res = callUnaryJson(
+            method = "ForkConversation",
+            body = body,
+            instanceUuidOverride = effectiveInstanceUuid,
+            // Safety by default: NEVER silently strip `targetForkWorkspace` or `forkAtStepIndex`.
+            allowStripUnknownFields = false,
+        )
+        val newCascadeId = (
+            (res["newCascadeId"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_cascade_id"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["newConversationId"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_conversation_id"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        if (newCascadeId.isEmpty()) {
+            throw AntigravityRpcError.HttpError(
+                502,
+                "The server returned no conversation to fork into.",
+            )
+        }
+        val newWorkspaceUri = (
+            (res["newWorkspaceUri"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_workspace_uri"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        val newWorkspaceName = (
+            (res["newWorkspaceName"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_workspace_name"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["newWorkspaceDisplayName"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_workspace_display_name"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        val forkedAt = (res["forkedAtStepIndex"] as? JsonPrimitive)?.intOrNull
+            ?: (res["forked_at_step_index"] as? JsonPrimitive)?.intOrNull
+            ?: (res["forkedStepIndex"] as? JsonPrimitive)?.intOrNull
+            ?: (res["forked_step_index"] as? JsonPrimitive)?.intOrNull
+            ?: forkAtStepIndex
+        val newProjectId = (
+            (res["newProjectId"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_project_id"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        val newEnvironmentId = (
+            (res["newEnvironmentId"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["new_environment_id"] as? JsonPrimitive)?.contentOrNull
+            )?.trim().orEmpty()
+        val warnings = (res["warnings"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: emptyList()
+        return ForkConversationResult(
+            newCascadeId = newCascadeId,
+            newWorkspaceUri = newWorkspaceUri,
+            newWorkspaceName = newWorkspaceName,
+            forkedAtStepIndex = forkedAt,
+            newProjectId = newProjectId,
+            newEnvironmentId = newEnvironmentId,
+            warnings = warnings,
+        )
     }
 
     /**

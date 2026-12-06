@@ -1325,4 +1325,203 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(listOf("RevertCascadeToStep"), cloudMethodsCalled)
         }
     }
+
+    @Test
+    fun testForkConversationDesktopAndCloudDirectProtoAndEligibilityParity() = kotlinx.coroutines.test.runTest {
+        // 1. Capability registration + resilient enum parsing
+        assertEquals(HostCapability.FORK_CONVERSATION, HostCapability.capabilityForMethod("ForkConversation"))
+        assertTrue(HostCapability.allRegisteredMethods.contains("ForkConversation"))
+        assertEquals(
+            dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE,
+            dev.antigravity.shared.model.ForkConversationTarget.fromRawOrWire("FORK_TARGET_CURRENT_WORKSPACE"),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.ForkConversationTarget.NEW_WORKTREE,
+            dev.antigravity.shared.model.ForkConversationTarget.fromRawOrWire("2"),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.ForkConversationTarget.UNSPECIFIED,
+            dev.antigravity.shared.model.ForkConversationTarget.fromRawOrWire("FORK_TARGET_FUTURE_V99"),
+        )
+
+        // 2. Step eligibility & target options (matching Antigravity Browser 2.38.0)
+        val completedAssistant = dev.antigravity.shared.model.CascadeStep(
+            cascadeId = "cas-src-1",
+            stepIndex = 2,
+            type = dev.antigravity.shared.model.CortexStepType.PLANNER_RESPONSE,
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "All tests passed."),
+        )
+        val streamingAssistant = completedAssistant.copy(status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS)
+        val userStep = dev.antigravity.shared.model.CascadeStep(
+            cascadeId = "cas-src-1",
+            stepIndex = 0,
+            type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            userInput = "Run tests",
+        )
+        assertTrue(dev.antigravity.shared.model.canForkAssistantStep(completedAssistant, isCloudConversation = false))
+        assertFalse(dev.antigravity.shared.model.canForkAssistantStep(completedAssistant, isCloudConversation = true))
+        assertFalse(dev.antigravity.shared.model.canForkAssistantStep(completedAssistant, isCloudConversation = false, isStepActivelyStreaming = true))
+        assertFalse(dev.antigravity.shared.model.canForkAssistantStep(streamingAssistant, isCloudConversation = false))
+        assertFalse(dev.antigravity.shared.model.canForkAssistantStep(userStep, isCloudConversation = false))
+        assertEquals(
+            listOf(
+                dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE,
+                dev.antigravity.shared.model.ForkConversationTarget.NEW_WORKTREE,
+            ),
+            dev.antigravity.shared.model.availableForkTargets(hasWorkspace = true),
+        )
+        assertEquals(
+            listOf(dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE),
+            dev.antigravity.shared.model.availableForkTargets(hasWorkspace = false),
+        )
+
+        // 3. Desktop Connect-RPC ForkConversation JSON payload + response + safety against stripping unknown fields
+        val recordedDesktopBodies = mutableListOf<JsonObject>()
+        var desktopCallCount = 0
+        val desktopEngine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val bodyObj = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            if (path.endsWith("/ForkConversation")) {
+                recordedDesktopBodies.add(bodyObj)
+                desktopCallCount += 1
+                when (desktopCallCount) {
+                    1 -> respond(
+                        content = """{"newCascadeId":"cas-forked-wt","newWorkspaceUri":"file:///Users/dev/sample-svc-wt","newWorkspaceName":"sample-svc-wt","forkedAtStepIndex":2,"warnings":["Uncommitted changes were not copied."]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    2 -> respond(
+                        content = """{"code":"invalid_argument","message":"unknown field \"targetForkWorkspace\" in ForkConversationRequest"}""",
+                        status = HttpStatusCode.BadRequest,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    else -> respond(
+                        content = """{"code":"unimplemented","message":"ForkConversation not implemented"}""",
+                        status = HttpStatusCode.NotImplemented,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            } else {
+                respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        val desktopHost = RemoteHostInstance(
+            instanceId = "demo-mac-fork",
+            hostname = "demo-mac",
+            version = "2.38.0",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+            endpointUrlString = "http://127.0.0.1:42108",
+            isOnline = true,
+        )
+        val desktopClient = AntigravityKmpRpcClient(
+            host = desktopHost,
+            csrfToken = "csrf-fork",
+            httpClientOverride = HttpClient(desktopEngine),
+        )
+
+        val forked = desktopClient.forkConversation(
+            sourceCascadeId = "cas-src-1",
+            forkAtStepIndex = 2,
+            target = dev.antigravity.shared.model.ForkConversationTarget.NEW_WORKTREE,
+            sourceWorkspaceUris = listOf("file:///Users/dev/sample-svc"),
+        )
+        assertEquals("cas-forked-wt", forked.newCascadeId)
+        assertEquals("file:///Users/dev/sample-svc-wt", forked.newWorkspaceUri)
+        assertEquals("sample-svc-wt", forked.newWorkspaceName)
+        assertEquals(2, forked.forkedAtStepIndex)
+        assertEquals(listOf("Uncommitted changes were not copied."), forked.warnings)
+        assertEquals("cas-src-1", recordedDesktopBodies[0]["sourceCascadeId"]?.jsonPrimitive?.content)
+        assertEquals(2, recordedDesktopBodies[0]["forkAtStepIndex"]?.jsonPrimitive?.int)
+        assertEquals("FORK_TARGET_NEW_WORKTREE", recordedDesktopBodies[0]["targetForkWorkspace"]?.jsonPrimitive?.content)
+
+        // Unknown-field safety: must NOT strip targetForkWorkspace and retry
+        val unknownFieldErr = runCatching {
+            desktopClient.forkConversation(
+                sourceCascadeId = "cas-src-1",
+                forkAtStepIndex = 2,
+                target = dev.antigravity.shared.model.ForkConversationTarget.NEW_WORKTREE,
+            )
+        }.exceptionOrNull()
+        assertNotNull(unknownFieldErr)
+        assertEquals(2, recordedDesktopBodies.size, "Must NOT strip targetForkWorkspace and issue a second request")
+
+        // 501 UNIMPLEMENTED must record negative capability cache on the host profile
+        val unimplErr = runCatching {
+            desktopClient.forkConversation(
+                sourceCascadeId = "cas-src-1",
+                forkAtStepIndex = 2,
+                target = dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE,
+            )
+        }.exceptionOrNull()
+        assertNotNull(unimplErr)
+        assertTrue(desktopClient.capabilityProfile().isMethodKnownUnsupported("ForkConversation"))
+
+        // 4. Direct Cloud OnePlatform ForkConversation binary protobuf encoding & decoding
+        val cloudReqBytes = DirectOnePlatformCodec.encodeForkConversationRequest(
+            sourceConversationId = "cas-cloud-1",
+            target = dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE,
+            forkStepIndex = 4,
+        )
+        assertTrue(cloudReqBytes.isNotEmpty())
+        val cloudRespBytes = DirectOnePlatformCodec.ProtoWriter().apply {
+            writeStringField(1, "cas-cloud-forked-9")
+            writeStringField(2, "cloud://project/demo")
+            writeStringField(3, "demo-project")
+            writeInt32Field(4, 4, writeIfZero = true)
+            writeStringField(5, "proj-42")
+            writeStringField(6, "env-7")
+            writeStringField(7, "Cloned latest workspace state.")
+        }.toByteArray()
+        val decodedCloud = DirectOnePlatformCodec.decodeForkConversationResponse(cloudRespBytes)
+        assertEquals("cas-cloud-forked-9", decodedCloud.newCascadeId)
+        assertEquals("cloud://project/demo", decodedCloud.newWorkspaceUri)
+        assertEquals("demo-project", decodedCloud.newWorkspaceName)
+        assertEquals(4, decodedCloud.forkedAtStepIndex)
+        assertEquals("proj-42", decodedCloud.newProjectId)
+        assertEquals("env-7", decodedCloud.newEnvironmentId)
+        assertEquals(listOf("Cloned latest workspace state."), decodedCloud.warnings)
+
+        val cloudMethodsCalled = mutableListOf<String>()
+        val cloudEngine = MockEngine { request ->
+            val url = request.url.toString()
+            if (url.contains("aicode.clients6.google.com") && url.endsWith("/ForkConversation")) {
+                cloudMethodsCalled.add("ForkConversation")
+                respond(
+                    content = cloudRespBytes,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                )
+            } else {
+                respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        val cloudHost = RemoteHostInstance(
+            instanceId = "cloud-relay",
+            hostname = "Antigravity Cloud",
+            version = "2.38.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrlString = "https://antigravity.google.com",
+            isOnline = true,
+        )
+        val cloudClient = AntigravityKmpRpcClient(
+            host = cloudHost,
+            csrfToken = "csrf-cloud",
+            sessionCookie = "SAPISID=test_sapisid_value; __Secure-1PAPISID=test_sapisid_value",
+            relayApiKey = "test-relay-key",
+            httpClientOverride = HttpClient(cloudEngine),
+        )
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val cloudResult = cloudClient.forkConversation(
+                sourceCascadeId = "cas-cloud-1",
+                forkAtStepIndex = 4,
+                target = dev.antigravity.shared.model.ForkConversationTarget.CURRENT_WORKSPACE,
+                isCloud = true,
+            )
+            assertEquals("cas-cloud-forked-9", cloudResult.newCascadeId)
+            assertEquals(4, cloudResult.forkedAtStepIndex)
+        }
+        assertEquals(listOf("ForkConversation"), cloudMethodsCalled)
+    }
 }

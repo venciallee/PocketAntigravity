@@ -956,6 +956,202 @@ extension AntigravityRPCClient {
         }
     }
 
+    /// Forks an existing conversation from `forkAtStepIndex` into a new independent conversation,
+    /// matching Antigravity Browser 2.38.0 (`Yhd` / `ForkConversation`).
+    ///
+    /// - Cloud sessions dispatch 1-hop Direct OnePlatform
+    ///   `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/ForkConversation`.
+    /// - Desktop / Relay sessions dispatch `exa.language_server_pb.LanguageServerService/ForkConversation`
+    ///   with `allowStripUnknownFields: false` so older hosts never silently drop `targetForkWorkspace`
+    ///   or `forkAtStepIndex`.
+    public func forkConversation(
+        sourceCascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget = .currentWorkspace,
+        sourceWorkspaceUris: [String] = [],
+        isCloud: Bool = false,
+        instanceUuidOverride: String? = nil
+    ) async throws -> ForkConversationResult {
+        let trimmed = sourceCascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloudHint: isCloud)
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if channel == .cloudRelay && isRemoteCloud {
+            if directOnePlatformCloudUnsupported {
+                if !allowDesktopFallback {
+                    throw makeDirectCloudRPCError(operation: "fork conversation", reason: "disabled")
+                }
+            } else {
+                let candidates = buildDirectCloudConversationCandidates(for: trimmed)
+                if candidates.isEmpty && !allowDesktopFallback {
+                    throw makeDirectCloudRPCError(
+                        operation: "fork conversation",
+                        reason: "http-404:conversation-not-found"
+                    )
+                }
+                let startTs = Date()
+                var lastReason = "not-found"
+                for candidate in candidates {
+                    if Task.isCancelled { throw CancellationError() }
+                    let bodyData = DirectOnePlatformCodec.encodeForkConversationRequest(
+                        sourceConversationId: candidate,
+                        target: target,
+                        forkStepIndex: forkAtStepIndex >= 0 ? forkAtStepIndex : nil
+                    )
+                    do {
+                        let res = try await callDirectOnePlatformUnary(
+                            rpcMethod: "ForkConversation",
+                            requestBody: bodyData,
+                            timeoutInterval: 30.0,
+                            allowNotFoundOn400: true
+                        )
+                        switch res {
+                        case .ok(let data):
+                            let decoded = DirectOnePlatformCodec.decodeForkConversationResponse(data)
+                            let newId = decoded.newCascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if newId.isEmpty {
+                                throw AntigravityRPCError.httpError(
+                                    statusCode: 502,
+                                    body: "The server returned no conversation to fork into."
+                                )
+                            }
+                            recordDirectCloudConversationMatch(bareOrRawId: trimmed, matchedId: candidate)
+                            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                            Self.logStepSyncDiagnostic("CloudFork(directCloud) OK cid=\(String(trimmed.prefix(28))) -> \(String(newId.prefix(28))) step=\(forkAtStepIndex) target=\(target.rawValue) t=\(ms)ms")
+                            return ForkConversationResult(
+                                newCascadeId: newId,
+                                newWorkspaceUri: decoded.newWorkspaceUri,
+                                newWorkspaceName: decoded.newWorkspaceName,
+                                forkedAtStepIndex: decoded.forkedAtStepIndex,
+                                newProjectId: decoded.newProjectId,
+                                newEnvironmentId: decoded.newEnvironmentId,
+                                warnings: decoded.warnings
+                            )
+                        case .notFound(let detail):
+                            lastReason = detail
+                            continue
+                        case .unavailable(let reason):
+                            lastReason = reason
+                            break
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch let rpcErr as AntigravityRPCError {
+                        throw rpcErr
+                    } catch {
+                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                            throw CancellationError()
+                        }
+                        lastReason = (error as? URLError)?.code == .timedOut
+                            ? "timeout"
+                            : String(error.localizedDescription.prefix(80))
+                        break
+                    }
+                    if directOnePlatformCloudUnsupported
+                        || (!lastReason.hasPrefix("http-404") && !lastReason.hasPrefix("http-400") && lastReason != "not-found") {
+                        break
+                    }
+                }
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudFork(directCloud) failed cid=\(String(trimmed.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+                if !allowDesktopFallback {
+                    throw makeDirectCloudRPCError(
+                        operation: "fork conversation",
+                        reason: lastReason,
+                        timedOut: lastReason == "timeout"
+                    )
+                }
+                let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
+                    && !cachedRelayInstances.contains(where: \.status.isReachable)
+                if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
+                    throw AntigravityRPCError.httpError(
+                        statusCode: 502,
+                        body: "Antigravity Cloud could not fork conversation (\(lastReason))."
+                    )
+                }
+            }
+        }
+
+        let effectiveInstanceUuid = (channel == .cloudRelay)
+            ? (pinnedInstance(for: trimmed) ?? instanceUuidOverride)
+            : instanceUuidOverride
+        var seenUris: Set<String> = []
+        let cleanWorkspaceUris = sourceWorkspaceUris
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seenUris.insert($0).inserted }
+        var body: [String: JSONValue] = [
+            "sourceCascadeId": .string(trimmed)
+        ]
+        if forkAtStepIndex >= 0 {
+            body["forkAtStepIndex"] = .int(forkAtStepIndex)
+        }
+        if target != .unspecified {
+            body["targetForkWorkspace"] = .string(target.rawValue)
+        }
+        if !cleanWorkspaceUris.isEmpty {
+            body["sourceWorkspaceUris"] = .array(cleanWorkspaceUris.map { .string($0) })
+        }
+
+        let res = try await callUnaryJSON(
+            method: "ForkConversation",
+            body: body,
+            instanceUuidOverride: effectiveInstanceUuid,
+            // Safety by default: NEVER silently strip `targetForkWorkspace` or `forkAtStepIndex`.
+            allowStripUnknownFields: false
+        )
+        let newCascadeId = (
+            res["newCascadeId"]?.stringValue
+                ?? res["new_cascade_id"]?.stringValue
+                ?? res["newConversationId"]?.stringValue
+                ?? res["new_conversation_id"]?.stringValue
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newCascadeId.isEmpty else {
+            throw AntigravityRPCError.httpError(
+                statusCode: 502,
+                body: "The server returned no conversation to fork into."
+            )
+        }
+        let newWorkspaceUri = (
+            res["newWorkspaceUri"]?.stringValue
+                ?? res["new_workspace_uri"]?.stringValue
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let newWorkspaceName = (
+            res["newWorkspaceName"]?.stringValue
+                ?? res["new_workspace_name"]?.stringValue
+                ?? res["newWorkspaceDisplayName"]?.stringValue
+                ?? res["new_workspace_display_name"]?.stringValue
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let forkedAt = res["forkedAtStepIndex"]?.intValue
+            ?? res["forked_at_step_index"]?.intValue
+            ?? res["forkedStepIndex"]?.intValue
+            ?? res["forked_step_index"]?.intValue
+            ?? forkAtStepIndex
+        let newProjectId = (
+            res["newProjectId"]?.stringValue
+                ?? res["new_project_id"]?.stringValue
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let newEnvironmentId = (
+            res["newEnvironmentId"]?.stringValue
+                ?? res["new_environment_id"]?.stringValue
+                ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let warnings = (res["warnings"]?.arrayValue ?? [])
+            .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return ForkConversationResult(
+            newCascadeId: newCascadeId,
+            newWorkspaceUri: newWorkspaceUri,
+            newWorkspaceName: newWorkspaceName,
+            forkedAtStepIndex: forkedAt,
+            newProjectId: newProjectId,
+            newEnvironmentId: newEnvironmentId,
+            warnings: warnings
+        )
+    }
+
     /// Dispatches assistant message thumbs-up / thumbs-down feedback via
     /// `LanguageServerService/RecordAnalyticsEvent`, matching Antigravity Browser's
     /// `agent_response_feedback_submitted` telemetry payload.

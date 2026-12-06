@@ -506,6 +506,15 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Forks a conversation at `forkAtStepIndex` via the shared KMP coordinator.
+    func forkConversation(
+        cascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> ForkConversationResult?
+
     /// Searches workspace files on the paired Desktop host (`SearchWorkspaceFiles`).
     func searchWorkspaceFiles(
         query: String,
@@ -620,6 +629,13 @@ public extension AntigravityKmpEnginePort {
         isCloud: Bool,
         instanceUuidOverride: String?
     ) async throws {}
+    func forkConversation(
+        cascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> ForkConversationResult? { nil }
     func fetchUserDisplayName() async -> String? { nil }
     func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
     func resolveGitHubPullRequests(

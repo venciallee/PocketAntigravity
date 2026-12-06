@@ -210,9 +210,30 @@ public final class AntigravitySessionStore {
     @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
     public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
+    public var isForkingConversation: Bool = false
+    public var forkProgressTarget: ForkConversationTarget? = nil
+    public var forkWarningBannerText: String? = nil
+
+    public func dismissForkWarning() {
+        forkWarningBannerText = nil
+    }
 
     public func feedbackKind(for step: CascadeStep) -> MessageFeedbackKind? {
         stepFeedbackByStepId[step.id]
+    }
+
+    public func canForkStep(
+        _ step: CascadeStep,
+        isCloudConversation: Bool,
+        isStepActivelyStreaming: Bool = false
+    ) -> Bool {
+        guard !isVerificationMode else { return false }
+        guard !activeHostCapabilities.isMethodKnownUnsupported("ForkConversation") else { return false }
+        return ForkConversationResult.canForkAssistantStep(
+            step,
+            isCloudConversation: isCloudConversation,
+            isStepActivelyStreaming: isStepActivelyStreaming
+        )
     }
     public var selectedModelConfig: CascadeModelConfig
     public var availableModels: [CascadeModelConfig]

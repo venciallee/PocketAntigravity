@@ -1158,6 +1158,7 @@ fun AntigravityAppRoot(
                                         ),
                                     )
                                 },
+                                onOpenConversation = { cascadeId -> openConversation(cascadeId) },
                                 mentionTriggerNonce = chatMentionTriggerNonce,
                                 slashTriggerNonce = chatSlashTriggerNonce,
                                 forceSlashPopupNonce = chatForceSlashPopupNonce,

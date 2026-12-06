@@ -13,6 +13,7 @@ import dev.antigravity.shared.model.DownloadUrlInteractionSpec
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ExecuteUrlInteractionSpec
 import dev.antigravity.shared.model.FilePermissionInteractionSpec
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.MessageDeliveryStrategy
@@ -464,6 +465,9 @@ public object KmpBridgeHelpers {
         }
         return sb.toString()
     }
+
+    public fun forkConversationTargetFromWire(rawValue: String): ForkConversationTarget =
+        ForkConversationTarget.fromRawOrWire(rawValue)
 
     public fun makeGitHubPullRequestInfo(
         ownerRepo: String,
