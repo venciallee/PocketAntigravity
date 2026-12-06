@@ -31,6 +31,7 @@ public struct AntigravityGlassEffectGroup<Content: View>: View {
 /// system glass sheet, with an adaptive `.ultraThinMaterial` fallback on iOS 18–25 and a solid
 /// surface fallback when Reduce Transparency is enabled.
 public struct AntigravityLiquidGlassSheetPresentationModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     public var detents: Set<PresentationDetent>
     public var dragIndicator: Visibility
@@ -60,7 +61,12 @@ public struct AntigravityLiquidGlassSheetPresentationModifier: ViewModifier {
         } else {
             base
                 .presentationCornerRadius(AntigravityTheme.sheetCornerRadiusPt)
-                .presentationBackground(.ultraThinMaterial)
+                .presentationBackground {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        AntigravityTheme.surfaceSheet.opacity(colorScheme == .dark ? 0.86 : 0.72)
+                    }
+                }
         }
         #else
         if reduceTransparency {
@@ -70,16 +76,22 @@ public struct AntigravityLiquidGlassSheetPresentationModifier: ViewModifier {
         } else {
             base
                 .presentationCornerRadius(AntigravityTheme.sheetCornerRadiusPt)
-                .presentationBackground(.ultraThinMaterial)
+                .presentationBackground {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        AntigravityTheme.surfaceSheet.opacity(colorScheme == .dark ? 0.86 : 0.72)
+                    }
+                }
         }
         #endif
     }
 }
 
-/// Provides a transparent root background inside native Liquid Glass sheets so system glass
-/// shines through cleanly, falling back to `AntigravityTheme.surfaceSheet` only when Reduce
-/// Transparency is enabled or when rendered outside a native `.sheet`.
+/// Harmonizes native Liquid Glass sheet surfaces with Matte OLED Obsidian in Dark Mode (preventing
+/// washed-out gray luminance lift and bright background bleed-through) while keeping airy native
+/// glass refraction in Light Mode, falling back cleanly when Reduce Transparency is enabled.
 public struct AntigravityLiquidGlassSheetSurfaceModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     public var isPresentedAsNativeSheet: Bool
 
@@ -89,8 +101,24 @@ public struct AntigravityLiquidGlassSheetSurfaceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         if isPresentedAsNativeSheet && !reduceTransparency {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                // Anchor iOS 26's bright dark glass to Matte OLED Obsidian (`#161619`) while preserving
+                // Apple's native floating inset sheet geometry, concentric bezel, and `.large` morph.
+                content
+                    .background(
+                        AntigravityTheme.surfaceSheet
+                            .opacity(colorScheme == .dark ? 0.88 : 0.28)
+                            .ignoresSafeArea()
+                    )
+            } else {
+                content
+                    .background(Color.clear)
+            }
+            #else
             content
                 .background(Color.clear)
+            #endif
         } else {
             content
                 .background(AntigravityTheme.surfaceSheet.ignoresSafeArea())
@@ -98,8 +126,8 @@ public struct AntigravityLiquidGlassSheetSurfaceModifier: ViewModifier {
     }
 }
 
-/// Translucent grouped section container designed to sit atop a Liquid Glass sheet without heavy
-/// opaque card borders, preserving clear visual hierarchy in both Dark and Light modes.
+/// Grouped section container designed to sit atop a Liquid Glass sheet with crisp obsidian
+/// contrast in Dark Mode (never bright washed-out translucent gray) and clean porcelain cards in Light Mode.
 public struct AntigravityGlassSheetCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -117,11 +145,11 @@ public struct AntigravityGlassSheetCardModifier: ViewModifier {
                 .overlay(shape.strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
         } else {
             let fill: Color = colorScheme == .dark
-                ? Color.white.opacity(0.075)
-                : Color.white.opacity(0.76)
+                ? AntigravityTheme.surfaceSheetGroup.opacity(0.92)
+                : Color.white.opacity(0.84)
             let hairline: Color = colorScheme == .dark
-                ? Color.white.opacity(0.11)
-                : Color.black.opacity(0.06)
+                ? AntigravityTheme.cardBorder
+                : Color.black.opacity(0.07)
 
             content
                 .background(fill, in: shape)
@@ -329,8 +357,32 @@ public struct AntigravityLiquidGlassSearchField: View {
     }
 }
 
+/// Floating Liquid Glass popover/menu surface anchored to dark obsidian in Dark Mode so bright
+/// underlying switches or cards never bleed through menu rows.
+public struct AntigravityLiquidGlassPopoverModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    public var cornerRadius: CGFloat
+
+    public init(cornerRadius: CGFloat = 24) {
+        self.cornerRadius = cornerRadius
+    }
+
+    public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let popoverTint: Color? = colorScheme == .dark
+            ? AntigravityTheme.surfacePopover.opacity(0.84)
+            : Color.white.opacity(0.55)
+
+        content.antigravityLiquidGlass(
+            in: shape,
+            isInteractive: false,
+            tint: popoverTint
+        )
+    }
+}
+
 public extension View {
-    /// Applies native iOS 26 Liquid Glass sheet presentation with iOS 18–25 `.ultraThinMaterial`
+    /// Applies native iOS 26 Liquid Glass sheet presentation with iOS 18–25 tinted `.ultraThinMaterial`
     /// fallback and solid fallback when Reduce Transparency is enabled.
     func antigravityLiquidGlassSheet(
         detents: Set<PresentationDetent> = [.medium, .large],
@@ -344,22 +396,19 @@ public extension View {
         )
     }
 
-    /// Keeps native Liquid Glass sheet backgrounds transparent so system refraction shines through.
+    /// Harmonizes native Liquid Glass sheet surfaces for both Dark and Light modes.
     func antigravityLiquidGlassSheetSurface(isNativeSheet: Bool = true) -> some View {
         modifier(AntigravityLiquidGlassSheetSurfaceModifier(isPresentedAsNativeSheet: isNativeSheet))
     }
 
-    /// Translucent grouped section surface harmonized for Liquid Glass sheets.
+    /// Grouped section surface harmonized for Liquid Glass sheets.
     func antigravityGlassSheetCard(cornerRadius: CGFloat = 20) -> some View {
         modifier(AntigravityGlassSheetCardModifier(cornerRadius: cornerRadius))
     }
 
     /// Applies floating Liquid Glass styling for anchored popovers and autocomplete menus.
     func antigravityLiquidGlassPopover(cornerRadius: CGFloat = 24) -> some View {
-        antigravityLiquidGlass(
-            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
-            isInteractive: false
-        )
+        modifier(AntigravityLiquidGlassPopoverModifier(cornerRadius: cornerRadius))
     }
 
     /// Applies native iOS 26 soft vertical scroll-edge blur beneath floating Liquid Glass headers/footers.

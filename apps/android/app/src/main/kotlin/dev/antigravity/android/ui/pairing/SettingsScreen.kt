@@ -342,7 +342,7 @@ fun SettingsAndCustomizationsScreen(
             color = colors.surfaceCard,
             border = BorderStroke(
                 1.dp,
-                if (isOnlineConnected || isUnpaired) colors.cardBorder.copy(alpha = 0.7f) else heroTint.copy(alpha = 0.45f),
+                if (isOnlineConnected || isUnpaired) colors.cardBorder else heroTint.copy(alpha = 0.45f),
             ),
         ) {
             Column(

@@ -710,7 +710,7 @@ fun AgentsHomeScreen(
                                     },
                                     modifier = Modifier.testTag("host-option-sync-now"),
                                 )
-                                HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
+                                HorizontalDivider(color = colors.subtleDivider)
                             }
                             val isAllHostsSelected = hostScope is AgentsHostFilterScope.AllHosts
                             DropdownMenuItem(
@@ -1911,7 +1911,7 @@ private fun GlobalSearchModalSheet(
                     if (index < filtered.lastIndex) {
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 56.dp, end = 16.dp),
-                            color = colorScheme.outlineVariant.copy(alpha = 0.65f),
+                            color = colors.subtleDivider,
                         )
                     }
                 }

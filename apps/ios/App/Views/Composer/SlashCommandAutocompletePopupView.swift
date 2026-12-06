@@ -82,7 +82,7 @@ public struct SlashCommandAutocompletePopupView: View {
                         .foregroundStyle(AntigravityTheme.inkMuted)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(AntigravityTheme.surfaceElevated, in: Capsule())
+                        .background(AntigravityTheme.surfaceSheetChip, in: Capsule())
 
                     Spacer(minLength: 4)
 
@@ -175,8 +175,8 @@ public struct SlashCommandAutocompletePopupView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(
                                 isHighlighted
-                                    ? AntigravityTheme.surfaceSelectionTint
-                                    : AntigravityTheme.surfaceElevated
+                                    ? AntigravityTheme.surfaceSheetSelectionWash
+                                    : AntigravityTheme.surfaceSheetChip
                             )
                     )
                     .fixedSize()
@@ -192,13 +192,13 @@ public struct SlashCommandAutocompletePopupView: View {
                             badgePill(
                                 title: "Pro",
                                 foreground: AntigravityTheme.accentPeriwinkle,
-                                background: AntigravityTheme.surfaceSelectionTint
+                                background: AntigravityTheme.surfaceSheetSelectionWash
                             )
                         } else if let scope = cmd.scopeLabel, !scope.isEmpty {
                             badgePill(
                                 title: localizedScope(scope),
                                 foreground: AntigravityTheme.inkSecondary,
-                                background: AntigravityTheme.surfaceElevated
+                                background: AntigravityTheme.surfaceSheetChip
                             )
                         }
                     }
@@ -217,7 +217,7 @@ public struct SlashCommandAutocompletePopupView: View {
             .frame(minHeight: 50, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isHighlighted ? AntigravityTheme.surfaceElevated : Color.clear)
+                    .fill(isHighlighted ? AntigravityTheme.surfaceSheetChip : Color.clear)
             )
             .contentShape(Rectangle())
         }

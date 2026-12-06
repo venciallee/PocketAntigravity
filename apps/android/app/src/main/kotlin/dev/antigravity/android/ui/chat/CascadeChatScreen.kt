@@ -4633,7 +4633,7 @@ private fun DraftTargetSelectorBar(
                     },
                 )
                 if (selectableProjects.isNotEmpty()) {
-                    HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
+                    HorizontalDivider(color = colors.subtleDivider)
                     selectableProjects.forEach { proj ->
                         val isChosen = !isNoProject && (draft.projectId == proj.id || draft.projectName == proj.name)
                         DropdownMenuItem(

@@ -140,7 +140,7 @@ public struct MentionAutocompletePopupView: View {
                             .foregroundStyle(AntigravityTheme.inkMuted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(AntigravityTheme.surfaceElevated, in: Capsule())
+                            .background(AntigravityTheme.surfaceSheetChip, in: Capsule())
                     }
 
                     Spacer(minLength: 4)
@@ -291,7 +291,7 @@ public struct MentionAutocompletePopupView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
-                    selected ? AntigravityTheme.accentPeriwinkle.opacity(0.18) : AntigravityTheme.surfaceElevated,
+                    selected ? AntigravityTheme.accentPeriwinkle.opacity(0.18) : AntigravityTheme.surfaceSheetChip,
                     in: Capsule()
                 )
                 .overlay(

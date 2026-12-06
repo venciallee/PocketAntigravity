@@ -1362,7 +1362,7 @@ private fun MarkdownTableCard(
                         if (rowIndex < rowTexts.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.width(totalTableWidth),
-                                color = colors.subtleDivider.copy(alpha = 0.65f),
+                                color = colors.subtleDivider.copy(alpha = colors.subtleDivider.alpha * 0.75f),
                             )
                         }
                     }
