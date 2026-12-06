@@ -43,7 +43,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 FAST_SUITES = ["spec", "rpc", "v233", "compat"]
 AUTO_SUITES = ["spec", "rpc", "v233", "compat", "esdd"]
 FULL_SUITES = ["spec", "rpc", "v233", "compat", "esdd", "kmp", "swift", "android"]
-ALL_SUITES = ["spec", "rpc", "v233", "compat", "esdd", "kmp", "swift", "android", "bridge", "sim"]
+ALL_SUITES = ["spec", "rpc", "v233", "compat", "esdd", "kmp", "swift", "android", "bridge", "sim", "perf"]
 
 KMP_JVM_TASKS = [
     ":shared:core-model:jvmTest",
@@ -63,7 +63,9 @@ PY_COMPILE_FILES = [
     "scripts/sync-antigravity-docs.py",
     "scripts/run-doc-sync-agent.py",
     "scripts/ai_doc_review.py",
+    "scripts/audit-release-e2e-gaps.py",
     "scripts/mac-companion-bridge.py",
+    "verification/adaptive_batch_gatekeeper.py",
     "verification/mock_language_server.py",
     "verification/verify-live-rpc-flow.py",
     "verification/verify-v233-capabilities.py",
@@ -76,6 +78,7 @@ PY_COMPILE_FILES = [
     "verification/verify_watch_esdd.py",
     "verification/android_visual_compare.py",
     "verification/esdd_inspector.py",
+    "verification/perf_verify.py",
 ]
 
 # Noisy HTTP access log lines emitted by local mock servers during normal operation
@@ -170,6 +173,12 @@ SUITE_SPECS: dict[str, SuiteSpec] = {
         in_fast=False,
         in_full=False,
         requires=("macos", "xcodebuild", "xcodegen"),
+    ),
+    "perf": SuiteSpec(
+        name="perf",
+        description="Opt-in / Release E2E performance verification (KMP benchmarks + Android JVM + static + optional device/sim)",
+        in_fast=False,
+        in_full=False,
     ),
 }
 
@@ -348,6 +357,19 @@ def run_spec_gate(args: argparse.Namespace) -> GateResult:
                 command="python3 verification/verify_watch_esdd.py --stage1-only",
                 summary="Watch ESDD Stage W1 contract audit failed",
                 tail_log=filter_noise_lines(w_out)[-args.tail_lines :],
+            )
+
+    perf_verify_path = VERIFICATION_DIR / "perf_verify.py"
+    if perf_verify_path.exists():
+        p_rc, p_out = run_subprocess([sys.executable, str(perf_verify_path), "--self-test"])
+        if p_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 verification/perf_verify.py --self-test",
+                summary="perf_verify.py --self-test failed",
+                tail_log=filter_noise_lines(p_out)[-args.tail_lines :],
             )
 
     doc_hygiene_path = VERIFICATION_DIR / "verify_doc_hygiene.py"
@@ -649,6 +671,24 @@ def run_suite(
         )
         return res, False
 
+    if suite == "perf":
+        perf_cmd = [
+            sys.executable,
+            "verification/perf_verify.py",
+            "--mode",
+            args.perf_mode,
+        ]
+        if args.perf_strict:
+            perf_cmd.append("--strict")
+        res = run_command_gate(
+            "perf",
+            perf_cmd,
+            args,
+            success_summary=lambda lines: f"End-to-end performance suite ({args.perf_mode}) completed",
+            timeout=1800,
+        )
+        return res, False
+
     raise ValueError(f"Unknown suite: {suite}")
 
 
@@ -750,6 +790,9 @@ def run_self_test() -> int:
     assert resolve_suites(ns_custom) == ("custom", ["rpc", "spec", "kmp"])
     ns_android = parser.parse_args(["--suite", "android"])
     assert resolve_suites(ns_android) == ("custom", ["android"])
+    ns_perf = parser.parse_args(["--suite", "perf"])
+    assert resolve_suites(ns_perf) == ("custom", ["perf"])
+    assert "perf" not in FAST_SUITES and "perf" not in FULL_SUITES and "perf" in ALL_SUITES
     print("verify.py --self-test PASSED")
     return 0
 
@@ -822,6 +865,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--bridge-csrf",
         default=None,
         help="CSRF token for `--suite bridge` (or set ANTIGRAVITY_CSRF_TOKEN).",
+    )
+    parser.add_argument(
+        "--perf-mode",
+        choices=("ci", "device"),
+        default="ci",
+        help="Execution mode for `--suite perf` (default: ci; use 'device' for plugged-in physical iPhone/Android).",
+    )
+    parser.add_argument(
+        "--perf-strict",
+        action="store_true",
+        help="Enforce strict SLO targets during `--suite perf` (for release acceptance).",
     )
     parser.add_argument(
         "--list",

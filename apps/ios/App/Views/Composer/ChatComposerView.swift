@@ -62,6 +62,7 @@ public struct ChatComposerView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
+    @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
     @State private var voiceManager = VoiceInputManager()
     @State private var isMentionPopupDismissed: Bool = false
     @State private var voiceEditHandoffHighlight: Bool = false
@@ -89,7 +90,7 @@ public struct ChatComposerView: View {
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
             self._attachedChipLabels = State(initialValue: isHomeComposer ? [] : store.composerAttachments.map(\.label))
-            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? (isHomeComposer ? "" : store.composerDraftText))
+            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? (isHomeComposer ? store.homeDraftText : store.composerDraftText))
         } else {
             self._attachedChipLabels = State(initialValue: ["@ratelimit.go"])
             self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? "Use 1000/s instead — staging is smaller than prod.")
@@ -400,6 +401,9 @@ public struct ChatComposerView: View {
             if !isHomeComposer && !activeQueuedMessages.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(activeQueuedMessages) { queued in
+                        let queuedPreview = queued.text.isEmpty
+                            ? queued.attachments.map(\.label).joined(separator: ", ")
+                            : queued.text
                         HStack(spacing: 8) {
                             Button {
                                 store.restoreQueuedMessageToComposer(id: queued.id)
@@ -409,7 +413,7 @@ public struct ChatComposerView: View {
                                     Image(systemName: "clock.arrow.circlepath")
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(AntigravityTheme.statusWaiting)
-                                    Text(lang.t("Queued: \(queued.text)", "排队中：\(queued.text)"))
+                                    Text(lang.t("Queued: \(queuedPreview)", "排队中：\(queuedPreview)"))
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(AntigravityTheme.inkLabel)
                                         .lineLimit(1)
@@ -419,7 +423,7 @@ public struct ChatComposerView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(lang.t("Edit queued message: \(queued.text)", "编辑排队消息：\(queued.text)"))
+                            .accessibilityLabel(lang.t("Edit queued message: \(queuedPreview)", "编辑排队消息：\(queuedPreview)"))
                             .accessibilityIdentifier("btn-edit-queued-\(queued.id)")
 
                             Button {
@@ -543,7 +547,7 @@ public struct ChatComposerView: View {
             }
 
             // Composer Card
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 // Context & Image Preview Chips Strip (only rendered when attachments or media import active)
                 if !attachedChipLabels.isEmpty || isImportingMedia {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -625,7 +629,8 @@ public struct ChatComposerView: View {
                         .padding(.horizontal, 4)
                 }
 
-                // Multi-line Draft Input
+                // Multi-line Draft Input (2-line minimum height gives a generous native tap-to-focus zone
+                // cleanly separated from the bottom toolbar without intercepting TextField focus gestures)
                 TextField(
                     resolvedPlaceholder,
                     text: Binding(
@@ -636,13 +641,17 @@ public struct ChatComposerView: View {
                     ),
                     axis: .vertical
                 )
-                .lineLimit(1...5)
+                .lineLimit(2...5)
                 .font(.system(size: 16))
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .focused($isInputFocused)
                 .onChange(of: currentDraftText) { _, newValue in
                     voiceManager.handleDraftTextChanged(newValue)
-                    if !isHomeComposer && store.composerDraftText != newValue {
+                    if isHomeComposer {
+                        if store.homeDraftText != newValue {
+                            store.homeDraftText = newValue
+                        }
+                    } else if store.composerDraftText != newValue {
                         store.composerDraftText = newValue
                     }
                 }
@@ -686,7 +695,16 @@ public struct ChatComposerView: View {
             }
         }
         .onAppear {
-            if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
+            let isLiveSurface = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+            if isHomeComposer {
+                if currentDraftText != store.homeDraftText {
+                    setCurrentDraftText(store.homeDraftText)
+                }
+            } else if isLiveSurface {
+                if currentDraftText != store.composerDraftText {
+                    setCurrentDraftText(store.composerDraftText)
+                }
+            } else if !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
                 setCurrentDraftText(store.composerDraftText)
             }
             if !store.composerAttachments.isEmpty {
@@ -696,6 +714,14 @@ public struct ChatComposerView: View {
         .onChange(of: store.activeCascadeId) { _, _ in
             if !isHomeComposer {
                 voiceManager.stopRecording()
+            }
+        }
+        .onChange(of: store.homeDraftText) { _, newValue in
+            if isHomeComposer && currentDraftText != newValue {
+                draftMessageText = newValue
+                if let externalDraftText, externalDraftText.wrappedValue != newValue {
+                    externalDraftText.wrappedValue = newValue
+                }
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
@@ -720,6 +746,11 @@ public struct ChatComposerView: View {
             }
         }
         .onDisappear {
+            if isInputFocused || !isHomeComposer {
+                dismissComposerKeyboard()
+            } else {
+                isInputFocused = false
+            }
             voiceManager.stopRecording()
             voiceEditHandoffTask?.cancel()
             voiceEditHandoffTask = nil
@@ -805,6 +836,23 @@ public struct ChatComposerView: View {
                 )
             }
         }
+        #if os(iOS)
+        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #else
+        .sheet(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #endif
     }
 
     private func openComposerSheet(_ sheet: ComposerModalSheet) {
@@ -816,6 +864,12 @@ public struct ChatComposerView: View {
         isInputFocused = false
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                _ = window.endEditing(true)
+            }
+        }
         #endif
     }
 
@@ -904,15 +958,22 @@ public struct ChatComposerView: View {
            chip.kind == .imageScreenshot,
            let uiImage = Self.cachedThumbnailImage(for: chip) {
             ZStack(alignment: .topTrailing) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
+                Button {
+                    openComposerImagePreview(startingAt: chip)
+                } label: {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94, pressedOpacity: 0.90))
+                .accessibilityLabel(lang.t("Preview image \(label)", "预览图片 \(label)"))
+                .accessibilityIdentifier("composer-image-preview-\(label)")
 
                 Button {
                     attachedChipLabels.removeAll { $0 == label }
@@ -931,9 +992,11 @@ public struct ChatComposerView: View {
                 .buttonStyle(.plain)
                 .offset(x: 4, y: -4)
                 .accessibilityLabel(lang.t("Remove image \(label)", "移除图片 \(label)"))
+                .accessibilityIdentifier("composer-image-remove-\(label)")
             }
             .padding(.top, 4)
             .padding(.trailing, 4)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer-image-chip-\(label)")
         } else {
             textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
@@ -941,6 +1004,18 @@ public struct ChatComposerView: View {
         #else
         textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
         #endif
+    }
+
+    private func openComposerImagePreview(startingAt tappedChip: ComposerAttachmentChip) {
+        let imageChips = store.composerAttachments.filter {
+            $0.kind == .imageScreenshot && !($0.inlineBase64Data ?? "").isEmpty
+        }
+        let items = imageChips.map(ImagePreviewItem.fromComposerChip)
+        guard !items.isEmpty else { return }
+        let startIndex = imageChips.firstIndex(where: { $0.id == tappedChip.id || $0.label == tappedChip.label }) ?? 0
+        AntigravityHaptics.selection()
+        dismissComposerKeyboard()
+        imagePreviewPresentation = ImagePreviewPresentation(items: items, initialIndex: startIndex)
     }
 
     private func textAttachmentChipButton(label: String, isMedia: Bool) -> some View {
@@ -1010,7 +1085,7 @@ public struct ChatComposerView: View {
             ? (isMidTurnSteer ? 14.5 : 15.5)
             : primaryActionIconSize
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 8) {
             // 1. Left Shared Anchor: `+` Add Context seamlessly rotates 45° into `×` Cancel & Restore
             Button {
                 if isVoiceActive {
@@ -1032,8 +1107,8 @@ public struct ChatComposerView: View {
                         .foregroundStyle(isVoiceActive ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel)
                         .rotationEffect(.degrees(isVoiceActive ? 45 : 0))
                 }
-                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(
@@ -1043,10 +1118,11 @@ public struct ChatComposerView: View {
             )
             .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-cancel" : "composer-btn-add-context")
 
-            // 2. Center Morphing Track: Model + Shield (iOS blur-replace glide) ⇄ Staggered Dot-Bar Waveform
+            // 2. Center Morphing Track: Model + Shield (GPU opacity/scale glide) ⇄ Staggered Dot-Bar Waveform
             ZStack {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Button {
+                        AntigravityHaptics.selection()
                         openComposerSheet(.modelAndMode)
                     } label: {
                         HStack(spacing: 5) {
@@ -1068,18 +1144,18 @@ public struct ChatComposerView: View {
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(AntigravityTheme.inkSecondary)
                         }
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                        .contentShape(Rectangle())
+                        .padding(.horizontal, 6)
+                        .frame(height: 30)
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.78))
                     .layoutPriority(1)
                     .accessibilityLabel(
                         modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
                     )
                     .accessibilityIdentifier("composer-pill-model")
 
-                    Spacer(minLength: 2)
+                    Spacer(minLength: 8)
 
                     let activePermissionPreset = resolvedPermissionPreset
                     Button {
@@ -1093,8 +1169,8 @@ public struct ChatComposerView: View {
                                     : AntigravityTheme.inkSecondary
                             )
                             .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
-                            .contentShape(Rectangle())
+                            .frame(width: 32, height: 36)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
@@ -1104,19 +1180,18 @@ public struct ChatComposerView: View {
                 .opacity(isVoiceActive ? 0.0 : 1.0)
                 .scaleEffect(isVoiceActive ? 0.94 : 1.0)
                 .offset(y: isVoiceActive ? 4.5 : 0.0)
-                .blur(radius: isVoiceActive ? 3.5 : 0.0)
                 .allowsHitTesting(!isVoiceActive)
                 .accessibilityHidden(isVoiceActive)
 
                 VoiceWaveformStripView(
-                    samples: voiceManager.waveformSamples,
+                    feed: voiceManager.waveformFeed,
                     isStarting: voiceManager.isStarting,
+                    isRecording: voiceManager.isRecording,
                     isFlushing: isFinishingVoice,
                     revealProgress: isVoiceActive ? 1.0 : 0.0
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
-                .blur(radius: isVoiceActive ? 0.0 : 1.6)
                 .animation(waveSpring, value: isVoiceActive)
                 .allowsHitTesting(false)
                 .accessibilityElement(children: .ignore)
@@ -1163,17 +1238,15 @@ public struct ChatComposerView: View {
                         )
                         .opacity(isVoiceActive ? 0.0 : 1.0)
                         .scaleEffect(isVoiceActive ? 0.65 : 1.0)
-                        .blur(radius: isVoiceActive ? 3.0 : 0.0)
 
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                         .fill(AntigravityTheme.inkReading)
                         .frame(width: 10.5, height: 10.5)
                         .opacity(isVoiceActive ? (isFinishingVoice ? 0.45 : 1.0) : 0.0)
                         .scaleEffect(isVoiceActive ? 1.0 : 0.48)
-                        .blur(radius: isVoiceActive ? 0.0 : 3.0)
                 }
-                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(isVoiceActive && isFinishingVoice)
@@ -1242,8 +1315,8 @@ public struct ChatComposerView: View {
                             .foregroundStyle(pinnedSendForeground)
                     }
                 }
-                .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(isPinnedSendDisabled)

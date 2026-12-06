@@ -33,7 +33,10 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectSourceKind
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteDirectoryEntry
+import dev.antigravity.shared.model.RemoteFolderPathUtils
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RemotePathStat
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RevertCodeActionType
@@ -183,9 +186,9 @@ public class AntigravityKmpRpcClient(
         internal const val LIVENESS_PROBE_TIMEOUT_MS: Long = 10_000L
         internal const val TRANSIENT_PROBE_OFFLINE_THRESHOLD: Int = 2
         internal const val EXPLICIT_VERIFY_RETRY_DELAY_MS: Long = 1_000L
-        internal val DEAD_INSTANCE_COOLDOWN_SCHEDULE_MS: LongArray = longArrayOf(8_000L, 20_000L, 45_000L)
-        internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 8_000L
-        internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 20_000L
+        internal val DEAD_INSTANCE_COOLDOWN_SCHEDULE_MS: LongArray = longArrayOf(4_000L, 10_000L, 25_000L)
+        internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 4_000L
+        internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 10_000L
         internal const val CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX: String = "Cloud conversation stream timed out"
         internal val DIRECT_CLOUD_CONVERSATION_PREFIXES: List<String> = listOf(
             "v1/default/jetski_remote_agents_3p_devbox/",
@@ -203,6 +206,11 @@ public class AntigravityKmpRpcClient(
             "GetUnleashData",
             "JetboxReadUserConfig",
             "GetPermissionSettings",
+        )
+        private val TRAJECTORY_READ_METHODS: Set<String> = setOf(
+            "GetCascadeTrajectorySteps",
+            "GetCascadeTrajectory",
+            "LoadTrajectory",
         )
 
         /**
@@ -481,6 +489,8 @@ public class AntigravityKmpRpcClient(
     private val wokenInstanceCascadeKeys = mutableSetOf<String>()
     private val pinnedInstanceByCascadeId = linkedMapOf<String, String>()
     private val capabilityProfilesByHost = linkedMapOf<String, HostCapabilityProfile>()
+    @kotlin.concurrent.Volatile
+    private var onStrippedFieldLearned: ((hostKey: String, method: String, field: String) -> Unit)? = null
     private val repairedStepCache = linkedMapOf<String, CascadeStep>()
     private val attemptedRepairStepKeys = linkedSetOf<String>()
     private val learnedWireStepTypeByHost = linkedMapOf<String, CortexStepType>()
@@ -728,6 +738,7 @@ public class AntigravityKmpRpcClient(
      */
     public var allowCloudDesktopRelayFallback: Boolean = false
     internal var directCloudRetryBaseDelayMs: Long = if (!ownsHttpClients) 10L else 500L
+    internal var transientTunnelRetryDelayMs: Long = if (!ownsHttpClients) 25L else 1_600L
     internal var directCloudEnsureEnvPollIntervalMs: Long = if (!ownsHttpClients) 15L else 1_000L
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
@@ -1046,14 +1057,73 @@ public class AntigravityKmpRpcClient(
     public suspend fun allCapabilityProfiles(): Map<String, HostCapabilityProfile> =
         stateMutex.withLock { capabilityProfilesByHost.toMap() }
 
+    /**
+     * Registers an optional callback invoked whenever a host rejects an unknown proto field on a
+     * method so callers can persist learned stripped fields across cold restarts and reconnects.
+     */
+    public fun setOnStrippedFieldLearned(
+        listener: ((hostKey: String, method: String, field: String) -> Unit)?,
+    ) {
+        onStrippedFieldLearned = listener
+    }
+
+    /**
+     * Seeds previously persisted `strippedFieldsByMethod` rules per host key so cold launches
+     * skip sequential HTTP 400 `unknown field` self-healing round-trips on the first send/RPC.
+     */
+    @Throws(Throwable::class)
+    public suspend fun seedStrippedFieldsByHost(
+        strippedByHost: Map<String, Map<String, Set<String>>>,
+    ) {
+        if (strippedByHost.isEmpty()) return
+        stateMutex.withLock {
+            for ((rawHostKey, methodMap) in strippedByHost) {
+                val hostKey = rawHostKey.trim()
+                if (hostKey.isEmpty() || methodMap.isEmpty()) continue
+                var profile = getOrCreateProfileLocked(hostKey)
+                for ((method, fields) in methodMap) {
+                    val trimmedMethod = method.trim()
+                    if (trimmedMethod.isEmpty()) continue
+                    for (field in fields) {
+                        val trimmedField = field.trim()
+                        if (trimmedField.isNotEmpty()) {
+                            profile = profile.recordStrippedField(trimmedField, forMethod = trimmedMethod)
+                        }
+                    }
+                }
+                capabilityProfilesByHost[hostKey] = profile
+            }
+        }
+    }
+
     private suspend fun mutateCapabilityProfile(
         instanceUuidOverride: String? = null,
         transform: (HostCapabilityProfile) -> HostCapabilityProfile,
     ) {
+        var learnedEntries: List<Triple<String, String, String>> = emptyList()
         stateMutex.withLock {
             val key = hostCapabilityKey(instanceUuidOverride)
             val current = getOrCreateProfileLocked(key)
-            capabilityProfilesByHost[key] = transform(current)
+            val updated = transform(current)
+            capabilityProfilesByHost[key] = updated
+            if (onStrippedFieldLearned != null && updated.strippedFieldsByMethod != current.strippedFieldsByMethod) {
+                val diffs = mutableListOf<Triple<String, String, String>>()
+                for ((method, fields) in updated.strippedFieldsByMethod) {
+                    val prevFields = current.strippedFieldsByMethod[method].orEmpty()
+                    for (field in fields) {
+                        if (field !in prevFields) {
+                            diffs.add(Triple(key, method, field))
+                        }
+                    }
+                }
+                learnedEntries = diffs
+            }
+        }
+        val listener = onStrippedFieldLearned
+        if (listener != null && learnedEntries.isNotEmpty()) {
+            for ((hostKey, method, field) in learnedEntries) {
+                runCatching { listener(hostKey, method, field) }
+            }
         }
     }
 
@@ -2465,7 +2535,12 @@ public class AntigravityKmpRpcClient(
                     toProbe.map { inst ->
                         async {
                             var outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
-                            if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE && verifyEndToEnd) {
+                            if (outcome == RelayLivenessOutcome.DEFINITELY_OFFLINE && inst.uuid in recentlyVerifiedIds) {
+                                // Ride out Desktop's ~1.2-1.5s WebChannel drain/reconnect window before
+                                // downgrading a host that was just verified online.
+                                delay(transientTunnelRetryDelayMs)
+                                outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
+                            } else if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE && verifyEndToEnd) {
                                 delay(EXPLICIT_VERIFY_RETRY_DELAY_MS)
                                 outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
                             }
@@ -2744,7 +2819,10 @@ public class AntigravityKmpRpcClient(
             val respData = unwrapConnectFramedPayloadIfNeeded(rawRespBytes)
             if (respData.isEmpty()) {
                 observeResponseMetadata(respHeaders, null, method, actualTargetUuid)
-                if (requestCascadeId.isNotEmpty() && method != "StartCascade") {
+                if (requestCascadeId.isNotEmpty() &&
+                    method != "StartCascade" &&
+                    method !in TRAJECTORY_READ_METHODS
+                ) {
                     recordPinnedInstanceForCascade(requestCascadeId, actualTargetUuid)
                 }
                 return JsonObject(emptyMap())
@@ -2780,7 +2858,7 @@ public class AntigravityKmpRpcClient(
                 } else {
                     requestCascadeId
                 }
-                if (pinCascadeId.isNotEmpty()) {
+                if (pinCascadeId.isNotEmpty() && method !in TRAJECTORY_READ_METHODS) {
                     recordPinnedInstanceForCascade(pinCascadeId, actualTargetUuid)
                 }
                 return decoded
@@ -3015,11 +3093,29 @@ public class AntigravityKmpRpcClient(
             } else {
                 throw e
             }
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
+        } catch (firstErr: Throwable) {
+            if (firstErr is CancellationException) throw firstErr
+            val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
+            val firstIsUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(firstErr)
+            val firstIsRelay502Or503 = firstErr is AntigravityRpcError.HttpError && firstErr.statusCode in setOf(502, 503)
+            val canGraceRetrySameHost = !ignoreCachedOfflineStatus &&
+                isRelayInstanceRecentlyVerified(initialTargetUuid) &&
+                (firstIsUnregistered || (!isHeavyInteractiveWrite && firstIsRelay502Or503))
+            val e: Throwable = if (canGraceRetrySameHost) {
+                // Absorb Desktop's ~1.2-1.5s WebChannel drain/reconnect gap transparently without
+                // poisoning a live host into dead-instance cooldown or flapping UI to Offline.
+                delay(transientTunnelRetryDelayMs)
+                try {
+                    return sendOnce(initialTargetUuid)
+                } catch (retryErr: Throwable) {
+                    if (retryErr is CancellationException) throw retryErr
+                    retryErr
+                }
+            } else {
+                firstErr
+            }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isTransportTimeout = isTransportTimeoutError(e)
-            val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
             val isNonCriticalMetadataRpc = method in NON_CRITICAL_METADATA_RPC_METHODS
             if (isInstanceUnregistered) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = true)
@@ -4347,7 +4443,13 @@ public class AntigravityKmpRpcClient(
             val unwrapped = unwrapConnectFramedPayloadIfNeeded(rawBytes)
             extractProxyProtobufError(unwrapped, respHeaders, "GetCascadeTrajectorySteps")?.let { throw it }
             val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-            if (!repairUnknownSteps) return decoded
+            if (!repairUnknownSteps) {
+                if (decoded.isEmpty()) return decoded
+                val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+                val locallyRepaired = decoded.toMutableList()
+                applyLearnedWireStepTypesLocally(locallyRepaired, hostKey)
+                return locallyRepaired
+            }
             if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
                 onDecodedBeforeRepair(decoded)
             }
@@ -4377,7 +4479,13 @@ public class AntigravityKmpRpcClient(
         }
         val unwrapped = unwrapConnectFramedPayloadIfNeeded(data)
         val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-        if (!repairUnknownSteps) return decoded
+        if (!repairUnknownSteps) {
+            if (decoded.isEmpty()) return decoded
+            val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+            val locallyRepaired = decoded.toMutableList()
+            applyLearnedWireStepTypesLocally(locallyRepaired, hostKey)
+            return locallyRepaired
+        }
         if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
             onDecodedBeforeRepair(decoded)
         }
@@ -4771,28 +4879,37 @@ public class AntigravityKmpRpcClient(
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 0L && remote.createdAtEpochMs > 0L) {
             val deltaMs = kotlin.math.abs(cached.createdAtEpochMs - remote.createdAtEpochMs)
-            if (deltaMs <= 2_000L) return true
-            return false
+            return deltaMs <= 2_000L
         }
         return when (cached.type) {
             CortexStepType.USER_INPUT ->
-                cached.userInput == remote.userInput
+                !cached.userInput.isNullOrBlank() && cached.userInput == remote.userInput
             CortexStepType.VIEW_FILE, CortexStepType.LIST_DIRECTORY, CortexStepType.VIEW_CONTENT_CHUNK ->
-                cached.viewFile?.fileUri == remote.viewFile?.fileUri
+                !cached.viewFile?.fileUri.isNullOrBlank() && cached.viewFile?.fileUri == remote.viewFile?.fileUri
             CortexStepType.CODE_ACTION ->
-                cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+                !cached.codeAction?.targetFileUri.isNullOrBlank() && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
             CortexStepType.RUN_COMMAND ->
-                cached.runCommand?.commandLine == remote.runCommand?.commandLine
+                !cached.runCommand?.commandLine.isNullOrBlank() && cached.runCommand?.commandLine == remote.runCommand?.commandLine
             CortexStepType.SEARCH ->
-                cached.search?.query == remote.search?.query
+                !cached.search?.query.isNullOrBlank() && cached.search?.query == remote.search?.query
             CortexStepType.TASK_BOUNDARY ->
-                cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+                !cached.taskBoundary?.taskName.isNullOrBlank() && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
             CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER -> {
                 val cachedResp = cached.plannerResponse?.response.orEmpty()
                 val remoteResp = remote.plannerResponse?.response.orEmpty()
-                cachedResp.isEmpty() || remoteResp.startsWith(cachedResp.take(24))
+                if (cachedResp.isNotEmpty()) {
+                    remoteResp.startsWith(cachedResp.take(24))
+                } else {
+                    val cachedThinking = cached.plannerResponse?.thinking.orEmpty()
+                    val remoteThinking = remote.plannerResponse?.thinking.orEmpty()
+                    cachedThinking.isNotEmpty() && remoteThinking.startsWith(cachedThinking.take(24))
+                }
             }
-            else -> true
+            else -> {
+                val cachedSummary = cached.fallbackSummary?.trim().orEmpty()
+                val remoteSummary = remote.fallbackSummary?.trim().orEmpty()
+                cachedSummary.isNotEmpty() && cachedSummary == remoteSummary
+            }
         }
     }
 
@@ -4857,13 +4974,21 @@ public class AntigravityKmpRpcClient(
         if (!matchesAnchor) {
             return null
         }
+        val chronologyRegressed = deltaSteps.size >= 2 &&
+            deltaOffset > 0 &&
+            existingSteps[deltaOffset - 1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs + 60_000L < existingSteps[deltaOffset - 1].createdAtEpochMs
+        if (chronologyRegressed) {
+            return null
+        }
 
         val merged = ArrayList<CascadeStep>(deltaOffset + deltaSteps.size)
         for (i in 0 until deltaOffset) {
             merged.add(existingSteps[i])
         }
         merged.addAll(deltaSteps)
-        return merged
+        return CascadeStep.canonicalizeSteps(merged)
     }
 
     private data class SingleInstanceFetchOutcome(
@@ -6940,7 +7065,12 @@ public class AntigravityKmpRpcClient(
                 val seedUuid = primaryTarget ?: instanceUuidOverride ?: currentResolvedInstanceUuid()
                     ?: targetInstanceIdentifier.takeIf { instanceUuidOverride == null && !isWildcardRelayIdentifier(it) }
                 val familySeed = instances.firstOrNull { it.uuid == seedUuid }?.name
-                    ?: targetInstanceIdentifier.takeIf { instanceUuidOverride == null && !isWildcardRelayIdentifier(it) }.orEmpty()
+                    ?: if (instanceUuidOverride == null) {
+                        currentResolvedInstanceUuid()?.let { resId -> instances.firstOrNull { it.uuid == resId }?.name }
+                            ?: targetInstanceIdentifier.takeIf { !isWildcardRelayIdentifier(it) }.orEmpty()
+                    } else {
+                        ""
+                    }
                 val peers = stateMutex.withLock {
                     val nowMs = currentTimeMillis()
                     instances.filter { inst ->
@@ -7076,6 +7206,7 @@ public class AntigravityKmpRpcClient(
                 (primaryError as AntigravityRpcError.HttpError).body.contains(CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX)
             val shouldRefreshInstances = !isBackgroundPreload && !isClientCloudStreamTimeout && (
                 cachedInstances.isEmpty() ||
+                    (!isRemoteCloud && primaryError == null) ||
                     (primaryError is AntigravityRpcError.HttpError && (
                         (primaryError as AntigravityRpcError.HttpError).statusCode in setOf(502, 503, 504) ||
                             ProtocolCompatibilityEngine.isInstanceNotRegisteredError(primaryError!!) ||
@@ -7270,12 +7401,15 @@ public class AntigravityKmpRpcClient(
             val hostKey = stateMutex.withLock { hostCapabilityKey(targetUuid) }
             val offsetIgnored = stateMutex.withLock { hostKey in stepOffsetIgnoredHosts }
             var tailFastPainted = false
+            var tailHitTrajectoryNotFound = false
+            var tailHitTimeout = false
 
-            // Two-phase tail-first fast paint for long uncached conversations:
-            // Cloud Relay starts tail-first earlier (>= 50 steps, 32-step tail) to avoid unary ProxyCommand timeouts;
-            // Direct LAN keeps >= 80 steps with 48-step tail.
-            val tailMinSteps = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 50 else 80
-            val tailWindow = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 32 else 48
+            // Two-phase tail-first fast paint for uncached conversations:
+            // Cloud Relay starts tail-first earlier (>= 30 steps, 24-step tail) so medium-length
+            // conversations with screenshots or large tool outputs paint immediately without
+            // waiting on full 0..N unary ProxyCommand downloads; Direct LAN keeps >= 80 steps.
+            val tailMinSteps = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 30 else 80
+            val tailWindow = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 24 else 48
             if (onPartialSteps != null && existingStepsCount == 0 && knownStepCount >= tailMinSteps && !offsetIgnored) {
                 val tailOffset = max(0, knownStepCount - tailWindow)
                 val tailStartMs = currentTimeMillis()
@@ -7290,7 +7424,11 @@ public class AntigravityKmpRpcClient(
                         repairUnknownSteps = false,
                     )
                     if (tailSteps.isNotEmpty()) {
-                        val serverIgnoredOffset = tailOffset > 0 && tailSteps.size >= knownStepCount
+                        val serverIgnoredOffset = tailOffset > 0 && (
+                            tailSteps.size >= knownStepCount ||
+                                tailSteps.size > tailWindow + 4 ||
+                                (tailSteps.first().type == CortexStepType.USER_INPUT && tailSteps.size > tailWindow)
+                            )
                         if (serverIgnoredOffset) {
                             stateMutex.withLock {
                                 stepOffsetIgnoredHosts.add(hostKey)
@@ -7326,54 +7464,66 @@ public class AntigravityKmpRpcClient(
                 } catch (e: Throwable) {
                     if (isBinaryProtobufUnsupportedError(e)) {
                         recordBinaryProtobufStepsUnsupported(targetUuid)
+                    } else if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                        // Do not silently swallow 404 on tail fetch and repeat a doomed 0..N fetch
+                        // against the same window; jump straight to LoadTrajectory wake / peer failover.
+                        lastError = e
+                        tailHitTrajectoryNotFound = true
+                    } else if (isTransportTimeoutError(e)) {
+                        // If a small tail slice already timed out, skip the even larger 0..N unary
+                        // fetch and fall straight through to compact StreamAgentStateUpdates.
+                        lastError = e
+                        tailHitTimeout = true
                     }
-                    // Fall through cleanly to normal full fetch + wake path below.
+                    // Fall through cleanly to wake / stream / fallback path below.
                 }
             }
 
             if (!isBinaryProtobufStepsUnsupported(targetUuid)) {
-                var shouldWakeAndRetryProto = false
+                var shouldWakeAndRetryProto = tailHitTrajectoryNotFound
                 val p1StartMs = currentTimeMillis()
-                try {
-                    val protoSteps = fetchTrajectoryStepsProtobuf(
-                        cascadeId = cascadeId,
-                        startIndex = 0,
-                        endIndex = knownStepCount,
-                        instanceUuidOverride = targetUuid,
-                        allowCrossHostFailover = false,
-                        allowNonCriticalRepair = allowNonCriticalRepair,
-                        onDecodedBeforeRepair = onPartialSteps,
-                    )
-                    if (protoSteps.isNotEmpty()) {
-                        stateMutex.withLock { wokenInstanceCascadeKeys.add(wakeKey) }
+                if (!tailHitTrajectoryNotFound && !tailHitTimeout) {
+                    try {
+                        val protoSteps = fetchTrajectoryStepsProtobuf(
+                            cascadeId = cascadeId,
+                            startIndex = 0,
+                            endIndex = knownStepCount,
+                            instanceUuidOverride = targetUuid,
+                            allowCrossHostFailover = false,
+                            allowNonCriticalRepair = allowNonCriticalRepair,
+                            onDecodedBeforeRepair = onPartialSteps,
+                        )
+                        if (protoSteps.isNotEmpty()) {
+                            stateMutex.withLock { wokenInstanceCascadeKeys.add(wakeKey) }
+                            if (!isBackgroundPreload) {
+                                logStepSyncDiag(
+                                    "StepSync Path1(proto) OK cid=$cidTag target=$targetTag steps=${protoSteps.size} t=${currentTimeMillis() - p1StartMs}ms"
+                                )
+                            }
+                            return SingleInstanceFetchOutcome(protoSteps)
+                        }
+                        if (!tailFastPainted) {
+                            val alreadyWoken = stateMutex.withLock { wakeKey in wokenInstanceCascadeKeys }
+                            shouldWakeAndRetryProto = knownStepCount > 0 || !alreadyWoken
+                        }
+                    } catch (e: AntigravityRpcError.Unauthorized) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (isBinaryProtobufUnsupportedError(e)) {
+                            recordBinaryProtobufStepsUnsupported(targetUuid)
+                        } else {
+                            lastError = e
+                            if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                                shouldWakeAndRetryProto = true
+                            }
+                        }
                         if (!isBackgroundPreload) {
                             logStepSyncDiag(
-                                "StepSync Path1(proto) OK cid=$cidTag target=$targetTag steps=${protoSteps.size} t=${currentTimeMillis() - p1StartMs}ms"
+                                "StepSync Path1(proto) fail cid=$cidTag target=$targetTag err=${e.message?.take(120)} t=${currentTimeMillis() - p1StartMs}ms"
                             )
                         }
-                        return SingleInstanceFetchOutcome(protoSteps)
-                    }
-                    if (!tailFastPainted) {
-                        val alreadyWoken = stateMutex.withLock { wakeKey in wokenInstanceCascadeKeys }
-                        shouldWakeAndRetryProto = knownStepCount > 0 || !alreadyWoken
-                    }
-                } catch (e: AntigravityRpcError.Unauthorized) {
-                    throw e
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    if (isBinaryProtobufUnsupportedError(e)) {
-                        recordBinaryProtobufStepsUnsupported(targetUuid)
-                    } else {
-                        lastError = e
-                        if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
-                            shouldWakeAndRetryProto = true
-                        }
-                    }
-                    if (!isBackgroundPreload) {
-                        logStepSyncDiag(
-                            "StepSync Path1(proto) fail cid=$cidTag target=$targetTag err=${e.message?.take(120)} t=${currentTimeMillis() - p1StartMs}ms"
-                        )
                     }
                 }
 
@@ -7600,7 +7750,7 @@ public class AntigravityKmpRpcClient(
         // - For dormant Cloud chats: if `LoadTrajectory` just succeeded in waking the conversation into
         //   daemon memory during Path 2 while legacy unary RPCs still returned empty/404, retry
         //   `StreamAgentStateUpdates` now that the trajectory is warm.
-        val shouldRetryAgentStateStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != null || knownStepCount > 0)) ||
+        val shouldRetryAgentStateStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != null || knownStepCount > 0 || !isBackgroundPreload)) ||
             (isRemoteCloud && didWakeViaLoadTrajectory)
         if (shouldRetryAgentStateStream) {
             try {
@@ -7947,6 +8097,7 @@ public class AntigravityKmpRpcClient(
                         val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                             obj = frameObj,
                             cascadeId = cascadeId,
+                            requestedStartIndex = if (legacyBackendField == null) liveTailStartIndex else null,
                         )
                         if (decoded.totalLength != null) {
                             reportedTotalLength = decoded.totalLength
@@ -8152,6 +8303,7 @@ public class AntigravityKmpRpcClient(
                                     val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                                         obj = frameObj,
                                         cascadeId = cascadeId,
+                                        requestedStartIndex = if (!didRequestFullBackfill && !didRequestTailSlice) activeTailStartIndex else null,
                                     )
                                     if (decoded.hasMainTrajectoryUpdate) {
                                         sawMainTrajectory = true
@@ -8282,10 +8434,9 @@ public class AntigravityKmpRpcClient(
                                         val isReportedEmpty = totalLen == 0 ||
                                             (totalLen == null && stepsByIndex.isEmpty() && knownStepCount == 0 && !isMetadataProbe && activeTailStartIndex == null)
                                         if (sawMainTrajectory && isReportedEmpty) {
-                                            if (!isRemoteCloud && knownStepCount == 0) {
-                                                settleJob?.cancel()
-                                                throw SnapshotCompleteSignal()
-                                            }
+                                            // Wait through `emptyZeroGraceWindowMs` (150-600ms local / 300-650ms Cloud)
+                                            // instead of aborting on Frame 1, because Antigravity 2.x may emit an initial
+                                            // empty stub while hydrating SQLite/disk steps on Frame 2.
                                             // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently
                                             // emits an immediate `totalLength: 0` stub while hydrating remote steps from
                                             // Google RemoteAgentProxy (~1.5-4s). NEVER cancel an open stream prematurely at
@@ -8727,7 +8878,10 @@ public class AntigravityKmpRpcClient(
         val skipCloudTrajectoryFallback = isRemoteCloud &&
             loadTrajectoryFailedNotFound &&
             (firstStepsFailedNotFound || cloudStreamSupported)
-        if (!skipCloudTrajectoryFallback && rawSteps.isEmpty() && (firstResp == null || lastError != null || knownStepCount > 0 || !alreadyWoken)) {
+        val shouldTryGetCascadeTrajectory = !skipCloudTrajectoryFallback &&
+            rawSteps.isEmpty() &&
+            (!isRemoteCloud || firstResp == null || lastError != null || knownStepCount > 0 || !alreadyWoken)
+        if (shouldTryGetCascadeTrajectory) {
             val trajVariants: List<CloudTrajectoryBackendField?> = if (isRemoteCloud) {
                 orderedCloudBackendFields("GetCascadeTrajectory", targetUuid)
             } else {
@@ -9549,6 +9703,7 @@ public class AntigravityKmpRpcClient(
                     throw e
                 }
                 // Wake dormant disk/remote trajectory into language_server memory before retrying SendUserCascadeMessage.
+                var wakeConfirmedNotFound = false
                 try {
                     loadTrajectory(
                         cascadeId = cascadeId,
@@ -9560,12 +9715,17 @@ public class AntigravityKmpRpcClient(
                     throw wakeErr
                 } catch (wakeErr: CancellationException) {
                     throw wakeErr
-                } catch (_: Throwable) {
-                    // Best-effort wake; still retry SendUserCascadeMessage (and Cloud backend variants below).
+                } catch (wakeErr: Throwable) {
+                    if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(wakeErr)) {
+                        wakeConfirmedNotFound = true
+                    }
+                    // Best-effort wake; still retry SendUserCascadeMessage (and Cloud backend variants below)
+                    // unless LoadTrajectory confirmed 404 on a local window.
                 }
 
                 var retryError: Throwable? = null
-                if (!(isRemoteCloud && hasInlineMedia)) {
+                val skipDoomedLocalRetry = !isRemoteCloud && wakeConfirmedNotFound
+                if (!(isRemoteCloud && hasInlineMedia) && !skipDoomedLocalRetry) {
                     try {
                         callUnaryJson(
                             method = "SendUserCascadeMessage",
@@ -10466,6 +10626,148 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseArtifactSnapshots(res)
     }
 
+    private fun isTextualEmbedMime(mime: String): Boolean {
+        val lower = mime.lowercase()
+        return lower.startsWith("text/") ||
+            lower.contains("svg") ||
+            lower.contains("json") ||
+            lower.contains("javascript") ||
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            lower.endsWith("/xml") ||
+            lower.endsWith("+xml")
+    }
+
+    private fun buildResolvedEmbedResource(
+        uri: String,
+        normalizedTarget: String,
+        mime: String,
+        bytes: ByteArray,
+        source: EmbedResourceSource,
+    ): ResolvedEmbedResource {
+        val text = if (isTextualEmbedMime(mime)) ResolvedEmbedResource.decodePreviewTextOrNull(bytes) else null
+        return ResolvedEmbedResource(
+            uri = uri,
+            normalizedPath = normalizedTarget,
+            mimeType = mime,
+            textContent = text,
+            binaryData = bytes,
+            source = source,
+        )
+    }
+
+    private suspend fun readDesktopFileViaReadFileRpc(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int,
+        instanceUuidOverride: String?,
+    ): ByteArray? {
+        val chunks = mutableListOf<ByteArray>()
+        var totalBytes = 0
+        var offset = 0L
+        for (attempt in 0 until 16) {
+            val res = runCatching {
+                callUnaryJson(
+                    method = "ReadFile",
+                    body = buildJsonObject {
+                        put("uri", fileUri)
+                        put("userInitiated", true)
+                        if (cascadeId.isNotEmpty()) put("conversationId", cascadeId)
+                        if (offset > 0L) put("offset", offset)
+                    },
+                    instanceUuidOverride = instanceUuidOverride,
+                    perCallTimeoutMs = 15_000L,
+                )
+            }.getOrNull() ?: break
+            val rawContent = (res["content"] as? JsonPrimitive)?.contentOrNull
+            if (rawContent.isNullOrEmpty()) break
+            val encoding = (res["encoding"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+            val chunk = CloudRelayJspbCodec.decodeBase64Flexible(rawContent)
+                ?.takeIf { it.isNotEmpty() }
+                ?: if (encoding == "utf-8") rawContent.encodeToByteArray() else null
+            if (chunk == null || chunk.isEmpty()) break
+            chunks.add(chunk)
+            totalBytes += chunk.size
+            val truncated = (res["truncated"] as? JsonPrimitive)?.booleanOrNull ?: false
+            if (!truncated || totalBytes >= maxBytes) break
+            offset = totalBytes.toLong()
+        }
+        if (totalBytes == 0) return null
+        if (chunks.size == 1) return chunks[0]
+        return ByteArray(totalBytes).also { out ->
+            var pos = 0
+            for (c in chunks) {
+                c.copyInto(out, pos)
+                pos += c.size
+            }
+        }
+    }
+
+    private suspend fun readDirectCloudFileViaOnePlatform(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int,
+    ): ByteArray? {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        if (stateMutex.withLock { directOnePlatformCloudUnsupported }) return null
+        val trimmedCid = cascadeId.trim()
+        val candidates = if (trimmedCid.isEmpty()) listOf("") else buildDirectCloudConversationCandidates(trimmedCid)
+        if (candidates.isEmpty()) return null
+
+        for (candidate in candidates) {
+            val chunks = mutableListOf<ByteArray>()
+            var totalBytes = 0
+            var offset = 0L
+            var foundMatch = false
+            for (attempt in 0 until 16) {
+                val reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
+                    uri = fileUri,
+                    conversationId = candidate,
+                    userInitiated = true,
+                    offset = offset,
+                )
+                val res = runCatching {
+                    callDirectOnePlatformUnary(
+                        rpcMethod = "ReadFile",
+                        requestBody = reqBytes,
+                        perCallTimeoutMs = 15_000L,
+                        allowNotFoundOn400 = true,
+                    )
+                }.getOrNull() ?: break
+                when (res) {
+                    is DirectOnePlatformUnaryResult.Ok -> {
+                        foundMatch = true
+                        if (trimmedCid.isNotEmpty() && candidate.isNotEmpty()) {
+                            recordDirectCloudConversationMatch(trimmedCid, candidate)
+                        }
+                        val decoded = DirectOnePlatformCodec.decodeReadFileResponse(res.payload)
+                        if (decoded.content.isEmpty()) break
+                        chunks.add(decoded.content)
+                        totalBytes += decoded.content.size
+                        if (!decoded.truncated || totalBytes >= maxBytes) break
+                        offset = totalBytes.toLong()
+                    }
+                    is DirectOnePlatformUnaryResult.NotFound -> break
+                    is DirectOnePlatformUnaryResult.Unavailable -> {
+                        if (totalBytes > 0) break
+                        return null
+                    }
+                }
+                if (!foundMatch) break
+            }
+            if (totalBytes > 0) {
+                if (chunks.size == 1) return chunks[0]
+                return ByteArray(totalBytes).also { out ->
+                    var pos = 0
+                    for (c in chunks) {
+                        c.copyInto(out, pos)
+                        pos += c.size
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     public suspend fun fetchRemoteArtifactResource(
         uri: String,
         cascadeId: String,
@@ -10474,14 +10776,34 @@ public class AntigravityKmpRpcClient(
         val normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         if (normalizedTarget.isEmpty()) return null
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
+        val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
+        val mime = ResolvedEmbedResource.inferredMimeType(uri)
+        val maxBytes = ResolvedEmbedResource.maxPreviewBytes(uri)
+        val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            cascadeId.isNotEmpty() &&
+            isKnownCloudCascade(cascadeId, isCloud = false)
 
-        // 1. Companion Bridge / Direct LAN `ReadArtifactFile`
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/ReadFile` for known Cloud conversations
+        var triedDirectCloud = false
+        if (isKnownCloud) {
+            triedDirectCloud = true
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
+                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            }
+        }
+
+        // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
+        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride)?.let { bytes ->
+            return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+        }
+
+        // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback
         if (channel == RemoteConnectionChannel.DIRECT_HOST) {
             val res = runCatching {
                 callUnaryJson(
                     method = "ReadArtifactFile",
                     body = buildJsonObject {
-                        put("uri", uri)
+                        put("uri", fileUri)
                         put("path", normalizedTarget)
                         put("cascadeId", cascadeId)
                     },
@@ -10493,7 +10815,7 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        // 2. Upstream `GetArtifactSnapshots`
+        // 4. Upstream `GetArtifactSnapshots`
         if (cascadeId.isNotEmpty()) {
             val snapshots = runCatching { getArtifactSnapshots(cascadeId, instanceUuidOverride) }.getOrNull().orEmpty()
             val matched = snapshots.firstOrNull { snap ->
@@ -10505,7 +10827,7 @@ public class AntigravityKmpRpcClient(
                 return ResolvedEmbedResource(
                     uri = uri,
                     normalizedPath = normalizedTarget,
-                    mimeType = ResolvedEmbedResource.inferredMimeType(uri),
+                    mimeType = mime,
                     textContent = matched.content,
                     binaryData = matched.content.encodeToByteArray(),
                     source = EmbedResourceSource.ARTIFACT_SNAPSHOT,
@@ -10513,7 +10835,14 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        // 3. Upstream `GetRevisionArtifact` fallback
+        // 5. Fallback Direct Cloud `ReadFile` on Cloud Relay if Desktop paths failed
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
+                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            }
+        }
+
+        // 6. Legacy `GetRevisionArtifact` fallback
         if (cascadeId.isNotEmpty()) {
             val revBodies = listOf(
                 buildJsonObject {
@@ -10522,7 +10851,7 @@ public class AntigravityKmpRpcClient(
                 },
                 buildJsonObject {
                     put("trajectoryId", cascadeId)
-                    put("fileUri", uri)
+                    put("fileUri", fileUri)
                 },
             )
             for (reqBody in revBodies) {
@@ -10540,7 +10869,7 @@ public class AntigravityKmpRpcClient(
                     return ResolvedEmbedResource(
                         uri = uri,
                         normalizedPath = normalizedTarget,
-                        mimeType = ResolvedEmbedResource.inferredMimeType(uri),
+                        mimeType = mime,
                         textContent = content,
                         binaryData = content.encodeToByteArray(),
                         source = EmbedResourceSource.ARTIFACT_SNAPSHOT,
@@ -11709,6 +12038,77 @@ public class AntigravityKmpRpcClient(
         }
 
         val targetInstanceOverride = if (isCloud) null else draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { host.hostname }
+        }
+        val trimmedFolder = if (isCloud) "" else draft.localFolderPath.trim()
+        val folderUri = if (!isCloud && trimmedFolder.isNotEmpty()) {
+            RemoteFolderPathUtils.pathToFileUri(trimmedFolder)
+        } else {
+            null
+        }
+
+        // Real Antigravity Desktop LanguageServerService uses `CreateProject` (`BACKEND_TYPE_LOCAL`).
+        // Try it first and fall back to Companion Bridge `CreateProjectWorkspace` only on 404/501/unimplemented.
+        if (!isCloud) {
+            val newProjectId = randomUuidV4()
+            val resourceEntries = buildJsonArray {
+                if (folderUri != null) {
+                    add(
+                        buildJsonObject {
+                            put("folderUri", folderUri)
+                        },
+                    )
+                }
+            }
+            val projectObj = buildJsonObject {
+                put("id", newProjectId)
+                put("name", slug)
+                put("backendType", "BACKEND_TYPE_LOCAL")
+                if (resourceEntries.isNotEmpty()) {
+                    put("projectResources", buildJsonObject { put("resources", resourceEntries) })
+                }
+            }
+            try {
+                val res = callUnaryJson(
+                    method = "CreateProject",
+                    body = buildJsonObject {
+                        put("backend", "BACKEND_TYPE_LOCAL")
+                        put("project", projectObj)
+                    },
+                    instanceUuidOverride = targetInstanceOverride,
+                )
+                val returnedProj = res["project"] as? JsonObject
+                val finalId = (returnedProj?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: newProjectId
+                val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: slug
+                val resolvedUri = folderUri ?: draft.resolvedLocalWorkspaceUri(slug)
+                val resolvedPath = if (trimmedFolder.isNotEmpty()) {
+                    RemoteFolderPathUtils.fileUriToPath(resolvedUri)
+                } else {
+                    draft.resolvedLocalPathDisplay(slug)
+                }
+                return ProjectWorkspace(
+                    id = finalId,
+                    name = finalName,
+                    pathDisplay = resolvedPath,
+                    workspaceUri = resolvedUri,
+                    runtime = draft.runsOn,
+                    hostName = resolvedHostName,
+                    activeBranch = "main",
+                    localProjectId = finalId,
+                    originInstanceUuid = targetInstanceOverride ?: currentResolvedInstanceUuid(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                    throw e
+                }
+            }
+        }
+
         val body = buildJsonObject {
             put("name", slug)
             put("runtime", if (isCloud) "cloud" else "local")
@@ -11725,7 +12125,6 @@ public class AntigravityKmpRpcClient(
                     put("envSetupScript", draft.envSetupScript)
                 }
             } else {
-                val trimmedFolder = draft.localFolderPath.trim()
                 if (trimmedFolder.isNotEmpty()) {
                     put("folderPath", trimmedFolder)
                 }
@@ -11737,12 +12136,7 @@ public class AntigravityKmpRpcClient(
             instanceUuidOverride = targetInstanceOverride,
         )
         val workspaceUri = (res["workspaceUri"] as? JsonPrimitive)?.contentOrNull
-            ?: if (isCloud) "cloud://$repoName" else draft.resolvedLocalWorkspaceUri(slug)
-        val resolvedHostName = if (isCloud) {
-            "Antigravity"
-        } else {
-            draft.targetHostName.trim().ifBlank { host.hostname }
-        }
+            ?: if (isCloud) "cloud://$repoName" else (folderUri ?: draft.resolvedLocalWorkspaceUri(slug))
         return ProjectWorkspace(
             id = slug,
             name = slug,
@@ -11753,6 +12147,162 @@ public class AntigravityKmpRpcClient(
             activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
             originInstanceUuid = if (isCloud) null else (targetInstanceOverride ?: currentResolvedInstanceUuid()),
         )
+    }
+
+    /**
+     * Queries the target desktop host's home directory via `LanguageServerService/GetLocalUserInfo`.
+     * Returns `null` when unavailable or unimplemented so callers can gracefully fall back to `/`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchRemoteHomeDirectory(instanceUuidOverride: String? = null): String? {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        return try {
+            val res = callUnaryJson(
+                method = "GetLocalUserInfo",
+                body = buildJsonObject {},
+                instanceUuidOverride = targetUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawUri = (res["homeDirUri"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["home_dir_uri"] as? JsonPrimitive)?.contentOrNull
+            rawUri?.trim()?.takeIf { it.isNotEmpty() }?.let { RemoteFolderPathUtils.fileUriToPath(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) null else throw e
+        }
+    }
+
+    /**
+     * Lists immediate subdirectories of [pathOrUri] on the target desktop host via `LanguageServerService/ReadDir`.
+     * Matches Antigravity Browser's `InteractiveFolderPicker` (directories only, excluding `.` / `..` / self).
+     */
+    @Throws(Throwable::class)
+    public suspend fun readRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): List<RemoteDirectoryEntry> {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        val res = callUnaryJson(
+            method = "ReadDir",
+            body = buildJsonObject {
+                put("uri", requestUri)
+                put("userInitiated", true)
+            },
+            instanceUuidOverride = targetUuid,
+            perCallTimeoutMs = 10_000L,
+        )
+        val entries = (res["entries"] as? JsonArray).orEmpty()
+        return entries.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val rawType = obj["fileType"] ?: obj["file_type"]
+            if (!isDirectoryFileType(rawType)) return@mapNotNull null
+            val entryUri = (obj["uri"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (entryUri.isEmpty()) return@mapNotNull null
+            val entryPath = RemoteFolderPathUtils.fileUriToPath(entryUri)
+            val entryName = RemoteFolderPathUtils.basename(entryUri)
+            if (entryName.isEmpty() || entryName == "." || entryName == ".." || entryPath == normalizedPath) {
+                return@mapNotNull null
+            }
+            RemoteDirectoryEntry(
+                uri = entryUri,
+                path = entryPath,
+                name = entryName,
+                isDirectory = true,
+            )
+        }.sortedWith(
+            compareBy<RemoteDirectoryEntry> { it.isHidden }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    /**
+     * Checks whether [pathOrUri] exists and is a directory on the target desktop host via `LanguageServerService/StatUri`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun resolveRemotePathStat(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): RemotePathStat {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        return try {
+            val res = callUnaryJson(
+                method = "StatUri",
+                body = buildJsonObject {
+                    put("uri", requestUri)
+                    put("userInitiated", true)
+                },
+                instanceUuidOverride = targetUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawType = res["fileType"] ?: res["file_type"]
+            val returnedUri = (res["normalizedUri"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["normalized_uri"] as? JsonPrimitive)?.contentOrNull
+                ?: requestUri
+            RemotePathStat(
+                exists = true,
+                isDirectory = isDirectoryFileType(rawType),
+                normalizedUri = returnedUri,
+                path = RemoteFolderPathUtils.fileUriToPath(returnedUri),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (isMissingFilesystemPathError(e)) {
+                RemotePathStat(
+                    exists = false,
+                    isDirectory = false,
+                    normalizedUri = requestUri,
+                    path = normalizedPath,
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Creates a new directory on the target desktop host via `LanguageServerService/CreateDirectory`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun createRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): String {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        callUnaryJson(
+            method = "CreateDirectory",
+            body = buildJsonObject {
+                put("uri", requestUri)
+            },
+            instanceUuidOverride = targetUuid,
+            perCallTimeoutMs = 10_000L,
+        )
+        return normalizedPath
+    }
+
+    private fun isDirectoryFileType(element: JsonElement?): Boolean {
+        val prim = element as? JsonPrimitive ?: return false
+        prim.intOrNull?.let { return it == 2 }
+        val text = prim.contentOrNull?.trim()?.uppercase() ?: return false
+        return text == "2" || text == "FILE_TYPE_DIRECTORY" || text == "DIRECTORY"
+    }
+
+    private fun isMissingFilesystemPathError(error: Throwable): Boolean {
+        if (ProtocolCompatibilityEngine.isMethodUnimplementedError(error)) return false
+        val msg = error.message?.lowercase().orEmpty()
+        return msg.contains("not_found") ||
+            msg.contains("no such file") ||
+            msg.contains("enoent") ||
+            msg.contains("does not exist") ||
+            msg.contains("cannot find the path") ||
+            msg.contains("cannot find the file")
     }
 
     public suspend fun openWorkspaceInFinder(workspaceUri: String) {
