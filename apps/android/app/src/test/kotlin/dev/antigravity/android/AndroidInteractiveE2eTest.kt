@@ -5389,8 +5389,20 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val ninetyFourMinAgoMs = dev.antigravity.shared.protocol.currentTimeMillis() - 5_653_000L
         coordinator.chatStore.injectDebugSteps(
             listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 199,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = ninetyFourMinAgoMs,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "",
+                        thinking = "Stale historical thought from 94m ago",
+                    ),
+                ),
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
                     stepIndex = 200,
@@ -5438,15 +5450,18 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
+        // Historical zombie IN_PROGRESS steps followed by a DONE reply must NEVER render stuck Thinking/Working timers
+        composeRule.onNodeWithText("Thinking ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Collapsed by default: individual summaries stay hidden until user taps the Worked for evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
-        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
+        // Scroll to the trailing reply so the collapsed Worked for evidence row sits comfortably in view, then expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
         }
-        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-200-202", useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
@@ -5457,6 +5472,25 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
+
+        // Trailing active generic tool step in an actively streaming turn DOES show "Working ·"
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 204,
+                    type = CortexStepType.GENERIC,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = dev.antigravity.shared.protocol.currentTimeMillis(),
+                    fallbackSummary = "Active live search query",
+                ),
+            )
+        )
+        composeRule.waitForIdle()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
+        }
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

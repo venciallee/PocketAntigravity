@@ -901,10 +901,8 @@ public class ConversationSyncStore(
                 it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
             }
         }
-        val hasInProgressStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
+        val hasActiveTrailingStep = CascadeStep.hasActiveTrailingStep(steps)
+        val hasFreshActiveTrailingStep = CascadeStep.hasFreshActiveTrailingStep(steps, nowEpochMs = currentTimeMillis())
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING
@@ -916,17 +914,21 @@ public class ConversationSyncStore(
         }
 
         val endsWithPendingUserTurn = lastUserIdx >= 0 && terminalTurnStatus == null
+        val isAuthoritativeTerminalRunStatus = parsedRunStatus == CortexStepStatus.DONE ||
+            parsedRunStatus == CortexStepStatus.ERROR ||
+            parsedRunStatus == CortexStepStatus.CANCELLED
 
         val resolvedStatus = when {
             terminalTurnStatus == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
             terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
             waitingStep != null -> CortexStepStatus.WAITING
-            hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             withinOptimisticSendWindow && endsWithPendingUserTurn && parsedRunStatus == CortexStepStatus.DONE ->
                 CortexStepStatus.IN_PROGRESS
+            isAuthoritativeTerminalRunStatus -> parsedRunStatus
             parsedRunStatus != null -> parsedRunStatus
             terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
             withinOptimisticSendWindow && endsWithPendingUserTurn -> CortexStepStatus.IN_PROGRESS
+            hasActiveTrailingStep -> null // Resolved below using existing summary authority & staleness guard
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
@@ -941,7 +943,12 @@ public class ConversationSyncStore(
             if (idx < 0) {
                 if (steps.isEmpty() && resolvedStatus == null) return@update prev
                 val effectiveCount = maxOf(steps.size, totalLengthHint ?: 0)
-                val nextStatus = resolvedStatus ?: CortexStepStatus.IN_PROGRESS
+                val nextStatus = resolvedStatus
+                    ?: if (hasFreshActiveTrailingStep || withinOptimisticSendWindow) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        CortexStepStatus.DONE
+                    }
                 isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
                 val resolvedCloud = isCloudHint || AntigravityCloudDetector.isCloudWorkspaceUri(defaultWorkspaceUri, cascadeId = cascadeId)
                 val synthTitle = derivedTitle?.takeIf { it.isNotBlank() } ?: CascadeSummaryTitleResolver.PLACEHOLDER_TITLE
@@ -972,8 +979,19 @@ public class ConversationSyncStore(
             }
             val current = prev.summaries[idx]
             val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
+            val currentIsSettledIdle = current.status == CortexStepStatus.DONE ||
+                current.status == CortexStepStatus.UNSPECIFIED ||
+                current.status == CortexStepStatus.ERROR ||
+                current.status == CortexStepStatus.CANCELLED
             val nextStatus = when {
                 resolvedStatus != null -> resolvedStatus
+                hasActiveTrailingStep -> {
+                    if (!currentIsSettledIdle || withinOptimisticSendWindow || hasFreshActiveTrailingStep) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        current.status
+                    }
+                }
                 endsWithPendingUserTurn && (current.status == CortexStepStatus.IN_PROGRESS || current.status == CortexStepStatus.PENDING) ->
                     CortexStepStatus.IN_PROGRESS
                 else -> current.status

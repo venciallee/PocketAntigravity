@@ -318,5 +318,51 @@ class CoreModelParityTest {
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
     }
+
+    @Test
+    fun testCanonicalizeStepsAndZombieActiveTrailingStepProtection() {
+        val nowMs = 1_796_536_616_000L
+        val ninetyFourMinAgoMs = nowMs - 5_653_000L
+        val twoMinAgoMs = nowMs - 120_000L
+
+        // Out-of-order + duplicate stepIndex (newer missing timestamp preserves earlier valid timestamp)
+        val scrambled = listOf(
+            CascadeStep("cas-ord", 2, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, plannerResponse = PlannerResponsePayload("Final reply")),
+            CascadeStep("cas-ord", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix keyboard"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = ninetyFourMinAgoMs, fallbackSummary = "Old tool"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = 0L, fallbackSummary = "Old tool updated"),
+        )
+        val canonical = CascadeStep.canonicalizeSteps(scrambled)
+        assertEquals(listOf(0, 1, 2), canonical.map { it.stepIndex })
+        assertEquals("Old tool updated", canonical[1].fallbackSummary)
+        assertEquals(ninetyFourMinAgoMs, canonical[1].createdAtEpochMs)
+
+        // Buried mid-turn IN_PROGRESS step before a completed DONE reply must NOT block terminal DONE or appear active
+        assertFalse(CascadeStep.hasActiveTrailingStep(canonical))
+        assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(canonical))
+
+        // 94-minute-old zombie thinking step at the tail is detected as stale for idle summaries
+        val zombieTail = listOf(
+            CascadeStep("cas-z", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Start"),
+            CascadeStep(
+                "cas-z",
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = ninetyFourMinAgoMs,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Old thought"),
+            ),
+        )
+        assertTrue(CascadeStep.hasActiveTrailingStep(zombieTail))
+        assertFalse(CascadeStep.hasFreshActiveTrailingStep(zombieTail, nowEpochMs = nowMs))
+
+        // Chronology regression (>5m jump backward between major turns) is flagged as suspicious
+        val regressed = listOf(
+            CascadeStep("cas-r", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, userInput = "Recent turn"),
+            CascadeStep("cas-r", 1, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, plannerResponse = PlannerResponsePayload("Old reply from 94m ago")),
+        )
+        assertTrue(CascadeStep.hasSuspiciousStepOrdering(regressed))
+        assertFalse(CascadeStep.hasSuspiciousStepOrdering(canonical))
+    }
 }
 

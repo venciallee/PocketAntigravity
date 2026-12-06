@@ -513,7 +513,7 @@ public actor LocalProjectionStore {
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
         }
-        let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
+        let sanitized = CascadeStep.canonicalizeSteps(decoded.map { $0.sanitizingLegacyCorruptedMcpStep() })
         recordInMemoryStepCache(sanitized, for: cascadeId)
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         return sanitized

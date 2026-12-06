@@ -1859,13 +1859,11 @@ fun CascadeChatScreen(
                     val currentHidden = (displayItems.size - visibleTailLimit).coerceAtLeast(0)
                     if (currentHidden <= 0) return@LaunchedEffect
                     isLoadingOlderMessages = true
+                    isAutoScrollPinnedToBottom = false
                     val prevRenderedCount = renderedItems.size
                     val anchorIndex = listState.firstVisibleItemIndex
                     val anchorOffset = listState.firstVisibleItemScrollOffset
                     try {
-                        if (!coordinator.isVerificationMode) {
-                            delay(260L)
-                        }
                         val nextLimit = visibleTailLimit + 60
                         val nextRenderedCount = displayItems.size.coerceAtMost(nextLimit)
                         val addedCount = (nextRenderedCount - prevRenderedCount).coerceAtLeast(0)
@@ -1918,15 +1916,19 @@ fun CascadeChatScreen(
                         }
                     }
 
+                    val trailingDisplayItemId = displayItems.lastOrNull()?.id
                     items(
                         items = renderedItems,
                         key = { it.id },
                     ) { item ->
+                        val isTrailingItem = item.id == trailingDisplayItemId
                         when (item) {
                             is CascadeDisplayItem.EvidenceGroup -> {
                                 EvidenceGroupCompactRow(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
+                                    isCascadeStreaming = isCascadeStreaming,
+                                    isTrailingItem = isTrailingItem,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenPlanReview = onOpenPlanReview,
@@ -1938,6 +1940,8 @@ fun CascadeChatScreen(
                                 CascadeStepItemView(
                                     step = step,
                                     isThinkingExpanded = step.id in chatState.expandedThinkingStepIds,
+                                    isCascadeStreaming = isCascadeStreaming,
+                                    isTrailingItem = isTrailingItem,
                                     onToggleThinking = { coordinator.chatStore.toggleThinkingExpanded(step.id) },
                                     onOpenPlanReview = onOpenPlanReview,
                                     onOpenFileDiff = onOpenFileDiff,
@@ -2516,6 +2520,8 @@ fun CascadeChatScreen(
 private fun CascadeStepItemView(
     step: CascadeStep,
     isThinkingExpanded: Boolean,
+    isCascadeStreaming: Boolean = false,
+    isTrailingItem: Boolean = true,
     onToggleThinking: () -> Unit,
     onOpenPlanReview: () -> Unit,
     onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
@@ -2737,6 +2743,8 @@ private fun CascadeStepItemView(
             PlannerResponseStepView(
                 step = step,
                 isThinkingExpanded = isThinkingExpanded,
+                isCascadeStreaming = isCascadeStreaming,
+                isTrailingItem = isTrailingItem,
                 onToggleThinking = onToggleThinking,
                 onOpenPlanReview = onOpenPlanReview,
                 resolvePullRequest = resolvePullRequest,
@@ -2978,12 +2986,16 @@ private fun UserInputStepView(
 private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
+    isCascadeStreaming: Boolean = false,
+    isTrailingItem: Boolean = true,
     onToggle: () -> Unit,
     onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
+    val isRunning = isCascadeStreaming &&
+        isTrailingItem &&
+        item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
     val durationLabel = item.formatWorkedDuration()
     val summaryLabel = if (isRunning) {
         tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
@@ -3220,6 +3232,8 @@ private fun EvidenceGroupCompactRow(
 private fun PlannerResponseStepView(
     step: CascadeStep,
     isThinkingExpanded: Boolean,
+    isCascadeStreaming: Boolean = false,
+    isTrailingItem: Boolean = true,
     onToggleThinking: () -> Unit,
     onOpenPlanReview: () -> Unit,
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
@@ -3245,7 +3259,9 @@ private fun PlannerResponseStepView(
         }
     }
     val planner = step.plannerResponse ?: return
-    val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
+    val isStepActivelyStreaming = isCascadeStreaming &&
+        isTrailingItem &&
+        (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING)
     val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
@@ -3267,11 +3283,13 @@ private fun PlannerResponseStepView(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (!planner.thinking.isNullOrBlank()) {
-            val thinkingElapsedSec = when {
+            val thinkingElapsedSec: Int? = when {
                 seconds != null && seconds > 0 -> seconds
-                step.createdAtEpochMs > 1_000_000_000_000L ->
-                    ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt().coerceAtLeast(1)
-                else -> 1
+                step.createdAtEpochMs > 1_000_000_000_000L -> {
+                    val delta = ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt()
+                    if (delta in 1..1800) delta else null
+                }
+                else -> null
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -3299,7 +3317,11 @@ private fun PlannerResponseStepView(
                             )
                         }
                         Text(
-                            text = tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…"),
+                            text = if (thinkingElapsedSec != null) {
+                                tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…")
+                            } else {
+                                tr("Thinking…", "思考中…")
+                            },
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,

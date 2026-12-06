@@ -455,9 +455,21 @@ public struct CollapsibleThoughtRowView: View {
                     if isStreaming {
                         AntigravityRunningArcIndicatorView(isAnimated: true)
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let elapsed = Int(max(Double(durationSeconds), context.date.timeIntervalSince(startedAt ?? context.date)))
-                            let sec = max(1, elapsed)
-                            Text(lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…"))
+                            let rawElapsed: Int? = {
+                                if let startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+                                    let delta = Int(context.date.timeIntervalSince(startedAt))
+                                    // Guard against stale/historical timestamps producing absurd timers (e.g. 5653s).
+                                    if delta >= 0 && delta <= 1800 {
+                                        return max(durationSeconds, max(1, delta))
+                                    }
+                                    return durationSeconds > 1 ? durationSeconds : nil
+                                }
+                                return durationSeconds > 1 ? durationSeconds : nil
+                            }()
+                            let label = rawElapsed.map { sec in
+                                lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…")
+                            } ?? lang.t("Thinking…", "思考中…")
+                            Text(label)
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         }
@@ -953,11 +965,18 @@ public struct CascadeEvidenceGroupCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let groupId: String
     public let steps: [CascadeStep]
+    public let isTrailingItem: Bool
 
-    public init(store: AntigravitySessionStore, groupId: String, steps: [CascadeStep]) {
+    public init(
+        store: AntigravitySessionStore,
+        groupId: String,
+        steps: [CascadeStep],
+        isTrailingItem: Bool = true
+    ) {
         self.store = store
         self.groupId = groupId
         self.steps = steps
+        self.isTrailingItem = isTrailingItem
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -968,6 +987,8 @@ public struct CascadeEvidenceGroupCardView: View {
 
     private var isActivelyRunning: Bool {
         (!store.isVerificationMode || store.isLiveBackendConnected)
+            && store.isCascadeStreaming
+            && isTrailingItem
             && steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
     }
 
@@ -1179,6 +1200,7 @@ public struct CascadeStepCellView: View {
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
     public let isCloudConversation: Bool
+    public let isTrailingItem: Bool
     public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
@@ -1187,12 +1209,14 @@ public struct CascadeStepCellView: View {
         step: CascadeStep,
         isTargetHostOnline: Bool? = nil,
         isCloudConversation: Bool = false,
+        isTrailingItem: Bool = true,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
         self.isCloudConversation = isCloudConversation
+        self.isTrailingItem = isTrailingItem
         self.onRequestRevert = onRequestRevert
     }
 
@@ -1230,6 +1254,8 @@ public struct CascadeStepCellView: View {
 
             case .plannerResponse, .notifyUser:
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
+                    && store.isCascadeStreaming
+                    && isTrailingItem
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
                 let isStreamingThought = stepIsActive

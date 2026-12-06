@@ -700,13 +700,12 @@ public class CascadeChatDomainStore(
     }
 
     private fun hasActiveOrPendingSteps(steps: List<CascadeStep>): Boolean =
-        steps.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                it.status == CortexStepStatus.PENDING ||
+        CascadeStep.hasActiveTrailingStep(steps) ||
+            steps.any {
                 it.status == CortexStepStatus.WAITING ||
-                it.status == CortexStepStatus.BLOCKED ||
-                it.isQueuedInOutbox
-        }
+                    it.status == CortexStepStatus.BLOCKED ||
+                    it.isQueuedInOutbox
+            }
 
     /**
      * Preloads and caches trajectory steps for [cascadeId] in the background WITHOUT mutating
@@ -808,10 +807,17 @@ public class CascadeChatDomainStore(
         cascadeId: String,
         steps: List<CascadeStep>,
         keepLoadingWhileBackfillingOlder: Boolean = false,
+        totalLengthHint: Int? = null,
+        isSnapshotComplete: Boolean = false,
     ) {
         if (cascadeId.isEmpty() || steps.isEmpty()) return
         val existing = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        val prefixMerged = mergeIncomingWithCachedPrefix(existing = existing, incoming = steps)
+        val prefixMerged = mergeIncomingWithCachedPrefix(
+            existing = existing,
+            incoming = steps,
+            totalLengthHint = totalLengthHint,
+            isSnapshotComplete = isSnapshotComplete,
+        )
         val merged = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
         val existingTimestampByIdx = if (existing.isNotEmpty()) {
             existing.associate { it.stepIndex to it.createdAtEpochMs }
@@ -853,10 +859,14 @@ public class CascadeChatDomainStore(
     @Throws(Throwable::class)
     public suspend fun persistLiveStepsSnapshot(cascadeId: String, steps: List<CascadeStep>, summaryUpdatedAtEpochMs: Long = 0L) {
         if (cascadeId.isEmpty() || steps.isEmpty()) return
-        projectionStorage.saveSteps(cascadeId, steps)
+        val canonical = CascadeStep.canonicalizeSteps(steps)
+        // Never overwrite disk cache with a tail-only partial slice (`first().stepIndex > 0`)
+        // or a corrupted/non-monotonic snapshot.
+        if ((canonical.firstOrNull()?.stepIndex ?: 0) > 0) return
+        projectionStorage.saveSteps(cascadeId, canonical)
         if (!hasPendingOptimisticUserTurn(cascadeId)) {
             val nextMarker = SyncedTrajectoryMarker(
-                stepCount = steps.size,
+                stepCount = canonical.size,
                 summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
             )
             syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
@@ -927,6 +937,8 @@ public class CascadeChatDomainStore(
                     marker.summaryUpdatedAtEpochMs >= summaryUpdatedAtEpochMs)
         if (!forceRefresh &&
             existingSteps.isNotEmpty() &&
+            !CascadeStep.hasSuspiciousStepOrdering(existingSteps) &&
+            (existingSteps.firstOrNull()?.stepIndex ?: 0) == 0 &&
             canSkipIdleRefresh &&
             satisfiesKnownCountOrSyncedMarker &&
             !hasActiveOrPendingSteps(existingSteps)
@@ -1788,24 +1800,32 @@ public class CascadeChatDomainStore(
     internal fun mergeIncomingWithCachedPrefix(
         existing: List<CascadeStep>,
         incoming: List<CascadeStep>,
+        totalLengthHint: Int? = null,
+        isSnapshotComplete: Boolean = true,
     ): List<CascadeStep> {
         if (incoming.isEmpty()) return existing
-        if (existing.isEmpty()) return incoming
-        val firstIncomingIdx = incoming.first().stepIndex
-        val firstExistingIdx = existing.first().stepIndex
-        val baseMerged: List<CascadeStep> = if (firstIncomingIdx > 0 && firstExistingIdx < firstIncomingIdx) {
-            val byIndex = LinkedHashMap<Int, CascadeStep>(existing.size + incoming.size)
-            for (step in existing) {
-                if (step.stepIndex < firstIncomingIdx) {
+        val canonicalIncoming = CascadeStep.canonicalizeSteps(incoming)
+        if (existing.isEmpty()) return canonicalIncoming
+        val canonicalExisting = CascadeStep.canonicalizeSteps(existing)
+        val firstIncomingIdx = canonicalIncoming.first().stepIndex
+        val firstExistingIdx = canonicalExisting.first().stepIndex
+        val isSparseOrPartialUpdate = firstIncomingIdx > 0 ||
+            (!isSnapshotComplete && totalLengthHint != null && canonicalIncoming.size < totalLengthHint)
+        val baseMerged: List<CascadeStep> = if (isSparseOrPartialUpdate && firstExistingIdx <= firstIncomingIdx) {
+            val byIndex = LinkedHashMap<Int, CascadeStep>(canonicalExisting.size + canonicalIncoming.size)
+            for (step in canonicalExisting) {
+                if (totalLengthHint == null || totalLengthHint < 0 || step.stepIndex < totalLengthHint) {
                     byIndex[step.stepIndex] = step
                 }
             }
-            for (step in incoming) {
-                byIndex[step.stepIndex] = step
+            for (step in canonicalIncoming) {
+                if (totalLengthHint == null || totalLengthHint < 0 || step.stepIndex < totalLengthHint) {
+                    byIndex[step.stepIndex] = step
+                }
             }
             byIndex.values.sortedBy { it.stepIndex }
         } else {
-            incoming
+            canonicalIncoming
         }
         val steeredExisting = existing.filter {
             it.type == CortexStepType.USER_INPUT &&
@@ -1853,7 +1873,7 @@ public class CascadeChatDomainStore(
     }
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
-        val sanitized = steps.map { it.sanitizingLegacyCorruptedMcpStep() }
+        val sanitized = CascadeStep.canonicalizeSteps(steps.map { it.sanitizingLegacyCorruptedMcpStep() })
         val displayItems = CascadeDisplayItem.buildDisplayItems(sanitized)
         _state.update { prev ->
             prev.copy(

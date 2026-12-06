@@ -1820,8 +1820,9 @@ public enum WatchCompanionProjector {
         from steps: [CascadeStep],
         fallbackPreview: String?
     ) -> [WatchChatBubbleItem] {
+        let canonical = CascadeStep.canonicalizeSteps(steps)
         var bubbles: [WatchChatBubbleItem] = []
-        for step in steps.suffix(12) {
+        for step in canonical {
             if step.type == .userInput,
                let text = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines),
                !text.isEmpty {
@@ -1833,7 +1834,7 @@ public enum WatchCompanionProjector {
                         text: String(text.prefix(140))
                     )
                 )
-            } else if step.type == .plannerResponse,
+            } else if (step.type == .plannerResponse || step.type == .notifyUser),
                       let response = step.plannerResponse?.response.trimmingCharacters(in: .whitespacesAndNewlines),
                       !response.isEmpty {
                 let compact = response
@@ -1848,6 +1849,9 @@ public enum WatchCompanionProjector {
                     )
                 )
             }
+        }
+        if bubbles.count > 8 {
+            return Array(bubbles.suffix(8))
         }
         if bubbles.isEmpty, let preview = fallbackPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
             bubbles.append(WatchChatBubbleItem(id: "preview", isUser: false, text: String(preview.prefix(160))))

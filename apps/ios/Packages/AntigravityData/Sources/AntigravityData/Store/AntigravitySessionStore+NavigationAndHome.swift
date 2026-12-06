@@ -670,7 +670,7 @@ extension AntigravitySessionStore {
         if let cached = displayItemsCacheByCascadeId[cid] {
             return cached
         }
-        let built = CascadeDisplayItem.buildDisplayItems(from: steps)
+        let built = CascadeDisplayItem.buildDisplayItems(from: CascadeStep.canonicalizeSteps(steps))
         displayItemsCacheByCascadeId[cid] = built
         return built
     }
@@ -697,19 +697,28 @@ extension AntigravitySessionStore {
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
         }
-        let turnTail: ArraySlice<CascadeStep> = {
-            if let lastUserIdx = activeSteps.lastIndex(where: { $0.type == .userInput }) {
-                return activeSteps[(lastUserIdx + 1)...]
-            }
-            return activeSteps[...]
-        }()
-        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
-            return true
-        }
         if let summary = activeSummary {
             if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {
                 return false
             }
+        }
+        let now = Date()
+        let withinOptimistic = (optimisticActiveUntilByCascadeId[activeCascadeId].map { $0 > now } ?? false)
+            && !activeSteps.isEmpty
+            && !hasQueuedOutbox
+            && lastFailedSendByCascadeId[activeCascadeId] == nil
+            && !CascadeStep.hasTerminalTurnOutcome(in: activeSteps)
+        let summarySettledIdle = activeSummary?.status == .done || activeSummary?.status == .unspecified
+        let hasActiveTrailing: Bool = {
+            if summarySettledIdle && !withinOptimistic {
+                return CascadeStep.hasFreshActiveTrailingStep(in: activeSteps, now: now)
+            }
+            return CascadeStep.hasActiveTrailingStep(in: activeSteps)
+        }()
+        if hasActiveTrailing {
+            return true
+        }
+        if let summary = activeSummary {
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
@@ -725,15 +734,7 @@ extension AntigravitySessionStore {
                 return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
-           optimisticUntil > Date(),
-           !activeSteps.isEmpty,
-           !hasQueuedOutbox,
-           lastFailedSendByCascadeId[activeCascadeId] == nil,
-           !CascadeStep.hasTerminalTurnOutcome(in: activeSteps) {
-            return true
-        }
-        return false
+        return withinOptimistic
     }
 
     /// `true` when the active conversation is actively running model/tool execution (and NOT paused
