@@ -2,7 +2,13 @@ package dev.antigravity.android.ui
 
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +21,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -44,10 +52,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
+import dev.antigravity.android.core.ui.components.AntigravityTopNoticeBanner
+import dev.antigravity.android.core.ui.components.DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS
+import dev.antigravity.android.core.ui.components.DefaultTopBarNoticeClearance
 import dev.antigravity.android.core.ui.motion.AntigravityMotion
 import dev.antigravity.android.core.ui.theme.AntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.AntigravityTheme
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.automations.AutomationDetailScreen
 import dev.antigravity.android.ui.automations.AutomationEditScreen
 import dev.antigravity.android.ui.automations.AutomationsScreen
@@ -77,6 +89,7 @@ import dev.antigravity.android.ui.review.ImplementationPlanReviewScreen
 import dev.antigravity.android.ui.review.SingleFileDiffSheet
 import dev.antigravity.android.ui.review.TurnDiffReviewScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.CapabilityNoticeEvent
 import dev.antigravity.shared.domain.EsddVerificationFixtures
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AppAppearanceMode
@@ -152,6 +165,7 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
+    noticeAutoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
 ) {
@@ -176,6 +190,7 @@ fun AntigravityAppRoot(
     val chatState by coordinator.chatState.collectAsState()
     val syncState by coordinator.syncState.collectAsState()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
+    val capabilityNotice by coordinator.capabilityNotice.collectAsState()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1364,6 +1379,45 @@ fun AntigravityAppRoot(
                             },
                             activeHighlightCascadeId = activeChatRouteId
                                 ?: (if (coordinator.isVerificationMode) "cas-rate-limiter" else ""),
+                        )
+                    }
+                }
+
+                // Auto-dismissing floating notice toast positioned cleanly below top navigation bars
+                val visibleNotice = capabilityNotice?.takeIf {
+                    !coordinator.isVerificationMode && it.message.isNotBlank()
+                }
+                var lastRenderedNotice by remember { mutableStateOf<CapabilityNoticeEvent?>(null) }
+                if (visibleNotice != null) {
+                    lastRenderedNotice = visibleNotice
+                }
+                AnimatedVisibility(
+                    visible = visibleNotice != null,
+                    enter = slideInVertically(
+                        initialOffsetY = { -it / 2 },
+                        animationSpec = tween(durationMillis = if (designProfile.usesExpressiveMotion) 240 else 190),
+                    ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                    exit = slideOutVertically(
+                        targetOffsetY = { -it / 2 },
+                        animationSpec = tween(durationMillis = if (designProfile.usesExpressiveMotion) 200 else 160),
+                    ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(top = DefaultTopBarNoticeClearance, start = 14.dp, end = 14.dp),
+                ) {
+                    val rendered = visibleNotice ?: lastRenderedNotice
+                    if (rendered != null) {
+                        AntigravityTopNoticeBanner(
+                            message = rendered.message,
+                            revision = rendered.revision,
+                            autoDismissMs = noticeAutoDismissMs,
+                            dismissContentDescription = tr("Dismiss notice", "关闭提示"),
+                            onDismiss = { coordinator.dismissCapabilityError() },
+                            onAutoDismiss = { finishedRevision ->
+                                coordinator.dismissCapabilityErrorIfRevision(finishedRevision)
+                            },
                         )
                     }
                 }

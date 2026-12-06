@@ -6415,6 +6415,39 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let profile = await client.capabilityProfile()
         XCTAssertTrue(profile.unsupportedMethods.contains("RecordAnalyticsEvent"))
     }
+
+    @MainActor
+    func testCompatibilityNoticeRevisionIncrementsOnRepeatedErrorsAndGuardsStaleAutoDismiss() {
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        XCTAssertNil(store.compatibilityNoticeText)
+        let initialRevision = store.compatibilityNoticeRevision
+
+        // 1. Posting a notice populates text and bumps revision
+        store.presentCompatibilityNotice("Reverting conversation failed: HTTP 500: Unknown Error.")
+        XCTAssertEqual(store.compatibilityNoticeText, "Reverting conversation failed: HTTP 500: Unknown Error.")
+        let rev1 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev1, initialRevision)
+
+        // 2. Posting the exact same error text again bumps revision so the auto-dismiss timer resets
+        store.presentCompatibilityNotice("Reverting conversation failed: HTTP 500: Unknown Error.")
+        let rev2 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev2, rev1)
+
+        // 3. Stale auto-dismiss completion for rev1 must NOT dismiss rev2
+        store.dismissCompatibilityNotice(matchingRevision: rev1)
+        XCTAssertEqual(store.compatibilityNoticeText, "Reverting conversation failed: HTTP 500: Unknown Error.")
+
+        // 4. Matching revision auto-dismiss clears the banner
+        store.dismissCompatibilityNotice(matchingRevision: rev2)
+        XCTAssertNil(store.compatibilityNoticeText)
+
+        // 5. Direct assignment also increments revision and unconditional dismiss clears immediately
+        store.compatibilityNoticeText = "Direct notice"
+        let rev3 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev3, rev2)
+        store.dismissCompatibilityNotice()
+        XCTAssertNil(store.compatibilityNoticeText)
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {

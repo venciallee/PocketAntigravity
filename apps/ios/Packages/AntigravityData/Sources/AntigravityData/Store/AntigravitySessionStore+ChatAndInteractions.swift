@@ -1447,7 +1447,7 @@ extension AntigravitySessionStore {
         if payload == nil,
            targetStep.effectiveRequestedInteraction?.isUnrecognizedWireMember == true,
            (hasPairedBackend || isLiveBackendConnected) {
-            compatibilityNoticeText = "This approval type uses a newer Antigravity Desktop schema. Approve or deny it directly in Antigravity Desktop, then refresh."
+            presentCompatibilityNotice("This approval type uses a newer Antigravity Desktop schema. Approve or deny it directly in Antigravity Desktop, then refresh.")
             return
         }
         lastDispatchedInteraction = payload

@@ -90,6 +90,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.Throws
 
+public data class CapabilityNoticeEvent(
+    public val revision: Long,
+    public val message: String,
+)
+
 /**
  * Unified KMP Core Coordinator exported to both iOS (via SKIE `AsyncSequence` + `async throws`)
  * and Android (via Jetpack Compose `collectAsStateWithLifecycle`).
@@ -143,6 +148,9 @@ public class AntigravityCoreCoordinator(
         )
     },
 ) {
+    private var nextCapabilityNoticeRevision: Long = 0L
+    private val _capabilityNotice = MutableStateFlow<CapabilityNoticeEvent?>(null)
+    public val capabilityNotice: StateFlow<CapabilityNoticeEvent?> = _capabilityNotice.asStateFlow()
     private val _capabilityErrorBanner = MutableStateFlow<String?>(null)
     public val capabilityErrorBanner: StateFlow<String?> = _capabilityErrorBanner.asStateFlow()
     private var hostSwitchJob: Job? = null
@@ -417,6 +425,7 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun dismissCapabilityError() {
+        _capabilityNotice.value = null
         _capabilityErrorBanner.value = null
         workspaceStore.clearCapabilityError()
         reviewStore.clearCapabilityError()
@@ -424,8 +433,24 @@ public class AntigravityCoreCoordinator(
         settingsStore.clearCapabilityError()
     }
 
+    public fun dismissCapabilityErrorIfRevision(revision: Long) {
+        if (_capabilityNotice.value?.revision != revision) return
+        dismissCapabilityError()
+    }
+
+    public fun presentCapabilityNotice(message: String) {
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return
+        val revision = ++nextCapabilityNoticeRevision
+        _capabilityNotice.value = CapabilityNoticeEvent(
+            revision = revision,
+            message = trimmed,
+        )
+        _capabilityErrorBanner.value = trimmed
+    }
+
     private fun reportCapabilityError(message: String) {
-        _capabilityErrorBanner.value = message
+        presentCapabilityNotice(message)
     }
 
     @Throws(Throwable::class)
@@ -5185,6 +5210,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear()
+        dismissCapabilityError()
         settingsStore.resetModelCatalogForSignOut()
         settingsStore.resetCustomizations()
         connectionStore.disconnectAndClearCredentials()

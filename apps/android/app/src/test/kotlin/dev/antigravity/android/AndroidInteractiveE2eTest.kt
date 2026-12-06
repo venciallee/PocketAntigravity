@@ -5460,6 +5460,71 @@ class AndroidInteractiveE2eTest {
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
+
+    @Test
+    fun atc67_topNoticeBannerSitsBelowChatTopBarAndAutoDismissesCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.chatStore.setActiveCascade("cas-rate-limiter", markLoadingIfEmpty = false)
+        // Use live (non-verification) mode so the floating notice toast renders just like production
+        coordinator.isVerificationMode = false
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                noticeAutoDismissMs = 2_000L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Navigate into Chat screen via Home -> Sidebar -> Conversation so the chat top bar is visible
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+
+        // 1. Trigger an action failure notice (e.g., revert HTTP 500)
+        val errorMessage = "Reverting conversation failed: HTTP 500: Unknown Error."
+        composeRule.runOnIdle {
+            coordinator.presentCapabilityNotice(errorMessage)
+        }
+        composeRule.waitForIdle()
+
+        // 2. Banner is displayed cleanly BELOW the chat top navigation bar (never covering title/back button)
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertIsDisplayed()
+        composeRule.onNodeWithText(errorMessage).assertIsDisplayed()
+        val backBounds = composeRule.onNodeWithTag("btn-chat-back").fetchSemanticsNode().boundsInRoot
+        val bannerBounds = composeRule.onNodeWithTag("banner-compatibility-notice").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Notice banner (top=${bannerBounds.top}) must sit below the top navigation bar (back bottom=${backBounds.bottom})",
+            bannerBounds.top >= backBounds.bottom,
+        )
+
+        // 3. Auto-dismisses cleanly after the configured duration without requiring a manual tap
+        composeRule.mainClock.advanceTimeBy(2_500L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertDoesNotExist()
+        assertNull(coordinator.capabilityNotice.value)
+
+        // 4. Manual tap on X dismisses immediately before the timer finishes
+        composeRule.runOnIdle {
+            coordinator.presentCapabilityNotice("Manual dismiss check")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-dismiss-compat-notice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertDoesNotExist()
+        assertNull(coordinator.capabilityNotice.value)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 

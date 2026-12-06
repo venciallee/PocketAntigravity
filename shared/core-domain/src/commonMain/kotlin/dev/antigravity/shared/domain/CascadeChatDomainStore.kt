@@ -428,7 +428,6 @@ public class CascadeChatDomainStore(
             client = client,
             capability = HostCapability.REVERT_TO_STEP,
             onUnsupported = { msg ->
-                _state.update { it.copy(stepLoadErrorText = msg) }
                 onCapabilityError(msg)
             },
             rollback = {

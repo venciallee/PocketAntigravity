@@ -197,6 +197,7 @@ public struct AntigravityRootContainerView: View {
 
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appLanguage) private var lang
     @Environment(\.antigravityDesignProfile) private var designProfile
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
@@ -434,42 +435,42 @@ public struct AntigravityRootContainerView: View {
             #endif
         }
         .overlay(alignment: .top) {
-            if !store.isVerificationMode,
-               let notice = store.compatibilityNoticeText,
-               !notice.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
-                        .padding(.top, 1)
-                    Text(notice)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(3)
-                    Spacer(minLength: 4)
-                    Button {
-                        store.dismissCompatibilityNotice()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .frame(width: 26, height: 26)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-dismiss-compat-notice")
+            let trimmedNotice = store.compatibilityNoticeText?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let visibleNotice = (!store.isVerificationMode && trimmedNotice?.isEmpty == false)
+                ? trimmedNotice
+                : nil
+
+            ZStack(alignment: .top) {
+                if let notice = visibleNotice {
+                    AntigravityTopNoticeBanner(
+                        message: notice,
+                        revision: store.compatibilityNoticeRevision,
+                        dismissAccessibilityLabel: lang.t("Dismiss notice", "关闭提示"),
+                        onDismiss: {
+                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                store.dismissCompatibilityNotice()
+                            }
+                        },
+                        onAutoDismiss: { finishedRevision in
+                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                store.dismissCompatibilityNotice(matchingRevision: finishedRevision)
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, AntigravityTopNoticeBanner.defaultTopBarClearancePt)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .top).combined(with: .opacity)
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(AntigravityTheme.surfaceCard.opacity(0.96), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(AntigravityTheme.statusWaiting.opacity(0.4), lineWidth: 1)
-                )
-                .shadow(color: AntigravityTheme.glassShadow, radius: 12, x: 0, y: 6)
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                .accessibilityIdentifier("banner-compatibility-notice")
             }
+            .animation(
+                AntigravityMotion.disclosure(reduceMotion: reduceMotion),
+                value: visibleNotice != nil
+            )
         }
         .onAppear {
             var transaction = Transaction()
