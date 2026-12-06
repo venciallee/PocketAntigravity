@@ -1099,7 +1099,9 @@ class CoreDomainStoreTest {
             assertTrue(outcome.queuedInOutbox, "Expected queuedInOutbox=true, outcome=$outcome")
             assertTrue(outcome.hostOfflineDetected, "Expected hostOfflineDetected=true, outcome=$outcome")
             val observedCalls = callMutex.withLock { startCascadeCalls }
-            assertEquals(1, observedCalls, "StartCascade must not fire twice on unregistered host")
+            // The host was verified moments ago by connectCloudRelay, so the relay client grants exactly one
+            // grace retry to absorb Desktop's WebChannel reconnect gap (#249), then marks it dead: never a storm.
+            assertEquals(2, observedCalls, "Unregistered host: single grace retry for a just-verified instance, never more")
             assertFalse(coordinator.connectionState.value.activeHost?.isOnline == true, "Active host must flip offline immediately")
             assertFalse(coordinator.isCascadeActivelyStreaming(outcome.resolvedCascadeId), "Queued offline turn must never appear streaming")
             val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == outcome.resolvedCascadeId }
@@ -8114,6 +8116,7 @@ class CoreDomainStoreTest {
                 projectSlug = "demo-repo",
                 workspaceUri = "file:///Users/dev/demo-repo",
                 status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 1,
                 isCloud = false,
                 originInstanceUuid = "dev-workstation-v2",
                 originHostName = "dev-workstation",
@@ -8161,6 +8164,7 @@ class CoreDomainStoreTest {
                 projectSlug = "cloud:demo-repo",
                 workspaceUri = "cloud://demo-repo",
                 status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 1,
                 isCloud = true,
             ),
         )
