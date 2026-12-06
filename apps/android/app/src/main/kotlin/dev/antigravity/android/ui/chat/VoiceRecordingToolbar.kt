@@ -186,7 +186,7 @@ fun ComposerMorphingToolbar(
                 if (isVoiceActive) base.testTag("composer-voice-recording-bar") else base
             },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (isVoiceActive) 6.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // 1. Left Shared Anchor: `+` smoothly rotates 45° into `×` with blooming circular pill
         Box(
@@ -254,7 +254,7 @@ fun ComposerMorphingToolbar(
                             if (chromeBlurDp > 0.1.dp) base.blur(chromeBlurDp) else base
                         },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     content = idleCenterContent,
                 )
             }

@@ -1507,7 +1507,7 @@ fun AgentsHomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (workspaceState.attachedComposerChips.isNotEmpty()) {
                                     ComposerAttachmentsStrip(
@@ -1543,12 +1543,15 @@ fun AgentsHomeScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 42.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(homeEditHighlightBg)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
                                         .focusRequester(homeInputFocusRequester)
                                         .testTag("home-composer-input"),
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 16.sp,
+                                        lineHeight = 22.sp,
                                         color = colors.inkReading,
                                     ),
                                     cursorBrush = SolidColor(colors.accentPeriwinkle),
@@ -1645,54 +1648,61 @@ fun AgentsHomeScreen(
                                         }
                                     },
                                     idleCenterContent = {
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    onOpenModelPicker()
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                                .testTag("btn-model-picker"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        // Wrap model pill inside a non-clickable weighted container so trailing empty
+                                        // space between the model label and permissions icon never triggers model selection.
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.CenterStart,
                                         ) {
-                                            Text(
-                                                text = modelPillParts.name,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (!modelPillParts.effort.isNullOrBlank()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable(enabled = !voiceController.isVoiceSessionUiActive) {
+                                                        keyboardController?.hide()
+                                                        focusManager.clearFocus()
+                                                        onOpenModelPicker()
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                    .testTag("btn-model-picker"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
                                                 Text(
-                                                    text = modelPillParts.effort,
+                                                    text = modelPillParts.name,
                                                     style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Normal,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
                                                     ),
-                                                    color = colors.inkSecondary,
+                                                    color = colors.inkReading,
                                                     maxLines = 1,
-                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (!modelPillParts.effort.isNullOrBlank()) {
+                                                    Text(
+                                                        text = modelPillParts.effort,
+                                                        style = MaterialTheme.typography.labelMedium.copy(
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.Normal,
+                                                        ),
+                                                        color = colors.inkSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = tr("Select model", "选择模型"),
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(15.dp),
                                                 )
                                             }
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Select model", "选择模型"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(15.dp),
-                                            )
                                         }
 
                                         // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield, aligned with iOS & CascadeChatScreen)
                                         Surface(
                                             onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
+                                            enabled = !voiceController.isVoiceSessionUiActive,
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .semantics { stateDescription = activePermissionPreset.rawValue }
