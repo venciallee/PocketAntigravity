@@ -239,6 +239,9 @@ fun AntigravityAppRoot(
             },
         )
     }
+    var chatMentionTriggerNonce by remember { mutableStateOf(0) }
+    var chatSlashTriggerNonce by remember { mutableStateOf(0) }
+    var chatForceSlashPopupNonce by remember { mutableStateOf(0) }
     var previewFileDiffTarget by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Pair<String, Int?>?>(null) }
     var isDrawerOpen by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(startsWithSidebarOpen) }
     val drawerProgress = remember(initialVerifyScene, initialShowcaseScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
@@ -946,6 +949,14 @@ fun AntigravityAppRoot(
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
                             onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
+                            onOpenCustomizations = {
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = "",
+                                        isGlobalCustomizations = true,
+                                    ),
+                                )
+                            },
                             onOpenReSignIn = {
                                 val relayUrl = connectionState.activeHost?.endpointUrl
                                     ?.takeIf { it.startsWith("https://") }
@@ -1067,6 +1078,19 @@ fun AntigravityAppRoot(
                                     dismissKeyboard()
                                     activeChatOverlay = ChatOverlaySheet.VOICE_MODE
                                 },
+                                onOpenCustomizations = {
+                                    dismissKeyboard()
+                                    activeChatOverlay = ChatOverlaySheet.NONE
+                                    navigateTo(
+                                        AppRoute.RulesAndSkills(
+                                            projectName = "",
+                                            isGlobalCustomizations = true,
+                                        ),
+                                    )
+                                },
+                                mentionTriggerNonce = chatMentionTriggerNonce,
+                                slashTriggerNonce = chatSlashTriggerNonce,
+                                forceSlashPopupNonce = chatForceSlashPopupNonce,
                                 onBiometricPrompt = onBiometricPrompt,
                                 onRetryLoadSteps = {
                                     if (coordinator.chatState.value.pendingDraftConversation != null &&
@@ -1095,10 +1119,45 @@ fun AntigravityAppRoot(
                             when (activeChatOverlay) {
                                 ChatOverlaySheet.NONE -> Unit
                                 ChatOverlaySheet.ADD_CONTEXT -> {
+                                    val chatIsCloud = isCloudConversation(route.cascadeId, activeChatSummary)
                                     AddContextSheetScreen(
                                         coordinator = coordinator,
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         showHomeBackdrop = false,
+                                        isCloudSessionOverride = chatIsCloud,
+                                        workspaceUriOverride = activeChatSummary?.workspaceUri,
+                                        instanceUuidOverride = activeChatSummary?.originInstanceUuid,
+                                        onTriggerMentions = { token ->
+                                            val updated = dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                                coordinator.chatState.value.draftInputText,
+                                                token = token,
+                                            )
+                                            coordinator.chatStore.setDraftInputText(updated)
+                                            chatMentionTriggerNonce += 1
+                                        },
+                                        onTriggerActions = {
+                                            val prepared = dev.antigravity.shared.model.MentionContextEngine.prepareSlashTriggerDraft(
+                                                coordinator.chatState.value.draftInputText,
+                                            )
+                                            if (prepared != null) {
+                                                coordinator.chatStore.setDraftInputText(prepared)
+                                                chatSlashTriggerNonce += 1
+                                            } else {
+                                                chatForceSlashPopupNonce += 1
+                                            }
+                                        },
+                                        onActivateBrowserWorkflow = {
+                                            coordinator.chatStore.setComposerWorkflowCommand("/browser")
+                                        },
+                                        onOpenDriveSetup = {
+                                            dismissKeyboard()
+                                            navigateTo(
+                                                AppRoute.RulesAndSkills(
+                                                    projectName = "",
+                                                    isGlobalCustomizations = true,
+                                                ),
+                                            )
+                                        },
                                     )
                                 }
 
@@ -1197,6 +1256,14 @@ fun AntigravityAppRoot(
                             coordinator = coordinator,
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                             showHomeBackdrop = true,
+                            onOpenDriveSetup = {
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = "",
+                                        isGlobalCustomizations = true,
+                                    ),
+                                )
+                            },
                         )
                     }
 
@@ -1327,13 +1394,21 @@ fun AntigravityAppRoot(
                                     scannedInput = route.targetRelayUrl,
                                     webViewFinalUrl = captured.finalUrl,
                                 )
+                                val parsedTarget = RemoteHostInstance.parseRemoteControlTarget(effectiveUrl)
                                 val ckSummary = SapisidHashGenerator.summarizeCookieNames(captured.cookieHeader)
                                 val keySummary = captured.relayApiKey?.let { "len:${it.length}" } ?: "none"
                                 Log.i(
                                     "CloudRelay",
                                     "Android handshake start target=$effectiveUrl authUser=${captured.authUser ?: "auto"} key=$keySummary ck=$ckSummary",
                                 )
-                                currentRoute = AppRoute.Pairing
+                                coordinator.beginOptimisticConnectingSession(
+                                    hostName = parsedTarget?.instanceId.orEmpty(),
+                                    channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                    endpointUrlString = effectiveUrl,
+                                    instanceId = parsedTarget?.instanceId,
+                                )
+                                userExplicitlyOpenedPairing = false
+                                navigateTo(AppRoute.NewConversationHome)
                                 scope.launch {
                                     val result = runCatching {
                                         coordinator.connectCloudRelay(
@@ -1349,12 +1424,17 @@ fun AntigravityAppRoot(
                                             "CloudRelay",
                                             "Android handshake OK host=${hs?.resolvedHostname} instances=${hs?.availableRelayInstances?.size} latencyMs=${hs?.latencyMs}",
                                         )
-                                        navigateTo(AppRoute.NewConversationHome)
+                                        if (currentRoute is AppRoute.Pairing) {
+                                            navigateTo(AppRoute.NewConversationHome)
+                                        }
                                     } else {
                                         Log.w(
                                             "CloudRelay",
                                             "Android handshake failed: ${result.exceptionOrNull()?.message}",
                                         )
+                                        if (!coordinator.connectionState.value.hasPairedBackend) {
+                                            currentRoute = AppRoute.Pairing
+                                        }
                                     }
                                 }
                             },
@@ -1544,6 +1624,14 @@ fun AntigravityAppRoot(
                                     if (existingCookie.isNullOrBlank()) {
                                         navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
                                     } else {
+                                        coordinator.beginOptimisticConnectingSession(
+                                            hostName = relayTarget.instanceId,
+                                            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                            endpointUrlString = relayTarget.canonicalRelayUrlString,
+                                            instanceId = relayTarget.instanceId,
+                                        )
+                                        userExplicitlyOpenedPairing = false
+                                        navigateTo(AppRoute.NewConversationHome)
                                         val result = runCatching {
                                             coordinator.connectCloudRelay(
                                                 relayUrlString = relayTarget.canonicalRelayUrlString,
@@ -1552,9 +1640,13 @@ fun AntigravityAppRoot(
                                             )
                                         }
                                         if (result.isSuccess) {
-                                            navigateTo(AppRoute.NewConversationHome)
+                                            if (currentRoute is AppRoute.Pairing) {
+                                                navigateTo(AppRoute.NewConversationHome)
+                                            }
                                         } else if (result.exceptionOrNull() is dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
                                             navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
+                                        } else if (!coordinator.connectionState.value.hasPairedBackend) {
+                                            currentRoute = AppRoute.Pairing
                                         }
                                     }
                                 }

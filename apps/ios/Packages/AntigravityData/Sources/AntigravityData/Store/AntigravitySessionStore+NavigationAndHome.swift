@@ -101,6 +101,60 @@ extension AntigravitySessionStore {
         )
     }
 
+    /// Resolves the currently reachable Cloud Relay instance backing `(instanceId, hostname)`,
+    /// including Desktop restart / Cloud Relay UUID+suffix rotation (`sameHostFamily`) while
+    /// preserving strict per-UUID isolation for separate devices sharing a plain display name.
+    public func resolveReachableRelayInstance(instanceId: String?, hostname: String?) -> RelayInstanceInfo? {
+        guard isDeviceNetworkReachable else { return nil }
+        if activeHost.channel == .cloudRelay && isCloudReauthRequired {
+            return nil
+        }
+        guard !availableRelayInstances.isEmpty else { return nil }
+        let trimmedId = instanceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if !trimmedId.isEmpty,
+           let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
+            if exact.status.isReachable {
+                return exact
+            }
+            // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
+            // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
+            let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let exactNameLower = exactName.lowercased()
+            if !exactName.isEmpty,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable
+                       && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
+                       && $0.sameHostFamily(as: exactName)
+               }) {
+                return rotated
+            }
+            let trimmedNameLower = trimmedName.lowercased()
+            if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable
+                       && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
+                       && $0.sameHostFamily(as: trimmedName)
+               }) {
+                return rotated
+            }
+            return nil
+        }
+        if !trimmedName.isEmpty {
+            if let byName = availableRelayInstances.first(where: { $0.name == trimmedName && $0.status.isReachable }) {
+                return byName
+            }
+            if let byFamily = availableRelayInstances.first(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
+                return byFamily
+            }
+        }
+        if !trimmedId.isEmpty || !trimmedName.isEmpty {
+            return nil
+        }
+        return availableRelayInstances.first(where: { $0.uuid == activeHost.instanceId && $0.status.isReachable })
+    }
+
     /// Evaluates whether a specific local host (by `instanceId` and/or `hostname`) is currently online,
     /// without falsely falling back to a different device's status.
     public func isLocalHostOnline(instanceId: String?, hostname: String?) -> Bool {
@@ -112,47 +166,7 @@ extension AntigravitySessionStore {
         let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
-            if !trimmedId.isEmpty,
-               let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
-                if exact.status.isReachable {
-                    return true
-                }
-                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
-                // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
-                let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let exactNameLower = exactName.lowercased()
-                if !exactName.isEmpty,
-                   availableRelayInstances.contains(where: {
-                       $0.uuid != exact.uuid && $0.status.isReachable
-                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
-                           && $0.sameHostFamily(as: exactName)
-                   }) {
-                    return true
-                }
-                let trimmedNameLower = trimmedName.lowercased()
-                if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
-                   availableRelayInstances.contains(where: {
-                       $0.uuid != exact.uuid && $0.status.isReachable
-                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
-                           && $0.sameHostFamily(as: trimmedName)
-                   }) {
-                    return true
-                }
-                return false
-            }
-            if !trimmedName.isEmpty {
-                let byNameMatches = availableRelayInstances.filter { $0.name == trimmedName }
-                if byNameMatches.contains(where: \.status.isReachable) {
-                    return true
-                }
-                if availableRelayInstances.contains(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
-                    return true
-                }
-            }
-            if !trimmedId.isEmpty || !trimmedName.isEmpty {
-                return false
-            }
-            return availableRelayInstances.first(where: { $0.uuid == activeHost.instanceId })?.status.isReachable ?? false
+            return resolveReachableRelayInstance(instanceId: trimmedId, hostname: trimmedName) != nil
         }
 
         if !trimmedId.isEmpty,

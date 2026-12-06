@@ -546,10 +546,10 @@ extension AntigravitySessionStore {
         isRestoringSaved: Bool = false
     ) {
         guard !isVerificationMode else { return }
-        let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayHost = trimmedHost.isEmpty
-            ? (channel == .cloudRelay ? "Antigravity Desktop" : "Desktop")
-            : trimmedHost
+        let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+            from: hostName,
+            channel: channel
+        )
         let fallbackURL = URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let resolvedURL = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallbackURL
         let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(endpointURLString)
@@ -801,7 +801,10 @@ extension AntigravitySessionStore {
                     savedAuthUser = cached.authUser
                 }
             }
-            let displayHost = target.instanceId.isEmpty ? "Antigravity Desktop" : target.instanceId
+            let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                from: target.instanceId,
+                channel: .cloudRelay
+            )
             return await connectCloudRelay(
                 relayURLString: trimmed,
                 sessionCookie: effectiveCookie,
@@ -1052,7 +1055,9 @@ extension AntigravitySessionStore {
 
         lastScannedRelayURL = canonicalURLString
         let earlyOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
-        let liveCookieInput: String = skipLiveCookieRead
+        let hasFreshExplicitAuthCookies = !isRestoringSavedSession
+            && SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sessionCookie)
+        let liveCookieInput: String = (skipLiveCookieRead || hasFreshExplicitAuthCookies)
             ? ""
             : ((await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         var trimmedCookie: String = {
@@ -1235,6 +1240,11 @@ extension AntigravitySessionStore {
         Self.logCloudRelayDiagnostic(
             "Handshake start engine=\(engineLabel) origin=\(initialOriginPrefix) target=\(targetBadge) authUser=\(effectiveAuthUser ?? "auto") key=\(keySummary) ck=\(cookieSummary) restore=\(isRestoringSavedSession) strict=\(strictTargetMatch)"
         )
+        if activeEngine != nil {
+            // Subscribe to KMP connectionState before awaiting handshake so `onRelayResolved`
+            // (~1 RTT) immediately updates the top host pill from placeholder to real hostname.
+            startKmpConnectionStateSubscriptionIfNeeded()
+        }
 
         do {
             let handshake: BackendHandshakeResult = try await withThrowingTaskGroup(of: BackendHandshakeResult.self) { group in
@@ -3431,34 +3441,66 @@ extension AntigravitySessionStore {
 
         let keysToPersist = refreshedHostKeys
         let isCloudRelay = updatedHost.channel == .cloudRelay
+        let shouldRefreshAutomations = (selectedTab == .automations)
         let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))
             && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
         Task { [weak self] in
-            if !keysToPersist.isEmpty {
-                await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
-            }
-            if isCloudRelay {
-                await self?.backfillNextCloudConversationsPageIfNeeded()
-            }
-            if needsDeferredInitialSync {
-                await self?.refreshWorkspacesAndSummaries(
-                    forceFullSync: true,
-                    includeAutomations: false,
-                    targetScope: hostOnline ? nil : .antigravityCloud
-                )
-            }
-            if hostOnline {
-                await self?.refreshUserProfile()
-                await self?.refreshPermissionSettings()
-                await self?.refreshModelCatalog()
-                await self?.refreshAutomations()
-                await self?.replayPendingOutbox()
-            } else if isCloudRelay && cloudOnline {
-                await self?.refreshModelCatalog()
-                await self?.refreshAutomations()
-                await self?.replayPendingOutbox()
-            } else if isCloudRelay {
-                await self?.refreshAutomations()
+            guard let self else { return }
+            await withTaskGroup(of: Void.self) { group in
+                if !keysToPersist.isEmpty {
+                    group.addTask { [weak self] in
+                        await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
+                    }
+                }
+                if isCloudRelay {
+                    group.addTask { [weak self] in
+                        await self?.backfillNextCloudConversationsPageIfNeeded()
+                    }
+                }
+                if needsDeferredInitialSync {
+                    group.addTask { [weak self] in
+                        await self?.refreshWorkspacesAndSummaries(
+                            forceFullSync: true,
+                            includeAutomations: false,
+                            targetScope: hostOnline ? nil : .antigravityCloud
+                        )
+                    }
+                }
+                if hostOnline {
+                    group.addTask { [weak self] in
+                        await self?.refreshUserProfile()
+                    }
+                    group.addTask { [weak self] in
+                        await self?.refreshPermissionSettings()
+                    }
+                    group.addTask { [weak self] in
+                        await self?.refreshModelCatalog()
+                    }
+                    if shouldRefreshAutomations {
+                        group.addTask { [weak self] in
+                            await self?.refreshAutomations()
+                        }
+                    }
+                    group.addTask { [weak self] in
+                        await self?.replayPendingOutbox()
+                    }
+                } else if isCloudRelay && cloudOnline {
+                    group.addTask { [weak self] in
+                        await self?.refreshModelCatalog()
+                    }
+                    if shouldRefreshAutomations {
+                        group.addTask { [weak self] in
+                            await self?.refreshAutomations()
+                        }
+                    }
+                    group.addTask { [weak self] in
+                        await self?.replayPendingOutbox()
+                    }
+                } else if isCloudRelay && shouldRefreshAutomations {
+                    group.addTask { [weak self] in
+                        await self?.refreshAutomations()
+                    }
+                }
             }
         }
 

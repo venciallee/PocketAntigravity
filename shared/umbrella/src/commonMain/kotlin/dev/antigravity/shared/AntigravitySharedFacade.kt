@@ -70,6 +70,7 @@ public object AntigravitySharedFacade {
         projectionStorage = InMemoryProjectionStorage(),
         autoPreloadConversations = false,
         enableForegroundHeartbeatLoop = false,
+        enablePostConnectHydration = false,
         liveCookieProvider = liveCookieProvider?.let(::SyncLiveCookieProviderAdapter),
     )
 

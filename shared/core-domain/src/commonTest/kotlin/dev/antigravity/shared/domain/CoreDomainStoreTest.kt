@@ -8207,6 +8207,102 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testOptimisticConnectingHidesRawUuidEmitsResolvedHostnameAndHonorsPostConnectHydrationToggle() = runTest {
+        withContext(Dispatchers.Default) {
+            val rawUuid = "d25a1fd8-86d5-4478-b0aa-112233445566"
+            val validKey = "AI" + "zaSyCOORDPERF000000000000000000000000"
+            var userStatusCalls = 0
+            var observedHostnameDuringConnect: String? = null
+
+            lateinit var coordinator: AntigravityCoreCoordinator
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$rawUuid",["Studio-Mac","2.36.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val urlStr = request.url.toString()
+                        if (urlStr.contains("GetUserStatus")) {
+                            userStatusCalls += 1
+                        }
+                        if (urlStr.contains("GetAllCascadeTrajectories")) {
+                            // Capture ConnectionState while handshake is still in-flight after ListInstances
+                            observedHostnameDuringConnect = coordinator.connectionState.value.activeHost?.hostname
+                        }
+                        val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                enablePostConnectHydration = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. Optimistic initial pairing must sanitize raw UUID into a clean placeholder
+            coordinator.beginOptimisticConnectingSession(
+                hostName = rawUuid,
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrlString = "https://antigravity.google.com/r/$rawUuid",
+                instanceId = rawUuid,
+            )
+            assertEquals("Antigravity Desktop", coordinator.connectionState.value.activeHost?.hostname)
+            assertTrue(coordinator.connectionState.value.hasPairedBackend)
+            assertTrue(coordinator.connectionState.value.isConnecting)
+
+            // 2. Cancelling optimistic initial pairing rolls back hasPairedBackend cleanly
+            coordinator.cancelPendingConnectionAttempt()
+            assertFalse(coordinator.connectionState.value.hasPairedBackend)
+            assertFalse(coordinator.connectionState.value.isConnecting)
+
+            // 3. Re-entering optimistic pairing and connecting emits real hostname before ProxyCommand finishes,
+            //    and enablePostConnectHydration=false avoids duplicate GetUserStatus RPCs on iOS bridge.
+            coordinator.beginOptimisticConnectingSession(
+                hostName = rawUuid,
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrlString = "https://antigravity.google.com/r/$rawUuid",
+                instanceId = rawUuid,
+            )
+            val handshake = coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$rawUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            assertEquals("Studio-Mac", handshake.resolvedHostname)
+            assertEquals("Studio-Mac", observedHostnameDuringConnect, "ConnectionState must resolve real hostname right after ListInstances")
+            kotlinx.coroutines.delay(50L)
+            assertEquals(0, userStatusCalls, "enablePostConnectHydration=false must not duplicate post-connect metadata RPCs")
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testHealthyCloudRelayStreamSkips10sLocalFullSyncPollingWhileKeepingCloudAndUnhealthyFallback() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
