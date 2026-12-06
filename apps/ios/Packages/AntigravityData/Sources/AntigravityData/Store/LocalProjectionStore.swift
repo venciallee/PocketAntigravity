@@ -616,8 +616,10 @@ public actor LocalProjectionStore {
         cachedStepsAccessOrder.removeAll { $0 == cascadeId }
         stepReadMirror.remove(cascadeId)
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
-        let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
+        let fileName = "steps_\(safeKey).json"
+        let file = storageDirectory.appendingPathComponent(fileName)
         try? FileManager.default.removeItem(at: file)
+        persistedStepFileBytesByName?.removeValue(forKey: fileName)
     }
 
     public func loadProjectedStepsBatch(cascadeIds: [String]) -> [String: [CascadeStep]] {

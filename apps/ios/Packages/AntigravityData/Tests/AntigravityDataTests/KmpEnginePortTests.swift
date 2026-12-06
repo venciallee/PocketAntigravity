@@ -3159,7 +3159,8 @@ final class KmpEnginePortTests: XCTestCase {
             "Migrated draft steps must be persisted under the resolved server UUID so reopen never blanks out"
         )
 
-        // 3. Active streaming snapshots with isSnapshotComplete=true debounce disk writes; terminal idle flushes immediately
+        // 3. The first live frame is checkpointed immediately (no streaming starvation), later same-count
+        //    streaming snapshots with isSnapshotComplete=true debounce disk writes, and terminal idle flushes immediately
         let streamCid = "srv-perf-stream-3"
         store.activeCascadeId = streamCid
         store.startKmpLiveChatSubscriptionIfNeeded()
@@ -3179,11 +3180,34 @@ final class KmpEnginePortTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(store.stepsByCascadeId[streamCid]?.count, 2)
-        // Before the 1.2s debounce fires, disk must NOT have been synchronously hammered by the running frame
+        for _ in 0..<40 {
+            let checkpoint = await LocalProjectionStore(storageDirectory: tempDir)
+                .loadProjectedSteps(cascadeId: streamCid)
+            if checkpoint.last?.plannerResponse?.response == "Token chunk 1" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        await engine.emitLiveUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: streamCid,
+                steps: [
+                    CascadeStep(cascadeId: streamCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Stream test"),
+                    CascadeStep(cascadeId: streamCid, stepIndex: 1, type: .plannerResponse, status: .inProgress, plannerResponse: PlannerResponsePayload(response: "Token chunk 1 2"))
+                ],
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: true
+            )
+        )
+        for _ in 0..<25 {
+            if store.stepsByCascadeId[streamCid]?.last?.plannerResponse?.response == "Token chunk 1 2" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId[streamCid]?.last?.plannerResponse?.response, "Token chunk 1 2")
+        // Before the debounce fires, disk must still hold the first-frame checkpoint, not every streaming token
         let diskDuringStream = await LocalProjectionStore(storageDirectory: tempDir)
             .loadProjectedSteps(cascadeId: streamCid)
-        XCTAssertTrue(
-            diskDuringStream.isEmpty,
+        XCTAssertEqual(
+            diskDuringStream.last?.plannerResponse?.response,
+            "Token chunk 1",
             "Actively streaming frames with isSnapshotComplete=true must debounce disk persistence"
         )
 

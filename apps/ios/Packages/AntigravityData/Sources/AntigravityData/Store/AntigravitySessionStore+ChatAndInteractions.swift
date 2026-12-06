@@ -541,6 +541,9 @@ extension AntigravitySessionStore {
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if let self, !resolvedId.isEmpty && resolvedId != targetCascadeId {
+                        // Migration deletes the draft's step file; let the concurrent pre-send save land first
+                        // so it cannot resurrect an orphan `steps_<draftId>.json` afterwards.
+                        await preSendPersistTask.value
                         self.migrateCascadeSession(from: targetCascadeId, to: resolvedId, fallbackSteps: currentSteps)
                         targetCascadeId = resolvedId
                     }
@@ -641,6 +644,7 @@ extension AntigravitySessionStore {
                             )
                         }
                         if let self, !createdId.isEmpty && createdId != targetCascadeId {
+                            await preSendPersistTask.value
                             self.migrateCascadeSession(from: targetCascadeId, to: createdId, fallbackSteps: currentSteps)
                             targetCascadeId = createdId
                         }
@@ -759,6 +763,7 @@ extension AntigravitySessionStore {
                                     )
                                 }
                                 if let self, !freshId.isEmpty && freshId != targetCascadeId {
+                                    await preSendPersistTask.value
                                     self.migrateCascadeSession(from: targetCascadeId, to: freshId, fallbackSteps: currentSteps)
                                     targetCascadeId = freshId
                                 }

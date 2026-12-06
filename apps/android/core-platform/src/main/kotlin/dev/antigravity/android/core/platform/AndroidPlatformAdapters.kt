@@ -509,6 +509,9 @@ class AndroidProjectionStorage(
             lockFor(fileName).withLock {
                 delete(fileName)
             }
+            stepsPruneLock.withLock {
+                persistedStepFileBytesByName?.remove(fileName)
+            }
         }
     }
 
