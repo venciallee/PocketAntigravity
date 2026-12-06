@@ -708,6 +708,7 @@ private class CloudRelayWebCaptureState(
         NONE,
         LOADING_CEILING,
         POST_LOAD_GRACE,
+        DOM_KEY_VERIFY_GRACE,
         API_KEY_VERIFY_GRACE,
     }
 
@@ -843,8 +844,9 @@ private class CloudRelayWebCaptureState(
 
     /**
      * Phase 2 timer: once the relay page finishes loading, complete immediately if `ApiService`
-     * already succeeded, wait a short 1.2s grace if we already saw the key header, or give the
-     * SPA 4.5s to fire its initial `ListInstances` call before DOM inspection fallback.
+     * already succeeded, wait a short 800ms grace if we already saw the key header, eagerly inspect
+     * DOM `WIZ_global_data` (1.2s grace once key is found), or give the SPA 2.5s to fire its
+     * initial `ListInstances` call before falling back.
      */
     fun onRelayPageFinished(
         liveHost: String,
@@ -876,7 +878,45 @@ private class CloudRelayWebCaptureState(
                 handler = handler,
                 reason = "pageFinishedKeyGrace",
             )
-        } else if (pendingTimerMode != TimerMode.POST_LOAD_GRACE) {
+            return
+        }
+        if (hasCookies && candidateApiKey != null) {
+            if (pendingTimerMode != TimerMode.DOM_KEY_VERIFY_GRACE && pendingTimerMode != TimerMode.API_KEY_VERIFY_GRACE) {
+                scheduleCaptureTimer(
+                    mode = TimerMode.DOM_KEY_VERIFY_GRACE,
+                    delayMs = DOM_KEY_VERIFY_GRACE_DELAY_MS,
+                    liveHost = liveHost,
+                    webView = webView,
+                    handler = handler,
+                    reason = "domKeyVerifyGrace",
+                )
+            }
+            return
+        }
+        if (hasCookies && webView != null) {
+            runCatching {
+                webView.evaluateJavascript(ANDROID_API_KEY_INSPECT_JS) { rawResult ->
+                    handler.post {
+                        if (didComplete || didObserveApiServiceSuccess || verifiedApiKey != null) return@post
+                        val inspectedKey = parseEvaluateJsStringResult(rawResult)
+                        if (inspectedKey != null) {
+                            candidateApiKey = inspectedKey
+                            if (pendingTimerMode != TimerMode.DOM_KEY_VERIFY_GRACE && pendingTimerMode != TimerMode.API_KEY_VERIFY_GRACE) {
+                                scheduleCaptureTimer(
+                                    mode = TimerMode.DOM_KEY_VERIFY_GRACE,
+                                    delayMs = DOM_KEY_VERIFY_GRACE_DELAY_MS,
+                                    liveHost = liveHost,
+                                    webView = webView,
+                                    handler = handler,
+                                    reason = "domKeyVerifyGrace",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (pendingTimerMode != TimerMode.POST_LOAD_GRACE && pendingTimerMode != TimerMode.DOM_KEY_VERIFY_GRACE) {
             scheduleCaptureTimer(
                 mode = TimerMode.POST_LOAD_GRACE,
                 delayMs = POST_LOAD_FALLBACK_CAPTURE_DELAY_MS,
@@ -1048,10 +1088,11 @@ private class CloudRelayWebCaptureState(
     }
 
     companion object {
-        private const val LOADING_SAFETY_CAPTURE_DELAY_MS = 14_000L
-        private const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 5_500L
-        private const val API_KEY_VERIFY_GRACE_DELAY_MS = 1_200L
-        private const val COOKIE_FLUSH_DELAY_MS = 150L
+        private const val LOADING_SAFETY_CAPTURE_DELAY_MS = 8_000L
+        private const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 2_500L
+        private const val DOM_KEY_VERIFY_GRACE_DELAY_MS = 1_200L
+        private const val API_KEY_VERIFY_GRACE_DELAY_MS = 800L
+        private const val COOKIE_FLUSH_DELAY_MS = 50L
         private const val DOM_INSPECT_TIMEOUT_MS = 600L
     }
 }

@@ -205,7 +205,8 @@ public struct AntigravityApp: App {
                     .flatMap { URL(string: $0.relayOrigin)?.host } ?? "antigravity.google.com"
                 if let webKitCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(
                     forHost: targetHost,
-                    allowColdWebKitWakeup: true
+                    allowColdWebKitWakeup: true,
+                    allowEmptyCookieWarmup: true
                 ),
                    SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(webKitCookie),
                    webKitCookie != saved.sessionCookie {
@@ -361,7 +362,10 @@ public struct AntigravityApp: App {
                     endpointURLString: targetURL
                 )
             } else if let target = RemoteHostInstance.parseRemoteControlTarget(rawURL) {
-                let displayHost = target.instanceId.isEmpty ? "Antigravity Desktop" : target.instanceId
+                let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                    from: target.instanceId,
+                    channel: .cloudRelay
+                )
                 activeStore.beginOptimisticConnectingSession(
                     hostName: displayHost,
                     channel: .cloudRelay,

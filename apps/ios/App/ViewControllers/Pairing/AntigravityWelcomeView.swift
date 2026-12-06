@@ -257,7 +257,10 @@ public struct AntigravityWelcomeView: View {
                     let activeStore = store
                     let onConnectedCallback = onConnected
                     let parsed = RemoteHostInstance.parseRemoteControlTarget(effectiveURL)
-                    let displayHost = parsed?.instanceId.isEmpty == false ? parsed!.instanceId : "Antigravity Desktop"
+                    let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                        from: parsed?.instanceId,
+                        channel: .cloudRelay
+                    )
                     activeStore.beginOptimisticConnectingSession(
                         hostName: displayHost,
                         channel: .cloudRelay,

@@ -123,6 +123,7 @@ public class AntigravityCoreCoordinator(
     ),
     private val autoPreloadConversations: Boolean = true,
     private val enableForegroundHeartbeatLoop: Boolean = true,
+    private val enablePostConnectHydration: Boolean = true,
     private val liveCookieProvider: LiveCookieProvider? = null,
     clientFactory: (
         host: RemoteHostInstance,
@@ -572,6 +573,23 @@ public class AntigravityCoreCoordinator(
         }
         onHandshakeSucceeded(handshake, startSummaryStream)
         return handshake
+    }
+
+    public fun beginOptimisticConnectingSession(
+        hostName: String,
+        channel: RemoteConnectionChannel,
+        endpointUrlString: String,
+        instanceId: String? = null,
+        isRestoringSaved: Boolean = false,
+    ) {
+        if (isVerificationMode) return
+        connectionStore.beginOptimisticConnectingSession(
+            hostName = hostName,
+            channel = channel,
+            endpointUrlString = endpointUrlString,
+            instanceId = instanceId,
+            isRestoringSaved = isRestoringSaved,
+        )
     }
 
     public fun cancelPendingConnectionAttempt() {
@@ -6326,151 +6344,153 @@ public class AntigravityCoreCoordinator(
             if (startSummaryStream && handshake.isSelectedHostOnline) {
                 startManagedSummaryStream(client, host)
             }
-            if (host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
-                (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
-            ) {
-                val activeScope = if (handshake.isSelectedHostOnline) {
-                    connectionStore.state.value.selectedHostScope
-                } else {
-                    AgentsHostFilterScope.AntigravityCloud
-                }
-                val generation = hostSwitchGeneration
-                val topologyEpochAtLaunch = relayTopologyEpoch.value
-                val offlineEpoch = relayOfflineEpoch.value
-                postConnectSyncJob?.cancel()
-                postConnectSyncJob = scope.launch {
-                    try {
-                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
-                        val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
-                            client = client,
-                            host = host,
-                            hostScope = activeScope,
-                            skipRelayListRefresh = true,
-                        )
-                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
-                        val liveScope = connectionStore.state.value.selectedHostScope
-                        val latestRelayInstances = client.currentCachedRelayInstances().ifEmpty { synced.availableRelayInstances }
-                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
-                        if (relayTopologyEpoch.value == topologyEpochAtLaunch) {
-                            if (latestRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
+            if (enablePostConnectHydration) {
+                if (host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                    (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
+                ) {
+                    val activeScope = if (handshake.isSelectedHostOnline) {
+                        connectionStore.state.value.selectedHostScope
+                    } else {
+                        AgentsHostFilterScope.AntigravityCloud
+                    }
+                    val generation = hostSwitchGeneration
+                    val topologyEpochAtLaunch = relayTopologyEpoch.value
+                    val offlineEpoch = relayOfflineEpoch.value
+                    postConnectSyncJob?.cancel()
+                    postConnectSyncJob = scope.launch {
+                        try {
+                            if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
+                            val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
+                                client = client,
+                                host = host,
+                                hostScope = activeScope,
+                                skipRelayListRefresh = true,
+                            )
+                            if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
+                            val liveScope = connectionStore.state.value.selectedHostScope
+                            val latestRelayInstances = client.currentCachedRelayInstances().ifEmpty { synced.availableRelayInstances }
+                            if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
+                            if (relayTopologyEpoch.value == topologyEpochAtLaunch) {
+                                if (latestRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
+                                    connectionStore.syncRelayInstances(
+                                        instances = latestRelayInstances,
+                                        latencyMs = synced.latencyMs,
+                                        succeededInstanceUuids = synced.succeededInstanceUuids,
+                                        allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
+                                        cloudSucceeded = synced.cloudSucceeded,
+                                    )
+                                }
+                                if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
+                                    val relayStillReachable = latestRelayInstances.any {
+                                        (it.uuid == host.instanceId || it.name == host.hostname) && it.status.isReachable
+                                    }
+                                    if (!relayStillReachable) {
+                                        connectionStore.markInstanceOffline(
+                                            instanceUuid = host.instanceId,
+                                            errorMessage = "${host.hostname} is currently offline.",
+                                        )
+                                    }
+                                } else if (synced.succeededInstanceUuids.isEmpty() &&
+                                    !synced.cloudSucceeded &&
+                                    latestRelayInstances.isNotEmpty() &&
+                                    latestRelayInstances.all { !it.status.isReachable }
+                                ) {
+                                    connectionStore.markAllChannelHostsOffline(
+                                        errorMessage = "No reachable Antigravity Desktop instances online",
+                                    )
+                                }
+                            } else if (synced.cloudSucceeded) {
                                 connectionStore.syncRelayInstances(
-                                    instances = latestRelayInstances,
+                                    instances = emptyList(),
                                     latencyMs = synced.latencyMs,
                                     succeededInstanceUuids = synced.succeededInstanceUuids,
                                     allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
-                                    cloudSucceeded = synced.cloudSucceeded,
+                                    cloudSucceeded = true,
                                 )
                             }
-                            if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
-                                val relayStillReachable = latestRelayInstances.any {
-                                    (it.uuid == host.instanceId || it.name == host.hostname) && it.status.isReachable
-                                }
-                                if (!relayStillReachable) {
-                                    connectionStore.markInstanceOffline(
-                                        instanceUuid = host.instanceId,
-                                        errorMessage = "${host.hostname} is currently offline.",
-                                    )
-                                }
-                            } else if (synced.succeededInstanceUuids.isEmpty() &&
-                                !synced.cloudSucceeded &&
-                                latestRelayInstances.isNotEmpty() &&
-                                latestRelayInstances.all { !it.status.isReachable }
+                            reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
+                            scheduleConversationPreload()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (hostSwitchGeneration == generation &&
+                                relayTopologyEpoch.value == topologyEpochAtLaunch &&
+                                ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
                             ) {
-                                connectionStore.markAllChannelHostsOffline(
-                                    errorMessage = "No reachable Antigravity Desktop instances online",
+                                if (host.instanceId.isNotBlank()) {
+                                    client.markRelayInstancesDisconnected(setOf(host.instanceId))
+                                }
+                                connectionStore.markInstanceOffline(
+                                    instanceUuid = host.instanceId,
+                                    errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
                                 )
                             }
-                        } else if (synced.cloudSucceeded) {
-                            connectionStore.syncRelayInstances(
-                                instances = emptyList(),
-                                latencyMs = synced.latencyMs,
-                                succeededInstanceUuids = synced.succeededInstanceUuids,
-                                allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
-                                cloudSucceeded = true,
-                            )
-                        }
-                        reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
-                        scheduleConversationPreload()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (hostSwitchGeneration == generation &&
-                            relayTopologyEpoch.value == topologyEpochAtLaunch &&
-                            ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-                        ) {
-                            if (host.instanceId.isNotBlank()) {
-                                client.markRelayInstancesDisconnected(setOf(host.instanceId))
-                            }
-                            connectionStore.markInstanceOffline(
-                                instanceUuid = host.instanceId,
-                                errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
-                            )
                         }
                     }
+                } else if (handshake.isSelectedHostOnline) {
+                    scheduleConversationPreload()
                 }
-            } else if (handshake.isSelectedHostOnline) {
-                scheduleConversationPreload()
-            }
-            val hasLocalHostForMetadata =
-                host.channel != RemoteConnectionChannel.CLOUD_RELAY ||
-                    handshake.isSelectedHostOnline ||
-                    connectionStore.state.value.hasAnyOnlineLocalHost
-            if (hasLocalHostForMetadata) {
-                scope.launch {
-                    try {
-                        refreshModelCatalog()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Best-effort live model catalog hydration; sheet refreshes again on open.
-                    }
-                }
-                scope.launch {
-                    try {
-                        refreshUserProfile()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
-                    }
-                }
-                scope.launch {
-                    try {
-                        refreshPermissionSettings()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Best-effort synced permission settings hydration; Settings refreshes again on open.
-                    }
-                }
-                if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) {
+                val hasLocalHostForMetadata =
+                    host.channel != RemoteConnectionChannel.CLOUD_RELAY ||
+                        handshake.isSelectedHostOnline ||
+                        connectionStore.state.value.hasAnyOnlineLocalHost
+                if (hasLocalHostForMetadata) {
                     scope.launch {
                         try {
-                            refreshCustomizations()
+                            refreshModelCatalog()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
-                            // Best-effort live skills/customizations hydration on direct hosts.
+                            // Best-effort live model catalog hydration; sheet refreshes again on open.
+                        }
+                    }
+                    scope.launch {
+                        try {
+                            refreshUserProfile()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
+                        }
+                    }
+                    scope.launch {
+                        try {
+                            refreshPermissionSettings()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort synced permission settings hydration; Settings refreshes again on open.
+                        }
+                    }
+                    if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) {
+                        scope.launch {
+                            try {
+                                refreshCustomizations()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Best-effort live skills/customizations hydration on direct hosts.
+                            }
                         }
                     }
                 }
-            }
-            if (projectionStorage.loadPendingOutbox().isNotEmpty()) {
-                scope.launch {
-                    try {
-                        val liveConn = connectionStore.state.value
-                        if (liveConn.isConnected || liveConn.isCloudOnline) {
-                            val settings = settingsStore.state.value
-                            replayPendingOutbox(
-                                modelId = settings.selectedModelId,
-                                effort = settings.selectedEffort,
-                                mode = settings.selectedMode,
-                            )
+                if (projectionStorage.loadPendingOutbox().isNotEmpty()) {
+                    scope.launch {
+                        try {
+                            val liveConn = connectionStore.state.value
+                            if (liveConn.isConnected || liveConn.isCloudOnline) {
+                                val settings = settingsStore.state.value
+                                replayPendingOutbox(
+                                    modelId = settings.selectedModelId,
+                                    effort = settings.selectedEffort,
+                                    mode = settings.selectedMode,
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort outbox replay after reconnect; never crash process.
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Best-effort outbox replay after reconnect; never crash process.
                     }
                 }
             }

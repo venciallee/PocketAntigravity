@@ -921,8 +921,35 @@ public final class AntigravitySessionStore {
     internal func applyKmpConnectionStateSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
         guard !isVerificationMode,
               !isNetworkingSuspended,
-              !isConnectingToBackend,
               !isSwitchingHost else {
+            return
+        }
+        // Progressive handshake feedback: even while `isConnectingToBackend` is still true (waiting
+        // on initial workspace/summary sync), immediately apply the real resolved hostname & relay
+        // roster as soon as KMP's `ListInstances` completes (~1 RTT) so the top pill never sits on
+        // a placeholder label longer than necessary.
+        if isConnectingToBackend {
+            if (snapshot.isCloudRelay || activeHost.channel == .cloudRelay),
+               let resolvedName = snapshot.activeHostName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !resolvedName.isEmpty,
+               resolvedName != "Antigravity Desktop",
+               !RemoteHostInstance.isRawUuidPlaceholder(resolvedName) {
+                var updated = activeHost
+                if let resolvedId = snapshot.activeHostInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !resolvedId.isEmpty,
+                   resolvedId != "unpaired" {
+                    updated.instanceId = resolvedId
+                }
+                updated.hostname = resolvedName
+                activeHost = updated
+                if let idx = hosts.firstIndex(where: { $0.instanceId == updated.instanceId || RemoteHostInstance.isRawUuidPlaceholder($0.hostname) || $0.hostname == "Antigravity Desktop" }) {
+                    hosts[idx] = updated
+                }
+                if !snapshot.availableRelayInstances.isEmpty {
+                    availableRelayInstances = snapshot.availableRelayInstances
+                }
+                connectionStatusText = "Syncing · \(resolvedName)..."
+            }
             return
         }
         guard snapshot.hasPairedBackend || snapshot.isConnected || snapshot.isCloudOnline || !snapshot.availableRelayInstances.isEmpty else {

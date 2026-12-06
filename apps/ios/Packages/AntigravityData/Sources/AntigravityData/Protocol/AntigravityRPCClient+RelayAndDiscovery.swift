@@ -738,15 +738,17 @@ extension AntigravityRPCClient {
                 prewarmedCloudTask = Task {
                     async let p = self.fetchCloudProjects(
                         candidateInstances: [],
-                        timeoutInterval: 8.0,
-                        allowApiKeyRefresh: false
+                        timeoutInterval: 4.0,
+                        allowApiKeyRefresh: false,
+                        maxRetries: 0
                     )
                     async let s = self.fetchCloudSummariesAcrossInstances(
                         candidates: [],
-                        timeoutInterval: 10.0,
+                        timeoutInterval: 5.0,
                         includeJetboxSnapshot: false,
                         lightweightPoll: false,
-                        allowApiKeyRefresh: false
+                        allowApiKeyRefresh: false,
+                        maxRetries: 0
                     )
                     return await (projects: p, summaries: s)
                 }
@@ -827,7 +829,7 @@ extension AntigravityRPCClient {
         )
         if channel == .cloudRelay {
             let resolveElapsed = max(0.0, Date().timeIntervalSince(start))
-            let initialSyncBudget = min(8.5, max(3.5, 17.0 - resolveElapsed))
+            let initialSyncBudget = min(4.5, max(2.5, 9.0 - resolveElapsed))
             let capturedInstances = allRelayInstances
             let capturedPrewarmTask = prewarmedCloudTask
             let targetUuidForSync = (!allowCrossHostFallback && isSelectedHostOnline) ? selectedUuid : nil
@@ -856,7 +858,8 @@ extension AntigravityRPCClient {
                             includeLocal: includeLocalForSync,
                             includeCloud: true,
                             includeJetboxSnapshot: false,
-                            prewarmedCloudTask: capturedPrewarmTask
+                            prewarmedCloudTask: capturedPrewarmTask,
+                            isInitialHandshake: true
                         )
                         return .completed(res)
                     } catch let err as AntigravityRPCError {
@@ -872,7 +875,7 @@ extension AntigravityRPCClient {
                     }
                 }
                 group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(initialSyncBudget * 1_000_000_000))
+                    try await Task.sleep(nanoseconds: UInt64((initialSyncBudget + 0.75) * 1_000_000_000))
                     return .deferred
                 }
                 let first = try await group.next() ?? .deferred
@@ -1373,7 +1376,8 @@ extension AntigravityRPCClient {
         prewarmedCloudTask: Task<(
             projects: (projects: [ProjectWorkspace], warmingUp: Bool),
             summaries: (summaries: [CascadeSummary], succeeded: Bool)
-        ), Never>? = nil
+        ), Never>? = nil,
+        isInitialHandshake: Bool = false
     ) async throws -> (
         workspaces: [WorkspaceInfo],
         summaries: [CascadeSummary],
@@ -1442,6 +1446,15 @@ extension AntigravityRPCClient {
         let boundedRelayCallTimeout: TimeInterval? = (channel == .cloudRelay)
             ? min(timeoutInterval ?? 8.0, 8.0)
             : timeoutInterval
+        let secondaryPeerHandshakeTimeout: TimeInterval = min(boundedRelayCallTimeout ?? 2.5, 2.5)
+        let cloudProjectsTimeout: TimeInterval? = isInitialHandshake
+            ? min(boundedRelayCallTimeout ?? 3.5, 3.5)
+            : boundedRelayCallTimeout
+        let cloudSummariesTimeout: TimeInterval? = isInitialHandshake
+            ? min(boundedRelayCallTimeout ?? 4.0, 4.0)
+            : boundedRelayCallTimeout
+        let cloudMaxRetries = isInitialHandshake ? 0 : 3
+        let allowCloudDesktopFallback = shouldFallbackCloudToDesktopRelay()
 
         // 1. Kick off Antigravity Cloud (`BACKEND_TYPE_REMOTE_AICODE`) projects fetch concurrently
         //    (reusing any `t=0` prewarmed Direct OnePlatform task launched alongside `ListInstances`).
@@ -1451,13 +1464,14 @@ extension AntigravityRPCClient {
             guard shouldQueryCloudProjects else { return (cachedCloudValues, false) }
             if let prewarmedCloudTask {
                 let prewarmed = await prewarmedCloudTask.value
-                if !prewarmed.projects.projects.isEmpty || reachableInstances.isEmpty {
+                if !prewarmed.projects.projects.isEmpty || reachableInstances.isEmpty || !allowCloudDesktopFallback {
                     return prewarmed.projects
                 }
             }
             return await self.fetchCloudProjects(
                 candidateInstances: reachableInstances,
-                timeoutInterval: boundedRelayCallTimeout
+                timeoutInterval: cloudProjectsTimeout,
+                maxRetries: cloudMaxRetries
             )
         }()
 
@@ -1487,15 +1501,16 @@ extension AntigravityRPCClient {
                 guard shouldFetchCloud else { return ([], false) }
                 if let prewarmedCloudTask {
                     let prewarmed = await prewarmedCloudTask.value
-                    if prewarmed.summaries.succeeded || orderedCloudCandidates.isEmpty {
+                    if prewarmed.summaries.succeeded || orderedCloudCandidates.isEmpty || !allowCloudDesktopFallback {
                         return prewarmed.summaries
                     }
                 }
                 return await self.fetchCloudSummariesAcrossInstances(
                     candidates: orderedCloudCandidates,
-                    timeoutInterval: boundedRelayCallTimeout,
+                    timeoutInterval: cloudSummariesTimeout,
                     includeJetboxSnapshot: includeJetboxSnapshot,
-                    lightweightPoll: lightweightPoll
+                    lightweightPoll: lightweightPoll,
+                    maxRetries: cloudMaxRetries
                 )
             }()
 
@@ -1513,18 +1528,22 @@ extension AntigravityRPCClient {
             if !localInstancesToQuery.isEmpty {
                 await withTaskGroup(of: (String, LocalFetchEntry).self) { group in
                     for inst in localInstancesToQuery {
+                        let isPrimaryTarget = (inst.uuid == primaryLocalUuid) || localInstancesToQuery.count <= 1
+                        let instTimeout: TimeInterval? = (isInitialHandshake && !isPrimaryTarget)
+                            ? secondaryPeerHandshakeTimeout
+                            : boundedRelayCallTimeout
                         let shouldFetchLocalJetbox = includeJetboxSnapshot
                             && (localInstancesToQuery.count <= 1 || inst.uuid == primaryLocalUuid)
                         group.addTask {
                             async let wsOutcomeTask = self.fetchWorkspaceInfosOutcome(
                                 instanceUuidOverride: inst.uuid,
                                 originHostName: inst.name,
-                                timeoutInterval: boundedRelayCallTimeout
+                                timeoutInterval: instTimeout
                             )
                             async let memTask = self.fetchTrajectoriesResult(
                                 instanceUuidOverride: inst.uuid,
                                 originHostName: inst.name,
-                                timeoutInterval: boundedRelayCallTimeout
+                                timeoutInterval: instTimeout
                             )
                             async let jbLocalTask: [CascadeSummary] = shouldFetchLocalJetbox
                                 ? self.fetchJetboxSummariesSnapshot(
@@ -2087,7 +2106,8 @@ extension AntigravityRPCClient {
         timeoutInterval: TimeInterval?,
         includeJetboxSnapshot: Bool = true,
         lightweightPoll: Bool = false,
-        allowApiKeyRefresh: Bool = true
+        allowApiKeyRefresh: Bool = true,
+        maxRetries: Int = 3
     ) async -> (summaries: [CascadeSummary], succeeded: Bool) {
         let cloudProjectsSnapshot = self.cachedCloudProjectsById
 
@@ -2096,7 +2116,7 @@ extension AntigravityRPCClient {
         // `nextPageToken` for non-blocking background backfill, working even when all Desktop Macs are offline.
         if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
             let startTs = Date()
-            let callTimeout = max(timeoutInterval ?? 20.0, 20.0)
+            let callTimeout = timeoutInterval ?? 20.0
             let pageSize = lightweightPoll ? 20 : 50
             var combined: [String: CascadeSummary] = [:]
             var succeededDirect = false
@@ -2112,6 +2132,7 @@ extension AntigravityRPCClient {
                     rpcMethod: "ListConversations",
                     requestBody: reqBody,
                     timeoutInterval: callTimeout,
+                    maxRetries: maxRetries,
                     allowApiKeyRefresh: allowApiKeyRefresh
                 )
                 switch res {
@@ -2547,7 +2568,8 @@ extension AntigravityRPCClient {
     public func fetchCloudProjects(
         candidateInstances: [RelayInstanceInfo] = [],
         timeoutInterval: TimeInterval? = nil,
-        allowApiKeyRefresh: Bool = true
+        allowApiKeyRefresh: Bool = true,
+        maxRetries: Int = 3
     ) async -> (projects: [ProjectWorkspace], warmingUp: Bool) {
         if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
             let startTs = Date()
@@ -2557,6 +2579,7 @@ extension AntigravityRPCClient {
                     rpcMethod: "ListProjects",
                     requestBody: Data(),
                     timeoutInterval: callTimeout,
+                    maxRetries: maxRetries,
                     allowApiKeyRefresh: allowApiKeyRefresh
                 )
                 switch res {
