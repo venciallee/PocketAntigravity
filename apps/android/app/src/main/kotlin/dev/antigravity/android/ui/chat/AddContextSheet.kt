@@ -333,11 +333,18 @@ fun AddContextSheetScreen(
             val chatState by coordinator.chatState.collectAsState()
             val activeCascadeId = chatState.activeCascadeId
             val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
+            val connectionState by coordinator.connectionState.collectAsState()
+            val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
+                null
+            } else {
+                workspaceState.projects.firstOrNull { !it.isNoProject && it.id == workspaceState.selectedProjectId }
+            }
             val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
-                ?: workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.workspaceUri
+                ?: selectedNamedProject?.workspaceUri
                 ?: ""
             val isCloudSession = activeSummary?.isCloud
-                ?: (workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD)
+                ?: selectedNamedProject?.let { it.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD }
+                ?: (connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
             var liveSearchResult by remember(drilldownCategory, activeWorkspaceUri) {
                 mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty)
             }

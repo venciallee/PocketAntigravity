@@ -487,6 +487,14 @@ public enum AntigravityCloudDetector {
             || lower == "未选项目"
     }
 
+    /// Returns `true` when `rawSlug` represents an explicit standalone / "No Project" selection
+    /// (e.g. `"Recents"`, `"No Project"`, `"outside-of-project"`, `"cloud:Recents"`), distinguishing
+    /// it from an empty/unset selection (`""`) that should still auto-default to a scoped repository.
+    public static func isExplicitNoProjectSelection(_ rawSlug: String) -> Bool {
+        let trimmed = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && isNoProjectSlug(trimmed)
+    }
+
     public static func nonSentinelCloudProjectId(_ rawProjectId: String?) -> String? {
         guard let trimmed = rawProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
