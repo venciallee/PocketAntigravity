@@ -61,6 +61,126 @@ public struct ChatPullToRefreshPolicy: Equatable, Sendable {
     }
 }
 
+/// Pure tail-window resolution policy for long chat timelines.
+///
+/// Anchors the top boundary of the rendered slice by `anchoredTopItemId` instead of taking a
+/// sliding `suffix(visibleTailLimit)` on every render, so appending new user messages or streaming
+/// steps at the tail NEVER evicts items from the top of `LazyVStack` / `LazyColumn` (preventing
+/// top-shift blank viewports and scroll jumps), while still re-anchoring cleanly when a historical
+/// prefix backfills above an optimistic message or when the user explicitly pages older messages.
+public struct ChatTailWindowResolution: Equatable, Sendable {
+    public let hiddenPrefixCount: Int
+    public let nextAnchoredTopItemId: String?
+    public let nextAnchoredHiddenPrefixCount: Int
+    public let didBackfillHistoryPrepend: Bool
+
+    public init(
+        hiddenPrefixCount: Int,
+        nextAnchoredTopItemId: String?,
+        nextAnchoredHiddenPrefixCount: Int,
+        didBackfillHistoryPrepend: Bool
+    ) {
+        self.hiddenPrefixCount = hiddenPrefixCount
+        self.nextAnchoredTopItemId = nextAnchoredTopItemId
+        self.nextAnchoredHiddenPrefixCount = nextAnchoredHiddenPrefixCount
+        self.didBackfillHistoryPrepend = didBackfillHistoryPrepend
+    }
+}
+
+public enum ChatTailWindowPolicy {
+    public static let defaultPageSize: Int = 60
+
+    public static func resolve(
+        itemIds: [String],
+        anchoredTopItemId: String?,
+        anchoredHiddenPrefixCount: Int,
+        previousTotalCount: Int,
+        pageSize: Int = defaultPageSize,
+        disableWindowing: Bool = false
+    ) -> ChatTailWindowResolution {
+        let safePageSize = max(1, pageSize)
+        guard !itemIds.isEmpty else {
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: 0,
+                nextAnchoredTopItemId: nil,
+                nextAnchoredHiddenPrefixCount: 0,
+                didBackfillHistoryPrepend: false
+            )
+        }
+        if disableWindowing {
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: 0,
+                nextAnchoredTopItemId: itemIds[0],
+                nextAnchoredHiddenPrefixCount: 0,
+                didBackfillHistoryPrepend: false
+            )
+        }
+
+        if let anchorId = anchoredTopItemId {
+            if let foundIdx = itemIds.firstIndex(of: anchorId) {
+                let prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
+                if prependedAboveAnchor >= 3 {
+                    // Historical messages backfilled above the current anchor (e.g. sent while loading).
+                    let startIdx = max(0, itemIds.count - safePageSize)
+                    return ChatTailWindowResolution(
+                        hiddenPrefixCount: startIdx,
+                        nextAnchoredTopItemId: itemIds[startIdx],
+                        nextAnchoredHiddenPrefixCount: startIdx,
+                        didBackfillHistoryPrepend: true
+                    )
+                }
+                // Keep the top boundary pinned so tail appends never evict the oldest rendered row.
+                // Only pull the top boundary back if a large revert shrank the visible slice drastically.
+                let remainingVisible = itemIds.count - foundIdx
+                if foundIdx > 0 && remainingVisible < min(safePageSize, 15) && itemIds.count < previousTotalCount {
+                    let startIdx = max(0, itemIds.count - safePageSize)
+                    return ChatTailWindowResolution(
+                        hiddenPrefixCount: startIdx,
+                        nextAnchoredTopItemId: itemIds[startIdx],
+                        nextAnchoredHiddenPrefixCount: startIdx,
+                        didBackfillHistoryPrepend: false
+                    )
+                }
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount: foundIdx,
+                    nextAnchoredTopItemId: anchorId,
+                    nextAnchoredHiddenPrefixCount: foundIdx,
+                    didBackfillHistoryPrepend: false
+                )
+            }
+
+            // Anchor item is gone (e.g. optimistic step re-indexed during history backfill or reverted).
+            let startIdx = max(0, itemIds.count - safePageSize)
+            let didPrepend = (itemIds.count - previousTotalCount >= 3) && (itemIds[0] != anchorId)
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: startIdx,
+                nextAnchoredTopItemId: itemIds[startIdx],
+                nextAnchoredHiddenPrefixCount: startIdx,
+                didBackfillHistoryPrepend: didPrepend
+            )
+        }
+
+        let startIdx = max(0, itemIds.count - safePageSize)
+        return ChatTailWindowResolution(
+            hiddenPrefixCount: startIdx,
+            nextAnchoredTopItemId: itemIds[startIdx],
+            nextAnchoredHiddenPrefixCount: startIdx,
+            didBackfillHistoryPrepend: false
+        )
+    }
+
+    public static func expandOlderPage(
+        itemIds: [String],
+        currentHiddenPrefixCount: Int,
+        pageSize: Int = defaultPageSize
+    ) -> (hiddenPrefixCount: Int, anchoredTopItemId: String?) {
+        guard !itemIds.isEmpty else { return (0, nil) }
+        let clampedCurrent = min(max(0, currentHiddenPrefixCount), itemIds.count - 1)
+        let nextStartIdx = max(0, clampedCurrent - max(1, pageSize))
+        return (nextStartIdx, itemIds[nextStartIdx])
+    }
+}
+
 /// Summary push streams, federated host/workspace synchronization, heartbeat, offline backoff, and step polling.
 extension AntigravitySessionStore {
     internal func ensureSummaryEnvelopeStreamRunning() {
