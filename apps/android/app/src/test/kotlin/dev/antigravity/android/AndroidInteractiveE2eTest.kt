@@ -1259,6 +1259,58 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc27b_sidebarPinnedSectionDefaultsExpandedAndSupportsCollapseForConversationsAndPinnedProjects() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Default expanded: Pinned header, chevron, and pinned conversation are visible; collapsed badge hidden
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-toggle-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Pin an entire project so Pinned holds both a pinned conversation and a pinned project (2 entries)
+        coordinator.toggleProjectPinned("ledger-svc")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle -> collapses both pinned conversations and pinned projects, shows count badge ("2")
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle again -> restores both pinned conversation and pinned project
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping the Pinned section header directly also collapses & expands cleanly
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+    }
+
+    @Test
     fun atc28_unhydratedLiveConversationShowsLoadingInsteadOfNewConversationAndUpdatesWhenHydrated() {
         val unhydratedId = "8b52c910-1111-4000-8000-000000000099"
         val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
@@ -6300,6 +6352,111 @@ class AndroidInteractiveE2eTest {
 
         assertFalse(coordinator.isUnsentLocalNewConversation(draftId))
         composeRule.onNodeWithTag("conversation-row-$draftId").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc72_homeProjectPickerSupportsNoProjectSelectionAndHidesBranchPicker() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/code/demo-service",
+            workspaceUri = "file:///Users/dev/code/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            activeBranch = "main",
+        )
+        val cloudProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:sample-org/web-app",
+            name = "sample-org/web-app",
+            pathDisplay = "Cloud · sample-org/web-app",
+            workspaceUri = "cloud://sample-org/web-app",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            cloudProjectId = "cloud-web-app",
+            activeBranch = "main",
+        )
+        val seededProjects = listOf(localProject, cloudProject)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = seededProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = localProject.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = seededProjects,
+            summaries = emptyList(),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Initially a named project is selected and branch picker is visible
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+
+            // Open project picker -> "No Project" option is available and selectable
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-no-project")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = false)
+                .performClick()
+            composeRule.waitForIdle()
+
+            // Picker reflects "No Project", store records canonical Recents sentinel, and branch picker hides
+            assertEquals(
+                dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                coordinator.workspaceStore.state.value.selectedProjectId,
+            )
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = true)
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("home-branch-picker").fetchSemanticsNodes().size,
+            )
+
+            // Re-selecting a named project restores branch picker and project label
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-demo-service").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals("demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
     }
 }
 
