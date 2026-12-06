@@ -481,8 +481,8 @@ extension AntigravitySessionStore {
         )
 
         Task { [weak self] in
-            await storeRef.enqueueOutbox(outboxEntry)
-            await storeRef.saveProjectedSteps(currentSteps, for: cid)
+            // Every branch below persists `currentSteps` for `cid` (concurrently with dispatch on the
+            // live path), so record the checkpoint up front without waiting on disk I/O.
             if let self {
                 self.markStepsPersistedToDisk(currentSteps, for: cid)
                 if !isOptimisticCid, let sum = self.summaries.first(where: { $0.cascadeId == cid }) {
@@ -491,11 +491,12 @@ extension AntigravitySessionStore {
             }
 
             guard shouldSendLive, (engineRef != nil || clientRef != nil) else {
-                await storeRef.removeOutboxEntry(id: outboxEntry.id)
+                await storeRef.saveProjectedSteps(currentSteps, for: cid)
                 return
             }
 
             if let self, !self.isDeviceNetworkReachable {
+                await storeRef.enqueueOutbox(outboxEntry)
                 self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
                 self.markStepQueuedInOutbox(cascadeId: cid, stepIndex: nextIndex)
                 self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
@@ -507,6 +508,12 @@ extension AntigravitySessionStore {
                     self.summaries[sumIdx].statusSubtitle = "Queued · Waiting for network"
                 }
                 return
+            }
+
+            // Persist outbox + optimistic step concurrently so network dispatch starts with 0ms disk wait.
+            let preSendPersistTask = Task {
+                await storeRef.enqueueOutbox(outboxEntry)
+                await storeRef.saveProjectedSteps(currentSteps, for: cid)
             }
 
             var targetCascadeId = cid
@@ -538,10 +545,14 @@ extension AntigravitySessionStore {
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if let self, !resolvedId.isEmpty && resolvedId != targetCascadeId {
+                        // Migration deletes the draft's step file; let the concurrent pre-send save land first
+                        // so it cannot resurrect an orphan `steps_<draftId>.json` afterwards.
+                        await preSendPersistTask.value
                         self.migrateCascadeSession(from: targetCascadeId, to: resolvedId, fallbackSteps: currentSteps)
                         targetCascadeId = resolvedId
                     }
                     if !outcome.dispatchedLive {
+                        await preSendPersistTask.value
                         if outcome.queuedInOutbox && !(summaryIsCloud && (self?.isDeviceNetworkReachable ?? true)) {
                             // KMP CascadeChatDomainStore already persisted the full DurableOutboxEntry
                             // (with attachments & Cloud routing); remove the duplicate Swift entry so
@@ -604,7 +615,6 @@ extension AntigravitySessionStore {
                         if summaryIsCloud {
                             self.knownCloudCascadeIds.insert(targetCascadeId)
                         }
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                     }
                 } else if let clientRef {
                     var didStartCascade = false
@@ -638,6 +648,7 @@ extension AntigravitySessionStore {
                             )
                         }
                         if let self, !createdId.isEmpty && createdId != targetCascadeId {
+                            await preSendPersistTask.value
                             self.migrateCascadeSession(from: targetCascadeId, to: createdId, fallbackSteps: currentSteps)
                             targetCascadeId = createdId
                         }
@@ -756,6 +767,7 @@ extension AntigravitySessionStore {
                                     )
                                 }
                                 if let self, !freshId.isEmpty && freshId != targetCascadeId {
+                                    await preSendPersistTask.value
                                     self.migrateCascadeSession(from: targetCascadeId, to: freshId, fallbackSteps: currentSteps)
                                     targetCascadeId = freshId
                                 }
@@ -782,11 +794,10 @@ extension AntigravitySessionStore {
                     }
                 }
                 let wasAlreadyServerPinned = !isOptimisticCid && previousPinned
-                await storeRef.removeOutboxEntry(id: outboxEntry.id)
-
+                // Kick off step streaming / incremental delta immediately without blocking behind
+                // disk outbox removal or auto-pin summary persistence.
                 if let self {
                     self.lastBackendActivityAt = Date()
-                    self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                     self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                     if self.activeCascadeId == targetCascadeId {
                         self.stepLoadErrorText = nil
@@ -794,20 +805,36 @@ extension AntigravitySessionStore {
                     if self.hasPairedBackend && (!self.isLiveBackendConnected || !self.activeHost.isOnline) {
                         self.markBackendReconnected()
                     }
-                    if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
-                        await self.syncAutoPinToBackend(
-                            cascadeId: targetCascadeId,
-                            instanceUuidOverride: summaryOriginUuid,
-                            previousPinned: previousPinned,
-                            handledByNativeEngine: engineRef?.supportsNativePinSync == true
-                        )
-                    }
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        // When KMP engine is active, prefer incremental binary delta + native live stream
+                        // (`forceRefresh: false`) instead of discarding 0..N cached history.
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: engineRef == nil
+                        )
+                    }
+                    if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
+                        let pinCascadeId = targetCascadeId
+                        let nativePinHandled = engineRef?.supportsNativePinSync == true
+                        Task { [weak self] in
+                            await self?.syncAutoPinToBackend(
+                                cascadeId: pinCascadeId,
+                                instanceUuidOverride: summaryOriginUuid,
+                                previousPinned: previousPinned,
+                                handledByNativeEngine: nativePinHandled
+                            )
+                        }
                     }
                 }
+                await preSendPersistTask.value
+                await storeRef.removeOutboxEntry(id: outboxEntry.id)
+                if let self {
+                    self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
+                }
             } catch {
+                await preSendPersistTask.value
                 if let self {
                     let stepsAdvanced = (self.stepsByCascadeId[targetCascadeId]?.count ?? 0) > currentSteps.count
                     if stepsAdvanced && !targetCascadeId.isEmpty {
