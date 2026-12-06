@@ -383,7 +383,9 @@ public class AntigravityCoreCoordinator(
             workspaceIndexedFiles = indexedFiles,
             workspaceUri = workspaceUri,
             rules = liveRules,
-            conversations = conversationSyncStore.state.value.summaries,
+            conversations = conversationSyncStore.state.value.summaries.filterNot {
+                isUnsentLocalNewConversation(it.cascadeId)
+            },
             plugins = livePlugins,
             fixtureCandidates = fixtures,
             activeCascadeId = activeCascadeId,
@@ -1038,6 +1040,32 @@ public class AntigravityCoreCoordinator(
     public fun discardPendingDraftConversation() {
         chatStore.discardPendingDraftConversation()
         workspaceStore.clearComposerChips()
+    }
+
+    /**
+     * Removes unsent local draft conversations (`cascade-new-*` / `cas-<8hex>`) that have no sent
+     * messages so abandoned blank drafts never linger in memory, drawers, or cached projections.
+     */
+    public fun discardUnsentEmptyLocalDrafts(excludingCascadeId: String? = null) {
+        val candidates = buildSet {
+            conversationSyncStore.state.value.summaries
+                .filter { it.cascadeId != excludingCascadeId && isUnsentLocalNewConversation(it.cascadeId) }
+                .forEach { add(it.cascadeId) }
+            val activeCid = chatStore.state.value.activeCascadeId
+            if (activeCid.isNotBlank() &&
+                activeCid != excludingCascadeId &&
+                isUnsentLocalNewConversation(activeCid)
+            ) {
+                add(activeCid)
+            }
+        }
+        if (candidates.isEmpty()) return
+        for (draftId in candidates) {
+            conversationSyncStore.removeSummary(draftId)
+            chatStore.removeLocalDraftState(draftId)
+        }
+        knownCloudCascadeIds.update { it - candidates }
+        optimisticSendActiveUntilMsByCascadeId.update { it - candidates }
     }
 
     public fun isPendingDraftTargetHostOnline(
@@ -2218,8 +2246,22 @@ public class AntigravityCoreCoordinator(
         return false
     }
 
-    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean =
-        chatStore.isUnsentLocalNewConversation(cascadeId)
+    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
+        if (cascadeId.isBlank()) return true
+        if (!chatStore.isUnsentLocalNewConversation(cascadeId)) return false
+        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
+        if (optimisticUntil > currentTimeMillis()) return false
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        if (summary != null && (
+                summary.stepCount > 0 ||
+                    summary.status == CortexStepStatus.IN_PROGRESS ||
+                    summary.status == CortexStepStatus.PENDING
+                )
+        ) {
+            return false
+        }
+        return true
+    }
 
     private suspend fun syncStepsInternal(
         cascadeId: String,

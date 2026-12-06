@@ -287,6 +287,23 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun removeLocalDraftState(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        pendingOptimisticTurnsByCascadeId.update { it - cascadeId }
+        activeSyncGenerationByCascadeId.update { it - cascadeId }
+        syncedMarkersByCascadeId.update { it - cascadeId }
+        _state.update { prev ->
+            val clearingActive = prev.activeCascadeId == cascadeId
+            prev.copy(
+                activeCascadeId = if (clearingActive) "" else prev.activeCascadeId,
+                stepsByCascadeId = prev.stepsByCascadeId - cascadeId,
+                lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - cascadeId,
+                isLoadingSteps = if (clearingActive) false else prev.isLoadingSteps,
+                stepLoadErrorText = if (clearingActive) null else prev.stepLoadErrorText,
+            )
+        }
+    }
+
     public fun toggleThinkingExpanded(stepId: String) {
         _state.update { prev ->
             val next = if (stepId in prev.expandedThinkingStepIds) {
