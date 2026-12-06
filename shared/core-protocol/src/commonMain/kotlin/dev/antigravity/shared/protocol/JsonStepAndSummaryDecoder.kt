@@ -457,6 +457,9 @@ public object JsonStepAndSummaryDecoder {
             obj.containsKey("isPinned") ||
             obj.containsKey("isArchived")
 
+        val resolvedTrajectoryId = nonEmpty(obj.str("trajectoryId"))
+            ?: nonEmpty(obj.str("trajectory_id"))
+
         val decoded = CascadeSummary(
             cascadeId = cascadeId,
             title = title,
@@ -493,6 +496,7 @@ public object JsonStepAndSummaryDecoder {
             lastUserViewTimeEpochMs = lastViewedEpochMs,
             permissionPreset = permissionPreset,
             hasResolvedTitle = hasResolvedTitle,
+            trajectoryId = resolvedTrajectoryId,
             hasAuthoritativeAnnotations = hasAuthoritativeAnnotations,
         )
         if (!forceCloud) return decoded
@@ -1440,6 +1444,14 @@ public object JsonStepAndSummaryDecoder {
             else -> null
         }
 
+        val stepMeta = obj.obj("metadata")
+        val srcStepInfo = stepMeta?.obj("sourceTrajectoryStepInfo")
+            ?: stepMeta?.obj("source_trajectory_step_info")
+        val sourceTrajectoryId = nonEmpty(srcStepInfo?.str("trajectoryId"))
+            ?: nonEmpty(srcStepInfo?.str("trajectory_id"))
+        val sourceStepIndex = srcStepInfo?.int("stepIndex")
+            ?: srcStepInfo?.int("step_index")
+
         return CascadeStep(
             cascadeId = cascadeId,
             stepIndex = stepIndex,
@@ -1465,6 +1477,8 @@ public object JsonStepAndSummaryDecoder {
             mcpToolCall = mcpToolCallPayload,
             rawTypeName = resolvedRawTypeName,
             fallbackSummary = resolvedFallbackSummary,
+            sourceTrajectoryId = sourceTrajectoryId,
+            sourceStepIndex = sourceStepIndex,
         )
     }
 
@@ -1490,30 +1504,60 @@ public object JsonStepAndSummaryDecoder {
             )
         }
         obj.obj("permission")?.let { perm ->
-            val action = nonEmpty(perm.str("action")) ?: "tool"
-            val target = nonEmpty(perm.str("target")) ?: nonEmpty(perm.str("suggestedPersistPattern")) ?: "*"
-            val persistRaw = perm.int("persistSuggestionType") ?: 1
+            val resourceObj = perm.obj("resource")
+            val action = nonEmpty(resourceObj?.str("action"))
+                ?: nonEmpty(perm.str("action"))
+                ?: "tool"
+            val target = nonEmpty(resourceObj?.str("target"))
+                ?: nonEmpty(perm.str("target"))
+                ?: nonEmpty(perm.str("suggestedPersistPattern"))
+                ?: nonEmpty(perm.str("suggested_persist_pattern"))
+                ?: "*"
+            val persistEl = perm["persistSuggestionType"] ?: perm["persist_suggestion_type"]
+            val persistType = when (val prim = persistEl as? JsonPrimitive) {
+                null -> PersistSuggestionType.SUGGESTED
+                else -> prim.intOrNull?.let { PersistSuggestionType.fromRaw(it) } ?: when (prim.contentOrNull?.uppercase()) {
+                    "PERSIST_SUGGESTION_TYPE_BLOCKED", "BLOCKED" -> PersistSuggestionType.BLOCKED
+                    "PERSIST_SUGGESTION_TYPE_UNSPECIFIED", "UNSPECIFIED" -> PersistSuggestionType.UNSPECIFIED
+                    else -> PersistSuggestionType.SUGGESTED
+                }
+            }
+            val actionDesc = nonEmpty(perm.str("actionDescription")) ?: nonEmpty(perm.str("action_description"))
+            val reason = nonEmpty(perm.str("reason"))
+            val shellName = nonEmpty(perm.str("shellName")) ?: nonEmpty(perm.str("shell_name"))
+            val suggestedPattern = nonEmpty(perm.str("suggestedPersistPattern"))
+                ?: nonEmpty(perm.str("suggested_persist_pattern"))
             return RequestedInteraction(
                 kind = RequestedInteraction.MemberKind.PERMISSION,
                 permission = PermissionInteractionSpec(
                     action = action,
                     target = target,
-                    suggestedPersistPattern = nonEmpty(perm.str("suggestedPersistPattern")),
-                    persistSuggestionType = PersistSuggestionType.fromRaw(persistRaw),
-                    reason = nonEmpty(perm.str("reason")),
+                    suggestedPersistPattern = suggestedPattern,
+                    persistSuggestionType = persistType,
+                    reason = reason,
                     pluginName = nonEmpty(perm.str("pluginName")),
+                    actionDescription = actionDesc,
+                    shellName = shellName,
                 ),
                 pluginName = nonEmpty(perm.str("pluginName")),
                 rawMemberKey = "permission",
+                rawSummary = actionDesc ?: reason ?: target,
             )
         }
         obj.obj("filePermission")?.let { fp ->
+            val blockRaw = nonEmpty(fp.str("blockReason")) ?: nonEmpty(fp.str("block_reason"))
+            val blockLabel = when (blockRaw?.uppercase()) {
+                "BLOCK_REASON_OUTSIDE_WORKSPACE" -> "Outside workspace"
+                "BLOCK_REASON_GITIGNORED" -> "Gitignored path"
+                "BLOCK_REASON_UNSPECIFIED" -> null
+                else -> blockRaw
+            }
             return RequestedInteraction(
                 kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
                 filePermission = FilePermissionInteractionSpec(
-                    absolutePathUri = nonEmpty(fp.str("absolutePathUri")) ?: "",
-                    isDirectory = fp.bool("isDirectory") ?: false,
-                    blockReason = nonEmpty(fp.str("blockReason")),
+                    absolutePathUri = nonEmpty(fp.str("absolutePathUri")) ?: nonEmpty(fp.str("absolute_path_uri")) ?: "",
+                    isDirectory = fp.bool("isDirectory") ?: fp.bool("is_directory") ?: false,
+                    blockReason = blockLabel,
                 ),
                 rawMemberKey = "filePermission",
             )
@@ -1521,12 +1565,28 @@ public object JsonStepAndSummaryDecoder {
         (obj.obj("askQuestion") ?: obj.obj("elicitation"))?.let { qa ->
             val key = if (obj.containsKey("askQuestion")) "askQuestion" else "elicitation"
             val kind = if (key == "askQuestion") RequestedInteraction.MemberKind.ASK_QUESTION else RequestedInteraction.MemberKind.ELICITATION
+            val firstEntry = qa.arr("questions")?.firstOrNull() as? JsonObject
+            val qText = nonEmpty(firstEntry?.str("question"))
+                ?: nonEmpty(qa.str("question"))
+                ?: nonEmpty(qa.str("message"))
+                ?: "Clarification needed"
+            val opts = (firstEntry?.arr("options") ?: qa.arr("options"))?.mapNotNull { el ->
+                when (el) {
+                    is JsonPrimitive -> nonEmpty(el.contentOrNull)
+                    is JsonObject -> nonEmpty(el.str("text")) ?: nonEmpty(el.str("id"))
+                    else -> null
+                }
+            } ?: emptyList()
+            val multi = firstEntry?.bool("isMultiSelect")
+                ?: firstEntry?.bool("is_multi_select")
+                ?: qa.bool("isMultiSelect")
+                ?: false
             return RequestedInteraction(
                 kind = kind,
                 askQuestion = AskQuestionInteractionSpec(
-                    question = nonEmpty(qa.str("question")) ?: "Clarification needed",
-                    options = qa.arr("options")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList(),
-                    isMultiSelect = qa.bool("isMultiSelect") ?: false,
+                    question = qText,
+                    options = opts,
+                    isMultiSelect = multi,
                 ),
                 rawMemberKey = key,
             )
