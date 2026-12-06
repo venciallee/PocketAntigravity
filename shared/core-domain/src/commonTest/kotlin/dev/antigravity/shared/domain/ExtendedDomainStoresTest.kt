@@ -26,6 +26,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -354,14 +355,14 @@ class ExtendedDomainStoresTest {
 
         // 3. Bilingual hero & backdrop greetings
         assertEquals(
-            "欢迎回来，\nVencial。\n今天从哪里开始？",
+            "欢迎回来，Vencial。\n有什么可以帮你？",
             dev.antigravity.shared.model.UserGreetingFormatter.homeHeroGreeting(
                 "Vencial Lee",
                 dev.antigravity.shared.model.AppLanguage.ZH_HANS,
             ),
         )
         assertEquals(
-            "欢迎回来。\n今天从哪里\n开始？",
+            "欢迎回来。\n有什么可以帮你？",
             dev.antigravity.shared.model.UserGreetingFormatter.homeHeroGreeting(
                 null,
                 dev.antigravity.shared.model.AppLanguage.ZH_HANS,
@@ -1882,6 +1883,295 @@ class ExtendedDomainStoresTest {
         )
         assertFalse(convFail.succeeded)
         assertEquals(AgentPermissionPreset.TURBO, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
+    }
+
+    @Test
+    fun coordinatorEmitsApprovalNotificationEventsAcrossStreamBatchAndBackgroundStates() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val emitted = mutableListOf<dev.antigravity.shared.model.ConversationNotificationEvent>()
+        val collectJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            coordinator.notificationEvents.collect { emitted.add(it) }
+        }
+
+        val runningA = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-a",
+            title = "Deploy Staging",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 3,
+        )
+        val runningB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-b",
+            title = "Run Migration",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 5,
+        )
+        coordinator.conversationSyncStore.updateSummaries { listOf(runningA, runningB) }
+
+        // 1. Two conversations transitioning IN_PROGRESS -> WAITING in the same stream batch must BOTH emit
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningA.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 4,
+                        pendingInteractionTitle = "git push origin main",
+                    ),
+                    runningB.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 6,
+                        pendingInteractionTitle = "sqlx migrate run",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size)
+        assertEquals(setOf("cas-notif-a", "cas-notif-b"), emitted.map { it.cascadeId }.toSet())
+        assertTrue(emitted.all { it.isApproval })
+        assertEquals("git push origin main", emitted.first { it.cascadeId == "cas-notif-a" }.pendingActionPreview)
+
+        // 2. Duplicate stream snapshot for the exact same waiting step must NOT re-emit
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningA.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 4,
+                        pendingInteractionTitle = "git push origin main",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size)
+
+        // 3. Open conversation in FOREGROUND suppresses alert; same conversation in BACKGROUND MUST emit
+        val runningC = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-c",
+            title = "Active Foreground Chat",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 2,
+        )
+        coordinator.conversationSyncStore.upsertSummary(runningC)
+        coordinator.chatStore.setActiveCascade("cas-notif-c")
+        coordinator.setAppForeground(true)
+
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 3,
+                        pendingInteractionTitle = "npm publish",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size, "Actively viewed foreground chat should not fire a redundant alert")
+
+        // Return to IN_PROGRESS, move app to background, then transition to WAITING -> must alert!
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                        stepCount = 4,
+                    ),
+                ),
+            ),
+        )
+        coordinator.setAppForeground(false)
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 5,
+                        pendingInteractionTitle = "npm publish",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(3, emitted.size, "Backgrounded app must still emit approval alert for active chat")
+        assertEquals("cas-notif-c", emitted.last().cascadeId)
+        assertTrue(emitted.last().isApproval)
+
+        // 4. Brand-new Desktop conversation arriving already in WAITING must alert
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    dev.antigravity.shared.model.CascadeSummary(
+                        cascadeId = "cas-desktop-new-wait",
+                        title = "Desktop PR Merge",
+                        projectSlug = "sample-svc",
+                        workspaceUri = "file:///Users/dev/sample-svc",
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 7,
+                        pendingInteractionTitle = "gh pr merge 42 --squash",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(4, emitted.size)
+        assertEquals("cas-desktop-new-wait", emitted.last().cascadeId)
+
+        // 5. Manual cancel suppresses completion alert when suppressManualStopNotification is enabled
+        val runningD = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-manual-stop-d",
+            title = "Manual Stop Run",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 2,
+        )
+        coordinator.conversationSyncStore.upsertSummary(runningD)
+        coordinator.cancelActiveTurn("cas-manual-stop-d")
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningD.copy(status = dev.antigravity.shared.model.CortexStepStatus.DONE, stepCount = 3),
+                ),
+            ),
+        )
+        assertEquals(4, emitted.size, "Manually cancelled turn must not emit a completion alert")
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun customizationsHostResolutionSyncsWithConnectingRotatedUuidAndRetryProbe() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val oldUuid = "uuid-dark-ray-old"
+            val rotatedUuid = "uuid-bright-sky-new"
+            var serverHasOnlineHost = false
+            var listInstancesCalls = 0
+            val pluginRequestUuids = mutableListOf<String>()
+
+            val engine = io.ktor.client.engine.mock.MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    url.contains("ApiService/ListInstances") -> {
+                        listInstancesCalls += 1
+                        val listPayload = if (serverHasOnlineHost) {
+                            """[[["$oldUuid",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]],["$rotatedUuid",["mbp01a2b3c-bright-sky","2.36.0",true],1,[1740000010,0]]],5]"""
+                        } else {
+                            """[[["$oldUuid",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]]],5]"""
+                        }
+                        respond(
+                            content = listPayload,
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetAllPlugins") -> {
+                                if (body.contains(rotatedUuid)) pluginRequestUuids.add(rotatedUuid)
+                                if (body.contains(oldUuid)) pluginRequestUuids.add(oldUuid)
+                                """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                            }
+                            body.contains("GetAllCustomAgentConfigs") -> """{"configs":[]}"""
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", io.ktor.http.HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = io.ktor.client.HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. Initial connect while local Desktop host is offline -> caches DISCONNECTED instance
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$oldUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = oldUuid,
+                relayApiKey = "AI" + "zaSyPLUGINSYNC000000000000000000000",
+                hostName = "mbp01a2b3c-dark-ray",
+                startSummaryStream = false,
+            )
+            coordinator.connectionStore.selectHostScope(
+                dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(oldUuid, "mbp01a2b3c-dark-ray"),
+            )
+
+            val offlineKey = coordinator.connectionState.value.customizationsConnectivityKey("global")
+            assertTrue(offlineKey.contains("offline:"), "Offline host key must report offline: $offlineKey")
+
+            // 2. Non-probing refresh while offline reports DISCONNECTED without probing ListInstances
+            val callsBeforeNonProbe = listInstancesCalls
+            val offlineCatalog = coordinator.refreshCustomizations(workspaceUri = null, probeIfOffline = false)
+            assertTrue(offlineCatalog.isEmpty)
+            assertEquals(dev.antigravity.shared.model.CustomizationsLoadPhase.DISCONNECTED, coordinator.settingsStore.state.value.customizationsLoadPhase)
+            assertEquals(callsBeforeNonProbe, listInstancesCalls)
+
+            // 3. Desktop restarts and comes back online with rotated UUID+suffix (`mbp01a2b3c-bright-sky`):
+            //    tapping Retry (`probeIfOffline = true`) probes live ListInstances, resolves rotated same-host-family
+            //    instance (matching `isLocalHostOnline`), and loads plugins!
+            serverHasOnlineHost = true
+            val recoveredCatalog = coordinator.refreshCustomizations(workspaceUri = null, probeIfOffline = true)
+            assertTrue(listInstancesCalls > callsBeforeNonProbe, "Retry must probe live ListInstances when cached state is offline")
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(oldUuid, "mbp01a2b3c-dark-ray"))
+            assertEquals(dev.antigravity.shared.model.CustomizationsLoadPhase.LOADED, coordinator.settingsStore.state.value.customizationsLoadPhase)
+            assertEquals(listOf("GitHub"), recoveredCatalog.plugins.map { it.name })
+            assertEquals(listOf(rotatedUuid), pluginRequestUuids)
+
+            val onlineKey = coordinator.connectionState.value.customizationsConnectivityKey("global")
+            assertEquals("global|online:$rotatedUuid", onlineKey)
+            assertTrue(offlineKey != onlineKey)
+
+            // 4. Connecting state keeps Plugins in LOADING instead of prematurely flashing DISCONNECTED
+            val connectingState = coordinator.connectionState.value.copy(
+                isConnected = false,
+                isConnecting = true,
+                availableRelayInstances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = oldUuid,
+                        name = "mbp01a2b3c-dark-ray",
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+            )
+            assertTrue(
+                connectingState.customizationsConnectivityKey("global").contains("connecting:"),
+                "Connecting host must produce a connecting connectivity key",
+            )
+            coordinator.close()
+        }
     }
 
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =

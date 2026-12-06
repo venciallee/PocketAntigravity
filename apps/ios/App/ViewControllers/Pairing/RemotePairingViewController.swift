@@ -8,31 +8,51 @@ import UIKit
 /// Pairs directly by scanning Antigravity Desktop's official Remote Control QR code (`https://antigravity.google.com/r/<id>`)
 /// over Google Cloud Relay across Wi-Fi & 5G.
 public struct RemotePairingViewController: View {
+    private enum PairingModalSheet: String, Identifiable {
+        case qrScanner
+        case googleSignIn
+
+        var id: String { rawValue }
+    }
+
+    private struct PendingCloudSignInPayload {
+        let targetRelayURL: String
+        let cookieHeader: String
+        let finalURL: String?
+        let authUser: String?
+        let relayApiKey: String?
+    }
+
     @Bindable public var store: AntigravitySessionStore
     public var externalScannerTrigger: Binding<Bool>?
     public var onConnected: (() -> Void)?
     public var onBack: (() -> Void)?
     public var onDismiss: (() -> Void)?
+    public var onModalPresentationChanged: ((Bool) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
-    @State private var isShowingQRScanner: Bool = false
-    @State private var isShowingGoogleSignIn: Bool = false
+    @State private var pendingCloudSignInPayload: PendingCloudSignInPayload? = nil
+    @State private var activeModalSheet: PairingModalSheet? = nil
     @State private var selectedPermissionsScopeRemote: Bool = false
+    @State private var isDiagnosticsExpanded: Bool = false
+    @State private var didCopyDiagnostics: Bool = false
 
     public init(
         store: AntigravitySessionStore,
         externalScannerTrigger: Binding<Bool>? = nil,
         onConnected: (() -> Void)? = nil,
         onBack: (() -> Void)? = nil,
-        onDismiss: (() -> Void)? = nil
+        onDismiss: (() -> Void)? = nil,
+        onModalPresentationChanged: ((Bool) -> Void)? = nil
     ) {
         self.store = store
         self.externalScannerTrigger = externalScannerTrigger
         self.onConnected = onConnected
         self.onBack = onBack
         self.onDismiss = onDismiss
+        self.onModalPresentationChanged = onModalPresentationChanged
     }
 
     private var displayedHosts: [RelayInstanceInfo] {
@@ -211,10 +231,15 @@ public struct RemotePairingViewController: View {
                                         isDemoMode
                                             ? lang.t("Sample workspace · Zero network activity", "本地示例工作区 · 零网络请求")
                                             : (isOnlineConnected
-                                                ? lang.t(
-                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
-                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
-                                                )
+                                                ? (store.isUsingShortPollingFallback
+                                                    ? lang.t(
+                                                        "\(channelLabel) · \(latencyMs)ms · HTTP Polling Fallback",
+                                                        "\(channelLabel) · \(latencyMs)ms · HTTP 短链轮询兜底"
+                                                    )
+                                                    : lang.t(
+                                                        "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
+                                                        "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
+                                                    ))
                                                 : (isCloudOnlyOnline
                                                     ? lang.t(
                                                         "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
@@ -281,7 +306,7 @@ public struct RemotePairingViewController: View {
                             .accessibilityIdentifier("btn-settings-exit-demo")
 
                             Button {
-                                isShowingQRScanner = true
+                                presentModalSheet(.qrScanner)
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "qrcode")
@@ -305,7 +330,7 @@ public struct RemotePairingViewController: View {
                                         ? store.activeHost.endpointURL.absoluteString
                                         : store.lastScannedRelayURL
                                     pendingRelayURL = targetURL
-                                    isShowingGoogleSignIn = true
+                                    presentModalSheet(.googleSignIn)
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "person.crop.circle.badge.checkmark")
@@ -344,7 +369,7 @@ public struct RemotePairingViewController: View {
                             }
 
                             Button {
-                                isShowingQRScanner = true
+                                presentModalSheet(.qrScanner)
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "qrcode")
@@ -363,7 +388,7 @@ public struct RemotePairingViewController: View {
                         }
                     } else if isUnpaired {
                         Button {
-                            isShowingQRScanner = true
+                            presentModalSheet(.qrScanner)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "qrcode")
@@ -379,7 +404,7 @@ public struct RemotePairingViewController: View {
                         .accessibilityIdentifier("btn-scan-new-qr")
                     } else {
                         Button {
-                            isShowingQRScanner = true
+                            presentModalSheet(.qrScanner)
                         } label: {
                             HStack(spacing: 7) {
                                 Image(systemName: "qrcode")
@@ -428,6 +453,91 @@ public struct RemotePairingViewController: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
+                if store.hasPairedBackend && !store.isVerificationMode && !isDemoMode {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.0)) {
+                                isDiagnosticsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                Text(lang.t("Connection Diagnostics", "连接诊断"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                if store.isUsingShortPollingFallback {
+                                    Text(lang.t("HTTP Fallback", "HTTP 短链兜底"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(AntigravityTheme.statusWaiting.opacity(0.16)))
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: isDiagnosticsExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-connection-diagnostics-toggle")
+
+                        if isDiagnosticsExpanded {
+                            let report = store.connectionDiagnosticsReport()
+                            Text(report.isEmpty ? lang.t("No recent connection events.", "暂无近期连接事件。") : report)
+                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(AntigravityTheme.surfaceElevated)
+                                )
+                                .accessibilityIdentifier("connection-diagnostics-report")
+
+                            HStack {
+                                Spacer(minLength: 0)
+                                Button {
+                                    #if canImport(UIKit)
+                                    UIPasteboard.general.string = report
+                                    #endif
+                                    didCopyDiagnostics = true
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                        didCopyDiagnostics = false
+                                    }
+                                } label: {
+                                    Label(
+                                        didCopyDiagnostics ? lang.t("Copied", "已复制") : lang.t("Copy Report", "复制诊断报告"),
+                                        systemImage: didCopyDiagnostics ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(AntigravityTheme.accentPeriwinkle.opacity(0.14)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-copy-connection-diagnostics")
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(AntigravityTheme.surfaceCard)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
+                }
+
                 // 2. AVAILABLE HOSTS (`ios-settings.png`)
                 if !displayedHosts.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -471,9 +581,15 @@ public struct RemotePairingViewController: View {
                             }()
                             let isInstOnline = (store.isVerificationMode || store.isDeviceNetworkReachable) && inst.status.isReachable
                             let isRefreshingThisHost = store.isRefreshingHost(instanceId: inst.uuid, hostname: inst.name)
+                            let statusBadge = isInstOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线")
+                            let versionBadge = RemoteHostInstance.formatHostVersionBadge(inst.version, language: lang)
+                            let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(inst.version, language: lang)
                             Button {
+                                AntigravityHaptics.selection()
                                 if store.isVerificationMode {
-                                    store.selectHostScope(.localHost(id: inst.uuid, name: inst.name))
+                                    withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                        store.selectHostScope(.localHost(id: inst.uuid, name: inst.name))
+                                    }
                                 } else {
                                     Task {
                                         let connected = await store.switchToRelayInstance(inst)
@@ -505,18 +621,45 @@ public struct RemotePairingViewController: View {
                                         }
                                         .offset(x: 3, y: -3)
                                     }
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Text(inst.name)
                                             .font(.system(size: 15.5, weight: .semibold))
                                             .foregroundStyle(isInstOnline ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                                        let statusBadge = isInstOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线")
-                                        let versionPart = inst.version.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "v", with: "")
-                                        let subtitleLine = versionPart.isEmpty ? statusBadge : "\(statusBadge) · \(versionPart)"
-                                        Text(subtitleLine)
-                                            .font(.system(size: 12.5, weight: .regular, design: .monospaced))
-                                            .foregroundStyle(isInstOnline ? AntigravityTheme.textSecondary : AntigravityTheme.statusError)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        HStack(spacing: 6) {
+                                            Text(statusBadge)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(isInstOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
+                                                .lineLimit(1)
+                                            if let versionBadge {
+                                                HStack(spacing: 3.5) {
+                                                    Image(systemName: "tag")
+                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .foregroundStyle(AntigravityTheme.textMuted)
+                                                        .accessibilityHidden(true)
+                                                    Text(versionBadge)
+                                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                                        .foregroundStyle(AntigravityTheme.textSecondary)
+                                                        .lineLimit(1)
+                                                }
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(AntigravityTheme.surfaceElevated)
+                                                )
+                                                .overlay(
+                                                    Capsule()
+                                                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                                                )
+                                                .accessibilityElement(children: .ignore)
+                                                .accessibilityLabel(versionA11y ?? versionBadge)
+                                                .accessibilityIdentifier("settings-host-version-\(inst.uuid)")
+                                            }
+                                        }
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 8)
                                     if isRefreshingThisHost {
                                         ProgressView()
                                             .controlSize(.small)
@@ -538,9 +681,17 @@ public struct RemotePairingViewController: View {
                                             lineWidth: 1
                                         )
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .animation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion), value: isSelected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.98))
                             .accessibilityIdentifier("settings-host-\(inst.uuid)")
+                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                            .accessibilityLabel(
+                                [inst.name, statusBadge, versionA11y]
+                                    .compactMap { $0 }
+                                    .joined(separator: ", ")
+                            )
                         }
                     }
                 }
@@ -630,57 +781,54 @@ public struct RemotePairingViewController: View {
         }
         .onChange(of: externalScannerTrigger?.wrappedValue ?? false) { _, triggered in
             if triggered {
-                isShowingQRScanner = true
+                presentModalSheet(.qrScanner)
                 externalScannerTrigger?.wrappedValue = false
             }
         }
-        .sheet(
-            isPresented: $isShowingQRScanner,
-            onDismiss: {
-                if let scanned = pendingScannedQRCode {
-                    pendingScannedQRCode = nil
-                    handleScannedQRValue(scanned)
-                }
-            }
-        ) {
-            RemoteControlQRScannerSheet(
-                onScannedQR: { scannedValue in
-                    pendingScannedQRCode = scannedValue
-                    isShowingQRScanner = false
-                },
-                onDismiss: {
-                    pendingScannedQRCode = nil
-                    isShowingQRScanner = false
-                }
-            )
+        .onDisappear {
+            onModalPresentationChanged?(false)
         }
-        .sheet(isPresented: $isShowingGoogleSignIn) {
-            CloudRelaySignInSheet(
-                targetRelayURLString: pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL,
-                clearExistingSession: isGoogleAuthExpired,
-                onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                    isShowingGoogleSignIn = false
-                    let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
-                        scannedInput: pendingRelayURL,
-                        webViewFinalURL: finalURL
-                    )
-                    Task {
-                        let ok = await store.connectCloudRelay(
-                            relayURLString: effectiveURL,
-                            sessionCookie: cookieHeader,
-                            authUser: detectedAuthUser,
-                            relayApiKey: detectedRelayApiKey,
-                            ignoreCachedRelayApiKey: true
-                        )
-                        if ok {
-                            onConnected?()
-                        }
+        .sheet(
+            item: $activeModalSheet,
+            onDismiss: {
+                handleModalSheetDismissed()
+            }
+        ) { sheet in
+            switch sheet {
+            case .qrScanner:
+                RemoteControlQRScannerSheet(
+                    onScannedQR: { scannedValue in
+                        pendingScannedQRCode = scannedValue
+                        activeModalSheet = nil
+                    },
+                    onDismiss: {
+                        pendingScannedQRCode = nil
+                        activeModalSheet = nil
                     }
-                },
-                onDismiss: {
-                    isShowingGoogleSignIn = false
-                }
-            )
+                )
+            case .googleSignIn:
+                let targetRelayURL = pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL
+                CloudRelaySignInSheet(
+                    targetRelayURLString: targetRelayURL,
+                    clearExistingSession: isGoogleAuthExpired,
+                    onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
+                        // Defer connect + root/navigation transition until `onDismiss` fires so
+                        // UIKit completes sheet teardown cleanly before the presenter can unmount.
+                        pendingCloudSignInPayload = PendingCloudSignInPayload(
+                            targetRelayURL: pendingRelayURL,
+                            cookieHeader: cookieHeader,
+                            finalURL: finalURL,
+                            authUser: detectedAuthUser,
+                            relayApiKey: detectedRelayApiKey
+                        )
+                        activeModalSheet = nil
+                    },
+                    onDismiss: {
+                        pendingCloudSignInPayload = nil
+                        activeModalSheet = nil
+                    }
+                )
+            }
         }
     }
 
@@ -1337,6 +1485,46 @@ public struct RemotePairingViewController: View {
         .padding(.top, 4)
     }
 
+    private func presentModalSheet(_ sheet: PairingModalSheet) {
+        onModalPresentationChanged?(true)
+        activeModalSheet = sheet
+    }
+
+    private func handleModalSheetDismissed() {
+        if activeModalSheet == nil {
+            onModalPresentationChanged?(false)
+        }
+        if let scanned = pendingScannedQRCode {
+            pendingScannedQRCode = nil
+            handleScannedQRValue(scanned)
+            return
+        }
+        if let auth = pendingCloudSignInPayload {
+            pendingCloudSignInPayload = nil
+            completeCloudRelayAuthentication(auth)
+        }
+    }
+
+    private func completeCloudRelayAuthentication(_ payload: PendingCloudSignInPayload) {
+        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+            scannedInput: payload.targetRelayURL,
+            webViewFinalURL: payload.finalURL
+        )
+        let activeStore = store
+        let onConnectedCallback = onConnected
+        Task {
+            let ok = await activeStore.connectCloudRelay(
+                relayURLString: effectiveURL,
+                sessionCookie: payload.cookieHeader,
+                authUser: payload.authUser,
+                relayApiKey: payload.relayApiKey,
+                ignoreCachedRelayApiKey: true
+            )
+            if ok {
+                onConnectedCallback?()
+            }
+        }
+    }
     private func handleScannedQRValue(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1362,7 +1550,7 @@ public struct RemotePairingViewController: View {
         let alreadyExpired = store.connectionStatusText.contains("Expired")
             || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
         if alreadyExpired {
-            isShowingGoogleSignIn = true
+            presentModalSheet(.googleSignIn)
             return
         }
 
@@ -1380,12 +1568,12 @@ public struct RemotePairingViewController: View {
             // If cached Google session expired (401/403), automatically present Google Sign-In
             if store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false) {
-                isShowingGoogleSignIn = true
+                presentModalSheet(.googleSignIn)
             }
             return
         }
 
         // 2. First-time pairing -> automatically present Google Sign-In sheet (`WKWebView`)
-        isShowingGoogleSignIn = true
+        presentModalSheet(.googleSignIn)
     }
 }

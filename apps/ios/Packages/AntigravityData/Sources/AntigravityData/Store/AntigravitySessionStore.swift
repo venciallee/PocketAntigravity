@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// Lightweight, secret-redacted diagnostic event recorded during connection lifecycle transitions.
+public struct ConnectionDiagnosticEvent: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let timestamp: Date
+    public let code: String
+    public let detail: String
+
+    public init(id: String = UUID().uuidString, timestamp: Date = Date(), code: String, detail: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.code = code
+        self.detail = detail
+    }
+}
+
 /// Active navigation destination in `AntigravityShellController` across all 19 UE screens.
 public enum AntigravityNavigationRoute: Sendable, Equatable, Hashable {
     case tabRoot
@@ -116,6 +131,7 @@ public final class AntigravitySessionStore {
     public var projects: [ProjectWorkspace]
     public var selectedProjectId: String = "ledger-svc"
     public var newProjectDraft: NewProjectDraft = NewProjectDraft()
+    internal var verificationCreatedDirectories: Set<String> = []
     public var availableGitHubRepos: [GitHubRepoItem] = GitHubRepoItem.sampleCatalog
     public var workspaces: [WorkspaceInfo]
     public var selectedWorkspaceUri: String
@@ -140,7 +156,18 @@ public final class AntigravitySessionStore {
     public var includeSideQuestionInSlashMenu: Bool = false
 
     // MARK: - Active Trajectory & Message List State (`UE07`)
-    public var activeCascadeId: String
+    public var activeCascadeId: String {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            let oldKey = Self.canonicalDraftCascadeKey(oldValue)
+            let newKey = Self.canonicalDraftCascadeKey(activeCascadeId)
+            guard oldKey != newKey else { return }
+            guard pendingDraftConversation == nil else { return }
+            withSuppressedDraftPersistence {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
             displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
@@ -157,7 +184,22 @@ public final class AntigravitySessionStore {
     public static let defaultAutomationGuidedPrompt = "Guide me through creating an automated task"
     public var pendingDraftConversation: PendingDraftConversation? = nil
     public var composerWorkflowCommand: String? = nil
-    public var composerDraftText: String = ""
+    public var homeDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistHomeDraftIfNeeded(homeDraftText)
+        }
+    }
+    public var composerDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistActiveConversationDraftIfNeeded(composerDraftText)
+        }
+    }
+    public internal(set) var draftsByCascadeId: [String: String] = [:]
+    internal var draftCascadeOrder: [String] = []
+    @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
+    @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
     public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
 
@@ -189,6 +231,9 @@ public final class AntigravitySessionStore {
     internal static let remotePermissionDefaultsKey = "antigravity.ios.permissionPreset.remote"
     public static let appearanceModeDefaultsKey = "antigravity.ios.appearanceMode"
     public static let appLanguageDefaultsKey = "antigravity.ios.appLanguage"
+    internal static let composerDraftsDefaultsKey = "antigravity.ios.composerDrafts.v1"
+    internal static let maxPersistedDraftConversations = 50
+    internal static let maxPersistedDraftLength = 16_000
     internal var hasModifiedAppearanceModeInSession: Bool = false
     internal var hasModifiedLanguageInSession: Bool = false
     internal var hasModifiedDisplayOptionsInSession: Bool = false
@@ -378,6 +423,14 @@ public final class AntigravitySessionStore {
     public var manuallyCancelledCascadeIds: Set<String> = []
     public var locallyCreatedEmptyCascadeIds: Set<String> = []
     public var lastNotificationEvent: (id: String, title: String, body: String, cascadeId: String)? = nil
+    /// Direct callback fired synchronously on `MainActor` for every eligible status-transition
+    /// notification (works both in foreground and during iOS background grace-window polling
+    /// without dropping sibling transitions in the same batch).
+    public var onLocalNotificationEvent: (@MainActor (LocalNotificationEvent) -> Void)? = nil
+    /// Tracks whether the iOS app scene is currently active in the foreground so alerts for the
+    /// open chat are suppressed only while actively viewed on screen.
+    public var isAppInForeground: Bool = true
+    internal var lastNotifiedAlertSignatureByCascadeId: [String: String] = [:]
 
     // MARK: - Live Backend Connectivity & Auth State
     public var isVerificationMode: Bool = false
@@ -449,38 +502,53 @@ public final class AntigravitySessionStore {
             language: appearancePreferences.language
         )
     }
-    public struct FailedSendSnapshot: Sendable, Equatable {
-        public let cascadeId: String
-        public let stepIndex: Int
-        public let message: String
-        public let attachments: [ComposerAttachmentChip]
-        public let deliveryStrategy: MessageDeliveryStrategy
+    public typealias FailedSendSnapshot = PersistedFailedSendRecord
 
-        public init(
-            cascadeId: String,
-            stepIndex: Int,
-            message: String,
-            attachments: [ComposerAttachmentChip] = [],
-            deliveryStrategy: MessageDeliveryStrategy = .unspecified
-        ) {
-            self.cascadeId = cascadeId
-            self.stepIndex = stepIndex
-            self.message = message
-            self.attachments = attachments
-            self.deliveryStrategy = deliveryStrategy
-        }
-    }
+    public static let defaultOutboxBackoffDelaysSeconds: [TimeInterval] = [2.0, 5.0, 12.0, 25.0]
+    public static let maxOutboxAutoRetries: Int = 4
+    public static let staleOutboxTTLSeconds: TimeInterval = 120.0
 
     public var isLoadingSteps: Bool = false
+    public var isSyncingLatestSteps: Bool = false
+    /// Cascade identifier currently running an active (non-sleeping) foreground step sync.
+    public var inFlightStepSyncCascadeId: String? = nil
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
+    public var retryingOutboxByCascadeId: [String: KmpOutboxRetryInfo] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
         lastFailedSendByCascadeId[activeCascadeId]
+    }
+    public var activeRetryingOutbox: KmpOutboxRetryInfo? {
+        retryingOutboxByCascadeId[activeCascadeId]
+    }
+    public func hasFailedSend(for cascadeId: String) -> Bool {
+        lastFailedSendByCascadeId[cascadeId] != nil
+    }
+    public func isRetryingSend(for cascadeId: String) -> Bool {
+        retryingOutboxByCascadeId[cascadeId] != nil
     }
     public var cloudAgentWarmingUp: Bool = false
     public var connectionLifecyclePhase: ConnectionLifecyclePhase = .disconnected
     public var isDeviceNetworkReachable: Bool = true
     public var isNetworkingSuspended: Bool = false
+    public var recentConnectionDiagnostics: [ConnectionDiagnosticEvent] = []
+    internal var isSwiftSummaryStreamInShortPollingFallback: Bool = false
+    internal var consecutiveSwiftSummaryStreamErrors: Int = 0
+    internal var nextSwiftSummaryStreamRetryAt: Date = .distantPast
+    internal var pendingBackgroundSuspensionTask: Task<Void, Never>? = nil
+    internal var shortBackgroundGraceSeconds: TimeInterval = ConnectionPowerPolicy.shortBackgroundGraceSeconds
+    internal var softOfflineConfirmDelaySeconds: TimeInterval = ConnectionPowerPolicy.softOfflineRecheckDelaySeconds
+    internal var networkHandoffSettleSeconds: TimeInterval = ConnectionPowerPolicy.networkHandoffSettleSeconds
+    internal var lastPassiveOfflineRecoveryAttemptAt: Date = .distantPast
+
+    /// `true` when the summary push stream degraded after repeated weak-network failures and
+    /// unary HTTP short-polling fallback is actively keeping conversations synchronized.
+    public var isUsingShortPollingFallback: Bool {
+        if let kmpEngine {
+            return kmpEngine.isUsingShortPollingFallback
+        }
+        return isSwiftSummaryStreamInShortPollingFallback
+    }
     public var reconnectAttemptCount: Int = 0
     public var nextReconnectAt: Date? = nil
     public var pendingOutboxCount: Int = 0
@@ -637,6 +705,7 @@ public final class AntigravitySessionStore {
 
     // MARK: - Dependencies
     internal static let selectedHostScopeDefaultsKey = "antigravity.ios.selectedHostScope.v1"
+    internal static let selectedProjectByScopeDefaultsKey = "antigravity.ios.selectedProjectByScope.v1"
     internal static let pairedHostLaunchHintDefaultsKey = "antigravity.ios.pairedHostLaunchHint.v1"
     internal static let userDisplayNameDefaultsKey = "antigravity.userDisplayName.v1"
     internal struct PendingPinOverride: Sendable {
@@ -671,7 +740,12 @@ public final class AntigravitySessionStore {
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
+    internal var kmpChatDeliveryStateTask: Task<Void, Never>? = nil
+    internal var kmpTrackedFailedSendCascadeIds: Set<String> = []
+    internal var kmpPendingOutboxCount: Int = 0
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var lastStepsPersistedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var lastPersistedStepCountByCascadeId: [String: Int] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
     internal var localSummaryStreamTasks: [String: Task<Void, Never>] = [:]
@@ -679,7 +753,13 @@ public final class AntigravitySessionStore {
     internal var hasReceivedLocalStreamEvent: Bool = false
     internal var hasReceivedCloudStreamEvent: Bool = false
     internal var summaryPollingTask: Task<Void, Never>? = nil
-    internal var stepPollingTask: Task<Void, Never>? = nil
+    internal var stepPollingTask: Task<Void, Never>? = nil {
+        didSet {
+            if stepPollingTask == nil, inFlightStepSyncCascadeId != nil {
+                inFlightStepSyncCascadeId = nil
+            }
+        }
+    }
     @ObservationIgnored internal var conversationPreloadTask: Task<Void, Never>? = nil
     @ObservationIgnored internal var conversationPreloadQueue: [String] = []
     @ObservationIgnored internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
@@ -693,6 +773,8 @@ public final class AntigravitySessionStore {
     internal var optimisticActiveUntilByCascadeId: [String: Date] = [:]
     internal var recentlyCreatedCascadeExpiryById: [String: Date] = [:]
     internal var knownCloudCascadeIds: Set<String> = []
+    internal var selectedProjectIsFallback: Bool = false
+    @ObservationIgnored internal var migratedCascadeIdByDraftId: [String: String] = [:]
 
     /// Returns `true` when an existing local summary should be preserved across summary refreshes
     /// or initial handshakes even if the server's `GetAllCascadeTrajectories` index has not caught up yet
@@ -704,6 +786,7 @@ public final class AntigravitySessionStore {
         if let expiry = recentlyCreatedCascadeExpiryById[cid], expiry > now { return true }
         if let optimisticUntil = optimisticActiveUntilByCascadeId[cid], optimisticUntil > now { return true }
         if lastFailedSendByCascadeId[cid] != nil { return true }
+        if retryingOutboxByCascadeId[cid] != nil { return true }
         if !activeCascadeId.isEmpty,
            AntigravityCloudDetector.matchesCascadeIdentifier(cid, activeCascadeId),
            case .cascadeChat(let routeCid) = activeRoute,
@@ -741,9 +824,15 @@ public final class AntigravitySessionStore {
     internal var lastBackendActivityAt: Date = .distantPast
     internal var lastRelayTopologyProbeAt: Date = .distantPast
     internal var lastFullSyncAt: Date = .distantPast
+    internal var lastCloudActiveSyncAt: Date = .distantPast
+    internal var lastBackgroundedAt: Date? = nil
+    internal var briefBackgroundResumeWindowSeconds: TimeInterval = 25.0
+    internal var briefResumeSkipFullSyncSeconds: TimeInterval = 30.0
+    internal var hasIncompleteSummarySync: Bool = false
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
     @ObservationIgnored internal var outboxAutoReplayTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var outboxBackoffDelaysSecondsForTesting: [TimeInterval]? = nil
     internal var lowPowerModeOverrideForTesting: Bool? = nil
     internal var hostRefreshExecutorOverrideForTesting: ((AgentsHostFilterScope) async throws -> ScopedWorkspaceSyncResult)? = nil
 
@@ -753,7 +842,7 @@ public final class AntigravitySessionStore {
         !(pendingOptimisticTurnsByCascadeId[cascadeId]?.isEmpty ?? true)
     }
 
-    internal static func normalizeOptimisticPrompt(_ text: String?) -> String {
+    nonisolated internal static func normalizeOptimisticPrompt(_ text: String?) -> String {
         guard let text else { return "" }
         return text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -764,13 +853,54 @@ public final class AntigravitySessionStore {
             .lowercased()
     }
 
-    internal static func optimisticPromptMatchesRemote(_ remoteInput: String?, normalizedOptimistic: String) -> Bool {
+    nonisolated internal static func optimisticPromptMatchesRemote(_ remoteInput: String?, normalizedOptimistic: String) -> Bool {
         if normalizedOptimistic.isEmpty {
             return !(remoteInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
         let remoteNorm = normalizeOptimisticPrompt(remoteInput)
         guard !remoteNorm.isEmpty else { return false }
         return remoteNorm == normalizedOptimistic || remoteNorm.contains(normalizedOptimistic)
+    }
+
+    /// Returns `true` when `step` is an optimistic locally appended user message that has not yet
+    /// been confirmed on the server (so its local `stepIndex` may exceed the server trajectory length).
+    public func isPendingOptimisticStep(_ step: CascadeStep) -> Bool {
+        guard step.type == .userInput else { return false }
+        let cid = step.cascadeId.isEmpty ? activeCascadeId : step.cascadeId
+        guard !cid.isEmpty,
+              let pending = pendingOptimisticTurnsByCascadeId[cid],
+              !pending.isEmpty else {
+            return false
+        }
+        return pending.contains { turn in
+            turn.step.stepIndex == step.stepIndex
+                || (step.stepIndex > turn.baselineMaxStepIndex
+                    && Self.optimisticPromptMatchesRemote(step.userInput, normalizedOptimistic: turn.normalizedPrompt))
+        }
+    }
+
+    /// Returns `true` when a user step is eligible for the Revert ("Confirm Undo") action.
+    /// Blocks unconfirmed optimistic turns so tapping Undo immediately after sending never hits
+    /// `GetRevertPreview` / `RevertToCascadeStep` with an out-of-bounds local `stepIndex`.
+    public func isStepRevertible(
+        _ step: CascadeStep,
+        isCloudConversation: Bool
+    ) -> Bool {
+        guard RevertPreviewResult.canRevertUserStep(step, isCloudConversation: isCloudConversation) else {
+            return false
+        }
+        return !isPendingOptimisticStep(step)
+    }
+
+    /// Mirrors KMP `CascadeChatDomainStore.hasActiveOrPendingSteps`: only a trailing active step counts
+    /// as running, so a stale mid-history `IN_PROGRESS` step never extends the Steer keep window.
+    nonisolated internal static func hasActiveOrPendingSteps(_ steps: [CascadeStep]) -> Bool {
+        CascadeStep.hasActiveTrailingStep(in: steps)
+            || steps.contains {
+                $0.status == .waiting
+                    || $0.status == .blocked
+                    || $0.isQueuedInOutbox
+            }
     }
 
     /// Preserves locally sent optimistic `USER_INPUT` turns whenever a remote step fetch or initial
@@ -782,54 +912,84 @@ public final class AntigravitySessionStore {
         remoteSteps: [CascadeStep]
     ) -> [CascadeStep] {
         guard !remoteSteps.isEmpty, !cascadeId.isEmpty else { return remoteSteps }
+        let mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous: stepsByCascadeId[cascadeId] ?? [],
+            incoming: remoteSteps
+        )
         guard let pendingList = pendingOptimisticTurnsByCascadeId[cascadeId], !pendingList.isEmpty else {
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         let now = Date()
         let hasFailedSend = lastFailedSendByCascadeId[cascadeId] != nil
+        let isActivelyStreaming = Self.hasActiveOrPendingSteps(remoteSteps)
         let validPending = pendingList.filter { turn in
-            now <= turn.expiresAt || turn.step.isQueuedInOutbox || hasFailedSend
+            let age = now.timeIntervalSince(turn.step.createdAt)
+            let keepWhileStreamingSteer = turn.step.deliveryStrategy.isSteer
+                && isActivelyStreaming
+                && age >= 0 && age <= 600.0
+            return now <= turn.expiresAt || turn.step.isQueuedInOutbox || hasFailedSend || keepWhileStreamingSteer
         }
         guard !validPending.isEmpty else {
             pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         var consumedRemoteStepIndices = Set<Int>()
+        var steeredRemoteStepIndices = Set<Int>()
+        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
+            let isSteerTurn = turn.step.deliveryStrategy.isSteer
             let isConfirmedOnServer: Bool
             if turn.baselineMaxStepIndex >= 0 {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.stepIndex > turn.baselineMaxStepIndex
                         && remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
+                        && (!isSteerTurn || Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt))
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
+                } else if isSteerTurn {
+                    // Never retire a mid-turn Steer just because the active tool emitted new
+                    // renderable steps past `baselineMaxStepIndex` before the next invocation.
+                    isConfirmedOnServer = false
                 } else {
-                    let remoteStartsAfterBaseline = (remoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
-                    let postSteps = remoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
+                    let remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
+                    let postSteps = mediaPreservedRemoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
                     isConfirmedOnServer = remoteStartsAfterBaseline
                         && postSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else if turn.isBrandNewSession {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    isConfirmedOnServer = remoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                    isConfirmedOnServer = !isSteerTurn
+                        && mediaPreservedRemoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else {
-                if let matchingUser = remoteSteps.last(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.last(where: { remote in
                     remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                         && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
                     isConfirmedOnServer = false
@@ -841,27 +1001,47 @@ public final class AntigravitySessionStore {
             }
         }
 
-        if remainingPending.count != pendingList.count {
-            if remainingPending.isEmpty {
-                pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
-            } else {
-                pendingOptimisticTurnsByCascadeId[cascadeId] = remainingPending
+        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+            ? mediaPreservedRemoteSteps
+            : mediaPreservedRemoteSteps.map { remote in
+                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
+                var copy = remote
+                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
+                return copy
             }
-        }
+
+        let taggedRemoteSteps: [CascadeStep] = steeredRemoteStepIndices.isEmpty
+            ? enrichedRemoteSteps
+            : enrichedRemoteSteps.map { step in
+                guard steeredRemoteStepIndices.contains(step.stepIndex),
+                      step.deliveryStrategy == .unspecified else {
+                    return step
+                }
+                var copy = step
+                copy.deliveryStrategy = .nextInvocation
+                return copy
+            }
+
         guard !remainingPending.isEmpty else {
-            return remoteSteps
+            pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
+            return taggedRemoteSteps
         }
 
-        var nextIdx = (remoteSteps.map(\.stepIndex).max() ?? -1) + 1
-        var merged = remoteSteps
-        merged.reserveCapacity(remoteSteps.count + remainingPending.count)
-        for turn in remainingPending {
+        var nextIdx = (taggedRemoteSteps.map(\.stepIndex).max() ?? -1) + 1
+        var merged = taggedRemoteSteps
+        merged.reserveCapacity(taggedRemoteSteps.count + remainingPending.count)
+        var reindexedRemaining: [PendingOptimisticUserTurn] = []
+        reindexedRemaining.reserveCapacity(remainingPending.count)
+        for var turn in remainingPending {
             var copy = turn.step
             copy.cascadeId = cascadeId
             copy.stepIndex = nextIdx
             merged.append(copy)
+            turn.step = copy
+            reindexedRemaining.append(turn)
             nextIdx += 1
         }
+        pendingOptimisticTurnsByCascadeId[cascadeId] = reindexedRemaining
         return merged
     }
 
@@ -883,10 +1063,7 @@ public final class AntigravitySessionStore {
         kmpLiveChatStreamTask?.cancel()
         kmpLiveChatStreamTask = nil
         kmpEngine?.stopLiveChatStream()
-        for task in liveStepPersistDebounceTasks.values {
-            task.cancel()
-        }
-        liveStepPersistDebounceTasks.removeAll()
+        flushPendingStepsPersistence()
         for task in localSummaryStreamTasks.values {
             task.cancel()
         }
@@ -898,10 +1075,12 @@ public final class AntigravitySessionStore {
     }
 
     public func stopLiveChatStream() {
+        flushPendingStepsPersistence(for: activeCascadeId)
         kmpEngine?.stopLiveChatStream()
     }
 
     internal func startKmpConnectionStateSubscriptionIfNeeded() {
+        startKmpChatDeliveryStateSubscriptionIfNeeded()
         guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
         if kmpConnectionStateTask != nil { return }
         let stream = engine.connectionStateUpdatesStream()
@@ -918,11 +1097,170 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func startKmpChatDeliveryStateSubscriptionIfNeeded() {
+        guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        if kmpChatDeliveryStateTask != nil { return }
+        let stream = engine.chatDeliveryStateUpdatesStream()
+        kmpChatDeliveryStateTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.kmpChatDeliveryStateTask = nil
+                }
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled else { break }
+                self.applyKmpChatDeliveryState(snapshot)
+            }
+        }
+    }
+
+    internal func applyKmpChatDeliveryState(_ snapshot: KmpChatDeliveryStateSnapshot) {
+        guard !isVerificationMode else { return }
+
+        // 1. Apply any optimistic cas-* -> real server UUID migrations performed by background KMP replay
+        for (oldId, newId) in snapshot.migratedCascadeIds where !oldId.isEmpty && !newId.isEmpty && oldId != newId {
+            let hasOldLocally = activeCascadeId == oldId
+                || summaries.contains(where: { $0.cascadeId == oldId })
+                || stepsByCascadeId[oldId] != nil
+                || lastFailedSendByCascadeId[oldId] != nil
+                || retryingOutboxByCascadeId[oldId] != nil
+            if hasOldLocally {
+                migrateCascadeSession(from: oldId, to: newId)
+            }
+        }
+
+        let previousRetryingCids = Set(retryingOutboxByCascadeId.keys)
+        kmpPendingOutboxCount = snapshot.pendingOutboxCount
+        retryingOutboxByCascadeId = snapshot.retryingByCascadeId
+        pendingOutboxCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+
+        // 2. Sync permanent failed-send records from KMP (including after 4x backoff exhaustion)
+        let incomingFailedIds = Set(snapshot.failedSendsByCascadeId.keys)
+        for staleCid in kmpTrackedFailedSendCascadeIds where !incomingFailedIds.contains(staleCid) {
+            if lastFailedSendByCascadeId.removeValue(forKey: staleCid) != nil, activeCascadeId == staleCid {
+                stepLoadErrorText = nil
+            }
+        }
+        kmpTrackedFailedSendCascadeIds = incomingFailedIds
+
+        let storeRef = projectionStore
+        for (cid, failed) in snapshot.failedSendsByCascadeId {
+            let isNewlyFailed = lastFailedSendByCascadeId[cid] != failed
+            lastFailedSendByCascadeId[cid] = failed
+            if var steps = stepsByCascadeId[cid] {
+                var didChange = false
+                for idx in steps.indices where steps[idx].isQueuedInOutbox && (steps[idx].stepIndex == failed.stepIndex || steps[idx].userInput == failed.message) {
+                    steps[idx].isQueuedInOutbox = false
+                    didChange = true
+                }
+                if !steps.contains(where: { $0.type == .userInput && ($0.stepIndex == failed.stepIndex || $0.userInput == failed.message) }) {
+                    let synthesized = CascadeStep(
+                        cascadeId: cid,
+                        stepIndex: max(failed.stepIndex, (steps.map(\.stepIndex).max() ?? -1) + 1),
+                        type: .userInput,
+                        status: .done,
+                        createdAt: failed.failedAt,
+                        userInput: failed.message,
+                        attachedMentions: failed.attachments.map(\.label),
+                        isQueuedInOutbox: false,
+                        deliveryStrategy: failed.deliveryStrategy
+                    )
+                    steps.append(synthesized)
+                    didChange = true
+                }
+                if didChange {
+                    stepsByCascadeId[cid] = steps
+                    let snapshotSteps = steps
+                    Task { await storeRef.saveProjectedSteps(snapshotSteps, for: cid) }
+                }
+            } else {
+                let synthesized = CascadeStep(
+                    cascadeId: cid,
+                    stepIndex: failed.stepIndex,
+                    type: .userInput,
+                    status: .done,
+                    createdAt: failed.failedAt,
+                    userInput: failed.message,
+                    attachedMentions: failed.attachments.map(\.label),
+                    isQueuedInOutbox: false,
+                    deliveryStrategy: failed.deliveryStrategy
+                )
+                stepsByCascadeId[cid] = [synthesized]
+                Task { await storeRef.saveProjectedSteps([synthesized], for: cid) }
+            }
+            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == cid }) {
+                if summaries[sumIdx].status != .error || summaries[sumIdx].statusSubtitle != "Send failed · Tap to retry" {
+                    summaries[sumIdx].status = .error
+                    summaries[sumIdx].statusSubtitle = "Send failed · Tap to retry"
+                    summaries[sumIdx].updatedAt = max(summaries[sumIdx].updatedAt, failed.failedAt)
+                    scheduleDebouncedHostProjectionPersist(for: summaries[sumIdx])
+                }
+            }
+            if isNewlyFailed && activeCascadeId == cid {
+                stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+            }
+        }
+
+        // 3. Detect cascades whose background KMP outbox retry succeeded (left retrying without failing)
+        let currentRetryingCids = Set(snapshot.retryingByCascadeId.keys)
+        for resolvedOldCid in previousRetryingCids where !currentRetryingCids.contains(resolvedOldCid) {
+            let effectiveCid = snapshot.migratedCascadeIds[resolvedOldCid] ?? resolvedOldCid
+            guard !incomingFailedIds.contains(effectiveCid) && !incomingFailedIds.contains(resolvedOldCid) else {
+                continue
+            }
+            if var steps = stepsByCascadeId[effectiveCid], steps.contains(where: \.isQueuedInOutbox) {
+                for idx in steps.indices where steps[idx].isQueuedInOutbox {
+                    steps[idx].isQueuedInOutbox = false
+                }
+                stepsByCascadeId[effectiveCid] = steps
+                let saved = steps
+                Task { await storeRef.saveProjectedSteps(saved, for: effectiveCid) }
+            }
+            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == effectiveCid }),
+               summaries[sumIdx].status == .pending || summaries[sumIdx].status == .error {
+                summaries[sumIdx].status = .inProgress
+                summaries[sumIdx].statusSubtitle = "Running"
+            }
+            if activeCascadeId == effectiveCid && !effectiveCid.hasPrefix("cas-") && !effectiveCid.hasPrefix("cascade-new-") {
+                syncedStepsMarkerByCascadeId.removeValue(forKey: effectiveCid)
+                optimisticActiveUntilByCascadeId[effectiveCid] = Date().addingTimeInterval(60)
+                syncStepsForCascade(effectiveCid, pollUntilIdle: true, forceRefresh: true)
+            }
+        }
+    }
+
     internal func applyKmpConnectionStateSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
         guard !isVerificationMode,
               !isNetworkingSuspended,
-              !isConnectingToBackend,
               !isSwitchingHost else {
+            return
+        }
+        // Progressive handshake feedback: even while `isConnectingToBackend` is still true (waiting
+        // on initial workspace/summary sync), immediately apply the real resolved hostname & relay
+        // roster as soon as KMP's `ListInstances` completes (~1 RTT) so the top pill never sits on
+        // a placeholder label longer than necessary.
+        if isConnectingToBackend {
+            if (snapshot.isCloudRelay || activeHost.channel == .cloudRelay),
+               let resolvedName = snapshot.activeHostName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !resolvedName.isEmpty,
+               resolvedName != "Antigravity Desktop",
+               !RemoteHostInstance.isRawUuidPlaceholder(resolvedName) {
+                var updated = activeHost
+                if let resolvedId = snapshot.activeHostInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !resolvedId.isEmpty,
+                   resolvedId != "unpaired" {
+                    updated.instanceId = resolvedId
+                }
+                updated.hostname = resolvedName
+                activeHost = updated
+                if let idx = hosts.firstIndex(where: { $0.instanceId == updated.instanceId || RemoteHostInstance.isRawUuidPlaceholder($0.hostname) || $0.hostname == "Antigravity Desktop" }) {
+                    hosts[idx] = updated
+                }
+                if !snapshot.availableRelayInstances.isEmpty {
+                    availableRelayInstances = snapshot.availableRelayInstances
+                }
+                connectionStatusText = "Syncing · \(resolvedName)..."
+            }
             return
         }
         guard snapshot.hasPairedBackend || snapshot.isConnected || snapshot.isCloudOnline || !snapshot.availableRelayInstances.isEmpty else {
@@ -1097,23 +1435,13 @@ public final class AntigravitySessionStore {
         if !incomingSteps.isEmpty {
             self.locallyCreatedEmptyCascadeIds.remove(cid)
             let existing = self.stepsByCascadeId[cid] ?? []
-            let rawMergedSteps: [CascadeStep]
-            if !existing.isEmpty,
-               let firstIncomingIdx = incomingSteps.first?.stepIndex,
-               firstIncomingIdx > 0,
-               (existing.first?.stepIndex ?? firstIncomingIdx) < firstIncomingIdx {
-                // Preserve earlier cached prefix when receiving a tail-first fast-paint slice
-                var byIdx: [Int: CascadeStep] = [:]
-                for step in existing where step.stepIndex < firstIncomingIdx {
-                    byIdx[step.stepIndex] = step
-                }
-                for step in incomingSteps {
-                    byIdx[step.stepIndex] = step
-                }
-                rawMergedSteps = byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
-            } else {
-                rawMergedSteps = incomingSteps
-            }
+            let rawMergedSteps = Self.mergeIncomingStepsPreservingCachedPrefix(
+                existing: existing,
+                incoming: incomingSteps,
+                preserveUnmatchedRecentSteers: !hadPendingOptimistic,
+                totalLengthHint: update.totalLength,
+                isSnapshotComplete: update.isSnapshotComplete
+            )
             let mergedSteps = mergeRemoteStepsPreservingOptimisticTurn(
                 cascadeId: cid,
                 remoteSteps: rawMergedSteps
@@ -1144,10 +1472,20 @@ public final class AntigravitySessionStore {
             if existing != normalizedMergedSteps {
                 self.stepsByCascadeId[cid] = normalizedMergedSteps
                 self.harvestEmbedResources(from: normalizedMergedSteps)
+                let rawRunUpper = update.runStatus?.uppercased() ?? ""
+                let runStatusIndicatesActive = rawRunUpper.contains("RUNNING")
+                    || rawRunUpper.contains("IN_PROGRESS")
+                    || rawRunUpper.contains("PENDING")
+                let tailHasInProgress = normalizedMergedSteps.last.map {
+                    $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox)
+                } ?? false
+                let isActivelyStreamingFrame = runStatusIndicatesActive || tailHasInProgress
                 scheduleDebouncedStepsPersist(
                     normalizedMergedSteps,
                     for: cid,
-                    immediate: update.isSnapshotComplete && !hasPendingOptimisticUserTurn(for: cid)
+                    immediate: update.isSnapshotComplete
+                        && !isActivelyStreamingFrame
+                        && !hasPendingOptimisticUserTurn(for: cid)
                 )
             }
             if !self.syncedConfigCascadeIds.contains(cid),
@@ -1163,17 +1501,27 @@ public final class AntigravitySessionStore {
                 let hasUserTurnOrOrigin = (normalizedMergedSteps.first?.stepIndex ?? 0) == 0
                     || normalizedMergedSteps.contains(where: { $0.type == .userInput })
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
-                let isTailFirstPartialSlice = !update.isSnapshotComplete
-                    && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice && self.isLoadingSteps {
-                    self.isLoadingSteps = false
+                let isIncompletePartialSlice = !update.isSnapshotComplete
+                    && (!hasRenderable
+                        || !hasUserTurnOrOrigin
+                        || CascadeStep.hasUnansweredLatestUserTurn(in: normalizedMergedSteps))
+                if !isIncompletePartialSlice {
+                    if self.isLoadingSteps {
+                        self.isLoadingSteps = false
+                    }
+                    if self.isSyncingLatestSteps {
+                        self.isSyncingLatestSteps = false
+                    }
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
                     || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))
+                let preserveApprovalFailureBanner = !remoteAdvanced
+                    && (self.stepLoadErrorText?.hasPrefix("Approval failed:") == true)
+                    && normalizedMergedSteps.contains(where: \.isWaitingForUser)
                 if remoteAdvanced {
                     self.lastFailedSendByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = nil
-                } else if self.lastFailedSendByCascadeId[cid] == nil {
+                } else if self.lastFailedSendByCascadeId[cid] == nil && !preserveApprovalFailureBanner {
                     self.stepLoadErrorText = nil
                 }
             }
@@ -1224,7 +1572,8 @@ public final class AntigravitySessionStore {
             let reconciled = Self.reconcileSummaryStreamingStatus(
                 currentStatus: parsedRunStatus ?? self.summaries[sumIdx].status,
                 remoteSteps: currentSteps,
-                withinOptimisticSendWindow: withinOptimistic
+                withinOptimisticSendWindow: withinOptimistic,
+                explicitServerRunStatus: parsedRunStatus
             )
             if self.summaries[sumIdx].status != reconciled.status {
                 self.summaries[sumIdx].status = reconciled.status
@@ -1267,7 +1616,8 @@ public final class AntigravitySessionStore {
             let reconciled = Self.reconcileSummaryStreamingStatus(
                 currentStatus: parsedRunStatus ?? .done,
                 remoteSteps: currentSteps,
-                withinOptimisticSendWindow: withinOptimistic
+                withinOptimisticSendWindow: withinOptimistic,
+                explicitServerRunStatus: parsedRunStatus
             )
             let synthCloud = self.resolveEffectiveCloudRuntime(for: cid)
             let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: currentSteps)
@@ -1301,18 +1651,81 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func markStepsPersistedToDisk(_ steps: [CascadeStep], for cascadeId: String, at date: Date = Date()) {
+        guard !cascadeId.isEmpty else { return }
+        lastStepsPersistedAtByCascadeId[cascadeId] = date
+        lastPersistedStepCountByCascadeId[cascadeId] = steps.count
+    }
+
+    internal func flushPendingStepsPersistence(for cascadeId: String? = nil) {
+        guard !isVerificationMode else { return }
+        var targets = Set<String>()
+        if let cascadeId, !cascadeId.isEmpty {
+            if let pendingTask = liveStepPersistDebounceTasks.removeValue(forKey: cascadeId) {
+                pendingTask.cancel()
+                targets.insert(cascadeId)
+            } else if let steps = stepsByCascadeId[cascadeId], !steps.isEmpty,
+                      !cascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(cascadeId) {
+                let lastCount = lastPersistedStepCountByCascadeId[cascadeId]
+                if lastCount == nil || lastCount != steps.count {
+                    targets.insert(cascadeId)
+                }
+            }
+        } else {
+            for (cid, task) in liveStepPersistDebounceTasks {
+                task.cancel()
+                targets.insert(cid)
+            }
+            liveStepPersistDebounceTasks.removeAll()
+            if !activeCascadeId.isEmpty,
+               !activeCascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(activeCascadeId),
+               let active = stepsByCascadeId[activeCascadeId], !active.isEmpty {
+                targets.insert(activeCascadeId)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let storeRef = projectionStore
+        let now = Date()
+        for cid in targets {
+            guard let steps = stepsByCascadeId[cid], !steps.isEmpty else { continue }
+            markStepsPersistedToDisk(steps, for: cid, at: now)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cid)
+            }
+        }
+    }
+
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
+        let canonical = CascadeStep.canonicalizeSteps(steps)
+        // Never overwrite disk cache with an incomplete tail-only partial slice.
+        guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
+        let now = Date()
+        let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
+        let prevTime = lastStepsPersistedAtByCascadeId[cascadeId]
+        // Persist immediately on completion, first write for this conversation, step-count increase,
+        // or periodic 2s checkpoint so continuous streaming frames never starve disk persistence.
+        let shouldFlushNow = immediate
+            || prevCount == nil
+            || prevCount != steps.count
+            || (prevTime.map { now.timeIntervalSince($0) >= 2.0 } ?? true)
         let storeRef = projectionStore
-        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
-            if !immediate {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if shouldFlushNow {
+            markStepsPersistedToDisk(steps, for: cascadeId, at: now)
+            liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+            Task {
+                await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             }
+            return
+        }
+        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
-            await storeRef.saveProjectedSteps(steps, for: cascadeId)
+            await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             await MainActor.run {
-                self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+                self?.markStepsPersistedToDisk(steps, for: cascadeId)
+                _ = self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }
     }
@@ -1335,6 +1748,8 @@ public final class AntigravitySessionStore {
                     self.summaries.map { ($0.cascadeId, $0) },
                     uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
                 )
+                let hadPriorSummaries = !byId.isEmpty
+                var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
                 var shouldSyncActiveChat = false
 
                 for incoming in updatedSummaries {
@@ -1383,6 +1798,7 @@ public final class AntigravitySessionStore {
                         merged.currentStepIndex = max(1, merged.stepCount)
                         merged.totalSteps = max(1, merged.stepCount)
                         merged.cloudProjectId = incoming.cloudProjectId ?? existing.cloudProjectId
+                        merged.localProjectId = merged.isCloud ? nil : (incoming.localProjectId ?? existing.localProjectId)
 
                         if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[preferredCid]
                             ?? self.optimisticActiveUntilByCascadeId[matchedKey],
@@ -1444,12 +1860,20 @@ public final class AntigravitySessionStore {
                             now: now
                         )
 
+                        if merged.status == .waiting || merged.status == .blocked {
+                            merged.pendingInteractionTitle = incoming.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                        } else {
+                            merged.pendingInteractionTitle = nil
+                        }
                         merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                             status: merged.status,
                             stepCount: merged.stepCount,
                             isUnread: merged.isUnread
                         )
                         byId[preferredCid] = merged
+                        if existing.status != merged.status {
+                            pendingNotificationTransitions.append((previous: existing, updated: merged))
+                        }
 
                         let existingLoadedStepsCount = (self.stepsByCascadeId[preferredCid] ?? self.stepsByCascadeId[matchedKey])?.count ?? 0
                         let hasUnfetchedSteps = merged.stepCount > existingLoadedStepsCount
@@ -1467,6 +1891,9 @@ public final class AntigravitySessionStore {
                             )
                         }
                         byId[cid] = fresh
+                        if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
+                            pendingNotificationTransitions.append((previous: nil, updated: fresh))
+                        }
                         if cid == self.activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(cid, self.activeCascadeId) {
                             let loadedCount = (self.stepsByCascadeId[cid] ?? self.stepsByCascadeId[self.activeCascadeId])?.count ?? 0
                             let freshIsActive = fresh.status == .inProgress
@@ -1495,6 +1922,7 @@ public final class AntigravitySessionStore {
                     cloudProjects: existingCloudProjects
                 )
                 self.summaries = nextSummaries
+                self.processSummaryNotificationTransitions(pendingNotificationTransitions)
 
                 if self.isLiveBackendConnected && self.activeHost.isOnline {
                     self.connectionLifecyclePhase = self.isCascadeStreaming ? .onlineStreaming : .onlineIdle
@@ -1505,7 +1933,7 @@ public final class AntigravitySessionStore {
                     self.syncStepsForCascade(
                         self.activeCascadeId,
                         pollUntilIdle: true,
-                        forceRefresh: true,
+                        forceRefresh: false,
                         cancelInFlight: false
                     )
                 }
@@ -1600,6 +2028,197 @@ public final class AntigravitySessionStore {
         }
         self.recordKnownCloudIds(from: summaries)
         kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
+    }
+
+    // MARK: - Persistent Composer Drafts (Home + Per-Conversation)
+
+    private struct PersistedConversationDraft: Codable, Sendable, Equatable {
+        let id: String
+        let text: String
+    }
+
+    private struct PersistedComposerDraftsPayload: Codable, Sendable, Equatable {
+        let home: String?
+        let conversations: [PersistedConversationDraft]?
+    }
+
+    internal static func canonicalDraftCascadeKey(_ cascadeId: String) -> String {
+        AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+    }
+
+    private static func normalizePersistedDraft(_ text: String?) -> String? {
+        guard let text else { return nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if text.count > maxPersistedDraftLength {
+            return String(text.prefix(maxPersistedDraftLength))
+        }
+        return text
+    }
+
+    public func savedDraft(forCascadeId cascadeId: String) -> String {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return "" }
+        return draftsByCascadeId[key] ?? ""
+    }
+
+    internal func withSuppressedDraftPersistence(_ body: () -> Void) {
+        let previous = isApplyingPersistedDraftMutation
+        isApplyingPersistedDraftMutation = true
+        defer { isApplyingPersistedDraftMutation = previous }
+        body()
+    }
+
+    internal func hydratePersistedComposerDrafts() {
+        guard !isVerificationMode else { return }
+        guard let raw = preferencesStore.string(forKey: Self.composerDraftsDefaultsKey),
+              let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(PersistedComposerDraftsPayload.self, from: data) else {
+            withSuppressedDraftPersistence {
+                homeDraftText = ""
+                lastPersistedHomeDraft = nil
+                draftsByCascadeId = [:]
+                draftCascadeOrder = []
+                if pendingDraftConversation == nil {
+                    composerDraftText = ""
+                }
+            }
+            return
+        }
+        let normalizedHome = Self.normalizePersistedDraft(payload.home)
+        var loadedMap: [String: String] = [:]
+        var loadedOrder: [String] = []
+        for entry in payload.conversations ?? [] {
+            let key = Self.canonicalDraftCascadeKey(entry.id)
+            guard !key.isEmpty, let value = Self.normalizePersistedDraft(entry.text) else { continue }
+            if loadedMap[key] != nil {
+                loadedOrder.removeAll { $0 == key }
+            }
+            loadedMap[key] = value
+            loadedOrder.append(key)
+        }
+        while loadedOrder.count > Self.maxPersistedDraftConversations {
+            let eldest = loadedOrder.removeFirst()
+            loadedMap.removeValue(forKey: eldest)
+        }
+        withSuppressedDraftPersistence {
+            homeDraftText = normalizedHome ?? ""
+            lastPersistedHomeDraft = normalizedHome
+            draftsByCascadeId = loadedMap
+            draftCascadeOrder = loadedOrder
+            if pendingDraftConversation == nil {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
+
+    internal func persistHomeDraftIfNeeded(_ text: String) {
+        let normalized = Self.normalizePersistedDraft(text)
+        guard normalized != lastPersistedHomeDraft else { return }
+        lastPersistedHomeDraft = normalized
+        guard !isVerificationMode else { return }
+        persistComposerDraftsToPreferences()
+    }
+
+    internal func persistActiveConversationDraftIfNeeded(_ text: String) {
+        guard pendingDraftConversation == nil else { return }
+        let key = Self.canonicalDraftCascadeKey(activeCascadeId)
+        guard !key.isEmpty else { return }
+        let normalized = Self.normalizePersistedDraft(text)
+        let didChange: Bool
+        if let normalized {
+            if draftsByCascadeId[key] == normalized && draftCascadeOrder.last == key {
+                didChange = false
+            } else {
+                draftsByCascadeId[key] = normalized
+                draftCascadeOrder.removeAll { $0 == key }
+                draftCascadeOrder.append(key)
+                while draftCascadeOrder.count > Self.maxPersistedDraftConversations {
+                    let eldest = draftCascadeOrder.removeFirst()
+                    draftsByCascadeId.removeValue(forKey: eldest)
+                }
+                didChange = true
+            }
+        } else {
+            if draftsByCascadeId.removeValue(forKey: key) != nil {
+                draftCascadeOrder.removeAll { $0 == key }
+                didChange = true
+            } else {
+                didChange = false
+            }
+        }
+        if didChange && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func migrateDraft(from oldId: String, to newId: String) {
+        let oldKey = Self.canonicalDraftCascadeKey(oldId)
+        let newKey = Self.canonicalDraftCascadeKey(newId)
+        guard !oldKey.isEmpty, oldKey != newKey else { return }
+        guard let carried = draftsByCascadeId.removeValue(forKey: oldKey) else { return }
+        draftCascadeOrder.removeAll { $0 == oldKey }
+        if !newKey.isEmpty && draftsByCascadeId[newKey] == nil {
+            draftsByCascadeId[newKey] = carried
+            draftCascadeOrder.removeAll { $0 == newKey }
+            draftCascadeOrder.append(newKey)
+        }
+        if !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    public func removeDraft(forCascadeId cascadeId: String) {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return }
+        let removed = draftsByCascadeId.removeValue(forKey: key) != nil
+        if removed {
+            draftCascadeOrder.removeAll { $0 == key }
+        }
+        if Self.canonicalDraftCascadeKey(activeCascadeId) == key && pendingDraftConversation == nil {
+            withSuppressedDraftPersistence {
+                composerDraftText = ""
+            }
+        }
+        if removed && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func clearAllComposerDrafts(clearPersisted: Bool) {
+        withSuppressedDraftPersistence {
+            homeDraftText = ""
+            lastPersistedHomeDraft = nil
+            composerDraftText = ""
+            draftsByCascadeId = [:]
+            draftCascadeOrder = []
+        }
+        if clearPersisted && !isVerificationMode {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+        }
+    }
+
+    private func persistComposerDraftsToPreferences() {
+        let normalizedHome = Self.normalizePersistedDraft(homeDraftText)
+        lastPersistedHomeDraft = normalizedHome
+        let orderedEntries: [PersistedConversationDraft] = draftCascadeOrder.compactMap { key in
+            guard let value = draftsByCascadeId[key],
+                  let normalized = Self.normalizePersistedDraft(value) else {
+                return nil
+            }
+            return PersistedConversationDraft(id: key, text: normalized)
+        }
+        if normalizedHome == nil && orderedEntries.isEmpty {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+            return
+        }
+        let payload = PersistedComposerDraftsPayload(
+            home: normalizedHome,
+            conversations: Array(orderedEntries.suffix(Self.maxPersistedDraftConversations))
+        )
+        if let data = try? JSONEncoder().encode(payload),
+           let json = String(data: data, encoding: .utf8) {
+            preferencesStore.set(json, forKey: Self.composerDraftsDefaultsKey)
+        }
     }
 
     internal func recordPendingPinOverride(
@@ -1829,7 +2448,10 @@ public final class AntigravitySessionStore {
         store.selectedDiffLineNumber = nil
         store.availableGitHubRepos = []
         store.composerAttachments = []
-        store.composerDraftText = ""
+        store.withSuppressedDraftPersistence {
+            store.composerDraftText = ""
+        }
+        store.hydratePersistedComposerDrafts()
         store.permissionRules = []
         store.connectionStatusText = "Not Connected"
         if let rawLocal = store.preferencesStore.string(forKey: Self.localPermissionDefaultsKey),

@@ -52,7 +52,7 @@ public enum ConnectionLifecyclePhase: Sendable, Equatable {
 /// offline detection debounce, and exponential reconnect backoff.
 public enum ConnectionPowerPolicy: Sendable {
     /// Exponential backoff sequence (in seconds) when the paired host is offline while the app is foregrounded.
-    public static let offlineBackoffScheduleSeconds: [TimeInterval] = [3.0, 6.0, 12.0, 24.0, 45.0, 60.0]
+    public static let offlineBackoffScheduleSeconds: [TimeInterval] = [2.0, 4.0, 8.0, 16.0, 32.0, 60.0]
 
     /// Maximum offline backoff delay (in seconds) under normal power conditions.
     public static let maxOfflineBackoffSeconds: TimeInterval = 60.0
@@ -62,6 +62,24 @@ public enum ConnectionPowerPolicy: Sendable {
 
     /// Minimum spacing between automatic push-stream reopen attempts to prevent tight reconnect loops.
     public static let minStreamReopenSpacingSeconds: TimeInterval = 3.0
+
+    /// Debounce before committing an `unsatisfied` network path change (absorbs brief 5GA/VPN flaps).
+    public static let networkUnsatisfiedDebounceSeconds: TimeInterval = 1.5
+
+    /// Short settle delay after interface handoff (Wi-Fi <-> 5G / VPN) before probing on fresh sockets.
+    public static let networkHandoffSettleSeconds: TimeInterval = 0.5
+
+    /// Grace window before suspending warm HTTP/2 connections when briefly switching apps (< 12s).
+    public static let shortBackgroundGraceSeconds: TimeInterval = 12.0
+
+    /// Delay before confirming an unexpected Cloud Relay `DISCONNECTED` heartbeat flip.
+    public static let softOfflineRecheckDelaySeconds: TimeInterval = 2.5
+
+    /// Consecutive non-fatal summary stream drops before degrading to unary HTTP short-polling fallback.
+    public static let streamShortPollDegradationThreshold: Int = 3
+
+    /// Probe retry interval while running in degraded HTTP short-polling fallback mode.
+    public static let streamShortPollDegradedRetrySeconds: TimeInterval = 60.0
 
     /// Interval between lightweight reachability heartbeats while online in the foreground.
     /// Deliberately stays well above cellular RRC tail-time (~12s) on Cloud Relay so the 5G modem can sleep.
@@ -254,9 +272,13 @@ public final class NetworkPathObserver: NetworkReachabilityMonitoring, @unchecke
     private let queue = DispatchQueue(label: "com.thousandtimes.pocketagy.network-path-observer", qos: .utility)
     private var monitor: NWPathMonitor?
     private var lastStatus: NetworkReachabilityStatus?
+    private var pendingUnsatisfiedWorkItem: DispatchWorkItem?
     #endif
+    private let unsatisfiedDebounceSeconds: TimeInterval
 
-    public init() {}
+    public init(unsatisfiedDebounceSeconds: TimeInterval = ConnectionPowerPolicy.networkUnsatisfiedDebounceSeconds) {
+        self.unsatisfiedDebounceSeconds = max(0.0, unsatisfiedDebounceSeconds)
+    }
 
     public func start(onChange: @escaping @Sendable (NetworkReachabilityStatus) -> Void) {
         #if canImport(Network)
@@ -267,9 +289,37 @@ public final class NetworkPathObserver: NetworkReachabilityMonitoring, @unchecke
             newMonitor.pathUpdateHandler = { [weak self] path in
                 guard let self else { return }
                 let mapped = Self.mapPath(path)
-                guard self.lastStatus != mapped else { return }
-                self.lastStatus = mapped
-                onChange(mapped)
+                if mapped.isSatisfied {
+                    self.pendingUnsatisfiedWorkItem?.cancel()
+                    self.pendingUnsatisfiedWorkItem = nil
+                    guard self.lastStatus != mapped else { return }
+                    self.lastStatus = mapped
+                    onChange(mapped)
+                    return
+                }
+
+                // Emit initial offline state immediately on startup; debounce transient
+                // satisfied -> unsatisfied flaps (5GA cell handoff / VPN renegotiation).
+                if self.lastStatus == nil || self.unsatisfiedDebounceSeconds <= 0 {
+                    self.pendingUnsatisfiedWorkItem?.cancel()
+                    self.pendingUnsatisfiedWorkItem = nil
+                    guard self.lastStatus != mapped else { return }
+                    self.lastStatus = mapped
+                    onChange(mapped)
+                    return
+                }
+                guard self.lastStatus != .unsatisfied else { return }
+                guard self.pendingUnsatisfiedWorkItem == nil else { return }
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingUnsatisfiedWorkItem = nil
+                    guard self.monitor != nil else { return }
+                    guard self.lastStatus != .unsatisfied else { return }
+                    self.lastStatus = .unsatisfied
+                    onChange(.unsatisfied)
+                }
+                self.pendingUnsatisfiedWorkItem = work
+                self.queue.asyncAfter(deadline: .now() + self.unsatisfiedDebounceSeconds, execute: work)
             }
             self.monitor = newMonitor
             newMonitor.start(queue: self.queue)
@@ -281,6 +331,8 @@ public final class NetworkPathObserver: NetworkReachabilityMonitoring, @unchecke
         #if canImport(Network)
         queue.async { [weak self] in
             guard let self else { return }
+            self.pendingUnsatisfiedWorkItem?.cancel()
+            self.pendingUnsatisfiedWorkItem = nil
             self.monitor?.cancel()
             self.monitor = nil
             self.lastStatus = nil
@@ -290,6 +342,7 @@ public final class NetworkPathObserver: NetworkReachabilityMonitoring, @unchecke
 
     deinit {
         #if canImport(Network)
+        pendingUnsatisfiedWorkItem?.cancel()
         monitor?.cancel()
         #endif
     }

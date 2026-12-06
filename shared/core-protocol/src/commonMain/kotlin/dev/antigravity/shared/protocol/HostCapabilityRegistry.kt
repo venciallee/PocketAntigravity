@@ -212,6 +212,11 @@ public enum class HostCapability(
         displayTitle = "Workspace File Search (@ Mentions)",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
         rpcMethods = listOf("SearchWorkspaceFiles"),
+    ),
+    REMOTE_DIRECTORY_BROWSER(
+        displayTitle = "Remote Folder Browser",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"),
     );
 
     public companion object {
@@ -256,6 +261,7 @@ public enum class HostCapability(
             "OpenWorkspaceInFinder",
             "ProjectUpdatesStream",
             "ReadArtifactFile",
+            "ReadFile",
             "ReadProject",
             "SendPlanReviewComments",
             "SendUserCascadeMessage",
@@ -868,6 +874,7 @@ public object ProtocolCompatibilityEngine {
         "EXTRA" -> "HIGH"
         "extra" -> "high"
         "THINKING_EFFORT_EXTRA", "THINKING_EFFORT_XHIGH" -> "THINKING_EFFORT_HIGH"
+        "PERMISSION_SCOPE_GLOBAL", "PERMISSION_SCOPE_WORKSPACE", "PERMISSION_SCOPE_PROJECT" -> "PERMISSION_SCOPE_CONVERSATION"
         "PERMISSION_SCOPE_CONVERSATION", "PERMISSION_SCOPE_ALWAYS" -> "PERMISSION_SCOPE_TURN"
         "PERMISSION_SCOPE_TURN" -> "PERMISSION_SCOPE_ONCE"
         "ARTIFACT_REVIEW_MODE_TURBO" -> "ARTIFACT_REVIEW_MODE_AUTO"

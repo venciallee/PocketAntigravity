@@ -273,11 +273,11 @@ class CoreModelParityTest {
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(
-            "Welcome back,\nVencial. Where\nshould we pick up?",
+            "Welcome back, Vencial.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting("Vencial Lee"),
         )
         assertEquals(
-            "Welcome back.\nWhere should\nwe pick up?",
+            "Welcome back.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting(null),
         )
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
@@ -326,6 +326,52 @@ class CoreModelParityTest {
         assertFalse(enNotice.contains("Google One"))
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
+    }
+
+    @Test
+    fun testCanonicalizeStepsAndZombieActiveTrailingStepProtection() {
+        val nowMs = 1_796_536_616_000L
+        val ninetyFourMinAgoMs = nowMs - 5_653_000L
+        val twoMinAgoMs = nowMs - 120_000L
+
+        // Out-of-order + duplicate stepIndex (newer missing timestamp preserves earlier valid timestamp)
+        val scrambled = listOf(
+            CascadeStep("cas-ord", 2, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, plannerResponse = PlannerResponsePayload("Final reply")),
+            CascadeStep("cas-ord", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix keyboard"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = ninetyFourMinAgoMs, fallbackSummary = "Old tool"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = 0L, fallbackSummary = "Old tool updated"),
+        )
+        val canonical = CascadeStep.canonicalizeSteps(scrambled)
+        assertEquals(listOf(0, 1, 2), canonical.map { it.stepIndex })
+        assertEquals("Old tool updated", canonical[1].fallbackSummary)
+        assertEquals(ninetyFourMinAgoMs, canonical[1].createdAtEpochMs)
+
+        // Buried mid-turn IN_PROGRESS step before a completed DONE reply must NOT block terminal DONE or appear active
+        assertFalse(CascadeStep.hasActiveTrailingStep(canonical))
+        assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(canonical))
+
+        // 94-minute-old zombie thinking step at the tail is detected as stale for idle summaries
+        val zombieTail = listOf(
+            CascadeStep("cas-z", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Start"),
+            CascadeStep(
+                "cas-z",
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = ninetyFourMinAgoMs,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Old thought"),
+            ),
+        )
+        assertTrue(CascadeStep.hasActiveTrailingStep(zombieTail))
+        assertFalse(CascadeStep.hasFreshActiveTrailingStep(zombieTail, nowEpochMs = nowMs))
+
+        // Chronology regression (>5m jump backward between major turns) is flagged as suspicious
+        val regressed = listOf(
+            CascadeStep("cas-r", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, userInput = "Recent turn"),
+            CascadeStep("cas-r", 1, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, plannerResponse = PlannerResponsePayload("Old reply from 94m ago")),
+        )
+        assertTrue(CascadeStep.hasSuspiciousStepOrdering(regressed))
+        assertFalse(CascadeStep.hasSuspiciousStepOrdering(canonical))
     }
 
     @Test
@@ -469,5 +515,120 @@ class CoreModelParityTest {
         )
         assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
     }
-}
 
+    @Test
+    fun testHostVersionBadgeNormalizationAndLocalization() {
+        assertEquals("2.38.0-2", RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"))
+        assertEquals("2.38.0", RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"))
+        assertEquals("2.38.0-dev", RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(null))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(""))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        assertEquals(
+            "Ver 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+        assertEquals(
+            "Ver 2.38.0-dev",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", AppLanguage.ENGLISH),
+        )
+        assertNull(RemoteHostInstance.formatHostVersionBadge("", AppLanguage.ENGLISH))
+        assertEquals(
+            "Antigravity Desktop version 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity 桌面端版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+    }
+
+    @Test
+    fun testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        assertEquals("héllo ✓", ResolvedEmbedResource.decodePreviewTextOrNull("héllo ✓".encodeToByteArray()))
+        assertEquals("", ResolvedEmbedResource.decodePreviewTextOrNull(ByteArray(0)))
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00)
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(zipHeader))
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(byteArrayOf(0xC3.toByte(), 0x28)))
+        val binaryDataUri = ResolvedEmbedResource.decodeDataUri("data:text/plain;base64,UEsDBBQABgAIAA==")
+        assertNotNull(binaryDataUri)
+        assertNull(binaryDataUri.textContent)
+    }
+
+    @Test
+    fun testEmbedDisplayPathIsWorkspaceRelativeAndNeverAbsolute() {
+        val ws = "file:///Users/dev/demo-agent"
+        fun path(src: String, root: String? = ws) = ResolvedEmbedResource.displayPath(src, root)
+
+        assertEquals("docs/specs/report.docx", path("file:///Users/dev/demo-agent/docs/specs/report.docx"))
+        assertEquals("docs/specs/report.docx", path("/Users/dev/demo-agent/docs/specs/report.docx", "$ws/"))
+        assertEquals("widget.html", path("/Users/dev/demo-agent/widget.html?v=2#top"))
+        assertEquals("notes.md", path("file:///Users/dev/My%20Project/notes.md", "file:///Users/dev/My%20Project"))
+        assertEquals("notes.md", path("file:///Users/dev/My%20Project/notes.md", "/Users/dev/My Project"))
+        assertEquals("src/main.py", path("file:///C:/Users/dev/sample-svc/src/main.py", "file:///C:/Users/dev/sample-svc"))
+        assertEquals("README.md", path("C:\\Users\\dev\\sample-svc\\README.md", "C:\\Users\\dev\\sample-svc"))
+
+        // Outside the workspace, unknown or cloud roots, and sibling folders fall back to `parent/file`.
+        assertEquals("demo-agent-2/a.txt", path("/Users/dev/demo-agent-2/a.txt"))
+        assertEquals("docs/report.docx", path("/Users/dev/demo-agent/docs/report.docx", null))
+        assertEquals("docs/report.docx", path("/Users/dev/demo-agent/docs/report.docx", "cloud://demo-repo"))
+        assertEquals("demo-agent", path("/Users/dev/demo-agent/"))
+        assertEquals("report.md", path("report.md", null))
+
+        // Non-local sources keep the last segment, and data URIs show nothing.
+        assertEquals("chart.png", path("https://example.com/assets/chart.png?w=2"))
+        assertEquals("panel.png", path("sidecar://panel.png"))
+        assertEquals("", path("data:image/png;base64,AAAA"))
+        assertEquals("", path("  "))
+    }
+
+    @Test
+    fun testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("file:///Users/dev/demo-agent/main.py"))
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("/Users/dev/sample-svc/build.log?line=4#L4"))
+        assertEquals(EmbedFileCategory.AUDIO, ResolvedEmbedResource.fileCategory("/Users/dev/voice-note.M4A"))
+        assertEquals(EmbedFileCategory.MERMAID, ResolvedEmbedResource.fileCategory("/Users/dev/flow.mmd"))
+        assertNull(ResolvedEmbedResource.fileCategory("data:text/plain;base64,aGk="))
+        assertNull(ResolvedEmbedResource.fileCategory("/Users/dev/Makefile"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for (secret in listOf("/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12")) {
+            assertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        assertEquals("text/csv", ResolvedEmbedResource.inferredMimeType("/Users/dev/report.csv"))
+        assertEquals("audio/mpeg", ResolvedEmbedResource.inferredMimeType("/Users/dev/voice-note.mp3"))
+        assertEquals("text/plain", ResolvedEmbedResource.inferredMimeType("/Users/dev/unknown.bin"))
+        assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/voice-note.mp3"))
+        assertEquals(4 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        val audio = ResolvedEmbedResource(uri = "file:///Users/dev/voice-note.wav", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(audio.isAudio)
+        assertFalse(audio.isVideo)
+        val icon = ResolvedEmbedResource(uri = "/Users/dev/favicon.ico", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(icon.isImage)
+        val diagram = ResolvedEmbedResource(uri = "file:///Users/dev/flow.mermaid", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(diagram.isMermaid)
+        assertFalse(icon.isMermaid)
+        for (doc in listOf("report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers")) {
+            assertEquals(EmbedFileCategory.DOCUMENT, ResolvedEmbedResource.fileCategory("/Users/dev/$doc"), doc)
+            assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/$doc"), doc)
+        }
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ResolvedEmbedResource.inferredMimeType("file:///Users/dev/report.docx"),
+        )
+        val doc = ResolvedEmbedResource(uri = "/Users/dev/report.docx", mimeType = "application/msword", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(doc.isDocument)
+        assertFalse(doc.isImage)
+    }
+}

@@ -15,9 +15,12 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.WorkspaceInfo
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
+import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.FederatedWorkspaceSyncResult
 import dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder
+import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,17 +38,24 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.Throws
 
+public data class SummaryStatusTransition(
+    public val previous: CascadeSummary?,
+    public val updated: CascadeSummary,
+)
+
 public data class ConversationSyncState(
     public val workspaces: List<WorkspaceInfo> = emptyList(),
     public val projects: List<ProjectWorkspace> = emptyList(),
     public val summaries: List<CascadeSummary> = emptyList(),
     public val isRefreshing: Boolean = false,
     public val isStreamHealthy: Boolean = false,
+    public val isUsingShortPollingFallback: Boolean = false,
     public val lastSyncedAtEpochMs: Long = 0L,
     public val errorText: String? = null,
     public val hydratingCascadeIds: Set<String> = emptySet(),
     public val settledEmptyTitleCascadeIds: Set<String> = emptySet(),
     public val cachedStepCascadeIds: Set<String> = emptySet(),
+    public val hasIncompleteSummarySync: Boolean = false,
 )
 
 /**
@@ -58,6 +68,7 @@ public data class ConversationSyncState(
 public class ConversationSyncStore(
     private val scope: CoroutineScope,
     private val projectionStorage: ProjectionStoragePort,
+    private val onSummaryTransitions: ((transitions: List<SummaryStatusTransition>, isInitialSync: Boolean) -> Unit)? = null,
 ) {
     private data class RefreshConcurrencyTracker(
         val activeCount: Int = 0,
@@ -78,6 +89,8 @@ public class ConversationSyncStore(
     )
 
     private var summaryStreamJob: Job? = null
+    internal var summaryStreamRetryDelaysMs: LongArray = longArrayOf(1_500L, 5_000L)
+    internal var summaryStreamDegradedRetryDelayMs: Long = ConnectionPowerPolicy.STREAM_SHORT_POLL_DEGRADED_RETRY_MS
     private val refreshTracker = MutableStateFlow(RefreshConcurrencyTracker())
     private val protectedSummaryExpiryMs = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val pendingPinOverrides = MutableStateFlow<Map<String, PendingPinOverride>>(emptyMap())
@@ -185,10 +198,25 @@ public class ConversationSyncStore(
         host: RemoteHostInstance,
         handshake: BackendHandshakeResult,
     ) {
-        val refreshedKeys = computeRefreshedHostKeys(
+        val hasExplicitAuthoritative = handshake.authoritativeSummaryInstanceUuids != null
+        val authoritativeUuids = handshake.effectiveAuthoritativeSummaryInstanceUuids().toSet()
+        val refreshedSummaryKeys = computeRefreshedHostKeys(
             host = host,
             availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
-            hasCloudData = handshake.summaries.any { it.isCloud },
+            hasCloudData = handshake.effectiveCloudSummariesSucceeded(),
+            hostOnline = handshake.isSelectedHostOnline,
+            succeededInstanceUuids = authoritativeUuids,
+            initialSyncCompleted = handshake.initialSyncCompleted,
+            hasLocalIncomingData = if (hasExplicitAuthoritative) {
+                false
+            } else {
+                handshake.workspaces.any { !it.isCloud } || handshake.summaries.any { !it.isCloud }
+            },
+        )
+        val refreshedWorkspaceKeys = computeRefreshedHostKeys(
+            host = host,
+            availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
+            hasCloudData = handshake.effectiveCloudSummariesSucceeded() || handshake.cloudProjects.isNotEmpty(),
             hostOnline = handshake.isSelectedHostOnline,
             succeededInstanceUuids = handshake.succeededInstanceUuids.toSet(),
             initialSyncCompleted = handshake.initialSyncCompleted,
@@ -199,13 +227,19 @@ public class ConversationSyncStore(
             incomingWorkspaces = handshake.workspaces,
             incomingSummaries = handshake.summaries,
             incomingCloudProjects = handshake.cloudProjects,
-            refreshedHostKeys = refreshedKeys,
+            refreshedSummaryHostKeys = refreshedSummaryKeys,
+            refreshedWorkspaceHostKeys = refreshedWorkspaceKeys,
             preserveOlderCloudTailBeforeMs = if (handshake.hasMoreCloudPages) {
                 handshake.summaries.filter { it.isCloud }.minOfOrNull { it.updatedAtEpochMs }
             } else {
                 null
             },
+            isInitialSync = true,
         )
+        val missingReachableSummaryHosts = host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            (!handshake.initialSyncCompleted ||
+                handshake.availableRelayInstances.any { it.status.isReachable && it.uuid !in authoritativeUuids })
+        _state.update { it.copy(hasIncompleteSummarySync = missingReachableSummaryHosts) }
     }
 
     @Throws(Throwable::class)
@@ -233,24 +267,32 @@ public class ConversationSyncStore(
                 includeCloud = includeCloud,
             )
 
-            val refreshedKeys = mutableSetOf<String>()
+            val authoritativeUuids = result.effectiveAuthoritativeSummaryInstanceUuids()
+            val authoritativeUuidSet = authoritativeUuids.toSet()
+            val refreshedSummaryKeys = mutableSetOf<String>()
+            val refreshedWorkspaceKeys = mutableSetOf<String>()
             if (isRelay) {
-                for (uuid in result.succeededInstanceUuids) refreshedKeys.add("host:$uuid")
+                for (uuid in authoritativeUuids) refreshedSummaryKeys.add("host:$uuid")
+                for (uuid in result.succeededInstanceUuids) refreshedWorkspaceKeys.add("host:$uuid")
                 if (includeCloud && result.cloudSucceeded) {
-                    refreshedKeys.add("cloud")
+                    refreshedSummaryKeys.add("cloud")
+                    refreshedWorkspaceKeys.add("cloud")
+                } else if (includeCloud && result.cloudProjects.isNotEmpty()) {
+                    refreshedWorkspaceKeys.add("cloud")
                 }
             } else {
-                refreshedKeys.add(
-                    HostProjectionKey.compute(
-                        isCloud = false,
-                        instanceId = host.instanceId,
-                        hostname = host.hostname,
-                        fallbackHostId = host.instanceId,
-                        fallbackHostName = host.hostname,
-                    )
+                val directKey = HostProjectionKey.compute(
+                    isCloud = false,
+                    instanceId = host.instanceId,
+                    hostname = host.hostname,
+                    fallbackHostId = host.instanceId,
+                    fallbackHostName = host.hostname,
                 )
+                refreshedSummaryKeys.add(directKey)
+                refreshedWorkspaceKeys.add(directKey)
                 if (result.summaries.any { it.isCloud }) {
-                    refreshedKeys.add("cloud")
+                    refreshedSummaryKeys.add("cloud")
+                    refreshedWorkspaceKeys.add("cloud")
                 }
             }
 
@@ -267,9 +309,26 @@ public class ConversationSyncStore(
                 incomingWorkspaces = result.workspaces,
                 incomingSummaries = result.summaries,
                 incomingCloudProjects = result.cloudProjects,
-                refreshedHostKeys = refreshedKeys,
+                refreshedSummaryHostKeys = refreshedSummaryKeys,
+                refreshedWorkspaceHostKeys = refreshedWorkspaceKeys,
                 preserveOlderCloudTailBeforeMs = preserveOlderCloudTailBeforeMs,
             )
+            val missingTargetedSummaryHost = isRelay && includeLocal && when {
+                targetUuid != null -> {
+                    val targetReachable = result.availableRelayInstances.any { it.uuid == targetUuid && it.status.isReachable } ||
+                        targetUuid in result.succeededInstanceUuids
+                    targetReachable && targetUuid !in authoritativeUuidSet
+                }
+                else -> {
+                    result.succeededInstanceUuids.any { it !in authoritativeUuidSet } ||
+                        result.availableRelayInstances.any { it.status.isReachable && it.uuid !in authoritativeUuidSet }
+                }
+            }
+            val cloudExpected = !includeLocal ||
+                result.cloudProjects.isNotEmpty() ||
+                _state.value.summaries.any { it.isCloud }
+            val missingCloudSummary = isRelay && includeCloud && cloudExpected && !result.cloudSucceeded && !result.cloudWarmingUp
+            val incompleteSync = missingTargetedSummaryHost || missingCloudSummary
             if (hasMoreCloudPages) {
                 scope.launch {
                     try {
@@ -294,7 +353,8 @@ public class ConversationSyncStore(
                 cur.copy(
                     isRefreshing = finished.activeCount > 0,
                     errorText = if (isLatest) cloudSyncError else cur.errorText,
-                    lastSyncedAtEpochMs = currentTimeMillis(),
+                    lastSyncedAtEpochMs = if (!incompleteSync) currentTimeMillis() else cur.lastSyncedAtEpochMs,
+                    hasIncompleteSummarySync = if (isLatest) incompleteSync else cur.hasIncompleteSummarySync,
                 )
             }
             result
@@ -338,7 +398,7 @@ public class ConversationSyncStore(
                 incomingWorkspaces = emptyList(),
                 incomingSummaries = extra,
                 incomingCloudProjects = emptyList(),
-                refreshedHostKeys = emptySet(),
+                refreshedSummaryHostKeys = emptySet(),
             )
             val snapshot = _state.value
             persistShards(
@@ -356,6 +416,7 @@ public class ConversationSyncStore(
         relayTargets: List<Pair<String, String>> = emptyList(),
         onStreamActivity: (() -> Unit)? = null,
         onStreamError: ((Throwable) -> Unit)? = null,
+        onShortPollingFallbackChanged: ((Boolean) -> Unit)? = null,
     ) {
         stopSummarySubscriptionStream()
         val isRelay = host.channel == RemoteConnectionChannel.CLOUD_RELAY
@@ -369,14 +430,17 @@ public class ConversationSyncStore(
         }
         val healthMutex = Mutex()
         val healthyTargetKeys = mutableSetOf<String>()
+        val degradedTargetKeys = mutableSetOf<String>()
 
         summaryStreamJob = scope.launch {
             try {
                 coroutineScope {
                     for ((targetUuid, targetHostName) in effectiveTargets) {
                         val targetKey = targetUuid ?: "direct"
+                        val isPrimaryTarget = targetUuid == null || targetUuid == host.instanceId
                         launch {
                             var consecutiveErrors = 0
+                            var wasDegraded = false
                             while (isActive) {
                                 var receivedFrame = false
                                 try {
@@ -388,7 +452,21 @@ public class ConversationSyncStore(
                                         receivedFrame = true
                                         consecutiveErrors = 0
                                         onStreamActivity?.invoke()
-                                        healthMutex.withLock { healthyTargetKeys.add(targetKey) }
+                                        val (anyHealthy, anyDegraded, exitedFallback) = healthMutex.withLock {
+                                            healthyTargetKeys.add(targetKey)
+                                            val removed = degradedTargetKeys.remove(targetKey)
+                                            Triple(
+                                                healthyTargetKeys.isNotEmpty(),
+                                                degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty(),
+                                                removed && wasDegraded,
+                                            )
+                                        }
+                                        if (exitedFallback) {
+                                            wasDegraded = false
+                                            if (isPrimaryTarget) {
+                                                onShortPollingFallbackChanged?.invoke(false)
+                                            }
+                                        }
                                         val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
                                             obj = jsonObj,
                                             originInstanceUuid = targetUuid ?: host.instanceId,
@@ -396,37 +474,80 @@ public class ConversationSyncStore(
                                         )
                                         if (event.summaries.isNotEmpty() || event.removedCascadeIds.isNotEmpty()) {
                                             applyStreamEvent(event)
+                                            _state.update { prev ->
+                                                prev.copy(
+                                                    isStreamHealthy = anyHealthy,
+                                                    isUsingShortPollingFallback = anyDegraded,
+                                                )
+                                            }
                                         } else {
-                                            _state.update { prev -> prev.copy(isStreamHealthy = true) }
+                                            _state.update { prev ->
+                                                prev.copy(
+                                                    isStreamHealthy = anyHealthy,
+                                                    isUsingShortPollingFallback = anyDegraded,
+                                                )
+                                            }
                                         }
                                     }
                                     if (!isActive) break
                                     if (!receivedFrame) {
-                                        val anyHealthy = healthMutex.withLock {
+                                        val (anyHealthy, anyDegraded) = healthMutex.withLock {
                                             healthyTargetKeys.remove(targetKey)
-                                            healthyTargetKeys.isNotEmpty()
+                                            healthyTargetKeys.isNotEmpty() to (degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty())
                                         }
-                                        _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
+                                        _state.update { prev ->
+                                            prev.copy(
+                                                isStreamHealthy = anyHealthy,
+                                                isUsingShortPollingFallback = anyDegraded,
+                                            )
+                                        }
                                     }
                                     delay(cleanEofDelayMs)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
-                                    val anyHealthy = healthMutex.withLock {
+                                    val isDefiniteFatal = (e is AntigravityRpcError.Unauthorized) ||
+                                        ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+                                    consecutiveErrors += 1
+                                    val enterShortPollingFallback = !isDefiniteFatal &&
+                                        consecutiveErrors >= ConnectionPowerPolicy.STREAM_SHORT_POLL_DEGRADATION_THRESHOLD
+                                    val (anyHealthy, anyDegraded, enteredNow) = healthMutex.withLock {
                                         healthyTargetKeys.remove(targetKey)
-                                        healthyTargetKeys.isNotEmpty()
+                                        var newlyDegraded = false
+                                        if (enterShortPollingFallback) {
+                                            degradedTargetKeys.add(targetKey)
+                                            if (!wasDegraded) {
+                                                wasDegraded = true
+                                                newlyDegraded = true
+                                            }
+                                        }
+                                        Triple(
+                                            healthyTargetKeys.isNotEmpty(),
+                                            degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty(),
+                                            newlyDegraded,
+                                        )
                                     }
-                                    _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
-                                    if (targetUuid == null || targetUuid == host.instanceId) {
+                                    _state.update { prev ->
+                                        prev.copy(
+                                            isStreamHealthy = anyHealthy,
+                                            isUsingShortPollingFallback = anyDegraded,
+                                        )
+                                    }
+                                    if (enteredNow && isPrimaryTarget) {
+                                        onShortPollingFallbackChanged?.invoke(true)
+                                    }
+                                    if (isPrimaryTarget && (isDefiniteFatal || !enterShortPollingFallback)) {
                                         onStreamError?.invoke(e)
                                     }
                                     if (!isActive) break
-                                    consecutiveErrors += 1
-                                    val backoffMs = when {
-                                        consecutiveErrors <= 1 -> 3_000L
-                                        consecutiveErrors == 2 -> 6_000L
-                                        consecutiveErrors == 3 -> 12_000L
-                                        else -> 30_000L
+                                    val backoffMs = if (enterShortPollingFallback) {
+                                        summaryStreamDegradedRetryDelayMs
+                                    } else {
+                                        val idx = (consecutiveErrors - 1).coerceIn(
+                                            0,
+                                            summaryStreamRetryDelaysMs.lastIndex.coerceAtLeast(0),
+                                        )
+                                        summaryStreamRetryDelaysMs.getOrElse(idx) { 5_000L }
                                     }
                                     delay(backoffMs)
                                 }
@@ -437,7 +558,12 @@ public class ConversationSyncStore(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                _state.update { prev -> prev.copy(isStreamHealthy = false) }
+                _state.update { prev ->
+                    prev.copy(
+                        isStreamHealthy = false,
+                        isUsingShortPollingFallback = false,
+                    )
+                }
             }
         }
     }
@@ -445,15 +571,17 @@ public class ConversationSyncStore(
     public fun stopSummarySubscriptionStream() {
         summaryStreamJob?.cancel()
         summaryStreamJob = null
-        _state.update { it.copy(isStreamHealthy = false) }
+        _state.update { it.copy(isStreamHealthy = false, isUsingShortPollingFallback = false) }
     }
 
     public fun applyStreamEvent(event: JsonStepAndSummaryDecoder.JetboxDecodedEvent) {
         recordObservedCloudIds(event.summaries)
+        var committedTransitions: List<SummaryStatusTransition> = emptyList()
         _state.update { prev ->
             val byId = prev.summaries.associateBy { it.cascadeId }.toMutableMap()
             val nextHydrating = prev.hydratingCascadeIds.toMutableSet()
             val nextSettled = prev.settledEmptyTitleCascadeIds.toMutableSet()
+            val transitions = mutableListOf<SummaryStatusTransition>()
             for (removedId in event.removedCascadeIds) {
                 byId.remove(removedId)
                 nextHydrating.remove(removedId)
@@ -479,6 +607,9 @@ public class ConversationSyncStore(
                     incoming = if (incoming.cascadeId == preferredCid) incoming else incoming.copy(cascadeId = preferredCid),
                 )
                 byId[preferredCid] = mergedItem
+                if (existing == null || existing.status != mergedItem.status) {
+                    transitions.add(SummaryStatusTransition(previous = existing, updated = mergedItem))
+                }
                 if (mergedItem.hasResolvedTitle) {
                     nextHydrating.remove(preferredCid)
                     nextSettled.remove(preferredCid)
@@ -487,6 +618,7 @@ public class ConversationSyncStore(
             val merged = byId.values.sortedWith(
                 compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId }
             )
+            committedTransitions = transitions
             prev.copy(
                 summaries = merged,
                 isStreamHealthy = true,
@@ -494,6 +626,9 @@ public class ConversationSyncStore(
                 hydratingCascadeIds = nextHydrating,
                 settledEmptyTitleCascadeIds = nextSettled,
             )
+        }
+        if (committedTransitions.isNotEmpty()) {
+            onSummaryTransitions?.invoke(committedTransitions, false)
         }
     }
 
@@ -712,7 +847,11 @@ public class ConversationSyncStore(
             originHostName = resolvedOriginHostName,
             lastUserViewTimeEpochMs = latestViewed,
             permissionPreset = resolvedPermissionPreset,
-            pendingInteractionTitle = incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle,
+            pendingInteractionTitle = when {
+                incoming.status == CortexStepStatus.WAITING || incoming.status == CortexStepStatus.BLOCKED ->
+                    incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle
+                else -> null
+            },
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations,
         )
     }
@@ -903,7 +1042,8 @@ public class ConversationSyncStore(
                 it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
             }
         }
-        val hasInProgressStep = CascadeStep.hasTrailingActiveStep(steps)
+        val hasActiveTrailingStep = CascadeStep.hasActiveTrailingStep(steps)
+        val hasFreshActiveTrailingStep = CascadeStep.hasFreshActiveTrailingStep(steps, nowEpochMs = currentTimeMillis())
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING
@@ -915,17 +1055,21 @@ public class ConversationSyncStore(
         }
 
         val endsWithPendingUserTurn = lastUserIdx >= 0 && terminalTurnStatus == null
+        val isAuthoritativeTerminalRunStatus = parsedRunStatus == CortexStepStatus.DONE ||
+            parsedRunStatus == CortexStepStatus.ERROR ||
+            parsedRunStatus == CortexStepStatus.CANCELLED
 
         val resolvedStatus = when {
             terminalTurnStatus == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
             terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
             waitingStep != null -> CortexStepStatus.WAITING
-            hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             withinOptimisticSendWindow && endsWithPendingUserTurn && parsedRunStatus == CortexStepStatus.DONE ->
                 CortexStepStatus.IN_PROGRESS
+            isAuthoritativeTerminalRunStatus -> parsedRunStatus
             parsedRunStatus != null -> parsedRunStatus
             terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
             withinOptimisticSendWindow && endsWithPendingUserTurn -> CortexStepStatus.IN_PROGRESS
+            hasActiveTrailingStep -> null // Resolved below using existing summary authority & staleness guard
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
@@ -933,14 +1077,23 @@ public class ConversationSyncStore(
         val derivedTitle = if (steps.isNotEmpty()) CascadeSummaryTitleResolver.deriveTitleFromSteps(steps) else null
 
         var isRunning = resolvedStatus == CortexStepStatus.IN_PROGRESS || resolvedStatus == CortexStepStatus.PENDING
+        var committedTransition: SummaryStatusTransition? = null
         _state.update { prev ->
             val idx = prev.summaries.indexOfFirst {
                 it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
             }
             if (idx < 0) {
-                if (steps.isEmpty() && resolvedStatus == null) return@update prev
+                if (steps.isEmpty() && resolvedStatus == null) {
+                    committedTransition = null
+                    return@update prev
+                }
                 val effectiveCount = maxOf(steps.size, totalLengthHint ?: 0)
-                val nextStatus = resolvedStatus ?: CortexStepStatus.IN_PROGRESS
+                val nextStatus = resolvedStatus
+                    ?: if (hasFreshActiveTrailingStep || withinOptimisticSendWindow) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        CortexStepStatus.DONE
+                    }
                 isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
                 val resolvedCloud = isCloudHint || AntigravityCloudDetector.isCloudWorkspaceUri(defaultWorkspaceUri, cascadeId = cascadeId)
                 val synthTitle = derivedTitle?.takeIf { it.isNotBlank() } ?: CascadeSummaryTitleResolver.PLACEHOLDER_TITLE
@@ -964,6 +1117,7 @@ public class ConversationSyncStore(
                     originHostName = if (resolvedCloud) "Antigravity" else null,
                     hasResolvedTitle = !derivedTitle.isNullOrBlank(),
                 )
+                committedTransition = SummaryStatusTransition(previous = null, updated = synthesized)
                 return@update prev.copy(
                     summaries = listOf(synthesized) + prev.summaries,
                     cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
@@ -971,8 +1125,19 @@ public class ConversationSyncStore(
             }
             val current = prev.summaries[idx]
             val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
+            val currentIsSettledIdle = current.status == CortexStepStatus.DONE ||
+                current.status == CortexStepStatus.UNSPECIFIED ||
+                current.status == CortexStepStatus.ERROR ||
+                current.status == CortexStepStatus.CANCELLED
             val nextStatus = when {
                 resolvedStatus != null -> resolvedStatus
+                hasActiveTrailingStep -> {
+                    if (!currentIsSettledIdle || withinOptimisticSendWindow || hasFreshActiveTrailingStep) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        current.status
+                    }
+                }
                 endsWithPendingUserTurn && (current.status == CortexStepStatus.IN_PROGRESS || current.status == CortexStepStatus.PENDING) ->
                     CortexStepStatus.IN_PROGRESS
                 else -> current.status
@@ -1006,6 +1171,7 @@ public class ConversationSyncStore(
                 pendingTitle == current.pendingInteractionTitle &&
                 nextSubtitle == current.statusSubtitle
             ) {
+                committedTransition = null
                 return@update prev
             }
             val updated = current.copy(
@@ -1019,6 +1185,11 @@ public class ConversationSyncStore(
                 statusSubtitle = nextSubtitle,
                 pendingInteractionTitle = pendingTitle,
             )
+            committedTransition = if (current.status != updated.status) {
+                SummaryStatusTransition(previous = current, updated = updated)
+            } else {
+                null
+            }
             val nextList = prev.summaries.toMutableList().apply { this[idx] = updated }
             val nextSettled = when {
                 updated.hasResolvedTitle -> prev.settledEmptyTitleCascadeIds - cascadeId
@@ -1035,6 +1206,9 @@ public class ConversationSyncStore(
                 settledEmptyTitleCascadeIds = nextSettled,
                 cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
             )
+        }
+        committedTransition?.let { transition ->
+            onSummaryTransitions?.invoke(listOf(transition), false)
         }
         return isRunning
     }
@@ -1073,10 +1247,36 @@ public class ConversationSyncStore(
             (prev - oldId) + (newId to existingOverride)
         }
         _state.update { prev ->
-            val next = prev.summaries.map { s ->
-                if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
-            }.distinctBy { it.cascadeId }
-            prev.copy(summaries = next)
+            val oldSummary = prev.summaries.firstOrNull { it.cascadeId == oldId }
+            val existingNew = prev.summaries.firstOrNull {
+                it.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, newId)
+            }
+            val next = if (oldSummary != null && existingNew != null) {
+                val mergedNew = mergeIncomingSummary(
+                    existing = oldSummary.copy(cascadeId = existingNew.cascadeId),
+                    incoming = existingNew,
+                )
+                prev.summaries.mapNotNull { s ->
+                    when {
+                        s.cascadeId == oldId -> null
+                        s.cascadeId == existingNew.cascadeId -> mergedNew
+                        else -> s
+                    }
+                }
+            } else {
+                prev.summaries.map { s ->
+                    if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
+                }.distinctBy { it.cascadeId }
+            }
+            val nextCached = if (oldId in prev.cachedStepCascadeIds) {
+                (prev.cachedStepCascadeIds - oldId) + newId
+            } else {
+                prev.cachedStepCascadeIds
+            }
+            prev.copy(
+                summaries = next,
+                cachedStepCascadeIds = nextCached,
+            )
         }
     }
 
@@ -1441,8 +1641,10 @@ public class ConversationSyncStore(
         incomingWorkspaces: List<WorkspaceInfo>,
         incomingSummaries: List<CascadeSummary>,
         incomingCloudProjects: List<ProjectWorkspace>,
-        refreshedHostKeys: Set<String>,
+        refreshedSummaryHostKeys: Set<String>,
+        refreshedWorkspaceHostKeys: Set<String> = refreshedSummaryHostKeys,
         preserveOlderCloudTailBeforeMs: Long? = null,
+        isInitialSync: Boolean = false,
     ) {
         fun workspaceCompositeKey(ws: WorkspaceInfo): String {
             val hostKey = HostProjectionKey.compute(
@@ -1460,6 +1662,7 @@ public class ConversationSyncStore(
         var committedMatchedExistingIds: Set<String> = emptySet()
         var committedMergedProjects: List<ProjectWorkspace> = emptyList()
         var committedNormalizedSummaries: List<CascadeSummary> = emptyList()
+        var committedTransitions: List<SummaryStatusTransition> = emptyList()
 
         // Compute the entire merge atomically inside `_state.update` so concurrent mutations
         // (such as outbox draft `replaceCascadeId` / `upsertSummary` racing with `postConnectSyncJob`)
@@ -1467,6 +1670,7 @@ public class ConversationSyncStore(
         _state.update { prev ->
             val existingById = prev.summaries.associateBy { it.cascadeId }
             val matchedExistingIds = HashSet<String>()
+            val transitions = mutableListOf<SummaryStatusTransition>()
             val reconciledIncomingSummaries = incomingSummaries.map { incoming ->
                 val exact = existingById[incoming.cascadeId]
                 val existing = exact ?: if (incoming.isCloud) {
@@ -1485,9 +1689,13 @@ public class ConversationSyncStore(
                     incoming.cascadeId
                 }
                 val normalizedIncoming = if (canonicalId == incoming.cascadeId) incoming else incoming.copy(cascadeId = canonicalId)
-                mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
+                val mergedItem = mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
                     if (merged.cascadeId == canonicalId) merged else merged.copy(cascadeId = canonicalId)
                 }
+                if (existing == null || existing.status != mergedItem.status) {
+                    transitions.add(SummaryStatusTransition(previous = existing, updated = mergedItem))
+                }
+                mergedItem
             }
             val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
             val activeProtectedIds = protectedSummaryExpiryMs.value
@@ -1514,7 +1722,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                key !in refreshedHostKeys
+                key !in refreshedSummaryHostKeys
             }
 
             val mergedSummaries = (reconciledIncomingSummaries + preservedSummaries)
@@ -1531,7 +1739,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                key !in refreshedHostKeys
+                key !in refreshedWorkspaceHostKeys
             }.toMutableList()
 
             // Preserve unrefreshed local hosts' 0-conversation projects even when prev.workspaces wasn't populated (e.g., cache hydration)
@@ -1547,7 +1755,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                if (projHostKey in refreshedHostKeys) continue
+                if (projHostKey in refreshedWorkspaceHostKeys) continue
                 val candidate = WorkspaceInfo(
                     workspaceUri = existingProj.workspaceUri,
                     displayName = existingProj.name,
@@ -1564,7 +1772,7 @@ public class ConversationSyncStore(
             }
 
             val mergedWorkspaces = (incomingWorkspaces + preservedWorkspaces).distinctBy(::workspaceCompositeKey)
-            val effectiveCloudProjects = if ("cloud" in refreshedHostKeys || incomingCloudProjects.isNotEmpty()) {
+            val effectiveCloudProjects = if ("cloud" in refreshedWorkspaceHostKeys || incomingCloudProjects.isNotEmpty()) {
                 incomingCloudProjects
             } else {
                 prev.projects.filter { it.runtime == ProjectRuntimeTarget.CLOUD && !it.isNoProject }
@@ -1581,6 +1789,7 @@ public class ConversationSyncStore(
             committedMatchedExistingIds = matchedExistingIds
             committedMergedProjects = mergedProjects
             committedNormalizedSummaries = normalizedSummaries
+            committedTransitions = transitions
 
             prev.copy(
                 workspaces = mergedWorkspaces,
@@ -1590,6 +1799,10 @@ public class ConversationSyncStore(
             )
         }
 
+        if (committedTransitions.isNotEmpty()) {
+            onSummaryTransitions?.invoke(committedTransitions, isInitialSync)
+        }
+
         protectedSummaryExpiryMs.update { map ->
             map.filter { (cid, expiry) ->
                 cid !in committedIncomingIds && cid !in committedMatchedExistingIds && expiry > nowMs
@@ -1597,10 +1810,11 @@ public class ConversationSyncStore(
         }
         recordObservedCloudIds(committedNormalizedSummaries)
 
-        // Persist ONLY refreshed host shards so offline host shards on disk stay intact.
+        // Persist ONLY refreshed host shards so offline/partial host shards on disk stay intact.
         // Never rewrite shards when a failed/deferred handshake returned empty data.
-        if (refreshedHostKeys.isNotEmpty() || incomingWorkspaces.isNotEmpty() || incomingSummaries.isNotEmpty() || incomingCloudProjects.isNotEmpty()) {
-            persistShards(host, committedNormalizedSummaries, committedMergedProjects, refreshedHostKeys)
+        val keysToPersist = refreshedSummaryHostKeys + refreshedWorkspaceHostKeys
+        if (keysToPersist.isNotEmpty() || incomingWorkspaces.isNotEmpty() || incomingSummaries.isNotEmpty() || incomingCloudProjects.isNotEmpty()) {
+            persistShards(host, committedNormalizedSummaries, committedMergedProjects, keysToPersist)
         }
     }
 
@@ -1608,7 +1822,30 @@ public class ConversationSyncStore(
         if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
         return summary.stepCount <= 0 &&
             summary.status != CortexStepStatus.IN_PROGRESS &&
-            summary.status != CortexStepStatus.PENDING
+            summary.status != CortexStepStatus.PENDING &&
+            summary.status != CortexStepStatus.ERROR
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistSummaryShard(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val hostKey = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(hostKey),
+        )
     }
 
     private suspend fun persistShards(
@@ -1651,6 +1888,28 @@ public class ConversationSyncStore(
         if (shards.isNotEmpty()) {
             projectionStorage.saveHostShards(shards)
         }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistHostShardForSummary(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val key = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(key),
+        )
     }
 
     private fun computeRefreshedHostKeys(

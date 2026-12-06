@@ -7,7 +7,7 @@ import UIKit
 /// State `UE01_AGENTS_HOME`: Minimalist New Conversation Home (`docs/ue/ios/Main.png`).
 /// - Top bar: Left sidebar trigger (`btn-sidebar`), centered Host Switcher capsule (`host-switcher-pill`),
 ///   right Global Search trigger (`btn-global-search`).
-/// - Center: Dynamic hero greeting (`Welcome back, <name>. Where should we pick up?`, or nameless fallback).
+/// - Center: Dynamic hero greeting (`Welcome back, <name>. What can I help with?`, or nameless fallback).
 /// - Bottom: Compact amber `Needs approval` banner (when an agent awaits approval) + docked outer
 ///   project/branch selector wrapping `ChatComposerView`.
 public struct AgentsHomeViewController: View {
@@ -26,13 +26,13 @@ public struct AgentsHomeViewController: View {
     public typealias HostFilterTarget = AgentsHostFilterScope
 
     private let initialShowGlobalSearch: Bool
-    @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
-    @State private var homeDraftText: String = ""
-    @State private var homeComposerHeight: CGFloat = 152
+    @State private var homeDraftText: String
+    @State private var homeCanvasHeight: CGFloat = 480
     @State private var isHomeMentionPopupDismissed: Bool = false
+    @State private var isHomeSlashPopupForced: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -64,6 +64,7 @@ public struct AgentsHomeViewController: View {
         self.onOpenContextMenuPreview = onOpenContextMenuPreview
         self.onOpenConversation = onOpenConversation
         self.onOpenSettings = onOpenSettings
+        self._homeDraftText = State(initialValue: store.homeDraftText)
     }
 
     private var lang: AppLanguage {
@@ -321,18 +322,21 @@ public struct AgentsHomeViewController: View {
     }
 
     private var isExplicitNoProjectSelected: Bool {
-        AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)
+        AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
     }
 
     private var resolvedSelectedProject: ProjectWorkspace? {
         if isExplicitNoProjectSelected {
             return nil
         }
-        if let match = selectableProjects.first(where: { $0.id == selectedProjectSlug }) {
-            return match
-        }
-        if let match = selectableProjects.first(where: { $0.name == selectedProjectSlug }) {
-            return match
+        let currentId = store.selectedProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentId.isEmpty {
+            if let match = selectableProjects.first(where: { $0.id == currentId }) {
+                return match
+            }
+            if let match = selectableProjects.first(where: { $0.name == currentId }) {
+                return match
+            }
         }
         if selectedHost == .antigravityCloud {
             return selectableProjects.first(where: { $0.runtime == .cloud }) ?? selectableProjects.first
@@ -364,12 +368,12 @@ public struct AgentsHomeViewController: View {
     }
 
     private func syncSelectedProjectWithLiveStore() {
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
-            || (store.selectedProjectId.isEmpty && AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)) {
+        if usesLiveStoreData {
+            store.reconcileSelectedProjectForCurrentHostScope()
+            return
+        }
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId) {
             let normalized = AntigravityCloudDetector.noProjectDisplayName
-            if selectedProjectSlug != normalized {
-                selectedProjectSlug = normalized
-            }
             if store.selectedProjectId != normalized {
                 store.selectedProjectId = normalized
             }
@@ -378,45 +382,25 @@ public struct AgentsHomeViewController: View {
             }
             return
         }
-        let scoped = selectableProjects
-        guard !scoped.isEmpty else {
-            selectedProjectSlug = ""
-            store.selectedWorkspaceUri = ""
-            return
-        }
-        if let current = scoped.first(where: { $0.id == selectedProjectSlug })
-            ?? scoped.first(where: { $0.name == selectedProjectSlug }) {
-            selectedProjectSlug = current.id
-            if store.selectedProjectId != current.id {
-                store.selectedProjectId = current.id
+        if let resolved = resolvedSelectedProject {
+            if store.selectedProjectId.isEmpty {
+                store.selectedProjectId = resolved.id
             }
-            if store.selectedWorkspaceUri != current.workspaceUri {
-                store.selectedWorkspaceUri = current.workspaceUri
-            }
-            return
-        }
-        let preferred: ProjectWorkspace? = {
-            if let storeMatch = scoped.first(where: { $0.id == store.selectedProjectId }) {
-                return storeMatch
-            }
-            if selectedHost == .antigravityCloud {
-                return scoped.first(where: { $0.runtime == .cloud }) ?? scoped.first
-            }
-            return scoped.first(where: { $0.runtime != .cloud }) ?? scoped.first
-        }()
-        if let preferred {
-            selectedProjectSlug = preferred.id
-            if store.selectedProjectId != preferred.id {
-                store.selectedProjectId = preferred.id
-            }
-            if store.selectedWorkspaceUri != preferred.workspaceUri {
-                store.selectedWorkspaceUri = preferred.workspaceUri
+            if store.selectedWorkspaceUri != resolved.workspaceUri {
+                store.selectedWorkspaceUri = resolved.workspaceUri
             }
         }
     }
 
     private var activeHomeSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if isHomeSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isSelectedProjectCloud,
+                isNewConversation: true
+            )
+        }
         return store.filteredSlashCommands(
             for: homeDraftText,
             isRemoteOverride: isSelectedProjectCloud,
@@ -424,12 +408,17 @@ public struct AgentsHomeViewController: View {
         )
     }
 
+    private func dismissHomeKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     private func handleHomeSlashSelection(_ cmd: SlashCommandItem) {
+        isHomeSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             homeDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
+            dismissHomeKeyboard()
             _ = store.executeImmediateSlashClientAction(cmd)
             return
         }
@@ -467,157 +456,182 @@ public struct AgentsHomeViewController: View {
         let mentionContext = activeHomeMentionContext
         let isAutocompleteOpen = !slashMatches.isEmpty || mentionContext != nil
         let popupAnimationKey = "\(slashMatches.map(\.id).joined(separator: ","))|\(mentionContext?.query ?? "")"
+        let popupMaxHeight = min(340, max(120, homeCanvasHeight - 24))
+
         VStack(spacing: 0) {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
+                .antigravityDismissKeyboardOnTap()
 
-            GeometryReader { proxy in
-                let bottomDockReserve = max(
-                    homeComposerHeight + (waitingApprovalConversation != nil ? 74 : 16),
-                    168
-                )
-                let popupMaxHeight = min(
-                    340,
-                    max(120, proxy.size.height - max(homeComposerHeight, 148) - 28)
-                )
+            // Main Home Canvas: Status/Error Banners + Centered Hero Greeting (`Main.png`).
+            // Avoid wrapping the docked composer in a `GeometryReader` + fixed-frame `ZStack`
+            // so SwiftUI's native keyboard safe-area avoidance keeps the composer above the keyboard.
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismissHomeKeyboard()
+                    }
+                    .accessibilityHidden(true)
 
-                ZStack(alignment: .bottom) {
-                    // Background Layer: Status/Error Banners + Centered Hero Greeting (`Main.png`)
-                    VStack(spacing: 0) {
-                        if store.isInteractiveDemoMode {
-                            Button {
-                                Task {
-                                    await store.exitInteractiveDemoMode()
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(AntigravityTheme.accentPeriwinkle)
-                                        .frame(width: 8, height: 8)
-                                    Text(lang.t("Offline Demo · Sample data", "离线演示模式 · 本地示例数据"))
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(lang.t("Pair Host", "配对主机"))
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        .accessibilityIdentifier("btn-exit-demo-mode")
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(AntigravityTheme.surfaceCard)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.35), lineWidth: 1)
-                                )
+                VStack(spacing: 0) {
+                    if store.isInteractiveDemoMode {
+                        Button {
+                            Task {
+                                await store.exitInteractiveDemoMode()
                             }
-                            .buttonStyle(.plain)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(AntigravityTheme.accentPeriwinkle)
+                                    .frame(width: 8, height: 8)
+                                Text(lang.t("Offline Demo · Sample data", "离线演示模式 · 本地示例数据"))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(lang.t("Pair Host", "配对主机"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .accessibilityIdentifier("btn-exit-demo-mode")
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(AntigravityTheme.surfaceCard)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .accessibilityIdentifier("home-demo-mode-banner")
+                    }
+
+                    if usesLiveStoreData
+                        && store.activeHost.channel == .cloudRelay
+                        && (store.isCloudReauthRequired
+                            || store.connectionStatusText.contains("Expired")
+                            || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+                            || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
+                        googleSessionExpiredBanner
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
-                            .accessibilityIdentifier("home-demo-mode-banner")
-                        }
-
-                        if usesLiveStoreData
-                            && store.activeHost.channel == .cloudRelay
-                            && (store.isCloudReauthRequired
-                                || store.connectionStatusText.contains("Expired")
-                                || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
-                                || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
-                            googleSessionExpiredBanner
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                        } else if usesLiveStoreData,
-                                  let syncErr = store.connectionErrorText,
-                                  syncErr.contains("Cloud state sync failed") {
-                            cloudSyncErrorBanner(syncErr)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                        }
-
-                        Spacer(minLength: 16)
-
-                        // Centered Hero Greeting (`Main.png`)
-                        Text(store.homeHeroGreetingText)
-                            .font(.system(size: 30, weight: .bold))
-                            .tracking(-0.5)
-                            .lineSpacing(3)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(AntigravityTheme.textPrimary)
-                            .padding(.horizontal, 28)
-                            .accessibilityIdentifier("home-hero-greeting")
-
-                        Spacer(minLength: 16)
+                    } else if usesLiveStoreData,
+                              let syncErr = store.connectionErrorText,
+                              syncErr.contains("Cloud state sync failed") {
+                        cloudSyncErrorBanner(syncErr)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, bottomDockReserve)
 
-                    // Foreground Layer: Floating `/` Slash or `@` Mention Popup (above composer) + Banner + Docked Composer
-                    VStack(spacing: 10) {
-                        if !slashMatches.isEmpty {
-                            SlashCommandAutocompletePopupView(
-                                commands: slashMatches,
-                                language: lang,
-                                maxHeight: popupMaxHeight,
-                                onSelect: { cmd in
-                                    handleHomeSlashSelection(cmd)
-                                },
-                                onDismiss: {
-                                    store.isSlashPopupDismissedManually = true
-                                }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        } else if let mentionContext {
-                            ComposerMentionAutocompleteHostView(
-                                store: store,
-                                mentionContext: mentionContext,
-                                isCloudSession: isSelectedProjectCloud,
-                                workspaceUri: activeHomeMentionWorkspaceUri,
-                                instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
-                                activeCascadeIdOverride: "",
-                                language: lang,
-                                maxHeight: popupMaxHeight,
-                                onSelectCandidate: { candidate in
-                                    handleHomeMentionSelection(candidate)
-                                },
-                                onDismiss: {
-                                    isHomeMentionPopupDismissed = true
-                                }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    Spacer(minLength: 8)
+
+                    // Centered Hero Greeting (`Main.png`)
+                    Text(store.homeHeroGreetingText)
+                        .font(.system(size: 30, weight: .bold))
+                        .tracking(-0.5)
+                        .lineSpacing(3)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.72)
+                        .foregroundStyle(AntigravityTheme.textPrimary)
+                        .padding(.horizontal, 28)
+                        .accessibilityIdentifier("home-hero-greeting")
+
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .antigravityDismissKeyboardOnTap(isEnabled: !isAutocompleteOpen)
+            }
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                if newHeight > 1, abs(homeCanvasHeight - newHeight) > 1 {
+                    homeCanvasHeight = newHeight
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !slashMatches.isEmpty {
+                    SlashCommandAutocompletePopupView(
+                        commands: slashMatches,
+                        language: lang,
+                        maxHeight: popupMaxHeight,
+                        onSelect: { cmd in
+                            handleHomeSlashSelection(cmd)
+                        },
+                        onDismiss: {
+                            store.isSlashPopupDismissedManually = true
+                            isHomeSlashPopupForced = false
                         }
-
-                        if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
-                            needsApprovalBanner(waiting)
-                        }
-
-                        homeComposerContainer
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                                if newHeight > 1, abs(homeComposerHeight - newHeight) > 1 {
-                                    homeComposerHeight = newHeight
-                                }
-                            }
-                    }
+                    )
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
-                    .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if let mentionContext {
+                    ComposerMentionAutocompleteHostView(
+                        store: store,
+                        mentionContext: mentionContext,
+                        isCloudSession: isSelectedProjectCloud,
+                        workspaceUri: activeHomeMentionWorkspaceUri,
+                        instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                        activeCascadeIdOverride: "",
+                        language: lang,
+                        maxHeight: popupMaxHeight,
+                        onSelectCandidate: { candidate in
+                            handleHomeMentionSelection(candidate)
+                        },
+                        onSelectGoogleDrive: {
+                            if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                                let base = MentionAutocompleteEngine.applySelection(toDraft: homeDraftText)
+                                homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                                isHomeMentionPopupDismissed = false
+                            } else {
+                                isHomeMentionPopupDismissed = true
+                                dismissHomeKeyboard()
+                                store.openGlobalCustomizations()
+                            }
+                        },
+                        onDismiss: {
+                            isHomeMentionPopupDismissed = true
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .frame(width: proxy.size.width, height: proxy.size.height)
             }
+            .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 10) {
+                if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
+                    needsApprovalBanner(waiting)
+                }
+
+                homeComposerContainer
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .background(AntigravityTheme.canvasObsidian)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
+            if homeDraftText != store.homeDraftText {
+                homeDraftText = store.homeDraftText
+            }
             syncSelectedProjectWithLiveStore()
             if initialShowGlobalSearch && !hasTriggeredInitialGlobalSearch {
                 hasTriggeredInitialGlobalSearch = true
@@ -626,9 +640,18 @@ public struct AgentsHomeViewController: View {
                 }
             }
         }
-        .onChange(of: homeDraftText) { _, _ in
+        .onChange(of: homeDraftText) { _, newValue in
+            if store.homeDraftText != newValue {
+                store.homeDraftText = newValue
+            }
             store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
+            isHomeSlashPopupForced = false
+        }
+        .onChange(of: store.homeDraftText) { _, newValue in
+            if homeDraftText != newValue {
+                homeDraftText = newValue
+            }
         }
         .onChange(of: store.selectedHostScope) { _, _ in
             syncSelectedProjectWithLiveStore()
@@ -641,14 +664,14 @@ public struct AgentsHomeViewController: View {
         }
         .onChange(of: store.selectedProjectId) { _, newProjectId in
             if AntigravityCloudDetector.isExplicitNoProjectSelection(newProjectId) {
-                selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
                 if !store.selectedWorkspaceUri.isEmpty {
                     store.selectedWorkspaceUri = ""
                 }
             } else if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
-                selectedProjectSlug = matched.id
-            } else {
-                selectedProjectSlug = newProjectId
+                if store.selectedWorkspaceUri != matched.workspaceUri {
+                    store.selectedWorkspaceUri = matched.workspaceUri
+                }
+            } else if newProjectId.isEmpty {
                 syncSelectedProjectWithLiveStore()
             }
         }
@@ -738,6 +761,15 @@ public struct AgentsHomeViewController: View {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(AntigravityTheme.textPrimary)
+                    .overlay(alignment: .topTrailing) {
+                        if !store.lastFailedSendByCascadeId.isEmpty {
+                            Circle()
+                                .fill(AntigravityTheme.statusError)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 3, y: -2)
+                                .accessibilityIdentifier("sidebar-trigger-failed-dot")
+                        }
+                    }
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -824,16 +856,25 @@ public struct AgentsHomeViewController: View {
                             let target = HostFilterTarget.localHost(id: host.instanceId, name: host.hostname)
                             let online = isLocalHostOnline(host)
                             let selected = isHostSelected(target)
+                            let statusLabel = online ? lang.t("Online", "在线") : lang.t("Offline", "离线")
+                            let versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, language: lang)
+                            let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, language: lang)
+                            let subtitleText = versionBadge.map { "\(statusLabel) · \($0)" } ?? statusLabel
                             Button {
                                 store.selectHostScope(target)
                             } label: {
                                 Label {
                                     Text(host.hostname)
+                                    Text(subtitleText)
                                 } icon: {
                                     deviceStatusMenuIcon(isOnline: online, isSelected: selected)
                                 }
                             }
-                            .accessibilityLabel("\(host.hostname), \(online ? lang.t("Online", "在线") : lang.t("Offline", "离线"))")
+                            .accessibilityLabel(
+                                [host.hostname, statusLabel, versionA11y]
+                                    .compactMap { $0 }
+                                    .joined(separator: ", ")
+                            )
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     } else {
@@ -857,7 +898,7 @@ public struct AgentsHomeViewController: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if isConnectingToHost || store.isRefreshingSelectedHost || store.isSwitchingHost {
+                    if isConnectingToHost || store.isDrawerSyncing {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(AntigravityTheme.accentPeriwinkle)
@@ -893,6 +934,11 @@ public struct AgentsHomeViewController: View {
             }
             .accessibilityIdentifier("host-switcher-pill")
             .accessibilityValue(hostSwitcherAccessibilityValue)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    store.triggerPassiveOfflineRecoveryIfNeeded()
+                }
+            )
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
 
             Button {
@@ -964,9 +1010,10 @@ public struct AgentsHomeViewController: View {
                     || (resolvedSelectedProject == nil && usesLiveStoreData && !store.isSwitchingHost && !store.isRefreshingSelectedHost)
                 Menu {
                     Button {
-                        selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedWorkspaceUri = ""
+                        store.selectHomeProject(
+                            AntigravityCloudDetector.noProjectDisplayName,
+                            workspaceUri: ""
+                        )
                     } label: {
                         if isNoProjectActive {
                             Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
@@ -1002,9 +1049,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Local", "本地")) {
                                 ForEach(localProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")
@@ -1019,9 +1064,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Cloud", "云端")) {
                                 ForEach(cloudProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")
@@ -1121,7 +1164,24 @@ public struct AgentsHomeViewController: View {
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
+                onRequestOpenMentions: { token in
+                    isHomeSlashPopupForced = false
+                    homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: homeDraftText, token: token)
+                    isHomeMentionPopupDismissed = false
+                },
+                onRequestOpenActions: {
+                    isHomeMentionPopupDismissed = true
+                    store.isSlashPopupDismissedManually = false
+                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: homeDraftText) {
+                        homeDraftText = prepared
+                        isHomeSlashPopupForced = false
+                    } else {
+                        isHomeSlashPopupForced = true
+                    }
+                },
                 onSubmitDraft: { promptText in
+                    homeDraftText = ""
+                    store.homeDraftText = ""
                     let slug: String = {
                         if isExplicitNoProjectSelected {
                             return AntigravityCloudDetector.noProjectDisplayName
@@ -1130,12 +1190,21 @@ public struct AgentsHomeViewController: View {
                             ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
                     }()
                     let attachments = store.composerAttachments
-                    let cleanTitle = String(promptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                    let workflowPrefix = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let trimmedPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let combinedPrompt: String = {
+                        if workflowPrefix.isEmpty { return trimmedPrompt }
+                        if trimmedPrompt.isEmpty { return workflowPrefix }
+                        if trimmedPrompt.lowercased().hasPrefix(workflowPrefix.lowercased()) { return trimmedPrompt }
+                        return "\(workflowPrefix) \(trimmedPrompt)"
+                    }()
+                    store.composerWorkflowCommand = nil
+                    let cleanTitle = String(combinedPrompt.prefix(48))
                     let fallbackTitle = attachments.first?.label ?? lang.t("New Conversation", "新建对话")
                     _ = store.createConversationInProject(
                         slug,
                         title: cleanTitle.isEmpty ? fallbackTitle : cleanTitle,
-                        initialPrompt: promptText,
+                        initialPrompt: combinedPrompt,
                         initialAttachments: attachments,
                         isCloudOverride: isSelectedProjectCloud
                     )
@@ -1353,12 +1422,14 @@ public struct AgentsSidebarDrawerView: View {
                         .ignoresSafeArea(edges: [.vertical, .leading])
                         .shadow(
                             color: Color.black.opacity(
-                                designProfile.drawerShadowOpacity(for: colorScheme) * clampedProgress
+                                designProfile.drawerShadowOpacity(for: colorScheme)
                             ),
                             radius: 24,
                             x: layoutDirection == .rightToLeft ? -6 : 6,
                             y: 0
                         )
+                        .opacity(clampedProgress)
+                        .allowsHitTesting(false)
                 }
                 .offset(x: hiddenOffsetX)
                 .allowsHitTesting(clampedProgress > 0.01)
@@ -1407,6 +1478,9 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var deleteTargetRow: DrawerConversationRow? = nil
     @State private var copiedFeedbackMessage: String? = nil
     @State private var copiedFeedbackTask: Task<Void, Never>? = nil
+    @State private var stickyTracker = DrawerStickyTracker()
+
+    private static let drawerScrollCoordinateSpace = "drawer-scroll"
 
     public init(
         store: AntigravitySessionStore,
@@ -1458,6 +1532,8 @@ public struct AgentsSidebarDrawerPanelView: View {
         let isArchived: Bool
         let timestampLabel: String
         let isSelected: Bool
+        var hasFailedSend: Bool = false
+        var isRetryingSend: Bool = false
 
         var isActive: Bool {
             status == .inProgress || status == .pending || status == .waiting
@@ -1471,90 +1547,46 @@ public struct AgentsSidebarDrawerPanelView: View {
         let conversations: [DrawerConversationRow]
     }
 
-    private enum DrawerFlatEntry: Identifiable {
-        case pinnedHeader(count: Int, isCollapsed: Bool)
-        case pinnedConversation(DrawerConversationRow)
-        case projectsSectionHeader
-        case runtimeSectionHeader(isCloud: Bool, topPadding: CGFloat)
-        case projectHeader(
-            group: DrawerProjectGroup,
-            isCollapsed: Bool,
-            nestedUnderRuntime: Bool,
-            isPinnedGroup: Bool,
-            isLastInRuntimeSection: Bool
-        )
-        case projectConversation(
-            row: DrawerConversationRow,
-            projectId: String,
-            nestedUnderRuntime: Bool,
-            isPinnedGroup: Bool,
-            isLastInRuntimeSection: Bool
-        )
-        case flatConversation(DrawerConversationRow)
-        case recentsHeader(count: Int, isCollapsed: Bool)
-        case recentsConversation(DrawerConversationRow)
-
-        var id: String {
-            switch self {
-            case .pinnedHeader:
-                return "section-pinned"
-            case .pinnedConversation(let row):
-                return "pinned-conv-\(row.id)"
-            case .projectsSectionHeader:
-                return "section-projects"
-            case .runtimeSectionHeader(let isCloud, _):
-                return isCloud ? "runtime-header-cloud" : "runtime-header-local"
-            case .projectHeader(let group, _, _, let isPinnedGroup, _):
-                return (isPinnedGroup ? "pinned-proj-header-" : "proj-header-") + group.id
-            case .projectConversation(let row, let projectId, _, let isPinnedGroup, _):
-                return (isPinnedGroup ? "pinned-proj-conv-" : "proj-conv-") + "\(projectId)-\(row.id)"
-            case .flatConversation(let row):
-                return "flat-conv-\(row.id)"
-            case .recentsHeader:
-                return "section-recents"
-            case .recentsConversation(let row):
-                return "recents-conv-\(row.id)"
-            }
-        }
+    private struct DrawerSidebarSnapshot {
+        let pinned: [DrawerConversationRow]
+        let projects: [DrawerProjectGroup]
+        let recents: [DrawerConversationRow]
+        let flat: [DrawerConversationRow]
     }
 
-    private var pinnedConversations: [DrawerConversationRow] {
-        if store.displayOptions.archivedOnly {
-            return []
+    private func computeSidebarSnapshot() -> DrawerSidebarSnapshot {
+        let normalizedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasQuery = !normalizedQuery.isEmpty
+        func matchesNormalizedSearch(_ row: DrawerConversationRow) -> Bool {
+            guard hasQuery else { return true }
+            return row.title.lowercased().contains(normalizedQuery)
+                || row.projectSlug.lowercased().contains(normalizedQuery)
         }
-        if !usesLiveData {
-            return [
-                DrawerConversationRow(
-                    id: "cas-release-checklist",
-                    title: "Release checklist v2.3",
-                    projectSlug: "web-console",
-                    projectId: "web-console",
-                    projectDisplayName: "acme/web-console",
-                    status: .done,
-                    isUnread: false,
-                    isPinned: true,
-                    isArchived: false,
-                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1h", language: lang),
-                    isSelected: false
-                )
-            ].filter(matchesSearch)
-        }
-        let scopedProjects = scopedNamedProjects()
-        var seenPinnedIds: Set<String> = []
-        return store.summaries
-            .filter {
-                $0.isPinned
-                    && !$0.isArchived
-                    && !store.isUnsentLocalNewConversation($0.cascadeId)
-                    && store.summaryMatchesHostScope($0)
-                    && seenPinnedIds.insert($0.cascadeId).inserted
-            }
-            .map { rowModel(from: $0, scopedProjects: scopedProjects) }
-            .filter(matchesSearch)
-    }
 
-    private var sidebarSections: (projects: [DrawerProjectGroup], recents: [DrawerConversationRow], flat: [DrawerConversationRow]) {
+        let displayOptions = store.displayOptions
+        let groupBy = displayOptions.groupBy
+        let archivedOnly = displayOptions.archivedOnly
+        let currentLang = lang
+
         if !usesLiveData {
+            let pinnedRows: [DrawerConversationRow] = archivedOnly
+                ? []
+                : [
+                    DrawerConversationRow(
+                        id: "cas-release-checklist",
+                        title: "Release checklist v2.3",
+                        projectSlug: "web-console",
+                        projectId: "web-console",
+                        projectDisplayName: "acme/web-console",
+                        status: .done,
+                        isUnread: false,
+                        isPinned: true,
+                        isArchived: false,
+                        timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1h", language: currentLang),
+                        isSelected: false
+                    )
+                ].filter(matchesNormalizedSearch)
+
             let ledgerRows: [DrawerConversationRow] = [
                 DrawerConversationRow(
                     id: "cas-rate-limiter",
@@ -1592,7 +1624,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                     isUnread: false,
                     isPinned: false,
                     isArchived: false,
-                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("4h", language: lang),
+                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("4h", language: currentLang),
                     isSelected: false
                 ),
                 DrawerConversationRow(
@@ -1605,10 +1637,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                     isUnread: false,
                     isPinned: false,
                     isArchived: false,
-                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1d", language: lang),
+                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1d", language: currentLang),
                     isSelected: false
                 )
-            ].filter(matchesSearch)
+            ].filter(matchesNormalizedSearch)
 
             let webRows: [DrawerConversationRow] = [
                 DrawerConversationRow(
@@ -1634,82 +1666,195 @@ public struct AgentsSidebarDrawerPanelView: View {
                     isUnread: false,
                     isPinned: false,
                     isArchived: false,
-                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("2d", language: lang),
+                    timestampLabel: AppLocalizationFormatter.localizeRelativeTime("2d", language: currentLang),
                     isSelected: false
                 )
-            ].filter(matchesSearch)
+            ].filter(matchesNormalizedSearch)
 
             var fixtureGroups = [
                 DrawerProjectGroup(id: "ledger-svc", displayName: "ledger-svc", isCloud: false, conversations: ledgerRows),
                 DrawerProjectGroup(id: "web-console", displayName: "acme/web-console", isCloud: true, conversations: webRows)
-            ].filter { !$0.conversations.isEmpty || searchQuery.isEmpty }
-            if store.displayOptions.sortProjectsOrder == "Alphabetical" {
+            ].filter { !$0.conversations.isEmpty || !hasQuery }
+            if displayOptions.sortProjectsOrder == "Alphabetical" {
                 fixtureGroups.sort {
                     let cmp = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
                     return cmp == .orderedSame ? ($0.id < $1.id) : (cmp == .orderedAscending)
                 }
             }
-            return (fixtureGroups, [], ledgerRows + webRows)
+            return DrawerSidebarSnapshot(
+                pinned: pinnedRows,
+                projects: fixtureGroups,
+                recents: [],
+                flat: ledgerRows + webRows
+            )
         }
 
-        // Live mode: group named projects under `Projects` and unify ALL standalone / `outside-of-project` / `No Project`
-        // conversations across runtimes into ONE single `Recents` section honoring host scope and displayOptions.
-        var seenSummaryIds: Set<String> = []
-        let filteredSummaries = store.summaries.filter { summary in
-            guard seenSummaryIds.insert(summary.cascadeId).inserted else { return false }
-            guard !store.isUnsentLocalNewConversation(summary.cascadeId) else { return false }
-            guard store.summaryMatchesHostScope(summary) else { return false }
-            if store.displayOptions.archivedOnly {
-                guard summary.isArchived else { return false }
-            } else {
-                guard !summary.isArchived && !summary.isPinned else { return false }
+        // Pre-index scoped named projects once in O(P) so per-summary resolution is O(1)
+        // while preserving exact `store.projects.first(where:)` matching precedence.
+        let scopedNamedProjects = store.projects.filter { !$0.isNoProject && store.projectMatchesHostScope($0) }
+        var slugProjectIndex: [String: Int] = [:]
+        slugProjectIndex.reserveCapacity(scopedNamedProjects.count * 2)
+        var cloudIdProjectIndex: [String: Int] = [:]
+        var localIdProjectIndex: [String: Int] = [:]
+        for (idx, proj) in scopedNamedProjects.enumerated() {
+            let r = (proj.runtime == .cloud)
+            let idKey = "\(r)|\(proj.id)"
+            if slugProjectIndex[idKey] == nil { slugProjectIndex[idKey] = idx }
+            let nameKey = "\(r)|\(proj.name)"
+            if slugProjectIndex[nameKey] == nil { slugProjectIndex[nameKey] = idx }
+            if let cid = proj.cloudProjectId, !cid.isEmpty {
+                let cKey = "\(r)|\(cid)"
+                if cloudIdProjectIndex[cKey] == nil { cloudIdProjectIndex[cKey] = idx }
             }
-            if store.displayOptions.filterScopeLabel == "Active only" {
+            if cloudIdProjectIndex[idKey] == nil { cloudIdProjectIndex[idKey] = idx }
+            if let lid = proj.localProjectId, !lid.isEmpty {
+                let lKey = "\(r)|\(lid)"
+                if localIdProjectIndex[lKey] == nil { localIdProjectIndex[lKey] = idx }
+            }
+            if localIdProjectIndex[idKey] == nil { localIdProjectIndex[idKey] = idx }
+        }
+
+        let activeCascadeId = store.activeCascadeId
+        let isCascadeChatRoute: Bool = {
+            if case .cascadeChat = store.activeRoute { return true }
+            return false
+        }()
+
+        func resolvedNamedProject(for summary: CascadeSummary, isCloud: Bool) -> ProjectWorkspace? {
+            var bestIdx: Int? = slugProjectIndex["\(isCloud)|\(summary.projectSlug)"]
+            if let cid = summary.cloudProjectId, !cid.isEmpty,
+               let idx = cloudIdProjectIndex["\(isCloud)|\(cid)"] {
+                if bestIdx == nil || idx < bestIdx! { bestIdx = idx }
+            }
+            if let lid = summary.localProjectId, !lid.isEmpty,
+               let idx = localIdProjectIndex["\(isCloud)|\(lid)"] {
+                if bestIdx == nil || idx < bestIdx! { bestIdx = idx }
+            }
+            return bestIdx.map { scopedNamedProjects[$0] }
+        }
+
+        func makeRowModel(from summary: CascadeSummary, isCloud: Bool) -> DrawerConversationRow {
+            let matchedProject = resolvedNamedProject(for: summary, isCloud: isCloud)
+            let fallbackName = AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug)
+                ? nil
+                : AntigravityCloudDetector.stripProjectScopePrefix(summary.projectSlug)
+            return DrawerConversationRow(
+                id: summary.cascadeId,
+                title: store.displayTitle(for: summary),
+                projectSlug: summary.projectSlug,
+                projectId: matchedProject?.id,
+                projectDisplayName: matchedProject?.name ?? fallbackName,
+                status: summary.status,
+                isUnread: summary.isUnread,
+                isPinned: summary.isPinned,
+                isArchived: summary.isArchived,
+                timestampLabel: AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: currentLang),
+                isSelected: isCascadeChatRoute && summary.cascadeId == activeCascadeId,
+                hasFailedSend: store.hasFailedSend(for: summary.cascadeId),
+                isRetryingSend: store.isRetryingSend(for: summary.cascadeId)
+            )
+        }
+
+        // Single pass over `store.summaries` to collect pinned rows and main-list candidates.
+        let activeOnly = (displayOptions.filterScopeLabel == "Active only")
+        var pinnedRows: [DrawerConversationRow] = []
+        var mainSummaries: [(summary: CascadeSummary, isCloud: Bool)] = []
+        mainSummaries.reserveCapacity(store.summaries.count)
+
+        for summary in store.summaries {
+            guard !store.isUnsentLocalNewConversation(summary.cascadeId) else { continue }
+            guard store.summaryMatchesHostScope(summary) else { continue }
+
+            let summaryIsCloud = store.isSummaryCloudRuntime(summary)
+            if !archivedOnly && summary.isPinned && !summary.isArchived {
+                let row = makeRowModel(from: summary, isCloud: summaryIsCloud)
+                if matchesNormalizedSearch(row) {
+                    pinnedRows.append(row)
+                }
+                continue
+            }
+            if archivedOnly {
+                guard summary.isArchived else { continue }
+            } else {
+                guard !summary.isArchived && !summary.isPinned else { continue }
+            }
+            if activeOnly {
                 guard summary.status == .inProgress
                     || summary.status == .pending
                     || summary.status == .waiting
-                    || summary.status == .blocked else { return false }
+                    || summary.status == .blocked
+                    || store.hasFailedSend(for: summary.cascadeId)
+                    || store.isRetryingSend(for: summary.cascadeId) else { continue }
             }
-            return true
+            mainSummaries.append((summary, summaryIsCloud))
         }
-        let visibleSummaries = filteredSummaries.sorted { lhs, rhs in
-            switch store.displayOptions.sortBy {
+
+        mainSummaries.sort { lhs, rhs in
+            switch displayOptions.sortBy {
             case .title:
-                let cmp = store.displayTitle(for: lhs).localizedCaseInsensitiveCompare(store.displayTitle(for: rhs))
+                let cmp = store.displayTitle(for: lhs.summary).localizedCaseInsensitiveCompare(store.displayTitle(for: rhs.summary))
                 if cmp != .orderedSame {
-                    return store.displayOptions.newestFirst ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                    return displayOptions.newestFirst ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
                 }
-                return lhs.cascadeId < rhs.cascadeId
+                return lhs.summary.cascadeId < rhs.summary.cascadeId
             case .lastUpdated, .dateCreated:
-                if lhs.updatedAt != rhs.updatedAt {
-                    return store.displayOptions.newestFirst ? (lhs.updatedAt > rhs.updatedAt) : (lhs.updatedAt < rhs.updatedAt)
+                if lhs.summary.updatedAt != rhs.summary.updatedAt {
+                    return displayOptions.newestFirst
+                        ? (lhs.summary.updatedAt > rhs.summary.updatedAt)
+                        : (lhs.summary.updatedAt < rhs.summary.updatedAt)
                 }
-                return lhs.cascadeId < rhs.cascadeId
+                return lhs.summary.cascadeId < rhs.summary.cascadeId
             }
         }
 
-        let scopedProjects = scopedNamedProjects()
-        var groups: [DrawerProjectGroup] = []
-        var consumedIds: Set<String> = []
-        for proj in scopedProjects {
-            let projIsCloud = (proj.runtime == .cloud)
-            let matching = visibleSummaries.filter { summary in
-                guard !consumedIds.contains(summary.cascadeId) else { return false }
-                let summaryIsCloud = store.isSummaryCloudRuntime(summary)
-                guard summaryIsCloud == projIsCloud else { return false }
-                if summary.projectSlug == proj.id {
-                    return true
+        if groupBy == .none {
+            var seenFlatIds: Set<String> = []
+            seenFlatIds.reserveCapacity(mainSummaries.count)
+            var flatRows: [DrawerConversationRow] = []
+            flatRows.reserveCapacity(mainSummaries.count)
+            for item in mainSummaries {
+                guard seenFlatIds.insert(item.summary.cascadeId).inserted else { continue }
+                let row = makeRowModel(from: item.summary, isCloud: item.isCloud)
+                if matchesNormalizedSearch(row) {
+                    flatRows.append(row)
                 }
-                return summary.projectSlug == proj.name
             }
-            for item in matching { consumedIds.insert(item.cascadeId) }
-            let rows = matching.map { rowModel(from: $0, matchedProject: proj) }.filter(matchesSearch)
-            if !rows.isEmpty || searchQuery.isEmpty {
+            return DrawerSidebarSnapshot(
+                pinned: pinnedRows,
+                projects: [],
+                recents: [],
+                flat: flatRows
+            )
+        }
+
+        // Single O(S) bucketing pass into named project groups + unified `Recents`.
+        var projectBuckets: [[DrawerConversationRow]] = Array(repeating: [], count: scopedNamedProjects.count)
+        var recentsRows: [DrawerConversationRow] = []
+        var seenMainIds: Set<String> = []
+        seenMainIds.reserveCapacity(mainSummaries.count)
+
+        for item in mainSummaries {
+            guard seenMainIds.insert(item.summary.cascadeId).inserted else { continue }
+            let bucketIdx = slugProjectIndex["\(item.isCloud)|\(item.summary.projectSlug)"]
+            let row = makeRowModel(from: item.summary, isCloud: item.isCloud)
+            guard matchesNormalizedSearch(row) else { continue }
+            if let bucketIdx {
+                projectBuckets[bucketIdx].append(row)
+            } else {
+                recentsRows.append(row)
+            }
+        }
+
+        var groups: [DrawerProjectGroup] = []
+        groups.reserveCapacity(scopedNamedProjects.count)
+        for (idx, proj) in scopedNamedProjects.enumerated() {
+            let rows = projectBuckets[idx]
+            if !rows.isEmpty || !hasQuery {
                 groups.append(
                     DrawerProjectGroup(
                         id: proj.id,
                         displayName: proj.name,
-                        isCloud: projIsCloud,
+                        isCloud: proj.runtime == .cloud,
                         conversations: rows
                     )
                 )
@@ -1719,146 +1864,19 @@ public struct AgentsSidebarDrawerPanelView: View {
         // so identically named projects opened in both Local and Cloud stay visible in their respective sections.
         let populatedRuntimeNames = Set(groups.filter { !$0.conversations.isEmpty }.map { "\($0.isCloud)|\($0.displayName)" })
         groups.removeAll { $0.conversations.isEmpty && populatedRuntimeNames.contains("\($0.isCloud)|\($0.displayName)") }
-        if store.displayOptions.sortProjectsOrder == "Alphabetical" {
+        if displayOptions.sortProjectsOrder == "Alphabetical" {
             groups.sort {
                 let cmp = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
                 return cmp == .orderedSame ? ($0.id < $1.id) : (cmp == .orderedAscending)
             }
         }
 
-        let recentsRows = visibleSummaries
-            .filter { !consumedIds.contains($0.cascadeId) }
-            .map { rowModel(from: $0, scopedProjects: scopedProjects) }
-            .filter(matchesSearch)
-
-        let flatRows = visibleSummaries
-            .map { rowModel(from: $0, scopedProjects: scopedProjects) }
-            .filter(matchesSearch)
-        return (groups, recentsRows, flatRows)
-    }
-
-    private func buildDrawerFlatEntries() -> [DrawerFlatEntry] {
-        let sections = sidebarSections
-        let pinnedRows = pinnedConversations
-        let groupBy = store.displayOptions.groupBy
-        let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
-            ? []
-            : sections.projects.filter { store.isProjectPinned($0.id) }
-        let unpinnedProjects = (store.displayOptions.archivedOnly || groupBy == .none)
-            ? sections.projects
-            : sections.projects.filter { !store.isProjectPinned($0.id) }
-
-        var entries: [DrawerFlatEntry] = []
-
-        func appendProjectGroup(
-            _ group: DrawerProjectGroup,
-            nestedUnderRuntime: Bool,
-            isPinnedGroup: Bool,
-            isLastProjectInRuntimeSection: Bool
-        ) {
-            let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
-            let hasVisibleRows = !isCollapsed && !group.conversations.isEmpty
-            entries.append(
-                .projectHeader(
-                    group: group,
-                    isCollapsed: isCollapsed,
-                    nestedUnderRuntime: nestedUnderRuntime,
-                    isPinnedGroup: isPinnedGroup,
-                    isLastInRuntimeSection: isLastProjectInRuntimeSection && !hasVisibleRows
-                )
-            )
-            if hasVisibleRows {
-                for (rowIndex, row) in group.conversations.enumerated() {
-                    let isLastRow = isLastProjectInRuntimeSection && (rowIndex == group.conversations.count - 1)
-                    entries.append(
-                        .projectConversation(
-                            row: row,
-                            projectId: group.id,
-                            nestedUnderRuntime: nestedUnderRuntime,
-                            isPinnedGroup: isPinnedGroup,
-                            isLastInRuntimeSection: isLastRow
-                        )
-                    )
-                }
-            }
-        }
-
-        if !pinnedRows.isEmpty || !pinnedProjectGroups.isEmpty {
-            let isPinnedCollapsed = searchQuery.isEmpty && store.isPinnedSectionCollapsed
-            let pinnedEntryCount = pinnedRows.count + pinnedProjectGroups.count
-            entries.append(.pinnedHeader(count: pinnedEntryCount, isCollapsed: isPinnedCollapsed))
-            if !isPinnedCollapsed {
-                for row in pinnedRows {
-                    entries.append(.pinnedConversation(row))
-                }
-                for group in pinnedProjectGroups {
-                    appendProjectGroup(
-                        group,
-                        nestedUnderRuntime: false,
-                        isPinnedGroup: true,
-                        isLastProjectInRuntimeSection: false
-                    )
-                }
-            }
-        }
-
-        entries.append(.projectsSectionHeader)
-
-        switch groupBy {
-        case .project:
-            for group in unpinnedProjects {
-                appendProjectGroup(
-                    group,
-                    nestedUnderRuntime: false,
-                    isPinnedGroup: false,
-                    isLastProjectInRuntimeSection: false
-                )
-            }
-        case .host:
-            let localGroups = unpinnedProjects.filter { !$0.isCloud }
-            let cloudGroups = unpinnedProjects.filter { $0.isCloud }
-
-            if !localGroups.isEmpty {
-                entries.append(.runtimeSectionHeader(isCloud: false, topPadding: 6))
-                for (idx, group) in localGroups.enumerated() {
-                    appendProjectGroup(
-                        group,
-                        nestedUnderRuntime: true,
-                        isPinnedGroup: false,
-                        isLastProjectInRuntimeSection: idx == localGroups.count - 1
-                    )
-                }
-            }
-
-            if !cloudGroups.isEmpty {
-                entries.append(.runtimeSectionHeader(isCloud: true, topPadding: localGroups.isEmpty ? 6 : 12))
-                for (idx, group) in cloudGroups.enumerated() {
-                    appendProjectGroup(
-                        group,
-                        nestedUnderRuntime: true,
-                        isPinnedGroup: false,
-                        isLastProjectInRuntimeSection: idx == cloudGroups.count - 1
-                    )
-                }
-            }
-        case .none:
-            for row in sections.flat {
-                entries.append(.flatConversation(row))
-            }
-        }
-
-        if groupBy != .none && !sections.recents.isEmpty {
-            let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
-            let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
-            entries.append(.recentsHeader(count: sections.recents.count, isCollapsed: isRecentsCollapsed))
-            if !isRecentsCollapsed {
-                for row in sections.recents {
-                    entries.append(.recentsConversation(row))
-                }
-            }
-        }
-
-        return entries
+        return DrawerSidebarSnapshot(
+            pinned: pinnedRows,
+            projects: groups,
+            recents: recentsRows,
+            flat: []
+        )
     }
 
     private var recentsTargetProjectId: String {
@@ -1866,64 +1884,6 @@ public struct AgentsSidebarDrawerPanelView: View {
             return "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
         }
         return AntigravityCloudDetector.noProjectDisplayName
-    }
-
-    private func scopedNamedProjects() -> [ProjectWorkspace] {
-        var seenProjectIds: Set<String> = []
-        return store.projects.filter { proj in
-            !proj.isNoProject
-                && store.projectMatchesHostScope(proj)
-                && seenProjectIds.insert(proj.id).inserted
-        }
-    }
-
-    private func resolvedNamedProject(
-        for summary: CascadeSummary,
-        in scopedProjects: [ProjectWorkspace]
-    ) -> ProjectWorkspace? {
-        let summaryIsCloud = store.isSummaryCloudRuntime(summary)
-        return scopedProjects.first(where: { proj in
-            let projIsCloud = (proj.runtime == .cloud)
-            guard projIsCloud == summaryIsCloud else { return false }
-            if summary.projectSlug == proj.id || summary.projectSlug == proj.name {
-                return true
-            }
-            if let cid = summary.cloudProjectId, !cid.isEmpty, (proj.cloudProjectId == cid || proj.id == cid) {
-                return true
-            }
-            if let lid = summary.localProjectId, !lid.isEmpty, (proj.localProjectId == lid || proj.id == lid) {
-                return true
-            }
-            return false
-        })
-    }
-
-    private func rowModel(
-        from summary: CascadeSummary,
-        matchedProject: ProjectWorkspace? = nil,
-        scopedProjects: [ProjectWorkspace]? = nil
-    ) -> DrawerConversationRow {
-        let resolvedProject = matchedProject
-            ?? resolvedNamedProject(for: summary, in: scopedProjects ?? scopedNamedProjects())
-        let fallbackName = AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug)
-            ? nil
-            : AntigravityCloudDetector.stripProjectScopePrefix(summary.projectSlug)
-        return DrawerConversationRow(
-            id: summary.cascadeId,
-            title: store.displayTitle(for: summary),
-            projectSlug: summary.projectSlug,
-            projectId: resolvedProject?.id,
-            projectDisplayName: resolvedProject?.name ?? fallbackName,
-            status: summary.status,
-            isUnread: summary.isUnread,
-            isPinned: summary.isPinned,
-            isArchived: summary.isArchived,
-            timestampLabel: AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang),
-            isSelected: summary.cascadeId == store.activeCascadeId && {
-                if case .cascadeChat = store.activeRoute { return true }
-                return false
-            }()
-        )
     }
 
     private func copyTextWithToast(_ value: String, label: String) {
@@ -1943,12 +1903,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                 copiedFeedbackMessage = nil
             }
         }
-    }
-
-    private func matchesSearch(_ row: DrawerConversationRow) -> Bool {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return true }
-        return row.title.lowercased().contains(q) || row.projectSlug.lowercased().contains(q)
     }
 
     public var body: some View {
@@ -2027,12 +1981,43 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
-            let flatEntries = buildDrawerFlatEntries()
+            let sections = computeSidebarSnapshot()
+            let pinnedRows = sections.pinned
+            let groupBy = store.displayOptions.groupBy
+            let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
+                ? []
+                : sections.projects.filter { store.isProjectPinned($0.id) }
+            let unpinnedProjects = (store.displayOptions.archivedOnly || groupBy == .none)
+                ? sections.projects
+                : sections.projects.filter { !store.isProjectPinned($0.id) }
+            let hasPinnedSection = !pinnedRows.isEmpty || !pinnedProjectGroups.isEmpty
+            let isPinnedCollapsed = searchQuery.isEmpty && store.isPinnedSectionCollapsed
+            let pinnedEntryCount = pinnedRows.count + pinnedProjectGroups.count
+            let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
+            let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+            let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
+            let hasRecentsSection = groupBy != .none && !sections.recents.isEmpty
 
-            // Single flat LazyVStack (zero nested LazyVStacks) to avoid SwiftUI iOS 18+/26
-            // lazy virtualization collapse / blank-viewport bugs while scrolling long lists.
+            let validStickySections: Set<DrawerStickySectionKind> = {
+                var result: Set<DrawerStickySectionKind> = [.projects]
+                if hasPinnedSection && !isPinnedCollapsed { result.insert(.pinned) }
+                if hasRecentsSection && !isRecentsCollapsed { result.insert(.recents) }
+                return result
+            }()
+            let projectsById: [String: DrawerProjectGroup] = Dictionary(
+                uniqueKeysWithValues: (pinnedProjectGroups + unpinnedProjects).map { ($0.id, $0) }
+            )
+            let eligibleStickyProjectIds: Set<String> = Set(
+                (pinnedProjectGroups + unpinnedProjects)
+                    .filter { group in
+                        let collapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+                        return !collapsed && !group.conversations.isEmpty
+                    }
+                    .map(\.id)
+            )
+
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     // `+ New Conversation` Button
                     Button {
                         if let onNewConversation {
@@ -2067,7 +2052,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 6)
                     .accessibilityIdentifier("btn-new-conversation")
 
                     // Primary Navigation Rows (`Automations`, `Customizations`)
@@ -2086,7 +2071,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                             store.activeRoute = .tabRoot
                         }
                     }
-                    .padding(.bottom, 6)
 
                     drawerPrimaryNavRow(
                         icon: "puzzlepiece.extension",
@@ -2102,14 +2086,227 @@ public struct AgentsSidebarDrawerPanelView: View {
                             store.openGlobalCustomizations()
                         }
                     }
-                    .padding(.bottom, 6)
 
-                    ForEach(flatEntries) { entry in
-                        drawerFlatEntryView(entry)
+                    // Pinned Section (Individually Pinned Conversations + Pinned Projects, collapsible, expanded by default)
+                    if hasPinnedSection {
+                        Color.clear.frame(height: 6)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            drawerPinnedSectionHeader(
+                                isPinnedCollapsed: isPinnedCollapsed,
+                                pinnedEntryCount: pinnedEntryCount,
+                                isSticky: false
+                            )
+                            .onGeometryChange(for: Double.self) { proxy in
+                                Double(proxy.size.height)
+                            } action: { height in
+                                stickyTracker.updateSectionHeaderHeight(.pinned, height: height)
+                            }
+
+                            if !isPinnedCollapsed {
+                                if !pinnedRows.isEmpty {
+                                    LazyVStack(alignment: .leading, spacing: 2) {
+                                        ForEach(pinnedRows) { row in
+                                            drawerConversationItem(row, indentLevel: 0)
+                                                .onAppear {
+                                                    store.requestPreloadForVisibleConversation(row.id)
+                                                }
+                                        }
+                                    }
+                                }
+
+                                ForEach(pinnedProjectGroups) { group in
+                                    drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
+                                }
+                            }
+                        }
+                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                        } action: { bounds in
+                            stickyTracker.updateSectionBounds(.pinned, bounds: bounds)
+                        }
+                        .onDisappear {
+                            stickyTracker.removeSection(.pinned)
+                        }
+                    }
+
+                    // Projects / Conversations Section (Sticky Tier 1 + Nested Project Sticky Tier 2)
+                    Color.clear.frame(height: 6)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        drawerProjectsSectionHeader(groupBy: groupBy, isSticky: false)
+                            .onGeometryChange(for: Double.self) { proxy in
+                                Double(proxy.size.height)
+                            } action: { height in
+                                stickyTracker.updateSectionHeaderHeight(.projects, height: height)
+                            }
+
+                        // Project Groups & Conversations honoring DisplayOptions.groupBy:
+                        // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
+                        // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
+                        // - `.none`: flat sorted conversation list without project or runtime grouping
+                        switch groupBy {
+                        case .project:
+                            ForEach(unpinnedProjects) { group in
+                                drawerProjectGroupSection(group, nestedUnderRuntime: false)
+                            }
+                        case .host:
+                            let localGroups = unpinnedProjects.filter { !$0.isCloud }
+                            let cloudGroups = unpinnedProjects.filter { $0.isCloud }
+
+                            if !localGroups.isEmpty {
+                                drawerRuntimeProjectSection(isCloud: false, groups: localGroups, topPadding: 6)
+                            }
+
+                            if !cloudGroups.isEmpty {
+                                drawerRuntimeProjectSection(
+                                    isCloud: true,
+                                    groups: cloudGroups,
+                                    topPadding: localGroups.isEmpty ? 6 : 12
+                                )
+                            }
+                        case .none:
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(sections.flat) { row in
+                                    drawerConversationItem(row, indentLevel: 0)
+                                        .onAppear {
+                                            store.requestPreloadForVisibleConversation(row.id)
+                                        }
+                                }
+                            }
+                        }
+                    }
+                    .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                        let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                        return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                    } action: { bounds in
+                        stickyTracker.updateSectionBounds(.projects, bounds: bounds)
+                    }
+                    .onDisappear {
+                        stickyTracker.removeSection(.projects)
+                    }
+
+                    // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
+                    if hasRecentsSection {
+                        Color.clear.frame(height: 8)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            drawerRecentsSectionHeader(
+                                recentsGroupId: recentsGroupId,
+                                recentsDisplayName: recentsDisplayName,
+                                recentsCount: sections.recents.count,
+                                isRecentsCollapsed: isRecentsCollapsed,
+                                isSticky: false
+                            )
+                            .onGeometryChange(for: Double.self) { proxy in
+                                Double(proxy.size.height)
+                            } action: { height in
+                                stickyTracker.updateSectionHeaderHeight(.recents, height: height)
+                            }
+
+                            if !isRecentsCollapsed {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(sections.recents) { row in
+                                        drawerConversationItem(row, indented: false)
+                                            .onAppear {
+                                                store.requestPreloadForVisibleConversation(row.id)
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                        } action: { bounds in
+                            stickyTracker.updateSectionBounds(.recents, bounds: bounds)
+                        }
+                        .onDisappear {
+                            stickyTracker.removeSection(.recents)
+                        }
+                    }
+                    let hasAnyVisibleDrawerContent = !pinnedRows.isEmpty
+                        || !pinnedProjectGroups.isEmpty
+                        || (groupBy == .none
+                            ? !sections.flat.isEmpty
+                            : (!unpinnedProjects.isEmpty || !sections.recents.isEmpty))
+
+                    if store.isDrawerSyncing && !hasAnyVisibleDrawerContent && searchQuery.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(AntigravityTheme.accentPeriwinkle)
+                            Text(lang.t("Loading conversations...", "正在加载对话..."))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("sidebar-loading-state")
                     }
                 }
                 .padding(.bottom, 16)
             }
+            .refreshable {
+                guard usesLiveData, store.hasPairedBackend else { return }
+                if store.isLiveBackendConnected || store.isCloudOnline {
+                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                } else {
+                    await store.reconnectNow(userInitiated: true)
+                }
+            }
+            .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
+            .overlay(alignment: .top) {
+                DrawerStickyOverlayView(
+                    tracker: stickyTracker,
+                    validSections: validStickySections,
+                    eligibleProjectIds: eligibleStickyProjectIds,
+                    hairlineHeight: trailingHairlineWidth,
+                    tier1Content: { section in
+                        switch section {
+                        case .pinned:
+                            drawerPinnedSectionHeader(
+                                isPinnedCollapsed: isPinnedCollapsed,
+                                pinnedEntryCount: pinnedEntryCount,
+                                isSticky: true
+                            )
+                        case .projects:
+                            drawerProjectsSectionHeader(groupBy: groupBy, isSticky: true)
+                        case .recents:
+                            drawerRecentsSectionHeader(
+                                recentsGroupId: recentsGroupId,
+                                recentsDisplayName: recentsDisplayName,
+                                recentsCount: sections.recents.count,
+                                isRecentsCollapsed: isRecentsCollapsed,
+                                isSticky: true
+                            )
+                        }
+                    },
+                    tier2Content: { projectId, section in
+                        if let group = projectsById[projectId] {
+                            let isPinnedGroup = (section == .pinned)
+                            let isNested = !isPinnedGroup && groupBy == .host
+                            drawerProjectGroupHeaderRow(
+                                group,
+                                nestedUnderRuntime: isNested,
+                                isPinnedGroup: isPinnedGroup,
+                                isSticky: true
+                            )
+                            .overlay(alignment: .leading) {
+                                if isNested {
+                                    Rectangle()
+                                        .fill(AntigravityTheme.cardBorder)
+                                        .frame(width: 1)
+                                        .padding(.leading, 25.5)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+            .antigravitySoftVerticalScrollEdges()
 
             // Bottom Pinned Settings Footer (`ios-drawer.png`)
             Divider()
@@ -2232,192 +2429,159 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
         .onAppear {
             store.scheduleConversationPreload()
+            if isVisible {
+                Task {
+                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+                }
+            }
         }
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
                 store.scheduleConversationPreload()
+                store.triggerPassiveOfflineRecoveryIfNeeded()
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
                 }
+            } else {
+                stickyTracker.reset()
             }
+        }
+        .onChange(of: searchQuery) { _, _ in
+            stickyTracker.reset()
         }
     }
 
-    @ViewBuilder
-    private func drawerFlatEntryView(_ entry: DrawerFlatEntry) -> some View {
-        switch entry {
-        case .pinnedHeader(let count, let isCollapsed):
-            let pinnedLabel = lang.t("Pinned", "已置顶")
-            HStack(spacing: 2) {
-                Button {
-                    AntigravityHaptics.selection()
-                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                        store.togglePinnedSectionCollapsedPersisted()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(pinnedLabel)
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isCollapsed {
-                            Text("\(count)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textMuted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(AntigravityTheme.surfaceElevated)
-                                )
-                                .accessibilityIdentifier("sidebar-pinned-collapsed-count")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(isCollapsed ? lang.t("Collapsed", "已收起") : lang.t("Expanded", "已展开"))
-                .accessibilityIdentifier("sidebar-section-pinned")
-
-                Button {
-                    AntigravityHaptics.selection()
-                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                        store.togglePinnedSectionCollapsedPersisted()
-                    }
-                } label: {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.textMuted)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isCollapsed ? lang.t("Expand \(pinnedLabel)", "展开 \(pinnedLabel)") : lang.t("Collapse \(pinnedLabel)", "收起 \(pinnedLabel)"))
-                .accessibilityIdentifier("btn-toggle-pinned")
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 10)
-            .padding(.top, 12)
-            .padding(.bottom, 2)
-
-        case .pinnedConversation(let row):
-            drawerConversationItem(row, indentLevel: 0)
-                .padding(.vertical, 2)
-                .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
-                }
-
-        case .projectsSectionHeader:
-            let groupBy = store.displayOptions.groupBy
-            HStack(spacing: 8) {
-                Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-
-                Spacer()
-
-                Button {
-                    if let onOpenDisplayOptions {
-                        onOpenDisplayOptions()
-                    } else {
-                        store.presentedSheet = .displayOptions
-                    }
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(lang.t("Display options", "显示选项"))
-                .accessibilityIdentifier("btn-display-options")
-
-                Button {
-                    if let onOpenNewProject {
-                        onOpenNewProject()
-                    } else {
-                        store.presentedSheet = .createProject
-                    }
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(lang.t("New project", "新建项目"))
-                .accessibilityIdentifier("btn-new-project")
-            }
-            .padding(.leading, 18)
-            .padding(.trailing, 10)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
-
-        case .runtimeSectionHeader(let isCloud, let topPadding):
-            drawerRuntimeSectionHeader(isCloud: isCloud, topPadding: topPadding)
-
-        case .projectHeader(let group, let isCollapsed, let nestedUnderRuntime, let isPinnedGroup, let isLastInRuntimeSection):
-            drawerProjectGroupHeaderRow(
-                group,
-                isCollapsed: isCollapsed,
-                nestedUnderRuntime: nestedUnderRuntime,
-                isPinnedGroup: isPinnedGroup
-            )
-            .overlay(alignment: .leading) {
-                if nestedUnderRuntime {
-                    Rectangle()
-                        .fill(AntigravityTheme.cardBorder)
-                        .frame(width: 1)
-                        .padding(.leading, 25.5)
-                        .padding(.bottom, isLastInRuntimeSection ? 6 : 0)
-                        .allowsHitTesting(false)
-                }
-            }
-
-        case .projectConversation(let row, _, let nestedUnderRuntime, _, let isLastInRuntimeSection):
-            drawerConversationItem(row, indentLevel: nestedUnderRuntime ? 2 : 1)
-                .padding(.vertical, 1)
-                .overlay(alignment: .leading) {
-                    if nestedUnderRuntime {
-                        Rectangle()
-                            .fill(AntigravityTheme.cardBorder)
-                            .frame(width: 1)
-                            .padding(.leading, 25.5)
-                            .padding(.bottom, isLastInRuntimeSection ? 6 : 0)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
-                }
-
-        case .flatConversation(let row):
-            drawerConversationItem(row, indentLevel: 0)
-                .padding(.vertical, 1)
-                .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
-                }
-
-        case .recentsHeader(let count, let isCollapsed):
-            drawerRecentsHeaderRow(count: count, isCollapsed: isCollapsed)
-
-        case .recentsConversation(let row):
-            drawerConversationItem(row, indented: false)
-                .padding(.vertical, 1)
-                .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
-                }
-        }
-    }
-
-    private func drawerRecentsHeaderRow(count: Int, isCollapsed: Bool) -> some View {
-        let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
-        let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+    private func drawerPinnedSectionHeader(
+        isPinnedCollapsed: Bool,
+        pinnedEntryCount: Int,
+        isSticky: Bool
+    ) -> some View {
+        let pinnedLabel = lang.t("Pinned", "已置顶")
         return HStack(spacing: 2) {
+            Button {
+                AntigravityHaptics.selection()
+                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                    store.togglePinnedSectionCollapsedPersisted()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(pinnedLabel)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isPinnedCollapsed {
+                        Text("\(pinnedEntryCount)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceElevated)
+                            )
+                            .accessibilityIdentifier(isSticky ? "sticky-sidebar-pinned-collapsed-count" : "sidebar-pinned-collapsed-count")
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isPinnedCollapsed ? lang.t("Collapsed", "已收起") : lang.t("Expanded", "已展开"))
+            .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-pinned" : "sidebar-section-pinned")
+
+            Button {
+                AntigravityHaptics.selection()
+                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                    store.togglePinnedSectionCollapsedPersisted()
+                }
+            } label: {
+                Image(systemName: isPinnedCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textMuted)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPinnedCollapsed ? lang.t("Expand \(pinnedLabel)", "展开 \(pinnedLabel)") : lang.t("Collapse \(pinnedLabel)", "收起 \(pinnedLabel)"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-toggle-pinned" : "btn-toggle-pinned")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+    }
+
+    private func drawerProjectsSectionHeader(groupBy: DisplayGroupBy, isSticky: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(AntigravityTheme.textSecondary)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
+
+            if store.isDrawerSyncing {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.textSecondary)
+                    Text(lang.t("Syncing", "同步中"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
+            }
+
+            Spacer()
+
+            Button {
+                if let onOpenDisplayOptions {
+                    onOpenDisplayOptions()
+                } else {
+                    store.presentedSheet = .displayOptions
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("Display options", "显示选项"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-display-options" : "btn-display-options")
+
+            Button {
+                if let onOpenNewProject {
+                    onOpenNewProject()
+                } else {
+                    store.presentedSheet = .createProject
+                }
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("New project", "新建项目"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-new-project" : "btn-new-project")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+    }
+
+    private func drawerRecentsSectionHeader(
+        recentsGroupId: String,
+        recentsDisplayName: String,
+        recentsCount: Int,
+        isRecentsCollapsed: Bool,
+        isSticky: Bool
+    ) -> some View {
+        HStack(spacing: 2) {
             Button {
                 withAnimation(.snappy(duration: 0.2)) {
                     store.toggleProjectCollapsedPersisted(recentsGroupId)
@@ -2429,8 +2593,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         .foregroundStyle(AntigravityTheme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    if isCollapsed {
-                        Text("\(count)")
+                    if isRecentsCollapsed {
+                        Text("\(recentsCount)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AntigravityTheme.textMuted)
                             .padding(.horizontal, 6)
@@ -2439,14 +2603,14 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 Capsule()
                                     .fill(AntigravityTheme.surfaceElevated)
                             )
-                            .accessibilityIdentifier("project-collapsed-count-\(recentsGroupId)")
+                            .accessibilityIdentifier(isSticky ? "sticky-project-collapsed-count-\(recentsGroupId)" : "project-collapsed-count-\(recentsGroupId)")
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("project-header-\(recentsGroupId)")
+            .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-recents" : "project-header-\(recentsGroupId)")
             .contextMenu {
                 Button {
                     if let onOpenConversation {
@@ -2465,15 +2629,15 @@ public struct AgentsSidebarDrawerPanelView: View {
                     store.toggleProjectCollapsedPersisted(recentsGroupId)
                 }
             } label: {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                Image(systemName: isRecentsCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.textMuted)
                     .frame(width: 32, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isCollapsed ? lang.t("Expand \(recentsDisplayName)", "展开 \(recentsDisplayName)") : lang.t("Collapse \(recentsDisplayName)", "收起 \(recentsDisplayName)"))
-            .accessibilityIdentifier("btn-toggle-project-\(recentsGroupId)")
+            .accessibilityLabel(isRecentsCollapsed ? lang.t("Expand \(recentsDisplayName)", "展开 \(recentsDisplayName)") : lang.t("Collapse \(recentsDisplayName)", "收起 \(recentsDisplayName)"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-toggle-project-\(recentsGroupId)" : "btn-toggle-project-\(recentsGroupId)")
 
             Button {
                 if let onOpenConversation {
@@ -2490,12 +2654,35 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-add-conv-\(recentsGroupId)")
+            .accessibilityIdentifier(isSticky ? "sticky-btn-add-conv-\(recentsGroupId)" : "btn-add-conv-\(recentsGroupId)")
         }
         .padding(.leading, 18)
         .padding(.trailing, 10)
-        .padding(.top, 18)
-        .padding(.bottom, 2)
+        .padding(.vertical, 4)
+    }
+
+    private func drawerRuntimeProjectSection(
+        isCloud: Bool,
+        groups: [DrawerProjectGroup],
+        topPadding: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            drawerRuntimeSectionHeader(isCloud: isCloud, topPadding: topPadding)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(groups) { group in
+                    drawerProjectGroupSection(group, nestedUnderRuntime: true)
+                }
+            }
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(AntigravityTheme.cardBorder)
+                    .frame(width: 1)
+                    .padding(.leading, 25.5)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func drawerRuntimeSectionHeader(isCloud: Bool, topPadding: CGFloat) -> some View {
@@ -2519,12 +2706,64 @@ public struct AgentsSidebarDrawerPanelView: View {
         .padding(.bottom, 3)
     }
 
-    private func drawerProjectGroupHeaderRow(
+    private func drawerProjectGroupSection(
         _ group: DrawerProjectGroup,
-        isCollapsed: Bool,
         nestedUnderRuntime: Bool,
         isPinnedGroup: Bool = false
     ) -> some View {
+        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        let isStickyEligible = !isCollapsed && !group.conversations.isEmpty
+        let parentSection: DrawerStickySectionKind = isPinnedGroup ? .pinned : .projects
+        return VStack(alignment: .leading, spacing: 2) {
+            drawerProjectGroupHeaderRow(
+                group,
+                nestedUnderRuntime: nestedUnderRuntime,
+                isPinnedGroup: isPinnedGroup,
+                isSticky: false
+            )
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.size.height)
+            } action: { height in
+                stickyTracker.updateProjectHeaderHeight(id: group.id, height: height)
+            }
+
+            if !isCollapsed {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(group.conversations) { row in
+                        drawerConversationItem(row, indentLevel: nestedUnderRuntime ? 2 : 1)
+                            .onAppear {
+                                store.requestPreloadForVisibleConversation(row.id)
+                            }
+                    }
+                }
+            }
+        }
+        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+        } action: { bounds in
+            stickyTracker.updateProjectBounds(
+                id: group.id,
+                section: parentSection,
+                isStickyEligible: isStickyEligible,
+                bounds: bounds
+            )
+        }
+        .onChange(of: isStickyEligible) { _, eligible in
+            stickyTracker.updateProjectEligibility(id: group.id, isStickyEligible: eligible)
+        }
+        .onDisappear {
+            stickyTracker.removeProject(id: group.id)
+        }
+    }
+
+    private func drawerProjectGroupHeaderRow(
+        _ group: DrawerProjectGroup,
+        nestedUnderRuntime: Bool,
+        isPinnedGroup: Bool,
+        isSticky: Bool
+    ) -> some View {
+        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
         let isProjectPinned = isPinnedGroup || store.isProjectPinned(group.id)
         let leadingIconName: String = {
             if nestedUnderRuntime {
@@ -2562,7 +2801,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.88))
-                            .accessibilityIdentifier("project-pinned-badge-\(group.id)")
+                            .accessibilityIdentifier(isSticky ? "sticky-project-pinned-badge-\(group.id)" : "project-pinned-badge-\(group.id)")
                     }
                     if isCollapsed && !group.conversations.isEmpty {
                         Text("\(group.conversations.count)")
@@ -2574,7 +2813,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 Capsule()
                                     .fill(AntigravityTheme.surfaceElevated)
                             )
-                            .accessibilityIdentifier("project-collapsed-count-\(group.id)")
+                            .accessibilityIdentifier(isSticky ? "sticky-project-collapsed-count-\(group.id)" : "project-collapsed-count-\(group.id)")
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
@@ -2582,7 +2821,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(group.isCloud ? "cloud" : "local")
-            .accessibilityIdentifier("project-header-\(group.id)")
+            .accessibilityIdentifier(isSticky ? "sticky-project-header-\(group.id)" : "project-header-\(group.id)")
             .contextMenu {
                 Button {
                     withAnimation(.snappy(duration: 0.2)) {
@@ -2648,7 +2887,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isCollapsed ? lang.t("Expand \(group.displayName)", "展开 \(group.displayName)") : lang.t("Collapse \(group.displayName)", "收起 \(group.displayName)"))
-                .accessibilityIdentifier("btn-toggle-project-\(group.id)")
+                .accessibilityIdentifier(isSticky ? "sticky-btn-toggle-project-\(group.id)" : "btn-toggle-project-\(group.id)")
             }
 
             Button {
@@ -2666,12 +2905,11 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-add-conv-\(group.id)")
+            .accessibilityIdentifier(isSticky ? "sticky-btn-add-conv-\(group.id)" : "btn-add-conv-\(group.id)")
         }
         .padding(.leading, nestedUnderRuntime ? 36 : 18)
         .padding(.trailing, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
+        .padding(.vertical, 2)
     }
 
     private func drawerPrimaryNavRow(
@@ -2847,7 +3085,29 @@ public struct AgentsSidebarDrawerPanelView: View {
 
     @ViewBuilder
     private func trailingIndicator(for row: DrawerConversationRow) -> some View {
-        if row.status == .waiting {
+        if row.hasFailedSend {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 18, height: 18)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("drawer-failed-dot-\(row.id)")
+        } else if row.isRetryingSend {
+            AntigravityThinSpinnerView(
+                isAnimated: isVisible && (!store.isVerificationMode || store.isLiveBackendConnected),
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Retrying send", "正在重试发送"))
+            .accessibilityIdentifier("drawer-retrying-\(row.id)")
+        } else if row.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)
@@ -2901,10 +3161,12 @@ private struct GlobalConversationSearchSheet: View {
     private var matchingConversations: [CascadeSummary] {
         let q = trimmedQuery.lowercased()
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+        var seenIds = Set<String>()
         let base = store.summaries.filter {
             !$0.isArchived
                 && !store.isUnsentLocalNewConversation($0.cascadeId)
                 && (!isLive || store.summaryMatchesHostScope($0))
+                && seenIds.insert($0.id).inserted
         }
         guard !q.isEmpty else { return Array(base.prefix(12)) }
         return base.filter {
@@ -2915,6 +3177,7 @@ private struct GlobalConversationSearchSheet: View {
     }
 
     var body: some View {
+        let results = matchingConversations
         VStack(spacing: 0) {
             AntigravityLiquidGlassSearchField(
                 text: $query,
@@ -2934,7 +3197,7 @@ private struct GlobalConversationSearchSheet: View {
             .padding(.top, 20)
             .padding(.bottom, 12)
 
-            if matchingConversations.isEmpty {
+            if results.isEmpty {
                 VStack(spacing: 10) {
                     Spacer(minLength: 28)
                     Image(systemName: "magnifyingglass")
@@ -2958,7 +3221,7 @@ private struct GlobalConversationSearchSheet: View {
                         Text(
                             trimmedQuery.isEmpty
                                 ? lang.t("RECENT", "最近")
-                                : lang.t("RESULTS (\(matchingConversations.count))", "匹配结果（\(matchingConversations.count)）")
+                                : lang.t("RESULTS (\(results.count))", "匹配结果（\(results.count)）")
                         )
                         .font(.system(size: 11.5, weight: .semibold))
                         .tracking(0.6)
@@ -2966,13 +3229,8 @@ private struct GlobalConversationSearchSheet: View {
                         .padding(.horizontal, 6)
 
                         LazyVStack(spacing: 0) {
-                            ForEach(Array(matchingConversations.enumerated()), id: \.element.id) { index, summary in
-                                searchResultRow(summary)
-                                if index < matchingConversations.count - 1 {
-                                    Divider()
-                                        .overlay(AntigravityTheme.subtleDivider)
-                                        .padding(.leading, 40)
-                                }
+                            ForEach(Array(results.enumerated()), id: \.element.id) { index, summary in
+                                searchResultRow(summary, showsDivider: index < results.count - 1)
                             }
                         }
                         .antigravityGlassSheetCard(cornerRadius: 20)
@@ -2991,50 +3249,77 @@ private struct GlobalConversationSearchSheet: View {
         .accessibilityIdentifier("global-search-sheet")
     }
 
-    private func searchResultRow(_ summary: CascadeSummary) -> some View {
+    private func searchResultRow(_ summary: CascadeSummary, showsDivider: Bool) -> some View {
         let displayProject = AntigravityCloudDetector.displayProjectLabel(
             summary.projectSlug,
             fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         )
-        return Button {
-            onSelectConversation(summary.cascadeId)
-        } label: {
-            HStack(spacing: 12) {
-                searchStatusIndicator(for: summary)
-                    .frame(width: 16, height: 16)
+        return VStack(spacing: 0) {
+            Button {
+                onSelectConversation(summary.cascadeId)
+            } label: {
+                HStack(spacing: 12) {
+                    searchStatusIndicator(for: summary)
+                        .frame(width: 16, height: 16)
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(store.displayTitle(for: summary))
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                    Text("\(displayProject) · \(summary.statusSubtitle)")
-                        .font(.system(size: 13))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text(store.displayTitle(for: summary))
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(1)
+                        Text("\(displayProject) · \(summary.statusSubtitle)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
+                        .font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(AntigravityTheme.inkMuted)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 8)
-
-                Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
-                    .font(.system(size: 12.5).monospacedDigit())
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-                    .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 56)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(minHeight: 56)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onAppear {
-            store.requestPreloadForVisibleConversation(summary.cascadeId)
+            .buttonStyle(.plain)
+            .onAppear {
+                store.requestPreloadForVisibleConversation(summary.cascadeId)
+            }
+
+            if showsDivider {
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+                    .padding(.leading, 40)
+            }
         }
     }
 
     @ViewBuilder
     private func searchStatusIndicator(for summary: CascadeSummary) -> some View {
-        if summary.status == .waiting {
+        if store.hasFailedSend(for: summary.cascadeId) {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("search-failed-dot-\(summary.cascadeId)")
+        } else if store.isRetryingSend(for: summary.cascadeId) {
+            AntigravityThinSpinnerView(
+                isAnimated: !store.isVerificationMode || store.isLiveBackendConnected,
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+        } else if summary.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)

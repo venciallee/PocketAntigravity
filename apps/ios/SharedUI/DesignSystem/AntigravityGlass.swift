@@ -271,14 +271,14 @@ public struct AntigravityFloatingLoadingPill: View {
     }
 }
 
-/// Minimal borderless shimmering `Working` indicator aligned with Antigravity Remote Control.
+/// Minimal borderless shimmering `Working…` indicator aligned with Antigravity Remote Control.
 public struct AntigravityWorkingIndicatorView: View {
     @Environment(\.colorScheme) private var colorScheme
     public var title: String
     public var isAnimated: Bool
 
     public init(
-        title: String = "Working",
+        title: String = "Working…",
         isAnimated: Bool = true
     ) {
         self.title = title
@@ -287,15 +287,15 @@ public struct AntigravityWorkingIndicatorView: View {
 
     public var body: some View {
         let baseColor = colorScheme == .dark
-            ? Color(red: 0.52, green: 0.54, blue: 0.59)
-            : Color(red: 0.45, green: 0.48, blue: 0.55)
+            ? Color(red: 0.49, green: 0.51, blue: 0.57)
+            : Color(red: 0.48, green: 0.50, blue: 0.56)
         let highlightColor = colorScheme == .dark
-            ? Color(red: 0.88, green: 0.90, blue: 0.95)
-            : Color(red: 0.14, green: 0.16, blue: 0.22)
+            ? Color(red: 0.95, green: 0.96, blue: 0.98)
+            : Color(red: 0.08, green: 0.09, blue: 0.14)
 
         if isAnimated {
             TimelineView(.periodic(from: .now, by: 0.033)) { context in
-                let cycle = (context.date.timeIntervalSinceReferenceDate / 1.8)
+                let cycle = (context.date.timeIntervalSinceReferenceDate / 1.5)
                     .truncatingRemainder(dividingBy: 1.0)
                 let center = -0.35 + cycle * 1.70
                 let leading = max(0.0, min(1.0, center - 0.28))

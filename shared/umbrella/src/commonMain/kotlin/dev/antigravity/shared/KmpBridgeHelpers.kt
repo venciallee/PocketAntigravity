@@ -249,13 +249,17 @@ public object KmpBridgeHelpers {
         workflowPhases: List<String>,
         mcpServerName: String?,
         mcpToolName: String?,
+        sourceTrajectoryId: String? = null,
+        sourceStepIndex: Int? = null,
+        permActionDescription: String? = null,
+        permShellName: String? = null,
     ): CascadeStep {
         val rcPayload = if (!runCommandLine.isNullOrEmpty() || !runCommandProposed.isNullOrEmpty()) {
             RunCommandPayload(
                 commandId = runCommandId ?: "cmd-$stepIndex",
                 commandLine = runCommandLine ?: runCommandProposed.orEmpty(),
                 proposedCommandLine = runCommandProposed ?: runCommandLine,
-                cwd = runCommandCwd ?: "/workspace",
+                cwd = runCommandCwd ?: "",
             )
         } else null
 
@@ -271,6 +275,8 @@ public object KmpBridgeHelpers {
                         persistSuggestionType = PersistSuggestionType.fromRaw(permPersistTypeRaw),
                         reason = permReason,
                         pluginName = permPluginName,
+                        actionDescription = permActionDescription,
+                        shellName = permShellName,
                     )
                 } else null,
                 filePermission = filePermUri?.let {
@@ -283,7 +289,7 @@ public object KmpBridgeHelpers {
                 runCommand = if (kind == RequestedInteraction.MemberKind.RUN_COMMAND) {
                     RunCommandInteractionSpec(
                         proposedCommandLine = runCommandProposed ?: runCommandLine.orEmpty(),
-                        cwd = runCommandCwd ?: "/workspace",
+                        cwd = runCommandCwd ?: "",
                     )
                 } else null,
                 askQuestion = askQuestionText?.let {
@@ -333,6 +339,8 @@ public object KmpBridgeHelpers {
             status = CortexStepStatus.fromRaw(stepStatusRaw),
             runCommand = rcPayload,
             requestedInteraction = requested,
+            sourceTrajectoryId = sourceTrajectoryId,
+            sourceStepIndex = sourceStepIndex,
         )
     }
 
@@ -409,6 +417,8 @@ public object KmpBridgeHelpers {
     public fun attachmentKindFromName(rawName: String): ComposerAttachmentChip.Kind =
         ComposerAttachmentChip.Kind.entries.firstOrNull { it.name.equals(rawName, ignoreCase = true) }
             ?: ComposerAttachmentChip.Kind.FILE_MENTION
+
+    public fun attachmentKindName(kind: ComposerAttachmentChip.Kind): String = kind.name
 
     public fun errorKindTag(throwable: Throwable): String = when (throwable) {
         is AntigravityRpcError.Unauthorized -> "unauthorized"

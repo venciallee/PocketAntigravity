@@ -1765,16 +1765,16 @@ final class AntigravityProtocolTests: XCTestCase {
             1.0
         )
 
-        // 3. Offline exponential backoff sequence (3s -> 6s -> 12s -> 24s -> 45s -> 60s cap; x2 in Low Power Mode)
+        // 3. Offline exponential backoff sequence (2s -> 4s -> 8s -> 16s -> 32s -> 60s cap; x2 in Low Power Mode)
         let normalSchedule = (0...7).map {
             ConnectionPowerPolicy.offlineBackoffBaseDelay(attempt: $0, isLowPowerMode: false)
         }
-        XCTAssertEqual(normalSchedule, [3.0, 6.0, 12.0, 24.0, 45.0, 60.0, 60.0, 60.0])
+        XCTAssertEqual(normalSchedule, [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0])
 
         let lowPowerSchedule = (0...6).map {
             ConnectionPowerPolicy.offlineBackoffBaseDelay(attempt: $0, isLowPowerMode: true)
         }
-        XCTAssertEqual(lowPowerSchedule, [6.0, 12.0, 24.0, 48.0, 90.0, 120.0, 120.0])
+        XCTAssertEqual(lowPowerSchedule, [4.0, 8.0, 16.0, 32.0, 64.0, 120.0, 120.0])
 
         let jittered = ConnectionPowerPolicy.offlineBackoffDelay(
             attempt: 2,
@@ -1782,7 +1782,7 @@ final class AntigravityProtocolTests: XCTestCase {
             applyJitter: true,
             jitterFactor: 1.15
         )
-        XCTAssertEqual(jittered, 13.8, accuracy: 0.001)
+        XCTAssertEqual(jittered, 9.2, accuracy: 0.001)
 
         // 4. Failure debounce thresholds
         XCTAssertEqual(
@@ -4660,6 +4660,79 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(store.connectionLifecyclePhase, .disconnected)
     }
 
+    @MainActor
+    func testOptimisticConnectingSanitizesRawUuidUpdatesHostnameProgressivelyAndSkipsRedundantCookieRead() async {
+        let rawUuid = "d25a1fd8-86d5-4478-b0aa-112233445566"
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: rawUuid, channel: .cloudRelay),
+            "Antigravity Desktop"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: "\(rawUuid)-v2", channel: .cloudRelay),
+            "Antigravity Desktop"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: "Studio Mac", channel: .cloudRelay),
+            "Studio Mac"
+        )
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        let liveCookieReadCount = AtomicTestInt(0)
+        store.liveCookieReader = { _ in
+            _ = liveCookieReadCount.increment()
+            return "SAPISID=from_webkit; SID=sid_webkit"
+        }
+
+        // 1. Optimistic connecting with raw UUID shows friendly placeholder instead of UUID
+        store.beginOptimisticConnectingSession(
+            hostName: rawUuid,
+            channel: .cloudRelay,
+            endpointURLString: "https://antigravity.google.com/r/\(rawUuid)",
+            instanceId: rawUuid
+        )
+        XCTAssertEqual(store.activeHost.hostname, "Antigravity Desktop")
+        XCTAssertTrue(store.isConnectingToBackend)
+
+        // 2. Progressive KMP snapshot during isConnectingToBackend updates hostname immediately
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isCloudOnline: false,
+                isConnecting: true,
+                requiresCloudSignIn: false,
+                statusText: "Syncing · Studio Mac...",
+                errorText: nil,
+                activeHostInstanceId: rawUuid,
+                activeHostName: "Studio Mac",
+                activeHostIsOnline: true,
+                isCloudRelay: true,
+                availableRelayInstances: [
+                    RelayInstanceInfo(uuid: rawUuid, name: "Studio Mac", version: "2.36.0", status: .connected)
+                ],
+                lastPingLatencyMs: nil
+            )
+        )
+        XCTAssertEqual(store.activeHost.hostname, "Studio Mac")
+        XCTAssertTrue(store.isConnectingToBackend)
+
+        // 3. Fresh sign-in cookie with SAPISID+SID skips redundant liveCookieReader call
+        _ = await store.connectCloudRelay(
+            relayURLString: "not-a-valid-url",
+            sessionCookie: "SAPISID=fresh_sapisid; SID=fresh_sid",
+            isRestoringSavedSession: false
+        )
+        XCTAssertEqual(liveCookieReadCount.get(), 0, "Invalid URL exits before cookie read; verify fresh valid URL path next")
+
+        // Verify valid URL with fresh cookie skips liveCookieReader (use invalid loopback port for fast local fail)
+        _ = await store.connectCloudRelay(
+            relayURLString: "https://127.0.0.1:1/r/\(rawUuid)",
+            sessionCookie: "SAPISID=fresh_sapisid; SID=fresh_sid",
+            isRestoringSavedSession: false
+        )
+        XCTAssertEqual(liveCookieReadCount.get(), 0, "Fresh sign-in with valid SAPISID+SID must skip redundant liveCookieReader XPC read")
+    }
+
     func testAntigravityRPCErrorProvidesLocalizedDescriptions() {
         let httpErr = AntigravityRPCError.httpError(statusCode: 503, body: "No active backend connection")
         XCTAssertTrue(httpErr.localizedDescription.contains("HTTP 503"))
@@ -7098,6 +7171,640 @@ final class AntigravityProtocolTests: XCTestCase {
             invalidated.get(),
             0,
             "Drawer draft filtering must not observe stepsByCascadeId or internal preload queues for synced rows"
+        )
+    }
+
+    @MainActor
+    func testConnectionStabilityShortBackgroundGraceSoftOfflineAndDiagnosticsRedaction() async throws {
+        // 1. Short background grace window preserves warm state on quick app switch (< grace)
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.shortBackgroundGraceSeconds = 0.25
+        store.scheduleBackgroundSuspensionWithGrace()
+        XCTAssertFalse(store.isNetworkingSuspended, "Short-background grace must not suspend immediately")
+        store.cancelPendingBackgroundSuspension()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(store.isNetworkingSuspended, "Cancelling pending grace must keep networking warm")
+
+        // When grace elapses without cancellation, background suspension executes cleanly
+        store.shortBackgroundGraceSeconds = 0.05
+        var suspendedCallbackFired = false
+        store.scheduleBackgroundSuspensionWithGrace {
+            suspendedCallbackFired = true
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(store.isNetworkingSuspended)
+        XCTAssertTrue(suspendedCallbackFired)
+
+        // 2. Connection diagnostics report redacts secrets strictly
+        let syntheticApiKey = "AI" + "zaSyIOSSECRETDIAG00000000000000000000"
+        store.recordConnectionDiagnostic(
+            code: "diag-test",
+            detail: "SAPISID=cookie_secret Bearer bearer_secret \(syntheticApiKey)"
+        )
+        let report = store.connectionDiagnosticsReport()
+        XCTAssertTrue(report.contains("diag-test"))
+        XCTAssertFalse(report.contains("cookie_secret"))
+        XCTAssertFalse(report.contains("bearer_secret"))
+        XCTAssertFalse(report.contains("IOSSECRETDIAG"))
+
+        // 3. Unary-only transport pool reset preserves streaming pool count
+        let client = AntigravityRPCClient(
+            baseURL: URL(string: "https://antigravity.google.com/r/devmac01a2")!,
+            sessionCookie: "SAPISID=test; SID=test",
+            urlSession: .shared
+        )
+        await client.resetTransportConnectionPool(reason: "unary_timeout", force: true, includeStreaming: false)
+        let unaryCount1 = await client.unaryPoolResetCount
+        let streamCount1 = await client.streamingPoolResetCount
+        XCTAssertEqual(unaryCount1, 1)
+        XCTAssertEqual(streamCount1, 0, "Unary pool reset must not reset streaming pool")
+        await client.resetTransportConnectionPool(reason: "full_reconnect", force: true, includeStreaming: true)
+        let unaryCount2 = await client.unaryPoolResetCount
+        let streamCount2 = await client.streamingPoolResetCount
+        XCTAssertEqual(unaryCount2, 2)
+        XCTAssertEqual(streamCount2, 1)
+    }
+
+    @MainActor
+    func testHeartbeatSoftOfflineAbsorbsSingleTransientBlipAndProbeErrorDoesNotDoubleCount() async throws {
+        let hostUuid = "uuid-ios-soft-offline-1"
+        let hostName = "devmac01a2-dark-ray"
+
+        actor SoftOfflineEngineDouble: AntigravityKmpEnginePort {
+            var probeResponses: [Result<HostReachabilityProbeResult, Error>] = []
+            var refreshCalls: Int = 0
+            var probeCalls: Int = 0
+
+            nonisolated var engineName: String { "SoftOfflineEngineDouble" }
+            nonisolated var lastHandshakeDiagnostic: String { "" }
+            nonisolated var isSummaryStreamHealthy: Bool { true }
+            nonisolated var isUsingShortPollingFallback: Bool { false }
+            nonisolated var hasActiveBackendClient: Bool { true }
+
+            func setProbeResponses(_ responses: [Result<HostReachabilityProbeResult, Error>]) {
+                self.probeResponses = responses
+            }
+
+            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+                probeCalls += 1
+                guard !probeResponses.isEmpty else {
+                    return HostReachabilityProbeResult(latencyMs: 25, isSelectedHostOnline: true, isCloudReachable: true)
+                }
+                return try probeResponses.removeFirst().get()
+            }
+
+            func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+                try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+            }
+
+            func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult {
+                refreshCalls += 1
+                return KmpFederatedSyncResult(workspaces: [], summaries: [])
+            }
+
+            func connectDirectLan(endpointURLString: String, csrfToken: String, certSHA256: String?, hostName: String, isRestoringSavedSession: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+            func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+            func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+            func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "cid" }
+            func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+                KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+            }
+            func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload { throw AntigravityRPCError.interactionRejected }
+            func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+            func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+            func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+            nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+            nonisolated func onBackground() {}
+            func onForeground() async {}
+            func disconnectAndClearCredentials() async {}
+        }
+
+        let onlineInst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", supportsChunking: true, status: .connected)
+        let offlineInst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", supportsChunking: true, status: .disconnected)
+
+        let engine = SoftOfflineEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.kmpEngine = engine
+        store.rpcClient = AntigravityRPCClient(
+            baseURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            sessionCookie: "SAPISID=test; SID=test",
+            urlSession: .shared
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.softOfflineConfirmDelaySeconds = 0.02
+        store.activeHost = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: hostName,
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true,
+            latencyMs: 30
+        )
+
+        // 1. Single transient DISCONNECTED followed by CONNECTED on recheck is absorbed seamlessly
+        await engine.setProbeResponses([
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true)),
+            .success(HostReachabilityProbeResult(latencyMs: 35, availableRelayInstances: [onlineInst], activeRelayInstance: onlineInst, isSelectedHostOnline: true, isCloudReachable: true))
+        ])
+        await store.performLightweightHeartbeatTick(allowFullReconciliation: false)
+        XCTAssertTrue(store.isLiveBackendConnected, "Single transient DISCONNECTED blip must be absorbed")
+        XCTAssertTrue(store.activeHost.isOnline)
+        let probeCallsAfterAbsorb = await engine.probeCalls
+        XCTAssertEqual(probeCallsAfterAbsorb, 2)
+
+        // 2. Transient probe timeout in refreshWorkspacesAndSummaries counts ONCE (does NOT call refreshWorkspacesAndSummaries)
+        await engine.setProbeResponses([.failure(URLError(.timedOut))])
+        await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
+        let refreshCallsAfterProbeErr = await engine.refreshCalls
+        XCTAssertEqual(refreshCallsAfterProbeErr, 0, "Transient probe error must return early instead of double-counting via sync")
+        XCTAssertTrue(store.isLiveBackendConnected, "Single transient timeout must stay below Cloud Relay 2-strike threshold")
+
+        // 3. Confirmed two consecutive DISCONNECTED probes mark host offline cleanly
+        await engine.setProbeResponses([
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true)),
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true))
+        ])
+        await store.performLightweightHeartbeatTick(allowFullReconciliation: false)
+        XCTAssertFalse(store.isLiveBackendConnected, "Confirmed 2-strike DISCONNECTED must mark host offline")
+        XCTAssertFalse(store.activeHost.isOnline)
+    }
+
+    @MainActor
+    func testUpstream238ApprovalSyncWireFormatProtobufDecodeAndRollback() async throws {
+        func pbVarint(_ value: UInt64) -> Data { Data(ProtobufStepCodec.encodeVarint(value)) }
+        func pbLd(_ field: Int, _ bytes: Data) -> Data {
+            var d = pbVarint(UInt64((field << 3) | 2))
+            d.append(pbVarint(UInt64(bytes.count)))
+            d.append(bytes)
+            return d
+        }
+        func pbStr(_ field: Int, _ text: String) -> Data { pbLd(field, Data(text.utf8)) }
+        func pbVar(_ field: Int, _ val: UInt64) -> Data { pbVarint(UInt64(field << 3)) + pbVarint(val) }
+
+        // 1. Real Antigravity 2.38.0 binary PermissionInteractionSpec (1: PermissionResource{1:action, 2:target})
+        //    + CortexStepMetadata field 20 SourceTrajectoryStepInfo {1: trajectory_id, 2: step_index}
+        let resourceMsg = pbStr(1, "unsandboxed") + pbStr(2, "git status -sb")
+        let permSpec = pbLd(1, resourceMsg)
+            + pbStr(2, "git *")
+            + pbVar(3, 1) // SUGGESTED
+            + pbStr(4, "Needs git index lock access")
+            + pbStr(5, "Run unsandboxed command")
+            + pbStr(7, "zsh")
+        let srcInfo = pbStr(1, "traj-real-99") + pbVar(2, 42)
+        let metadataMsg = pbLd(20, srcInfo)
+        let permStepBytes = pbVar(1, 21) + pbVar(4, 9) + pbLd(5, metadataMsg) + pbLd(56, pbLd(21, permSpec))
+
+        // 2. Real Antigravity empty CascadeRunCommandInteractionSpec (field 3 = {}) paired with CortexStepRunCommand (field 28)
+        //    Must reconcile real proposed_command_line and NEVER fabricate "/workspace".
+        let rcPayloadBytes = pbStr(2, "/Users/dev/sample-svc") + pbStr(23, "swift test") + pbStr(25, "swift test")
+        let rcStepBytes = pbVar(1, 21) + pbVar(4, 9) + pbLd(56, pbLd(3, Data())) + pbLd(28, rcPayloadBytes)
+
+        let respBytes = pbLd(1, permStepBytes) + pbLd(1, rcStepBytes)
+        let decoded = ProtobufStepCodec.decodeStepsResponse(respBytes, cascadeId: "cas-238-sync")
+        XCTAssertEqual(decoded.count, 2)
+
+        XCTAssertEqual(decoded[0].sourceTrajectoryId, "traj-real-99")
+        XCTAssertEqual(decoded[0].sourceStepIndex, 42)
+        XCTAssertEqual(decoded[0].requestedInteraction?.kind, .permission)
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.action, "unsandboxed")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.target, "git status -sb")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.actionDescription, "Run unsandboxed command")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.shellName, "zsh")
+
+        XCTAssertEqual(decoded[1].requestedInteraction?.kind, .runCommand)
+        XCTAssertEqual(decoded[1].requestedInteraction?.runCommand?.proposedCommandLine, "swift test")
+        XCTAssertNotEqual(decoded[1].requestedInteraction?.runCommand?.proposedCommandLine, "/workspace")
+
+        // 3. JSON decoding of nested PermissionResource + CascadeSummary.trajectoryId
+        let jsonSummary = try XCTUnwrap(AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-238-sync",
+            value: .object([
+                "summary": .string("Verify approval sync"),
+                "trajectoryId": .string("traj-sum-88"),
+                "stepCount": .int(5),
+                "status": .string("CASCADE_RUN_STATUS_WAITING_FOR_USER")
+            ])
+        ))
+        XCTAssertEqual(jsonSummary.trajectoryId, "traj-sum-88")
+
+        // 4. InteractionBuilder resolves sourceTrajectoryId / sourceStepIndex + valid PERMISSION_SCOPE_GLOBAL
+        let permPayload = try XCTUnwrap(InteractionBuilder.buildPayload(
+            step: decoded[0],
+            decision: .alwaysAllow,
+            summaryTrajectoryId: jsonSummary.trajectoryId
+        ))
+        XCTAssertEqual(permPayload.cascadeId, "cas-238-sync")
+        XCTAssertEqual(permPayload.effectiveTrajectoryId, "traj-real-99")
+        XCTAssertEqual(permPayload.stepIndex, 42)
+        XCTAssertEqual(permPayload.permission?.scope, "PERMISSION_SCOPE_GLOBAL")
+
+        // 5. handleCascadeUserInteraction over Direct Host & Cloud Relay sends top-level cascadeId,
+        //    persistGrants (NEVER turnGrants), and omits faceIdVerified on Cloud Relay without throwing Unauthorized.
+        let capturedBodies = AtomicTestString("")
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let bodyData = HostIsolationMockRelayURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            capturedBodies.set(capturedBodies.get() + "\n" + bodyStr)
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            if url.absoluteString.contains("ProxyCommand") {
+                // Cloud Relay ProxyCommand response: [base64("{}"), [["content-type","application/json"]]]
+                let relayResp = Data("[\"e30=\",[[\"content-type\",\"application/json\"]]]".utf8)
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, relayResp)
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("{}".utf8))
+        }
+        defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        let relayHost = RemoteHostInstance(
+            instanceId: "inst-approval-test",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com")!,
+            isOnline: true
+        )
+        let relayClient = AntigravityRPCClient(
+            host: relayHost,
+            sessionCookie: "SAPISID=test; SID=test",
+            resolvedInstanceUuid: "inst-approval-test",
+            relayApiKey: "AIzaSyTESTAPPROVALSYNC000000000000000",
+            urlSession: mockSession
+        )
+        try await relayClient.handleCascadeUserInteraction(permPayload)
+        let rcAllowOncePayload = try XCTUnwrap(InteractionBuilder.buildPayload(
+            step: decoded[1],
+            decision: .allowOnce,
+            summaryTrajectoryId: jsonSummary.trajectoryId
+        ))
+        try await relayClient.handleCascadeUserInteraction(rcAllowOncePayload)
+
+        let rawLog = capturedBodies.get()
+        // Decode inner base64 ProxyCommand payloads (index 2 of JSPB array)
+        let lines = rawLog.split(separator: "\n").map(String.init)
+        XCTAssertGreaterThanOrEqual(lines.count, 2)
+        var decodedInnerPayloads: [String] = []
+        for line in lines {
+            if let arr = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [Any],
+               arr.count >= 3,
+               let b64 = arr[2] as? String,
+               let innerData = Data(base64Encoded: b64) {
+                decodedInnerPayloads.append(String(decoding: innerData, as: UTF8.self))
+            }
+        }
+        XCTAssertEqual(decodedInnerPayloads.count, 2)
+        let permWire = decodedInnerPayloads[0]
+        XCTAssertTrue(permWire.contains("\"cascadeId\":\"cas-238-sync\""), "HandleCascadeUserInteraction must send top-level cascadeId: \(permWire)")
+        XCTAssertTrue(permWire.contains("\"trajectoryId\":\"traj-real-99\""))
+        XCTAssertTrue(permWire.contains("\"stepIndex\":42"))
+        XCTAssertTrue(permWire.contains("\"persistGrants\""), "Permission interaction must use persistGrants, not turnGrants: \(permWire)")
+        XCTAssertFalse(permWire.contains("\"turnGrants\""), "Must never emit legacy turnGrants: \(permWire)")
+        XCTAssertTrue(permWire.contains("PERMISSION_SCOPE_GLOBAL"))
+
+        let rcWire = decodedInnerPayloads[1]
+        XCTAssertTrue(rcWire.contains("\"cascadeId\":\"cas-238-sync\""))
+        XCTAssertTrue(rcWire.contains("\"trajectoryId\":\"traj-sum-88\""))
+        XCTAssertTrue(rcWire.contains("\"submittedCommandLine\":\"swift test\""))
+        XCTAssertFalse(rcWire.contains("faceIdVerified"), "Cloud Relay must never emit faceIdVerified: \(rcWire)")
+
+        // 6. Store rollback + persistent "Approval failed:" error banner across sync refreshes
+        let failingConfig = URLSessionConfiguration.ephemeral
+        failingConfig.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let url = req.url ?? URL(string: "http://127.0.0.1:42999")!
+            let resp = HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("{\"message\":\"internal approval error\"}".utf8))
+        }
+        let failClient = AntigravityRPCClient(
+            baseURL: URL(string: "http://127.0.0.1:42999")!,
+            csrfToken: "csrf-fail",
+            urlSession: URLSession(configuration: failingConfig)
+        )
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = failClient
+        store.summaries = [jsonSummary]
+        store.activeCascadeId = "cas-238-sync"
+        store.stepsByCascadeId["cas-238-sync"] = [decoded[0]]
+
+        store.resolveWaitingStep(stepIndex: 0, decision: .allowOnce)
+        // Wait for async failure rollback
+        for _ in 0..<40 {
+            if store.stepLoadErrorText?.hasPrefix("Approval failed:") == true { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(store.stepLoadErrorText?.hasPrefix("Approval failed:") == true, "Approval RPC failure must surface error banner")
+        XCTAssertEqual(store.stepsByCascadeId["cas-238-sync"]?.first?.status, .waiting, "Failed approval must roll step status back to waiting")
+        XCTAssertEqual(store.summaries.first?.status, .waiting, "Failed approval must roll summary status back to waiting")
+    }
+
+    @MainActor
+    func testViewingConversationDoesNotMutateHomeProjectAndPersistedSelectionSurvivesRestoreAndRotation() async {
+        let sharedPrefs = InMemoryPreferencesStore()
+        let hostAV1 = RemoteHostInstance(
+            instanceId: "uuid-mac-a-v1",
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-a-v1")!,
+            isOnline: true
+        )
+        let alphaV1 = ProjectWorkspace(
+            id: "alpha-repo",
+            name: "alpha-repo",
+            pathDisplay: "~/code/alpha-repo",
+            workspaceUri: "file:///Users/dev/code/alpha-repo",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            localProjectId: "lp-alpha-1",
+            originInstanceUuid: hostAV1.instanceId
+        )
+        let betaV1 = ProjectWorkspace(
+            id: "beta-repo",
+            name: "beta-repo",
+            pathDisplay: "~/code/beta-repo",
+            workspaceUri: "file:///Users/dev/code/beta-repo",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            localProjectId: "lp-beta-1",
+            originInstanceUuid: hostAV1.instanceId
+        )
+        let alphaSummary = CascadeSummary(
+            cascadeId: "conv-alpha-1",
+            title: "Alpha discussion",
+            projectSlug: alphaV1.id,
+            workspaceUri: alphaV1.workspaceUri,
+            branchName: "main",
+            status: .done,
+            stepCount: 4,
+            updatedAt: Date(),
+            isCloud: false,
+            localProjectId: "lp-alpha-1",
+            originInstanceUuid: hostAV1.instanceId,
+            originHostName: hostAV1.hostname
+        )
+
+        let store1 = AntigravitySessionStore.makeLiveStore(preferencesStore: sharedPrefs)
+        store1.isVerificationMode = false
+        store1.hasPairedBackend = true
+        store1.isLiveBackendConnected = true
+        store1.hosts = [hostAV1]
+        store1.activeHost = hostAV1
+        store1.selectedHostScope = .localHost(id: hostAV1.instanceId, name: hostAV1.hostname)
+        store1.projects = [alphaV1, betaV1]
+        store1.summaries = [alphaSummary]
+
+        // 1. Explicitly select beta-repo in Home composer
+        store1.selectHomeProject(betaV1.id, workspaceUri: betaV1.workspaceUri)
+        XCTAssertEqual(store1.selectedProjectId, betaV1.id)
+        XCTAssertEqual(store1.selectedWorkspaceUri, betaV1.workspaceUri)
+
+        // 2. Viewing a conversation in alpha-repo must NOT mutate Home's selectedProjectId / selectedWorkspaceUri
+        store1.selectCascade(alphaSummary.cascadeId)
+        XCTAssertEqual(store1.activeCascadeId, alphaSummary.cascadeId)
+        XCTAssertEqual(
+            store1.selectedProjectId,
+            betaV1.id,
+            "Opening an existing conversation in alpha-repo must never hijack Home composer project away from beta-repo"
+        )
+        XCTAssertEqual(store1.selectedWorkspaceUri, betaV1.workspaceUri)
+
+        // 3. Summary merge via applyScopedHostRefreshResult must preserve localProjectId when incoming refresh omits it
+        let refreshResult = ScopedWorkspaceSyncResult(
+            workspaces: [
+                WorkspaceInfo(
+                    workspaceUri: alphaV1.workspaceUri,
+                    displayName: alphaV1.name,
+                    activeBranch: "main",
+                    isCloud: false,
+                    originInstanceUuid: hostAV1.instanceId,
+                    originHostName: hostAV1.hostname
+                ),
+                WorkspaceInfo(
+                    workspaceUri: betaV1.workspaceUri,
+                    displayName: betaV1.name,
+                    activeBranch: "main",
+                    isCloud: false,
+                    originInstanceUuid: hostAV1.instanceId,
+                    originHostName: hostAV1.hostname
+                )
+            ],
+            summaries: [
+                CascadeSummary(
+                    cascadeId: alphaSummary.cascadeId,
+                    title: "Alpha discussion",
+                    projectSlug: alphaV1.id,
+                    workspaceUri: alphaV1.workspaceUri,
+                    branchName: "main",
+                    status: .done,
+                    stepCount: 5,
+                    updatedAt: Date().addingTimeInterval(2),
+                    isCloud: false,
+                    localProjectId: nil,
+                    originInstanceUuid: hostAV1.instanceId,
+                    originHostName: hostAV1.hostname
+                )
+            ],
+            cloudProjects: [],
+            cloudWarmingUp: false,
+            relayInstances: [],
+            refreshedLocalHostUuids: [hostAV1.instanceId],
+            refreshedLocalHostNames: [hostAV1.hostname],
+            refreshedCloud: false,
+            targetReachable: true,
+            latencyMs: 12
+        )
+        await store1.applyScopedHostRefreshResult(
+            refreshResult,
+            for: .localHost(id: hostAV1.instanceId, name: hostAV1.hostname)
+        )
+        XCTAssertEqual(
+            store1.summaries.first(where: { $0.cascadeId == alphaSummary.cascadeId })?.localProjectId,
+            "lp-alpha-1",
+            "Scoped summary merge must preserve existing localProjectId when incoming update has nil localProjectId"
+        )
+
+        // 4. Cold restart with rotated host UUID: partial cache falls back temporarily without clobbering preference,
+        //    and upgrades back to persisted beta-repo once full sync delivers beta-repo
+        let hostAV2 = RemoteHostInstance(
+            instanceId: "uuid-mac-a-v2",
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-a-v2")!,
+            isOnline: true
+        )
+        let alphaV2 = ProjectWorkspace(
+            id: "alpha-repo",
+            name: "alpha-repo",
+            pathDisplay: "~/code/alpha-repo",
+            workspaceUri: "file:///Users/dev/code/alpha-repo",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            localProjectId: "lp-alpha-1",
+            originInstanceUuid: hostAV2.instanceId
+        )
+        let betaV2 = ProjectWorkspace(
+            id: "beta-repo",
+            name: "beta-repo",
+            pathDisplay: "~/code/beta-repo",
+            workspaceUri: "file:///Users/dev/code/beta-repo",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            localProjectId: "lp-beta-1",
+            originInstanceUuid: hostAV2.instanceId
+        )
+
+        let store2 = AntigravitySessionStore.makeLiveStore(preferencesStore: sharedPrefs)
+        store2.isVerificationMode = false
+        store2.hasPairedBackend = true
+        store2.isLiveBackendConnected = true
+        store2.hosts = [hostAV2]
+        store2.activeHost = hostAV2
+        store2.selectedHostScope = .localHost(id: hostAV2.instanceId, name: hostAV2.hostname)
+        store2.projects = [alphaV2]
+        store2.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store2.selectedProjectId, alphaV2.id)
+
+        store2.projects = [alphaV2, betaV2]
+        store2.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(
+            store2.selectedProjectId,
+            betaV2.id,
+            "Once full sync restores beta-repo, fallback selection must auto-upgrade back to persisted beta-repo"
+        )
+        XCTAssertEqual(store2.selectedWorkspaceUri, betaV2.workspaceUri)
+    }
+
+    func testSwiftLocalProjectIndexHealsPoisonRetriesTransientListFailureAndHonorsExplicitIdWithEmptyUri() async throws {
+        let hostUuid = "uuid-swift-proj-heal-1"
+        let alphaProjId = "33333333-aaaa-4000-8000-000000000001"
+        let betaProjId = "44444444-bbbb-4000-8000-000000000002"
+        let validKey = "AI" + "zaSySWIFTHEAL000000000000000000000000"
+        let listCalls = AtomicTestInt(0)
+        let lastStartBody = AtomicTestString("")
+
+        MockRelayURLProtocol.state.setResponder { urlString, _, body in
+            if urlString.contains("/ListInstances") {
+                let payload = ")]}'\n[[[\"\(hostUuid)\",[\"MacBook-A\",\"2.36.0\",1],1,[1740000000,0]]],5]"
+                return (200, ["Content-Type": "application/json+protobuf"], Data(payload.utf8))
+            }
+            if urlString.contains("/ProxyCommand") {
+                let bodyText = String(data: body, encoding: .utf8) ?? ""
+                let parsed = (try? JSONSerialization.jsonObject(with: body)) as? [Any]
+                let rpcPath = parsed?.count ?? 0 > 1 ? (parsed?[1] as? String ?? "") : ""
+                let innerB64 = parsed?.count ?? 0 > 2 ? (parsed?[2] as? String ?? "") : ""
+                let innerData = Data(base64Encoded: innerB64) ?? Data()
+                let innerJson = String(data: innerData, encoding: .utf8) ?? ""
+
+                func jspbOk(_ json: String) -> (Int, [String: String], Data) {
+                    let b64 = Data(json.utf8).base64EncodedString()
+                    return (200, ["Content-Type": "application/json+protobuf"], Data(")]}'\n[\"\(b64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                }
+
+                if rpcPath.hasSuffix("/GetAllCascadeTrajectories") {
+                    let summaryJson = """
+                    {"trajectorySummaries":{"cas-poison-ios":{"summary":"Poisoned","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","lastModifiedTime":"2026-04-12T10:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/workspace/alpha-repo"}],"trajectoryMetadata":{"projectId":"\(betaProjId)"}}}}
+                    """
+                    return jspbOk(summaryJson)
+                }
+                if rpcPath.hasSuffix("/ListProjects") {
+                    let attempt = listCalls.increment()
+                    if attempt == 1 {
+                        return (503, ["Content-Type": "application/json"], Data("{\"code\":\"unavailable\"}".utf8))
+                    }
+                    return jspbOk("{\"projectIds\":[\"\(alphaProjId)\",\"\(betaProjId)\"]}")
+                }
+                if rpcPath.hasSuffix("/ReadProject") {
+                    let isAlpha = innerJson.contains(alphaProjId)
+                    let pid = isAlpha ? alphaProjId : betaProjId
+                    let name = isAlpha ? "alpha-repo" : "beta-repo"
+                    let uri = isAlpha ? "file:///Users/dev/workspace/alpha-repo" : "file:///Users/dev/workspace/beta-repo"
+                    return jspbOk("{\"project\":{\"id\":\"\(pid)\",\"name\":\"\(name)\",\"projectResources\":{\"resources\":[{\"gitFolder\":{\"folderUri\":\"\(uri)\",\"gitBranch\":\"main\"}}]}}}")
+                }
+                if rpcPath.hasSuffix("/StartCascade") {
+                    lastStartBody.set(innerJson.isEmpty ? bodyText : innerJson)
+                    return jspbOk("{\"cascadeId\":\"cas-swift-healed-ok\"}")
+                }
+                return jspbOk("{}")
+            }
+            return (404, [:], Data())
+        }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionConfig)
+        defer {
+            MockRelayURLProtocol.state.setResponder(nil)
+            mockSession.invalidateAndCancel()
+        }
+
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            authUser: "0",
+            resolvedInstanceUuid: hostUuid,
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+
+        // 1. Transient ListProjects 503 falls back cleanly without writing a 30s negative cache
+        _ = try await client.startCascade(
+            workspaceUri: "file:///Users/dev/workspace/alpha-repo",
+            isCloud: false,
+            instanceUuidOverride: hostUuid
+        )
+        XCTAssertEqual(listCalls.get(), 1)
+        XCTAssertTrue(lastStartBody.get().contains("alpha-repo"))
+
+        // 2. Poisoned summary tags alpha-repo URI with betaProjId; next startCascade retries ListProjects + ReadProject and heals to alphaProjId
+        _ = try await client.fetchFederatedWorkspacesAndSummaries(
+            timeoutInterval: 5.0,
+            includeLocal: true,
+            includeCloud: false,
+            includeJetboxSnapshot: false
+        )
+        _ = try await client.startCascade(
+            workspaceUri: "file:///Users/dev/workspace/alpha-repo",
+            isCloud: false,
+            instanceUuidOverride: hostUuid
+        )
+        XCTAssertEqual(listCalls.get(), 2, "Transient ListProjects 503 must not be negative-cached for 30s")
+        XCTAssertTrue(
+            lastStartBody.get().contains(alphaProjId),
+            "Authoritative ReadProject URI must heal cross-project poisoned observation, got: \(lastStartBody.get())"
+        )
+        XCTAssertFalse(lastStartBody.get().contains(betaProjId))
+
+        // 3. Explicit localProjectId with empty workspaceUri must still bind projectEnvConfig.projectId
+        _ = try await client.startCascade(
+            workspaceUri: "",
+            isCloud: false,
+            instanceUuidOverride: hostUuid,
+            localProjectId: alphaProjId
+        )
+        XCTAssertTrue(
+            lastStartBody.get().contains(alphaProjId),
+            "Explicit localProjectId must survive empty workspaceUri, got: \(lastStartBody.get())"
         )
     }
 }

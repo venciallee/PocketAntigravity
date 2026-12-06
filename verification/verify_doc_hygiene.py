@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""Deterministic Documentation Hygiene & Anti-Bloat PR Gate (`verify_doc_hygiene.py`).
+"""Deterministic Documentation Hygiene & Anti-Bloat Gate (`verify_doc_hygiene.py`).
 
-Enforces lean, fresh, non-redundant documentation before PR merge:
-  1. `DOC-STALE-001`: Broken local Markdown links or dead repo-relative path references
-     in tracked `.md` files (catches stale docs immediately when code/files move or are deleted).
+Enforces lean, fresh, non-redundant documentation on PRs, commits, releases, and periodic audits:
+  1. `DOC-STALE-001`: Broken local Markdown links, dead repo-relative path references, or invalid
+     Gradle module task references (cross-checked against `settings.gradle.kts`).
   2. `DOC-STALE-002`: Known retired / contradictory repository facts (`macos-15`, pre-monorepo
-     `Packages/AntigravityData` without `apps/ios/`, `13 canonical UE states`, etc.).
+     paths, retired `AGPocket*` Xcode targets, `EncryptedSharedPreferences`, `Gson/Moshi`, etc.).
   3. `DOC-PLAN-001`: Blocks redundant design/plan/PRD/test-plan/audit/status markdown files
      (including `specs/**/*.md`, `docs/upstream-snapshots/**/*.md`, and nested `**/README.md`).
   4. `DOC-TREE-001`: Blocks directory-structure trees (`├──`, `└──`), directory-layout headings,
      and large file-inventory tables.
   5. `DOC-CODE-001`: Blocks code-mirroring docs (long source-language fenced blocks, code
-     declaration dumps, technical-design headings, or heavy source-file enumerations).
-  6. `DOC-BLOAT-001`: Caps excessive net markdown additions in a single PR on non-exempt docs.
+     declaration dumps, technical-design headings, or heavy source-file catalogs — enforced on
+     `AGENTS.md`, `.agents/skills/**`, and `.github/cr-rules/**` as well).
+  6. `DOC-BLOAT-001`: Enforces line ceilings on `AGENTS.md`, `SKILL.md`, and `.github/cr-rules/*.md`
+     plus PR net-growth caps on non-exempt docs.
 
 Usage:
   python3 verification/verify_doc_hygiene.py                         # Repo-wide invariant audit
-  python3 verification/verify_doc_hygiene.py --auto-diff             # Repo-wide + auto-detected PR/branch diff
-  python3 verification/verify_doc_hygiene.py --base <sha> --head <sha>  # Explicit PR range gate
+  python3 verification/verify_doc_hygiene.py --auto-diff             # Repo-wide + auto-detected diff
+  python3 verification/verify_doc_hygiene.py --base <sha> --head <sha>  # Explicit diff range gate
+  python3 verification/verify_doc_hygiene.py --out report.json       # Also write JSON report
   python3 verification/verify_doc_hygiene.py --self-test             # Deterministic unit tests
 """
 from __future__ import annotations
@@ -28,7 +31,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -39,20 +41,28 @@ ROOT = Path(__file__).resolve().parent.parent
 IGNORED_DIRS = {".git", ".build", "build", ".gradle", "DerivedData", "node_modules"}
 IGNORED_PATH_PREFIXES = ("verification/output/",)
 
-# Files that legitimately cite concrete code paths/rules or contain legal text.
+# Legal / policy / auto-generated changelog files exempt from code-mirroring & line-budget caps.
 # They are STILL checked for broken links (DOC-STALE-001), stale terms (DOC-STALE-002),
-# and directory trees (DOC-TREE-001), but exempt from source-file-count & line-budget caps.
-EXEMPT_FROM_CODE_AND_BLOAT = {
-    "AGENTS.md",
+# and directory trees (DOC-TREE-001).
+LEGAL_OR_CHANGELOG_EXEMPT = {
     "PRIVACY.md",
     "SECURITY.md",
     "CHANGELOG.md",
 }
 
-EXEMPT_PREFIXES_FROM_CODE_AND_BLOAT = (
-    ".github/cr-rules/",
-    ".agents/skills/",
-)
+# Conciseness ceilings for enduring agent/engineering docs (overrideable only via
+# `<!-- doc-hygiene-allow-long: <reason> -->`).
+MAX_AGENTS_MD_LINES = 55
+MAX_SKILL_MD_LINES = 75
+MAX_CR_RULE_MD_LINES = 110
+
+MAX_NEW_MD_LINES = 120
+MAX_NET_ADDED_MD_LINES_PER_FILE = 100
+MAX_NET_ADDED_MD_LINES_PER_PR = 160
+MAX_SOURCE_FILE_REFS_IN_PROSE = 10
+MAX_SOURCE_FILE_REFS_IN_AGENT_DOC = 8
+MAX_IMPL_FENCE_LINES = 5
+MAX_FILE_INVENTORY_TABLE_ROWS = 6
 
 FORBIDDEN_MD_PATH_PATTERNS: list[tuple[str, str]] = [
     (
@@ -124,6 +134,9 @@ BACKTICK_REPO_PATH_RE = re.compile(
 SOURCE_FILE_REF_RE = re.compile(
     r"\b[A-Za-z0-9_./-]+\.(?:swift|kt|py|gradle\.kts)\b"
 )
+GRADLE_TASK_OR_MODULE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])(:(?:shared|apps:android)(?::[A-Za-z0-9_-]+)+)\b"
+)
 
 STALE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
@@ -139,11 +152,29 @@ STALE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Stale pre-monorepo path `iOS/...` (use `apps/ios/App/...`).",
     ),
     (
-        re.compile(r"\b(?:all\s+13\s+(?:canonical\s+)?UE\s+states|13\s+canonical\s+UE\s+states|13\s+transitions|13\s+claims)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:all\s+13\s+(?:canonical\s+)?UE\s+states|13\s+canonical\s+UE\s+states|13\s+transitions|13\s+claims)\b",
+            re.IGNORECASE,
+        ),
         "Stale ESDD count (`13`); UE04 is retired so canonical count is 12 states / 11 transitions / 12 claims.",
     ),
     (
-        re.compile(r"Post-PR\s*#45|仓库目前没有\s*watchOS\s*target|no\s+watchOS\s+target\s+in\s+repository", re.IGNORECASE),
+        re.compile(r"\bAGPocket(?:LiveActivity|Share|Watch)\b|\biOSAntigravity\b"),
+        "Retired Xcode target/project name (targets in `project.yml` use `PocketAGY*` / `PocketAntigravity`).",
+    ),
+    (
+        re.compile(r"\bEncryptedSharedPreferences\b"),
+        "Stale Android storage reference `EncryptedSharedPreferences` (Android uses `AndroidKeyStore` + Google Tink AEAD in `AndroidSecretStore`).",
+    ),
+    (
+        re.compile(r"\bGson/Moshi\b"),
+        "Stale Android serializer reference `Gson/Moshi` (this repo uses `kotlinx-serialization`).",
+    ),
+    (
+        re.compile(
+            r"Post-PR\s*#45|仓库目前没有\s*watchOS\s*target|no\s+watchOS\s+target\s+in\s+repository",
+            re.IGNORECASE,
+        ),
         "Stale historical status claim that contradicts the current repository.",
     ),
     (
@@ -164,13 +195,6 @@ GENERATED_OR_UNTRACKED_PATH_MARKERS = (
     ".gemini/telemetry.log",
     "cr-agent-out/",
 )
-
-MAX_NEW_MD_LINES = 120
-MAX_NET_ADDED_MD_LINES_PER_FILE = 100
-MAX_NET_ADDED_MD_LINES_PER_PR = 160
-MAX_SOURCE_FILE_REFS_IN_PROSE = 10
-MAX_IMPL_FENCE_LINES = 5
-MAX_FILE_INVENTORY_TABLE_ROWS = 6
 
 
 @dataclass
@@ -197,11 +221,28 @@ def _is_ignored_md(rel: str) -> bool:
     return any(part in IGNORED_DIRS for part in parts)
 
 
-def _is_exempt_code_bloat(rel: str) -> bool:
+def _is_legal_exempt(rel: str) -> bool:
+    return _norm_rel(rel) in LEGAL_OR_CHANGELOG_EXEMPT
+
+
+def _is_agent_or_rule_doc(rel: str) -> bool:
     norm = _norm_rel(rel)
-    if norm in EXEMPT_FROM_CODE_AND_BLOAT:
-        return True
-    return any(norm.startswith(prefix) for prefix in EXEMPT_PREFIXES_FROM_CODE_AND_BLOAT)
+    return (
+        norm == "AGENTS.md"
+        or norm.startswith(".agents/skills/")
+        or norm.startswith(".github/cr-rules/")
+    )
+
+
+def _agent_doc_line_cap(rel: str) -> int | None:
+    norm = _norm_rel(rel)
+    if norm == "AGENTS.md":
+        return MAX_AGENTS_MD_LINES
+    if norm.startswith(".agents/skills/") and Path(norm).name == "SKILL.md":
+        return MAX_SKILL_MD_LINES
+    if norm.startswith(".github/cr-rules/") and norm.endswith(".md"):
+        return MAX_CR_RULE_MD_LINES
+    return None
 
 
 def _match_glob(path: str, pattern: str) -> bool:
@@ -211,6 +252,14 @@ def _match_glob(path: str, pattern: str) -> bool:
     if pattern.startswith("docs/upstream-snapshots/**/") and norm.startswith("docs/upstream-snapshots/") and norm.endswith(".md"):
         return True
     return fnmatch.fnmatch(norm, pattern)
+
+
+def _discover_gradle_modules(repo_root: Path) -> set[str]:
+    settings_path = repo_root / "settings.gradle.kts"
+    if not settings_path.is_file():
+        return set()
+    text = settings_path.read_text(encoding="utf-8", errors="ignore")
+    return set(re.findall(r'include\(\s*"(:[^"]+)"\s*\)', text))
 
 
 def _list_repo_markdown_files(repo_root: Path) -> list[Path]:
@@ -260,11 +309,39 @@ def _strip_path_suffix(raw: str) -> str:
     return clean.rstrip(".,;:")
 
 
+def _check_gradle_module_refs(
+    line: str,
+    rel: str,
+    idx: int,
+    gradle_modules: set[str],
+    violations: list[DocViolation],
+) -> None:
+    if not gradle_modules:
+        return
+    for gm in GRADLE_TASK_OR_MODULE_RE.finditer(line):
+        raw_ref = gm.group(1)
+        if raw_ref in gradle_modules:
+            continue
+        parent_module = raw_ref.rsplit(":", 1)[0]
+        if parent_module in gradle_modules:
+            continue
+        violations.append(
+            DocViolation(
+                "DOC-STALE-001",
+                "ERROR",
+                rel,
+                idx,
+                f"Invalid Gradle module/task reference `{raw_ref}` (`{parent_module}` not included in `settings.gradle.kts`).",
+            )
+        )
+
+
 def _check_markdown_file(
     repo_root: Path,
     md_path: Path,
     *,
     is_new_in_pr: bool = False,
+    gradle_modules: set[str] | None = None,
 ) -> list[DocViolation]:
     rel = _norm_rel(str(md_path.relative_to(repo_root)))
     violations: list[DocViolation] = []
@@ -273,8 +350,10 @@ def _check_markdown_file(
 
     text = md_path.read_text(encoding="utf-8", errors="ignore")
     lines = text.splitlines()
-    exempt = _is_exempt_code_bloat(rel)
+    legal_exempt = _is_legal_exempt(rel)
+    agent_or_rule = _is_agent_or_rule_doc(rel)
     allow_long = "doc-hygiene-allow-long:" in text
+    valid_gradle = gradle_modules if gradle_modules is not None else _discover_gradle_modules(repo_root)
 
     # 1. Forbidden paths & nested READMEs (DOC-PLAN-001)
     for pattern, reason in FORBIDDEN_MD_PATH_PATTERNS:
@@ -293,7 +372,7 @@ def _check_markdown_file(
             )
         )
 
-    if not exempt and rel != "README.md":
+    if not legal_exempt and not agent_or_rule and rel != "README.md":
         stem = Path(rel).name
         if FORBIDDEN_DOC_BASENAME_RE.search(stem):
             violations.append(
@@ -306,7 +385,20 @@ def _check_markdown_file(
                 )
             )
 
-    # 2. Line-by-line scan (respecting fenced code blocks)
+    # 2. Conciseness ceiling for AGENTS.md, SKILL.md, and .github/cr-rules/*.md (DOC-BLOAT-001)
+    cap = _agent_doc_line_cap(rel)
+    if cap is not None and not allow_long and len(lines) > cap:
+        violations.append(
+            DocViolation(
+                "DOC-BLOAT-001",
+                "ERROR",
+                rel,
+                1,
+                f"`{rel}` is {len(lines)} lines (limit {cap}); keep enduring agent docs, skills, and CR rules concise and avoid mirroring code readable directly from the repo.",
+            )
+        )
+
+    # 3. Line-by-line scan (respecting fenced code blocks)
     in_fence = False
     fence_lang = ""
     fence_start_line = 0
@@ -339,7 +431,7 @@ def _check_markdown_file(
                 fence_nonempty_lines = 0
             else:
                 if (
-                    not exempt
+                    not legal_exempt
                     and fence_lang in IMPLEMENTATION_FENCE_LANGS
                     and fence_nonempty_lines > MAX_IMPL_FENCE_LINES
                 ):
@@ -359,8 +451,11 @@ def _check_markdown_file(
         if in_fence:
             if line.strip():
                 fence_nonempty_lines += 1
-            if not ignore_line and TREE_LINE_RE.search(line):
-                tree_lines.append(idx)
+            if not ignore_line:
+                if TREE_LINE_RE.search(line):
+                    tree_lines.append(idx)
+                if fence_lang in ("", "bash", "sh", "zsh", "shell"):
+                    _check_gradle_module_refs(line, rel, idx, valid_gradle, violations)
             continue
 
         if ignore_line:
@@ -383,7 +478,7 @@ def _check_markdown_file(
             )
 
         # Technical-design headings (DOC-CODE-001)
-        if not exempt and TECH_DESIGN_HEADING_RE.match(line):
+        if not legal_exempt and TECH_DESIGN_HEADING_RE.match(line):
             violations.append(
                 DocViolation(
                     "DOC-CODE-001",
@@ -398,6 +493,9 @@ def _check_markdown_file(
         for pattern, msg in STALE_PATTERNS:
             if pattern.search(line):
                 violations.append(DocViolation("DOC-STALE-002", "ERROR", rel, idx, msg))
+
+        # Gradle module/task references in prose (DOC-STALE-001)
+        _check_gradle_module_refs(line, rel, idx, valid_gradle, violations)
 
         # Broken local markdown links (DOC-STALE-001)
         for m in MD_LINK_RE.finditer(line):
@@ -441,8 +539,8 @@ def _check_markdown_file(
                     )
                 )
 
-        # Per-table file-inventory check & code-mirroring heuristics (non-exempt)
-        if not exempt:
+        # Per-table file-inventory check & code-mirroring heuristics
+        if not legal_exempt:
             if line.lstrip().startswith("|"):
                 if re.search(r"(?:apps|shared|tests|verification|scripts)/[A-Za-z0-9_./-]+", line):
                     cur_table_path_rows += 1
@@ -468,7 +566,7 @@ def _check_markdown_file(
             )
         )
 
-    if not exempt:
+    if not legal_exempt:
         for t_line, t_rows in flagged_file_tables:
             violations.append(
                 DocViolation(
@@ -480,7 +578,7 @@ def _check_markdown_file(
                 )
             )
 
-    if not exempt and len(code_decl_lines) >= 3:
+    if not legal_exempt and len(code_decl_lines) >= 3:
         violations.append(
             DocViolation(
                 "DOC-CODE-001",
@@ -491,18 +589,20 @@ def _check_markdown_file(
             )
         )
 
-    if not exempt and len(source_file_refs) >= MAX_SOURCE_FILE_REFS_IN_PROSE:
-        violations.append(
-            DocViolation(
-                "DOC-CODE-001",
-                "ERROR",
-                rel,
-                1,
-                f"Document enumerates {len(source_file_refs)} distinct source files (limit {MAX_SOURCE_FILE_REFS_IN_PROSE - 1}); avoid code-mirroring docs that go stale.",
+    if not legal_exempt:
+        src_limit = MAX_SOURCE_FILE_REFS_IN_AGENT_DOC if agent_or_rule else MAX_SOURCE_FILE_REFS_IN_PROSE
+        if len(source_file_refs) >= src_limit:
+            violations.append(
+                DocViolation(
+                    "DOC-CODE-001",
+                    "ERROR",
+                    rel,
+                    1,
+                    f"Document enumerates {len(source_file_refs)} distinct source files (limit {src_limit - 1}); avoid code-mirroring catalogs that drift from code.",
+                )
             )
-        )
 
-    if is_new_in_pr and not exempt and not allow_long and len(lines) > MAX_NEW_MD_LINES:
+    if is_new_in_pr and not legal_exempt and not agent_or_rule and not allow_long and len(lines) > MAX_NEW_MD_LINES:
         violations.append(
             DocViolation(
                 "DOC-BLOAT-001",
@@ -548,7 +648,6 @@ def _git_changed_md_stats(
                 if not _is_ignored_md(rel):
                     added_files.add(rel)
 
-    # Also include untracked new .md files when inspecting working tree (`head_ref is None`)
     if head_ref is None:
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard", "*.md", "**/*.md"],
@@ -618,6 +717,7 @@ def inspect_doc_hygiene(
     head_ref: str | None = None,
 ) -> dict[str, Any]:
     md_files = _list_repo_markdown_files(repo_root)
+    gradle_modules = _discover_gradle_modules(repo_root)
     violations: list[DocViolation] = []
     checks: list[str] = []
 
@@ -628,13 +728,20 @@ def inspect_doc_hygiene(
 
     for md_path in md_files:
         rel = _norm_rel(str(md_path.relative_to(repo_root)))
-        violations.extend(_check_markdown_file(repo_root, md_path, is_new_in_pr=(rel in added_in_pr)))
+        violations.extend(
+            _check_markdown_file(
+                repo_root,
+                md_path,
+                is_new_in_pr=(rel in added_in_pr),
+                gradle_modules=gradle_modules,
+            )
+        )
 
-    # PR net growth cap on non-exempt docs (DOC-BLOAT-001)
+    # PR net growth cap on non-legal docs (DOC-BLOAT-001)
     if base_ref and line_stats:
         total_net_added = 0
         for rel, (added, deleted) in sorted(line_stats.items()):
-            if _is_exempt_code_bloat(rel):
+            if _is_legal_exempt(rel):
                 continue
             p = repo_root / rel
             if p.is_file() and "doc-hygiene-allow-long:" in p.read_text(encoding="utf-8", errors="ignore"):
@@ -642,7 +749,7 @@ def inspect_doc_hygiene(
             net = added - deleted
             if net > 0:
                 total_net_added += net
-            if rel not in added_in_pr and net > MAX_NET_ADDED_MD_LINES_PER_FILE:
+            if not _is_agent_or_rule_doc(rel) and rel not in added_in_pr and net > MAX_NET_ADDED_MD_LINES_PER_FILE:
                 violations.append(
                     DocViolation(
                         "DOC-BLOAT-001",
@@ -659,14 +766,15 @@ def inspect_doc_hygiene(
                     "ERROR",
                     "PR_DIFF",
                     1,
-                    f"PR adds +{total_net_added} total net lines across non-exempt Markdown docs (limit +{MAX_NET_ADDED_MD_LINES_PER_PR}); put plans/design details in the PR description instead.",
+                    f"PR adds +{total_net_added} total net lines across Markdown docs (limit +{MAX_NET_ADDED_MD_LINES_PER_PR}); put plans/design details in the PR description instead.",
                 )
             )
 
     if not violations:
         diff_note = f" + diff gate ({base_ref}..{head_ref or 'WORKTREE'})" if base_ref else ""
         checks.append(
-            f"Documentation hygiene clean across {len(md_files)} tracked Markdown file(s){diff_note} (0 stale links, 0 directory trees, 0 redundant plans/code-mirroring docs)"
+            f"Documentation hygiene clean across {len(md_files)} tracked Markdown file(s){diff_note} "
+            "(0 stale links/Gradle refs, 0 retired terms, 0 directory trees, 0 redundant plans/code-mirroring docs)"
         )
 
     return {
@@ -681,17 +789,27 @@ def inspect_doc_hygiene(
 
 
 def _run_self_test() -> int:
-    # 1. Clean synthetic repo with legitimate README, AGENTS, PRIVACY, and operational release doc passes
+    # 1. Clean synthetic repo with legitimate README, AGENTS, Skill, PRIVACY, and operational release doc passes
     with tempfile.TemporaryDirectory(prefix="ag-doc-hygiene-clean-") as tmp:
         root = Path(tmp)
         (root / "scripts").mkdir(parents=True)
         (root / "scripts" / "verify.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         (root / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (root / "settings.gradle.kts").write_text(
+            'include(":shared:core-model")\ninclude(":apps:android:app")\n',
+            encoding="utf-8",
+        )
         (root / "README.md").write_text(
-            "# Demo\n\nRun `./scripts/verify.py` (see [`LICENSE`](LICENSE)).\n\n```bash\n./scripts/verify.py\n```\n",
+            "# Demo\n\nRun `./scripts/verify.py` (see [`LICENSE`](LICENSE)).\n\n"
+            "```bash\n./gradlew :shared:core-model:jvmTest :apps:android:app:lintDebug\n```\n",
             encoding="utf-8",
         )
         (root / "AGENTS.md").write_text("# Rules\nUse `scripts/verify.py`.\n", encoding="utf-8")
+        (root / ".agents" / "skills" / "demo").mkdir(parents=True)
+        (root / ".agents" / "skills" / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: Demo skill.\n---\n# Demo\nFollow `AGENTS.md`.\n",
+            encoding="utf-8",
+        )
         (root / "PRIVACY.md").write_text("# Privacy Policy\n" + ("Line.\n" * 160), encoding="utf-8")
         (root / "docs").mkdir(parents=True)
         (root / "docs" / "ANDROID_PLAY_RELEASE.md").write_text(
@@ -701,13 +819,12 @@ def _run_self_test() -> int:
         res = inspect_doc_hygiene(root)
         assert res["passed"], f"Clean synthetic repo unexpectedly failed: {res['violations']}"
 
-    # 2. Bad synthetic repo triggers every single rule class cleanly
+    # 2. Bad synthetic repo triggers every single rule class cleanly (including skills, Gradle refs & retired terms)
     with tempfile.TemporaryDirectory(prefix="ag-doc-hygiene-bad-") as tmp:
         root = Path(tmp)
+        (root / "settings.gradle.kts").write_text('include(":shared:core-model")\n', encoding="utf-8")
         (root / "specs" / "deltas" / "v2.99.0").mkdir(parents=True)
-        (root / "specs" / "deltas" / "v2.99.0" / "02-tech-design.md").write_text(
-            "# Tech Design\n", encoding="utf-8"
-        )
+        (root / "specs" / "deltas" / "v2.99.0" / "02-tech-design.md").write_text("# Tech Design\n", encoding="utf-8")
         (root / "docs" / "upstream-snapshots").mkdir(parents=True)
         (root / "docs" / "upstream-snapshots" / "changelog.md").write_text("# Mirror\n", encoding="utf-8")
         (root / "apps" / "ios").mkdir(parents=True)
@@ -720,7 +837,8 @@ def _run_self_test() -> int:
             "└── shared/\n"
             "```\n\n"
             "## Technical Design\n\n"
-            "See [Missing](missing.md) and `scripts/does_not_exist.py` on macos-15.\n\n"
+            "See [Missing](missing.md) and `scripts/does_not_exist.py` on macos-15.\n"
+            "Run `./gradlew :shared:deleted-module:jvmTest`.\n\n"
             "```swift\n"
             "public struct A {}\n"
             "public struct B {}\n"
@@ -731,16 +849,28 @@ def _run_self_test() -> int:
             "```\n",
             encoding="utf-8",
         )
+        # Bloated skill with retired target name & source-file catalog must fail (no longer blindly exempt)
+        (root / ".agents" / "skills" / "bloated").mkdir(parents=True)
+        (root / ".agents" / "skills" / "bloated" / "SKILL.md").write_text(
+            "---\nname: bloated\ndescription: test\n---\n"
+            "Refers to AGPocketLiveActivity and EncryptedSharedPreferences.\n"
+            "Files: A.swift B.swift C.swift D.swift E.swift F.swift G.swift H.swift\n"
+            + ("Extra line\n" * 80),
+            encoding="utf-8",
+        )
         res = inspect_doc_hygiene(root)
         rule_ids = {v["rule_id"] for v in res["violations"]}
-        expected = {"DOC-PLAN-001", "DOC-TREE-001", "DOC-CODE-001", "DOC-STALE-001", "DOC-STALE-002"}
+        expected = {"DOC-PLAN-001", "DOC-TREE-001", "DOC-CODE-001", "DOC-STALE-001", "DOC-STALE-002", "DOC-BLOAT-001"}
         assert expected.issubset(rule_ids), f"Missing expected doc rule IDs: {expected - rule_ids} (got {rule_ids})"
 
-        # 3. Oversized new doc triggers DOC-BLOAT-001 when marked new in PR
-        big_doc = root / "docs" / "huge-guide.md"
-        big_doc.write_text("# Huge\n" + ("Line\n" * 130), encoding="utf-8")
-        bloat_v = _check_markdown_file(root, big_doc, is_new_in_pr=True)
-        assert any(v.rule_id == "DOC-BLOAT-001" for v in bloat_v), f"Expected DOC-BLOAT-001, got {bloat_v}"
+        skill_violations = [v for v in res["violations"] if v["file"] == ".agents/skills/bloated/SKILL.md"]
+        skill_rules = {v["rule_id"] for v in skill_violations}
+        assert {"DOC-STALE-002", "DOC-CODE-001", "DOC-BLOAT-001"}.issubset(skill_rules), (
+            f"Expected skill violations for stale terms, file catalog & line cap, got {skill_violations}"
+        )
+
+        gradle_v = [v for v in res["violations"] if "deleted-module" in v["message"]]
+        assert gradle_v, f"Expected invalid Gradle module reference to be flagged, got {res['violations']}"
 
     print("verify_doc_hygiene.py --self-test PASSED")
     return 0
@@ -748,16 +878,17 @@ def _run_self_test() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Deterministic PR & repository documentation hygiene / anti-bloat gate."
+        description="Deterministic PR, commit, release & periodic documentation hygiene / anti-bloat gate."
     )
-    parser.add_argument("--base", default=None, help="Git base ref/SHA for PR diff checks.")
-    parser.add_argument("--head", default=None, help="Git head ref/SHA for PR diff checks.")
+    parser.add_argument("--base", default=None, help="Git base ref/SHA for diff checks.")
+    parser.add_argument("--head", default=None, help="Git head ref/SHA for diff checks.")
     parser.add_argument(
         "--auto-diff",
         action="store_true",
         help="Automatically resolve PR/branch base ref (GITHUB_BASE_REF / origin/main) for diff checks.",
     )
-    parser.add_argument("--json", action="store_true", help="Print JSON output.")
+    parser.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    parser.add_argument("--out", default="", help="Optional file path to also save JSON report.")
     parser.add_argument("--self-test", action="store_true", help="Run built-in unit tests and exit.")
     args = parser.parse_args(argv)
 
@@ -770,8 +901,13 @@ def main(argv: list[str] | None = None) -> int:
         base_ref = _resolve_auto_base(ROOT)
 
     result = inspect_doc_hygiene(ROOT, base_ref=base_ref, head_ref=head_ref)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         print("=== Documentation Hygiene & Anti-Bloat Gate ===")
         for item in result["checks"]:

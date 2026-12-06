@@ -109,6 +109,55 @@ public enum MentionAutocompleteEngine: Sendable {
         return String(draft[draft.startIndex..<ctx.tokenStartIndex])
     }
 
+    /// Appends a mention trigger token (e.g. `"@"` or `"@drive:"`) to `draft` with a clean
+    /// whitespace boundary so `activeMentionContext(in:)` immediately activates the mention popup.
+    public static func appendMentionTrigger(toDraft draft: String, token: String = "@") -> String {
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "@" : token
+        guard let last = draft.last else { return cleanToken }
+        if draft.lowercased().hasSuffix(cleanToken.lowercased()) { return draft }
+        if last.isWhitespace { return "\(draft)\(cleanToken)" }
+        return "\(draft) \(cleanToken)"
+    }
+
+    /// Prepares `draft` for opening the `/` Actions & Skills slash popup from Add Context.
+    /// Returns `nil` when prose is already present so the UI can present the slash popup in forced mode
+    /// and let `SlashCommandItem.applySelection` prepend the selected `/command`.
+    public static func prepareSlashTriggerDraft(forDraft draft: String) -> String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "/" }
+        if SlashCommandItem.activeSlashContext(in: draft) != nil { return draft }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        if !tokens.isEmpty && tokens.allSatisfy({ $0.hasPrefix("/") && $0.count >= 2 }) {
+            let trimmedRight = draft.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            return "\(trimmedRight) /"
+        }
+        return nil
+    }
+
+    /// Returns `true` when `plugin` corresponds to the official Antigravity Google Drive plugin.
+    public static func isGoogleDrivePlugin(_ plugin: PluginCatalogItem) -> Bool {
+        let candidates = [plugin.id, plugin.name, plugin.directoryName]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        return candidates.contains { raw in
+            raw == "gdrive" ||
+                raw == "google drive" ||
+                raw == "google-drive" ||
+                raw == "google_drive" ||
+                raw.hasSuffix("/gdrive") ||
+                raw.hasSuffix("-gdrive") ||
+                raw.contains("google-drive") ||
+                raw.contains("google_drive") ||
+                raw.contains("google drive")
+        }
+    }
+
+    /// Returns `true` when the connected host has the Google Drive plugin installed and enabled.
+    /// Mirrors Antigravity Web: Remote Control shows `Drive · Set up` until enabled, then allows `@drive:`.
+    public static func hasGoogleDrivePluginEnabled(in plugins: [PluginCatalogItem]) -> Bool {
+        plugins.contains { $0.isEnabled && isGoogleDrivePlugin($0) }
+    }
+
     public static func browseCategories(isCloudSession: Bool) -> [MentionBrowseCategory] {
         if isCloudSession {
             return [.rules, .conversations]

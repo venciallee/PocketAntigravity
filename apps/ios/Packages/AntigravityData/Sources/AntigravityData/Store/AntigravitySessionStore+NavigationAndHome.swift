@@ -101,6 +101,60 @@ extension AntigravitySessionStore {
         )
     }
 
+    /// Resolves the currently reachable Cloud Relay instance backing `(instanceId, hostname)`,
+    /// including Desktop restart / Cloud Relay UUID+suffix rotation (`sameHostFamily`) while
+    /// preserving strict per-UUID isolation for separate devices sharing a plain display name.
+    public func resolveReachableRelayInstance(instanceId: String?, hostname: String?) -> RelayInstanceInfo? {
+        guard isDeviceNetworkReachable else { return nil }
+        if activeHost.channel == .cloudRelay && isCloudReauthRequired {
+            return nil
+        }
+        guard !availableRelayInstances.isEmpty else { return nil }
+        let trimmedId = instanceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if !trimmedId.isEmpty,
+           let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
+            if exact.status.isReachable {
+                return exact
+            }
+            // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
+            // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
+            let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let exactNameLower = exactName.lowercased()
+            if !exactName.isEmpty,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable
+                       && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
+                       && $0.sameHostFamily(as: exactName)
+               }) {
+                return rotated
+            }
+            let trimmedNameLower = trimmedName.lowercased()
+            if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable
+                       && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
+                       && $0.sameHostFamily(as: trimmedName)
+               }) {
+                return rotated
+            }
+            return nil
+        }
+        if !trimmedName.isEmpty {
+            if let byName = availableRelayInstances.first(where: { $0.name == trimmedName && $0.status.isReachable }) {
+                return byName
+            }
+            if let byFamily = availableRelayInstances.first(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
+                return byFamily
+            }
+        }
+        if !trimmedId.isEmpty || !trimmedName.isEmpty {
+            return nil
+        }
+        return availableRelayInstances.first(where: { $0.uuid == activeHost.instanceId && $0.status.isReachable })
+    }
+
     /// Evaluates whether a specific local host (by `instanceId` and/or `hostname`) is currently online,
     /// without falsely falling back to a different device's status.
     public func isLocalHostOnline(instanceId: String?, hostname: String?) -> Bool {
@@ -112,47 +166,7 @@ extension AntigravitySessionStore {
         let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
-            if !trimmedId.isEmpty,
-               let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
-                if exact.status.isReachable {
-                    return true
-                }
-                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
-                // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
-                let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let exactNameLower = exactName.lowercased()
-                if !exactName.isEmpty,
-                   availableRelayInstances.contains(where: {
-                       $0.uuid != exact.uuid && $0.status.isReachable
-                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
-                           && $0.sameHostFamily(as: exactName)
-                   }) {
-                    return true
-                }
-                let trimmedNameLower = trimmedName.lowercased()
-                if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
-                   availableRelayInstances.contains(where: {
-                       $0.uuid != exact.uuid && $0.status.isReachable
-                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
-                           && $0.sameHostFamily(as: trimmedName)
-                   }) {
-                    return true
-                }
-                return false
-            }
-            if !trimmedName.isEmpty {
-                let byNameMatches = availableRelayInstances.filter { $0.name == trimmedName }
-                if byNameMatches.contains(where: \.status.isReachable) {
-                    return true
-                }
-                if availableRelayInstances.contains(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
-                    return true
-                }
-            }
-            if !trimmedId.isEmpty || !trimmedName.isEmpty {
-                return false
-            }
-            return availableRelayInstances.first(where: { $0.uuid == activeHost.instanceId })?.status.isReachable ?? false
+            return resolveReachableRelayInstance(instanceId: trimmedId, hostname: trimmedName) != nil
         }
 
         if !trimmedId.isEmpty,
@@ -227,12 +241,13 @@ extension AntigravitySessionStore {
     }
 
     /// Returns `true` for a persisted summary that represents an unsent empty local draft
-    /// (zero steps and not actively running/pending).
+    /// (zero steps and not actively running/pending/failed).
     internal static func isUnsentPersistedLocalDraft(_ summary: CascadeSummary) -> Bool {
         guard isOptimisticLocalDraftId(summary.cascadeId) else { return false }
         return summary.stepCount <= 0
             && summary.status != .inProgress
             && summary.status != .pending
+            && summary.status != .error
     }
 
     /// Returns `true` ONLY for an unsent brand-new conversation created on this device
@@ -253,6 +268,9 @@ extension AntigravitySessionStore {
         guard isLocalDraftCandidate else {
             return false
         }
+        if lastFailedSendByCascadeId[cascadeId] != nil || retryingOutboxByCascadeId[cascadeId] != nil {
+            return false
+        }
         let withinOptimisticSend = optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false
         if withinOptimisticSend {
             return false
@@ -261,7 +279,7 @@ extension AntigravitySessionStore {
             return false
         }
         if let summary = summaries.first(where: { $0.cascadeId == cascadeId }),
-           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending {
+           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending || summary.status == .error {
             return false
         }
         return true
@@ -277,7 +295,12 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
         stepSyncGeneration &+= 1
         isLoadingSteps = false
-        stepLoadErrorText = nil
+        isSyncingLatestSteps = false
+        if let failed = lastFailedSendByCascadeId[activeCascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else {
+            stepLoadErrorText = nil
+        }
     }
 
     /// Returns `true` when `cascadeId` is a brand-new local/unsynced empty conversation (rather than an
@@ -309,6 +332,16 @@ extension AntigravitySessionStore {
             return true
         }
         return false
+    }
+
+    /// Unified drawer-level syncing flag covering initial handshake, host switching,
+    /// background/foreground full sync, and scoped drawer refresh.
+    public var isDrawerSyncing: Bool {
+        guard !isVerificationMode, hasPairedBackend else { return false }
+        return isConnectingToBackend
+            || isSwitchingHost
+            || isRefreshingSummaries
+            || isRefreshingSelectedHost
     }
 
     /// True while a scoped refresh is in flight for the specified local host.
@@ -393,28 +426,91 @@ extension AntigravitySessionStore {
 
     /// Ensures `selectedProjectId` and `selectedWorkspaceUri` point to a repository belonging to
     /// `selectedHostScope` so switching devices immediately updates the composer's selected repository,
-    /// while preserving an explicit "No Project" selection across refreshes and host switches.
+    /// while preserving explicit user selections (including "No Project") across refreshes, host switches,
+    /// cold launches, and Cloud Relay reconnects.
     public func reconcileSelectedProjectForCurrentHostScope() {
         if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
             selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
             selectedWorkspaceUri = ""
+            selectedProjectIsFallback = false
             return
         }
         let scopedNonEmpty = projects.filter { projectMatchesHostScope($0) && !$0.isNoProject }
-        if let current = scopedNonEmpty.first(where: { $0.id == selectedProjectId }) {
-            if selectedWorkspaceUri != current.workspaceUri {
-                selectedWorkspaceUri = current.workspaceUri
+
+        func findMatchingProject(_ rawId: String) -> ProjectWorkspace? {
+            let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(trimmed) else { return nil }
+            if let exact = scopedNonEmpty.first(where: { $0.id == trimmed }) {
+                return exact
+            }
+            let lower = trimmed.lowercased()
+            let wantCloud = lower.hasPrefix("cloud:")
+            let stripped = AntigravityCloudDetector.stripProjectScopePrefix(trimmed)
+            guard !stripped.isEmpty else { return nil }
+            let runtimeMatches = scopedNonEmpty.filter {
+                ($0.runtime == .cloud) == wantCloud
+                    && $0.name.caseInsensitiveCompare(stripped) == .orderedSame
+            }
+            if runtimeMatches.count == 1 {
+                return runtimeMatches[0]
+            }
+            if !lower.hasPrefix("host:") && !wantCloud {
+                let nameMatches = scopedNonEmpty.filter {
+                    $0.name.caseInsensitiveCompare(stripped) == .orderedSame
+                }
+                if nameMatches.count == 1 {
+                    return nameMatches[0]
+                }
+            }
+            return nil
+        }
+
+        let currentMatched = findMatchingProject(selectedProjectId)
+        if !selectedProjectIsFallback, let currentMatched {
+            if selectedProjectId != currentMatched.id {
+                selectedProjectId = currentMatched.id
+            }
+            if selectedWorkspaceUri != currentMatched.workspaceUri {
+                selectedWorkspaceUri = currentMatched.workspaceUri
             }
             return
         }
+
+        if let persistedId = loadPersistedSelectedProjectId(for: selectedHostScope) {
+            if AntigravityCloudDetector.isExplicitNoProjectSelection(persistedId) {
+                selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+                selectedWorkspaceUri = ""
+                selectedProjectIsFallback = false
+                return
+            }
+            if let persistedMatched = findMatchingProject(persistedId) {
+                selectedProjectId = persistedMatched.id
+                selectedWorkspaceUri = persistedMatched.workspaceUri
+                selectedProjectIsFallback = false
+                return
+            }
+        }
+
+        if let currentMatched {
+            if selectedProjectId != currentMatched.id {
+                selectedProjectId = currentMatched.id
+            }
+            if selectedWorkspaceUri != currentMatched.workspaceUri {
+                selectedWorkspaceUri = currentMatched.workspaceUri
+            }
+            return
+        }
+
         if let preferred = scopedNonEmpty.first {
             selectedProjectId = preferred.id
             selectedWorkspaceUri = preferred.workspaceUri
+            selectedProjectIsFallback = true
             return
         }
         if hasPairedBackend || isLiveBackendConnected {
             selectedProjectId = ""
             selectedWorkspaceUri = ""
+            selectedProjectIsFallback = true
         }
     }
 
@@ -449,6 +545,32 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal var hasActiveCloudLiveTasks: Bool {
+        summaries.contains { summary in
+            !summary.isArchived
+                && summary.isCloud
+                && (isVerificationMode || isHostOnline(for: summary))
+                && (summary.status == .waiting
+                    || summary.status == .blocked
+                    || summary.status == .inProgress
+                    || summary.status == .pending)
+        }
+    }
+
+    /// Returns true when active live tasks require full local+cloud polling at `activeLiveSyncInterval`
+    /// (Direct LAN, unhealthy summary push stream, or multi-host Cloud Relay exceeding the 2-stream cap).
+    /// When Cloud Relay has a healthy `JetboxSubscribeToSummaries` push stream covering all reachable local hosts,
+    /// active local runs receive real-time push deltas without firing heavy 10s `GetAllCascadeTrajectories` snapshots.
+    internal func needsActiveLocalFullSyncPolling(
+        isRelay: Bool,
+        streamHealthy: Bool,
+        reachableLocalCount: Int
+    ) -> Bool {
+        guard hasActiveLiveTasks else { return false }
+        guard isRelay else { return true }
+        return !streamHealthy || reachableLocalCount > 2
+    }
+
     public func runningCount(for scope: AgentsHostFilterScope) -> Int {
         summaries.filter {
             !$0.isArchived && summaryMatchesHostScope($0, scope: scope) && ($0.status == .inProgress || $0.status == .pending)
@@ -481,6 +603,64 @@ extension AntigravitySessionStore {
 
     public var unreadCount: Int {
         unreadCount(for: selectedHostScope)
+    }
+
+    internal static func projectScopePersistenceKey(for scope: AgentsHostFilterScope) -> String {
+        switch scope {
+        case .allHosts:
+            return "all"
+        case .antigravityCloud:
+            return "cloud"
+        case .localHost(let id, let name):
+            let normName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "local:\(normName.isEmpty ? normId : normName)"
+        }
+    }
+
+    internal func loadPersistedSelectedProjectMap() -> [String: String] {
+        guard !isVerificationMode,
+              let raw = preferencesStore.string(forKey: Self.selectedProjectByScopeDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    internal func persistSelectedProjectForCurrentScope(_ projectId: String) {
+        guard !isVerificationMode else { return }
+        let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var map = loadPersistedSelectedProjectMap()
+        let key = Self.projectScopePersistenceKey(for: selectedHostScope)
+        if trimmed.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = trimmed
+            map["__last__"] = trimmed
+        }
+        if let data = try? JSONEncoder().encode(map),
+           let json = String(data: data, encoding: .utf8) {
+            preferencesStore.set(json, forKey: Self.selectedProjectByScopeDefaultsKey)
+        }
+    }
+
+    internal func loadPersistedSelectedProjectId(for scope: AgentsHostFilterScope? = nil) -> String? {
+        guard !isVerificationMode else { return nil }
+        let target = scope ?? selectedHostScope
+        let map = loadPersistedSelectedProjectMap()
+        let key = Self.projectScopePersistenceKey(for: target)
+        if let exact = map[key], !exact.isEmpty {
+            return exact
+        }
+        if target == .allHosts, let last = map["__last__"], !last.isEmpty {
+            return last
+        }
+        return nil
+    }
+
+    internal func clearPersistedSelectedProjects() {
+        guard !isVerificationMode else { return }
+        preferencesStore.set(nil, forKey: Self.selectedProjectByScopeDefaultsKey)
     }
 
     internal func persistSelectedHostScope() {
@@ -703,7 +883,7 @@ extension AntigravitySessionStore {
         if let cached = displayItemsCacheByCascadeId[cid] {
             return cached
         }
-        let built = CascadeDisplayItem.buildDisplayItems(from: steps)
+        let built = CascadeDisplayItem.buildDisplayItems(from: CascadeStep.canonicalizeSteps(steps))
         displayItemsCacheByCascadeId[cid] = built
         return built
     }
@@ -730,13 +910,28 @@ extension AntigravitySessionStore {
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
         }
-        if CascadeStep.hasTrailingActiveStep(in: activeSteps) {
-            return true
-        }
         if let summary = activeSummary {
             if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {
                 return false
             }
+        }
+        let now = Date()
+        let withinOptimistic = (optimisticActiveUntilByCascadeId[activeCascadeId].map { $0 > now } ?? false)
+            && !activeSteps.isEmpty
+            && !hasQueuedOutbox
+            && lastFailedSendByCascadeId[activeCascadeId] == nil
+            && !CascadeStep.hasTerminalTurnOutcome(in: activeSteps)
+        let summarySettledIdle = activeSummary?.status == .done || activeSummary?.status == .unspecified
+        let hasActiveTrailing: Bool = {
+            if summarySettledIdle && !withinOptimistic {
+                return CascadeStep.hasFreshActiveTrailingStep(in: activeSteps, now: now)
+            }
+            return CascadeStep.hasActiveTrailingStep(in: activeSteps)
+        }()
+        if hasActiveTrailing {
+            return true
+        }
+        if let summary = activeSummary {
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
@@ -752,15 +947,7 @@ extension AntigravitySessionStore {
                 return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
-           optimisticUntil > Date(),
-           !activeSteps.isEmpty,
-           !hasQueuedOutbox,
-           lastFailedSendByCascadeId[activeCascadeId] == nil,
-           !CascadeStep.hasTerminalTurnOutcome(in: activeSteps) {
-            return true
-        }
-        return false
+        return withinOptimistic
     }
 
     /// `true` when the active conversation is actively running model/tool execution (and NOT paused
@@ -1029,6 +1216,27 @@ extension AntigravitySessionStore {
         return await task.value
     }
 
+    /// Refreshes the sidebar conversation list on drawer open when the previous sync was incomplete,
+    /// no conversations are loaded yet, or the last complete sync is older than `minIntervalSeconds`.
+    @discardableResult
+    public func refreshConversationsForDrawerIfNeeded(
+        minIntervalSeconds: TimeInterval = 8.0
+    ) async -> Bool {
+        guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return false }
+        guard hasPairedBackend, !isConnectingToBackend, !isSwitchingHost, !isRefreshingSummaries, !isRefreshingSelectedHost else {
+            return false
+        }
+        guard hostRefreshExecutorOverrideForTesting != nil || kmpEngine != nil || rpcClient != nil else { return false }
+        let isStale = Date().timeIntervalSince(lastFullSyncAt) >= minIntervalSeconds
+        if !hasIncompleteSummarySync && !summaries.isEmpty && !isStale {
+            return false
+        }
+        return await refreshConversationsForHostScope(
+            selectedHostScope,
+            forceFullSync: hasIncompleteSummarySync || summaries.isEmpty
+        )
+    }
+
     internal func executeScopedHostRefresh(
         _ scope: AgentsHostFilterScope,
         forceFullSync: Bool
@@ -1046,14 +1254,24 @@ extension AntigravitySessionStore {
                     skipRelayListRefresh: false
                 )
                 let succeededUuids = Set(kmpSync.succeededInstanceUuids)
+                let authoritativeUuids = Set(kmpSync.effectiveAuthoritativeSummaryInstanceUuids)
                 var refreshedNames = Set(
                     kmpSync.availableRelayInstances
                         .filter { succeededUuids.contains($0.uuid) }
                         .map(\.name)
                 )
-                if case .localHost(let targetId, let targetName) = scope,
-                   succeededUuids.contains(targetId) {
-                    refreshedNames.insert(targetName)
+                var authoritativeNames = Set(
+                    kmpSync.availableRelayInstances
+                        .filter { authoritativeUuids.contains($0.uuid) }
+                        .map(\.name)
+                )
+                if case .localHost(let targetId, let targetName) = scope {
+                    if succeededUuids.contains(targetId) {
+                        refreshedNames.insert(targetName)
+                    }
+                    if authoritativeUuids.contains(targetId) {
+                        authoritativeNames.insert(targetName)
+                    }
                 }
                 let targetReachable: Bool = {
                     switch scope {
@@ -1095,7 +1313,10 @@ extension AntigravitySessionStore {
                     refreshedLocalHostNames: refreshedNames,
                     refreshedCloud: kmpSync.cloudSucceeded,
                     targetReachable: targetReachable,
-                    latencyMs: kmpSync.latencyMs
+                    latencyMs: kmpSync.latencyMs,
+                    hasMoreCloudPages: kmpSync.hasMoreCloudPages,
+                    authoritativeSummaryLocalHostUuids: authoritativeUuids,
+                    authoritativeSummaryLocalHostNames: authoritativeNames
                 )
             } else {
                 guard let client = rpcClient else { return false }
@@ -1211,7 +1432,6 @@ extension AntigravitySessionStore {
 
         consecutiveSyncFailures = 0
         lastBackendActivityAt = Date()
-        lastFullSyncAt = Date()
 
         var replacedLocalUuids = result.refreshedLocalHostUuids
         var replacedLocalHostNames = result.refreshedLocalHostNames
@@ -1234,6 +1454,53 @@ extension AntigravitySessionStore {
                 return replacedLocalHostNames.contains(host)
             }
             return replacedLocalUuids.contains(activeHost.instanceId)
+        }
+
+        var authoritativeLocalUuids = result.effectiveAuthoritativeSummaryLocalHostUuids
+        var authoritativeLocalHostNames = result.effectiveAuthoritativeSummaryLocalHostNames
+        if case .localHost(let targetId, let targetName) = scope,
+           !authoritativeLocalUuids.isEmpty {
+            authoritativeLocalUuids.insert(targetId)
+            authoritativeLocalHostNames.insert(targetName)
+        }
+        for inst in result.relayInstances where authoritativeLocalUuids.contains(inst.uuid) {
+            authoritativeLocalHostNames.insert(inst.name)
+        }
+        for h in hosts where authoritativeLocalUuids.contains(h.instanceId) {
+            authoritativeLocalHostNames.insert(h.hostname)
+        }
+
+        func isAuthoritativeReplacedLocal(originUuid: String?, originHostName: String?) -> Bool {
+            if let uuid = originUuid, !uuid.isEmpty {
+                return authoritativeLocalUuids.contains(uuid)
+            }
+            if let host = originHostName, !host.isEmpty {
+                return authoritativeLocalHostNames.contains(host)
+            }
+            return authoritativeLocalUuids.contains(activeHost.instanceId)
+        }
+
+        let isRelayChannel = activeHost.channel == .cloudRelay
+        let missingLocalSummaries: Bool = {
+            guard isRelayChannel else { return false }
+            switch scope {
+            case .antigravityCloud:
+                return false
+            case .localHost(let targetId, _):
+                return result.targetReachable && !authoritativeLocalUuids.contains(targetId)
+            case .allHosts:
+                let reachableRelays = result.relayInstances.isEmpty ? availableRelayInstances : result.relayInstances
+                return replacedLocalUuids.contains(where: { !authoritativeLocalUuids.contains($0) })
+                    || reachableRelays.contains(where: { $0.status.isReachable && !authoritativeLocalUuids.contains($0.uuid) })
+            }
+        }()
+        let missingCloudSummaries = isRelayChannel
+            && (scope == .allHosts || scope == .antigravityCloud)
+            && !result.refreshedCloud
+            && !result.cloudWarmingUp
+        hasIncompleteSummarySync = missingLocalSummaries || missingCloudSummaries
+        if !hasIncompleteSummarySync {
+            lastFullSyncAt = Date()
         }
 
         let incomingWsKeys = Set(result.workspaces.map { ws in
@@ -1349,6 +1616,7 @@ extension AntigravitySessionStore {
                     ? nil
                     : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
                         ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
+                copy.localProjectId = copy.isCloud ? nil : (remote.localProjectId ?? existing.localProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1427,7 +1695,7 @@ extension AntigravitySessionStore {
                 } else if let oldestReturnedCloudDate, existing.updatedAt <= oldestReturnedCloudDate {
                     mergedList.append(existing)
                 }
-            } else if !isReplacedLocal(
+            } else if !isAuthoritativeReplacedLocal(
                 originUuid: existing.originInstanceUuid,
                 originHostName: existing.originHostName
             ) {
@@ -1784,18 +2052,36 @@ extension AntigravitySessionStore {
         )
     }
 
+    /// Explicitly selects the active Home composer project (or `No Project`) and persists it for
+    /// the current host scope without navigating away from the current screen.
+    public func selectHomeProject(_ projectSlug: String, workspaceUri: String? = nil) {
+        let trimmed = projectSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedProjectIsFallback = false
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(trimmed) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+            persistSelectedProjectForCurrentScope(AntigravityCloudDetector.noProjectDisplayName)
+        } else if let project = projects.first(where: { !$0.isNoProject && $0.id == trimmed })
+            ?? projects.first(where: { !$0.isNoProject && projectMatchesHostScope($0) && $0.name == trimmed })
+            ?? projects.first(where: { !$0.isNoProject && $0.name == trimmed }) {
+            selectedProjectId = project.id
+            selectedWorkspaceUri = workspaceUri ?? project.workspaceUri
+            persistSelectedProjectForCurrentScope(project.id)
+        } else {
+            selectedProjectId = trimmed
+            if let workspaceUri {
+                selectedWorkspaceUri = workspaceUri
+            }
+            if !trimmed.isEmpty {
+                persistSelectedProjectForCurrentScope(trimmed)
+            }
+        }
+    }
+
     public func selectProject(_ projectSlug: String) {
         discardPendingDraftConversation()
         discardUnsentEmptyLocalDrafts()
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(projectSlug) {
-            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
-            selectedWorkspaceUri = ""
-        } else if let project = projects.first(where: { !$0.isNoProject && ($0.id == projectSlug || $0.name == projectSlug) }) {
-            selectedProjectId = project.id
-            selectedWorkspaceUri = project.workspaceUri
-        } else {
-            selectedProjectId = projectSlug
-        }
+        selectHomeProject(projectSlug)
         selectedTab = .agents
         activeRoute = .tabRoot
     }
@@ -1813,7 +2099,7 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func selectCascade(_ rawCascadeId: String) {
+    public func selectCascade(_ rawCascadeId: String, prioritizeLatestRefresh: Bool = false) {
         discardPendingDraftConversation()
         let matchedIdx = summaries.firstIndex(where: { $0.cascadeId == rawCascadeId })
             ?? summaries.firstIndex(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, rawCascadeId) })
@@ -1826,18 +2112,26 @@ extension AntigravitySessionStore {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
         let didChangeCascade = cascadeId != activeCascadeId
+        if didChangeCascade && !activeCascadeId.isEmpty {
+            flushPendingStepsPersistence(for: activeCascadeId)
+        }
         activeCascadeId = cascadeId
+        if (stepsByCascadeId[cascadeId] ?? []).isEmpty,
+           let peekedSteps = projectionStore.peekCachedSteps(cascadeId: cascadeId),
+           !peekedSteps.isEmpty {
+            stepsByCascadeId[cascadeId] = peekedSteps
+        }
         if didChangeCascade && !isVerificationMode {
             activeTurnDiffs = []
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
             if !isUnsentLocalNewConversation(cascadeId) {
-                composerDraftText = ""
                 composerAttachments = []
                 isSlashPopupDismissedManually = false
             }
         }
+        isSyncingLatestSteps = false
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
         var shouldSyncViewedAnnotation = false
@@ -1847,8 +2141,6 @@ extension AntigravitySessionStore {
             originUuidForViewSync = summaries[idx].originInstanceUuid
             summaries[idx].isUnread = false
             summaries[idx].lastUserViewTime = viewedNow
-            selectedWorkspaceUri = summaries[idx].workspaceUri
-            selectedProjectId = summaries[idx].projectSlug
             if hasPairedBackend || isLiveBackendConnected {
                 summaries[idx].statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                     status: summaries[idx].status,
@@ -1868,9 +2160,23 @@ extension AntigravitySessionStore {
         activeRoute = .cascadeChat(cascadeId)
         unreadStreamingStepCount = 0
         isAutoScrollPinnedToBottom = true
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        }
         if hasPairedBackend || isLiveBackendConnected {
             if isUnsentLocalNewConversation(cascadeId) {
                 cancelActiveStepSyncAndResetLoading()
+                if Self.isOptimisticLocalDraftId(cascadeId), (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                    let storeRef = projectionStore
+                    Task { [weak self] in
+                        let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                        guard !cached.isEmpty, let self else { return }
+                        if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                            self.stepsByCascadeId[cascadeId] = cached
+                            self.harvestEmbedResources(from: cached)
+                        }
+                    }
+                }
                 return
             }
             let selectedSummary = summaries.first(where: { $0.cascadeId == cascadeId })
@@ -1893,7 +2199,24 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            if prioritizeLatestRefresh && !isVerificationMode {
+                let isCloudTarget = resolveEffectiveCloudRuntime(for: cascadeId, summary: selectedSummary)
+                let isConfirmedOfflineLocal = hasPairedBackend
+                    && isLiveBackendConnected
+                    && !isCloudTarget
+                    && !isSummaryHostOnline(selectedSummary)
+                if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
+                    isSyncingLatestSteps = true
+                }
+                syncStepsForCascade(
+                    cascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            }
         } else {
             cancelActiveStepSyncAndResetLoading()
         }
@@ -2161,6 +2484,7 @@ extension AntigravitySessionStore {
         let removedSteps = stepsByCascadeId.removeValue(forKey: cascadeId)
         clearPendingPinOverride(cascadeId: cascadeId)
         clearPendingUnreadOverride(cascadeId: cascadeId)
+        removeDraft(forCascadeId: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId

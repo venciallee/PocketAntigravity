@@ -52,6 +52,7 @@ SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService/"
 BRIDGE_CAPABILITY_METHODS = (
     "OpenWorkspaceInFinder",
     "ReadArtifactFile",
+    "ReadFile",
     "CreateProjectWorkspace",
     "GetTurnDiff",
     "GitStageFile",
@@ -205,6 +206,9 @@ BRIDGE_ENUM_DOWNGRADES = {
     "extra": "high",
     "THINKING_EFFORT_EXTRA": "THINKING_EFFORT_HIGH",
     "THINKING_EFFORT_XHIGH": "THINKING_EFFORT_HIGH",
+    "PERMISSION_SCOPE_GLOBAL": "PERMISSION_SCOPE_CONVERSATION",
+    "PERMISSION_SCOPE_WORKSPACE": "PERMISSION_SCOPE_CONVERSATION",
+    "PERMISSION_SCOPE_PROJECT": "PERMISSION_SCOPE_CONVERSATION",
     "PERMISSION_SCOPE_CONVERSATION": "PERMISSION_SCOPE_TURN",
     "PERMISSION_SCOPE_ALWAYS": "PERMISSION_SCOPE_TURN",
     "PERMISSION_SCOPE_TURN": "PERMISSION_SCOPE_ONCE",
@@ -1065,6 +1069,8 @@ def read_disk_project_configs() -> dict[str, dict]:
     return out
 
 
+# Mirrors the app-side `EmbedFileCategory` table (KMP `ArtifactModels.kt` / Swift `ArtifactModels.swift`).
+# Never add secret-bearing types (`.env`, `.pem`, `.key`, `.p12`).
 ARTIFACT_MIME_TYPES = {
     ".html": "text/html",
     ".htm": "text/html",
@@ -1074,13 +1080,69 @@ ARTIFACT_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
     ".gif": "image/gif",
+    ".heic": "image/heic",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".pdf": "application/pdf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
     ".md": "text/markdown",
     ".markdown": "text/markdown",
-    ".json": "application/json",
-    ".txt": "text/plain",
     ".mmd": "text/plain",
     ".mermaid": "text/plain",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".cjs": "application/javascript",
+    ".css": "text/css",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
 }
+ARTIFACT_MIME_TYPES.update(
+    {
+        f".{ext}": "text/plain"
+        for ext in (
+            "txt log yaml yml toml ini cfg conf properties gradle kts kt java swift m mm h hpp c cc cpp cs go rs "
+            "py rb php dart lua r scala ts tsx jsx vue svelte scss less sh bash zsh fish ps1 sql graphql proto diff patch"
+        ).split()
+    }
+)
+# Office / iWork documents (iOS QuickLook, Android "Open with"). Keynote `.key` is deliberately absent:
+# the extension is shared with private-key files.
+DOCUMENT_ARTIFACT_MIME_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".pages": "application/vnd.apple.pages",
+    ".numbers": "application/vnd.apple.numbers",
+}
+ARTIFACT_MIME_TYPES.update(DOCUMENT_ARTIFACT_MIME_TYPES)
+TEXT_ARTIFACT_MIME_TYPES = {"image/svg+xml", "application/json", "application/xml", "application/javascript"}
+
+
+def _is_media_artifact_mime(mime: str) -> bool:
+    """Binary previews (images, video, audio, PDF, Office documents) get the larger 16 MB ceiling."""
+    return (
+        mime.startswith(("image/", "video/", "audio/"))
+        or mime == "application/pdf"
+        or mime in DOCUMENT_ARTIFACT_MIME_TYPES.values()
+    )
+
 
 FORBIDDEN_ARTIFACT_BASENAMES = {
     ".env",
@@ -1092,20 +1154,19 @@ FORBIDDEN_ARTIFACT_BASENAMES = {
     "state.vscdb.backup",
 }
 
-MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024  # 4 MB hard ceiling
+MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling for text artifacts
+MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, video, audio, and documents
+READ_FILE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MB per chunk for upstream-compatible offset paging
 
 
-def read_trusted_artifact_file(
+def _resolve_trusted_artifact_path(
     raw_uri_or_path: str,
     workspace_roots: list[str] | None = None,
     extra_trusted_roots: list[str] | None = None,
-) -> tuple[int, dict]:
-    """Reads an `<agent-embed>` or artifact file strictly inside trusted Antigravity brain or workspace roots."""
-    import base64
-
+) -> tuple[int, str | None, str | None]:
     raw = (raw_uri_or_path or "").strip()
     if not raw:
-        return 400, {"ok": False, "error": "Missing uri or path"}
+        return 400, None, "Missing uri or path"
 
     if raw.lower().startswith("file://"):
         raw = urllib.parse.unquote(raw[len("file://") :])
@@ -1114,20 +1175,7 @@ def read_trusted_artifact_file(
 
     raw = raw.split("#", 1)[0].split("?", 1)[0]
     if not raw:
-        return 400, {"ok": False, "error": "Empty path after normalization"}
-
-    try:
-        resolved = os.path.realpath(os.path.expanduser(raw))
-    except Exception as exc:
-        return 400, {"ok": False, "error": f"Invalid path: {exc}"}
-
-    base_name = os.path.basename(resolved).lower()
-    if (
-        base_name in FORBIDDEN_ARTIFACT_BASENAMES
-        or base_name.startswith(".env.")
-        or "/.ssh/" in resolved.replace("\\", "/")
-    ):
-        return 403, {"ok": False, "error": "Access to sensitive file denied"}
+        return 400, None, "Empty path after normalization"
 
     trusted_roots: list[str] = [
         os.path.realpath(os.path.expanduser("~/.gemini")),
@@ -1146,6 +1194,38 @@ def read_trusted_artifact_file(
         if extra:
             trusted_roots.append(os.path.realpath(os.path.expanduser(extra)))
 
+    candidates: list[str] = []
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        candidates.append(expanded)
+    else:
+        for root in trusted_roots:
+            candidates.append(os.path.join(root, expanded))
+        candidates.append(expanded)
+
+    resolved: str | None = None
+    for cand in candidates:
+        try:
+            real_cand = os.path.realpath(cand)
+        except Exception:
+            continue
+        if os.path.isfile(real_cand):
+            resolved = real_cand
+            break
+    if resolved is None:
+        try:
+            resolved = os.path.realpath(candidates[0])
+        except Exception as exc:
+            return 400, None, f"Invalid path: {exc}"
+
+    base_name = os.path.basename(resolved).lower()
+    if (
+        base_name in FORBIDDEN_ARTIFACT_BASENAMES
+        or base_name.startswith(".env.")
+        or "/.ssh/" in resolved.replace("\\", "/")
+    ):
+        return 403, None, "Access to sensitive file denied"
+
     allowed = False
     for root in trusted_roots:
         try:
@@ -1156,19 +1236,39 @@ def read_trusted_artifact_file(
             continue
 
     if not allowed:
-        return 403, {"ok": False, "error": "Path is outside trusted Antigravity artifact & workspace roots"}
+        return 403, None, "Path is outside trusted Antigravity artifact & workspace roots"
 
     if not os.path.isfile(resolved):
-        return 404, {"ok": False, "error": "Artifact file not found"}
+        return 404, None, "Artifact file not found"
 
-    size_bytes = os.path.getsize(resolved)
-    if size_bytes > MAX_ARTIFACT_FILE_BYTES:
-        return 413, {"ok": False, "error": f"Artifact file exceeds {MAX_ARTIFACT_FILE_BYTES} byte limit"}
+    return 200, resolved, None
+
+
+def read_trusted_artifact_file(
+    raw_uri_or_path: str,
+    workspace_roots: list[str] | None = None,
+    extra_trusted_roots: list[str] | None = None,
+) -> tuple[int, dict]:
+    """Reads an `<agent-embed>` or artifact file strictly inside trusted Antigravity brain or workspace roots."""
+    import base64
+
+    status, resolved, err_msg = _resolve_trusted_artifact_path(
+        raw_uri_or_path,
+        workspace_roots=workspace_roots,
+        extra_trusted_roots=extra_trusted_roots,
+    )
+    if status != 200 or not resolved:
+        return status, {"ok": False, "error": err_msg or "Failed to read artifact"}
 
     ext = Path(resolved).suffix.lower()
     mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
+    size_bytes = os.path.getsize(resolved)
+    if size_bytes > max_bytes:
+        return 413, {"ok": False, "error": f"Artifact file exceeds {max_bytes} byte limit"}
+
     data = Path(resolved).read_bytes()
-    is_text = mime.startswith("text/") or mime in ("image/svg+xml", "application/json")
+    is_text = mime.startswith("text/") or mime in TEXT_ARTIFACT_MIME_TYPES
     if is_text:
         try:
             text_val = data.decode("utf-8")
@@ -1191,6 +1291,136 @@ def read_trusted_artifact_file(
         "content": base64.b64encode(data).decode("ascii"),
         "sizeBytes": len(data),
     }
+
+
+def read_trusted_upstream_read_file(
+    raw_uri_or_path: str,
+    offset: int = 0,
+    workspace_roots: list[str] | None = None,
+    extra_trusted_roots: list[str] | None = None,
+) -> tuple[int, dict]:
+    """Upstream-compatible `LanguageServerService/ReadFile` handler returning base64 bytes + `truncated`."""
+    import base64
+
+    status, resolved, err_msg = _resolve_trusted_artifact_path(
+        raw_uri_or_path,
+        workspace_roots=workspace_roots,
+        extra_trusted_roots=extra_trusted_roots,
+    )
+    if status != 200 or not resolved:
+        return status, {"code": "not_found" if status == 404 else "permission_denied", "message": err_msg or "Failed to read file"}
+
+    ext = Path(resolved).suffix.lower()
+    mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
+    size_bytes = os.path.getsize(resolved)
+    if size_bytes > max_bytes:
+        return 413, {"code": "resource_exhausted", "message": f"File exceeds {max_bytes} byte limit"}
+
+    safe_offset = max(0, int(offset or 0))
+    with open(resolved, "rb") as fh:
+        fh.seek(safe_offset)
+        chunk = fh.read(READ_FILE_CHUNK_BYTES)
+    truncated = (safe_offset + len(chunk)) < size_bytes
+    return 200, {
+        "content": base64.b64encode(chunk).decode("ascii"),
+        "truncated": truncated,
+    }
+
+
+def _normalize_workspace_uri_key(raw_uri: str) -> str:
+    if not raw_uri:
+        return ""
+    return urllib.parse.unquote(str(raw_uri)).strip().rstrip("/").lower()
+
+
+def _workspace_uri_to_ws_id_token(raw_uri: str) -> str:
+    norm = _normalize_workspace_uri_key(raw_uri)
+    if not norm:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+
+
+def select_backend_for_request(
+    backends: list[dict],
+    method: str,
+    req_obj: dict,
+    cascade_to_backend: dict[str, dict],
+    workspace_to_backend: dict[str, dict],
+    project_to_backend: dict[str, dict],
+    projects_by_id: dict[str, dict],
+) -> dict:
+    """Routes Connect-RPC requests to the matching local backend window.
+
+    - Follow-up RPCs carrying `cascadeId` / `interaction.trajectoryId` stay pinned to the
+      backend owning that cascade.
+    - `StartCascade` routes by `projectEnvConfig.projectId` or `workspaceUris` (using
+      federated project/workspace maps and `--workspace_id` tokens) rather than always
+      defaulting to `backends[0]`, preferring a hub backend when no window matches.
+    """
+    active_by_url = {
+        str(b.get("upstream_url") or ""): b
+        for b in backends
+        if b.get("upstream_url")
+    }
+
+    def _resolve_active(candidate: dict | None) -> dict | None:
+        if not isinstance(candidate, dict):
+            return None
+        url = str(candidate.get("upstream_url") or "")
+        if url and url in active_by_url:
+            return active_by_url[url]
+        return candidate if candidate in backends else None
+
+    cid = (
+        req_obj.get("cascadeId")
+        or (req_obj.get("interaction") or {}).get("trajectoryId")
+        or ""
+    )
+    if cid:
+        mapped = cascade_to_backend.get(cid)
+        if mapped:
+            return _resolve_active(mapped) or mapped
+
+    proj_env = req_obj.get("projectEnvConfig") if isinstance(req_obj.get("projectEnvConfig"), dict) else {}
+    proj_id = str(proj_env.get("projectId") or "").strip()
+    raw_uris = req_obj.get("workspaceUris")
+    candidate_uris: list[str] = [
+        str(u).strip() for u in raw_uris if isinstance(u, str) and str(u).strip()
+    ] if isinstance(raw_uris, list) else []
+
+    if method == "StartCascade" or proj_id or candidate_uris:
+        if proj_id:
+            by_proj = _resolve_active(project_to_backend.get(proj_id))
+            if by_proj is not None:
+                return by_proj
+            proj_entry = projects_by_id.get(proj_id)
+            if isinstance(proj_entry, dict):
+                proj_uri = str(proj_entry.get("workspaceUri") or "").strip()
+                if proj_uri and proj_uri not in candidate_uris:
+                    candidate_uris.append(proj_uri)
+
+        for uri in candidate_uris:
+            ws_key = _normalize_workspace_uri_key(uri)
+            if ws_key:
+                by_ws = _resolve_active(workspace_to_backend.get(ws_key))
+                if by_ws is not None:
+                    return by_ws
+
+            uri_token = _workspace_uri_to_ws_id_token(uri)
+            if uri_token:
+                for b in backends:
+                    ws_id_token = _workspace_uri_to_ws_id_token(str(b.get("ws_id") or ""))
+                    if not ws_id_token:
+                        continue
+                    if ws_id_token == uri_token or uri_token.endswith("_" + ws_id_token) or ws_id_token.endswith("_" + uri_token):
+                        return b
+
+        hub_backend = next((b for b in backends if b.get("is_hub")), None)
+        if hub_backend is not None:
+            return hub_backend
+
+    return backends[0]
 
 
 class CompanionState:
@@ -1268,6 +1498,8 @@ class CompanionState:
         self.jetbox_summaries: dict[str, dict] = {}
         self.projects_by_id: dict[str, dict] = read_disk_project_configs() if is_live_proxy else {}
         self.cascade_to_backend: dict[str, dict] = {}
+        self.workspace_to_backend: dict[str, dict] = {}
+        self.project_to_backend: dict[str, dict] = {}
         self.loaded_trajectories: set[str] = set()
 
     def build_binary_steps(self, cascade_id: str, count: int = 605) -> bytes:
@@ -1385,6 +1617,35 @@ class CompanionState:
                                         encode_ld(1, encode_ld(1, clean_mention.encode("utf-8"))),
                                     ),
                                 )
+                for media in user_input.get("media") or []:
+                    if not isinstance(media, dict):
+                        continue
+                    mime = str(media.get("mimeType") or media.get("mime_type") or "").strip()
+                    inline_b64 = media.get("inlineData") or media.get("inline_data") or media.get("inlineBase64Data")
+                    uri_val = str(media.get("uri") or media.get("fileUri") or media.get("url") or "").strip()
+                    desc_val = str(media.get("description") or media.get("label") or "").strip()
+                    thumb_b64 = media.get("thumbnail") or media.get("thumbnailBase64Data")
+                    if not mime and (inline_b64 or uri_val or desc_val):
+                        mime = "image/jpeg"
+                    media_buf = bytearray()
+                    if mime:
+                        media_buf += encode_ld(1, mime.encode("utf-8"))
+                    if isinstance(inline_b64, str) and inline_b64.strip():
+                        try:
+                            media_buf += encode_ld(2, base64.b64decode(inline_b64.strip()))
+                        except Exception:
+                            pass
+                    if desc_val:
+                        media_buf += encode_ld(4, desc_val.encode("utf-8"))
+                    if uri_val:
+                        media_buf += encode_ld(5, uri_val.encode("utf-8"))
+                    if isinstance(thumb_b64, str) and thumb_b64.strip():
+                        try:
+                            media_buf += encode_ld(6, base64.b64decode(thumb_b64.strip()))
+                        except Exception:
+                            pass
+                    if media_buf:
+                        ui_buf += encode_ld(9, bytes(media_buf))
                 if ui_buf:
                     step_buf += encode_ld(19, bytes(ui_buf))
 
@@ -2228,6 +2489,22 @@ def create_bridge_server(
                 self._write_json(200, {"ok": True})
                 return
 
+            if method == "ReadFile":
+                req_obj = self._parse_json(raw_body)
+                target_uri = req_obj.get("uri") or req_obj.get("path") or ""
+                req_offset = req_obj.get("offset") or 0
+                with state.lock:
+                    ws_roots = [state.workspace_root] + [
+                        w.get("workspaceUri") or "" for w in state.workspaces if isinstance(w, dict)
+                    ]
+                status_code, payload_obj = read_trusted_upstream_read_file(
+                    target_uri,
+                    offset=req_offset,
+                    workspace_roots=ws_roots,
+                )
+                self._write_json(status_code, payload_obj)
+                return
+
             if method == "ReadArtifactFile":
                 req_obj = self._parse_json(raw_body)
                 target_uri = req_obj.get("uri") or req_obj.get("path") or ""
@@ -2641,6 +2918,9 @@ def create_bridge_server(
                         enriched["displayName"] = item.get("displayName") or default_name
                         enriched["activeBranch"] = item.get("gitBranch") or item.get("activeBranch") or "main"
                         enriched["isCloud"] = is_cloud
+                        if not is_cloud and final_uri:
+                            with state.lock:
+                                state.workspace_to_backend[_normalize_workspace_uri_key(final_uri)] = b
                         if not is_cloud and not enriched.get("indexedFiles"):
                             rec, oth = _scan_workspace_files(final_uri, query="", limit=24)
                             enriched["indexedFiles"] = [e["path"] for e in (rec + oth)]
@@ -2754,6 +3034,14 @@ def create_bridge_server(
                                 merged_summaries[cid] = enriched
                         with state.lock:
                             state.cascade_to_backend[cid] = b
+                            if not enriched.get("isCloud"):
+                                if proj_id:
+                                    state.project_to_backend[str(proj_id).strip()] = b
+                                enriched_ws_uri = str(enriched.get("workspaceUri") or "").strip()
+                                if enriched_ws_uri.startswith("file://"):
+                                    ws_key = _normalize_workspace_uri_key(enriched_ws_uri)
+                                    if ws_key:
+                                        state.workspace_to_backend.setdefault(ws_key, b)
 
             # 3. Merge any optimistic iOS-created sessions not yet reported by upstream
             with state.lock:
@@ -2900,17 +3188,20 @@ def create_bridge_server(
             return 200, req_obj
 
         def _select_backend_for_request(self, backends: list[dict], method: str, req_obj: dict) -> dict:
-            cid = (
-                req_obj.get("cascadeId")
-                or (req_obj.get("interaction") or {}).get("trajectoryId")
-                or ""
+            with state.lock:
+                cascade_map = dict(state.cascade_to_backend)
+                workspace_map = dict(state.workspace_to_backend)
+                project_map = dict(state.project_to_backend)
+                projects_map = dict(state.projects_by_id)
+            return select_backend_for_request(
+                backends=backends,
+                method=method,
+                req_obj=req_obj,
+                cascade_to_backend=cascade_map,
+                workspace_to_backend=workspace_map,
+                project_to_backend=project_map,
+                projects_by_id=projects_map,
             )
-            if cid:
-                with state.lock:
-                    mapped = state.cascade_to_backend.get(cid)
-                if mapped:
-                    return mapped
-            return backends[0]
 
         def _proxy_to_upstream(self, backends: list[dict], method: str, raw_body: bytes, content_type: str):
             is_json = "json" in content_type.lower() and "connect+" not in content_type.lower()
@@ -2965,12 +3256,12 @@ def create_bridge_server(
                                 ws_uri = (
                                     uris[0]
                                     if uris
-                                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else state.workspaces[0]["workspaceUri"])
+                                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else "")
                                 )
                                 slug = (
                                     (proj_entry.get("name") if isinstance(proj_entry, dict) and proj_entry.get("name") else "")
-                                    or Path(ws_uri.replace("file://", "")).name
-                                    or "workspace"
+                                    or (Path(ws_uri.replace("file://", "")).name if ws_uri else "")
+                                    or "Recents"
                                 )
                                 entry_obj = {
                                     "cascadeId": new_cid,
@@ -3188,6 +3479,134 @@ def create_bridge_server(
                 return
 
             req_obj = self._parse_json(raw_body)
+
+            if method == "GetLocalUserInfo":
+                home_dir = Path.home().resolve()
+                self._write_json(
+                    200,
+                    {
+                        "username": os.environ.get("USER") or home_dir.name,
+                        "homeDirUri": home_dir.as_uri(),
+                        "machineType": sys.platform,
+                    },
+                )
+                return
+
+            if method == "ReadDir":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else (raw_uri or str(Path.home()))
+                target_path = Path(target_path_str).expanduser()
+                if not target_path.exists():
+                    self._write_json(404, {"code": "not_found", "message": f"No such directory: {target_path}"})
+                    return
+                if not target_path.is_dir():
+                    self._write_json(400, {"code": "failed_precondition", "message": f"Not a directory: {target_path}"})
+                    return
+                entries = []
+                try:
+                    for child in sorted(target_path.iterdir(), key=lambda p: p.name.lower()):
+                        try:
+                            if child.is_dir():
+                                ftype = "FILE_TYPE_DIRECTORY"
+                            elif child.is_symlink():
+                                ftype = "FILE_TYPE_SYMLINK"
+                            else:
+                                ftype = "FILE_TYPE_FILE"
+                            entries.append({"uri": child.as_uri(), "fileType": ftype})
+                        except OSError:
+                            continue
+                except PermissionError:
+                    self._write_json(403, {"code": "permission_denied", "message": f"Permission denied: {target_path}"})
+                    return
+                self._write_json(200, {"entries": entries})
+                return
+
+            if method == "StatUri":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                if not target_path_str:
+                    self._write_json(400, {"code": "invalid_argument", "message": "Missing uri"})
+                    return
+                target_path = Path(target_path_str).expanduser()
+                if not target_path.exists():
+                    self._write_json(404, {"code": "not_found", "message": f"No such file or directory: {target_path}"})
+                    return
+                ftype = "FILE_TYPE_DIRECTORY" if target_path.is_dir() else "FILE_TYPE_FILE"
+                self._write_json(
+                    200,
+                    {
+                        "fileType": ftype,
+                        "normalizedUri": target_path.resolve().as_uri(),
+                    },
+                )
+                return
+
+            if method == "CreateDirectory":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                if not target_path_str:
+                    self._write_json(400, {"code": "invalid_argument", "message": "Missing uri"})
+                    return
+                target_path = Path(target_path_str).expanduser().resolve()
+                allowed_roots = [Path.home().resolve(), Path(state.workspace_root).resolve()]
+                if not any(target_path == r or r in target_path.parents for r in allowed_roots):
+                    self._write_json(
+                        403,
+                        {
+                            "code": "permission_denied",
+                            "message": "Directory creation is restricted to your home or workspace folder.",
+                        },
+                    )
+                    return
+                if target_path.exists() and not target_path.is_dir():
+                    self._write_json(409, {"code": "already_exists", "message": f"A file already exists at {target_path}"})
+                    return
+                try:
+                    target_path.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    self._write_json(500, {"code": "internal", "message": str(exc)})
+                    return
+                self._write_json(200, {})
+                return
+
+            if method == "CreateProject":
+                proj_obj = req_obj.get("project") if isinstance(req_obj.get("project"), dict) else {}
+                proj_id = str(proj_obj.get("id") or uuid.uuid4()).strip()
+                proj_name = str(proj_obj.get("name") or "new-project").strip()
+                resources = (
+                    proj_obj.get("projectResources", {}).get("resources", [])
+                    if isinstance(proj_obj.get("projectResources"), dict)
+                    else []
+                )
+                folder_uri = ""
+                for res_item in resources:
+                    if isinstance(res_item, dict):
+                        if res_item.get("folderUri"):
+                            folder_uri = str(res_item["folderUri"])
+                            break
+                        gf = res_item.get("gitFolder")
+                        if isinstance(gf, dict) and gf.get("folderUri"):
+                            folder_uri = str(gf["folderUri"])
+                            break
+                ws_uri = folder_uri or f"file://{Path(state.workspace_root).parent / proj_name}"
+                with state.lock:
+                    state.workspaces.append(
+                        {
+                            "workspaceUri": ws_uri,
+                            "workspaceFolderAbsoluteUri": ws_uri,
+                            "displayName": proj_name,
+                            "activeBranch": "main",
+                            "indexedFiles": [],
+                            "localProjectId": proj_id,
+                        }
+                    )
+                    state.projects_by_id[proj_id] = {
+                        "id": proj_id,
+                        "name": proj_name,
+                        "workspaceUri": ws_uri,
+                    }
+                self._write_json(200, {"project": {"id": proj_id, "name": proj_name}})
+                return
 
             if method == "GetWorkspaceInfos":
                 with state.lock:

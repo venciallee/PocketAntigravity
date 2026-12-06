@@ -13,10 +13,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
@@ -52,6 +55,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -646,7 +650,31 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        composeRule.onNodeWithTag("btn-chat-overview").performClick()
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-more-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-overview").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-rename").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-pin").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-archive").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-copy-id").assertIsDisplayed()
+
+        // Removed redundant legacy items must never reappear in the simplified chat header menu
+        listOf(
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ).forEach { removedLabel ->
+            assertEquals(
+                "Legacy menu item '$removedLabel' must not appear in simplified chat header menu",
+                0,
+                composeRule.onAllNodesWithText(removedLabel).fetchSemanticsNodes().size,
+            )
+        }
+
+        composeRule.onNodeWithTag("chat-menu-overview").performClick()
         composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
     }
 
@@ -655,6 +683,22 @@ class AndroidInteractiveE2eTest {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         coordinator.chatStore.injectDebugSteps(
             listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 97,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = """steps · [{"status":"done","title":"Unify timeline"}]""",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 98,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 OK",
+                ),
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
                     stepIndex = 99,
@@ -686,16 +730,26 @@ class AndroidInteractiveE2eTest {
                 onBiometricPrompt = { _, onSuccess -> onSuccess() },
             )
         }
+        composeRule.waitForIdle()
+
+        // Non-waiting unknown steps and UI-control tools (`update_steps`, `update_focus`) must NEVER
+        // render standalone Step Type fallback cards; step 99 collapses cleanly into the Worked for row.
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-99").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Step Type 132", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("CORTEX_STEP_TYPE_FUTURE_SANDBOX_AUDIT", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Unify timeline", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Committing branch", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertDoesNotExist()
 
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
-        if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-forward-step-99"))
-        }
-        composeRule.onNodeWithTag("card-forward-step-99").assertIsDisplayed()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-generic-gate-100"))
         }
         composeRule.onNodeWithTag("card-generic-gate-100").assertIsDisplayed()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-99-99").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertIsDisplayed()
+
         composeRule.onNodeWithTag("btn-generic-gate-allow-100").performClick()
         assertEquals(
             CortexStepStatus.DONE,
@@ -998,6 +1052,8 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("btn-scan-new-qr").assertIsDisplayed()
         composeRule.onNodeWithTag("settings-host-macbook-pro-local").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-host-version-macbook-pro-local").assertIsDisplayed()
+        composeRule.onNodeWithText("Ver 2.33.1").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-obsidian").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-nord").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-everforest_dark").fetchSemanticsNodes().size)
@@ -1007,6 +1063,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-language").performClick()
         composeRule.onNodeWithTag("language-option-zh_hans").performClick()
         assertEquals(AppLanguage.ZH_HANS, coordinator.settingsStore.state.value.appearance.language)
+        composeRule.onNodeWithText("版本 2.33.1").assertIsDisplayed()
 
         // Open Permissions, notifications & about subpage
         composeRule.onNodeWithTag("row-settings-more").performClick()
@@ -1072,20 +1129,125 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
 
-        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and enables image-only send
+        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and tapping it opens full-screen preview
         coordinator.workspaceStore.addComposerChip(photoChip)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-image-preview-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+        // Closing preview preserves the attached composer image chip
+        composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
 
-        // Tap Send with empty text + image attachment -> navigates into chat & attaches photo-1.png
+        // Tap Send with empty text + image attachment -> navigates into chat, attaches photo-1.png with thumbnail & preview
         composeRule.onNodeWithTag("btn-home-send").performClick()
         composeRule.waitForIdle()
         assertTrue(
             coordinator.chatState.value.steps.any { step ->
-                step.type == CortexStepType.USER_INPUT && "photo-1.png" in step.attachedMentions
+                step.type == CortexStepType.USER_INPUT &&
+                    "photo-1.png" in step.attachedMentions &&
+                    step.attachedMedia.any { it.label == "photo-1.png" && !it.inlineBase64Data.isNullOrBlank() }
             },
         )
         assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
+
+        // Conversation user bubble renders image thumbnail and opens full-screen lightbox on tap
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24b_conversationAssistantMarkdownImageRendersThumbnailAndPreviewLightbox() {
+        val coordinator = AntigravityCoreCoordinator()
+        val cascadeId = "cas-md-img-preview"
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        coordinator.chatStore.setActiveCascade(cascadeId)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 0,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Rendered diagram:\n\n![System Diagram](data:image/png;base64,$samplePngBase64)",
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val imageThumbNode = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("testTag starts with markdown-image-thumb-") {
+                it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.TestTag) { null }
+                    ?.startsWith("markdown-image-thumb-") == true
+            },
+        )
+        assertTrue(imageThumbNode.fetchSemanticsNodes().isNotEmpty())
+        imageThumbNode[0].performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24c_embedCardHeaderShowsWorkspaceRelativePathAndLongPressCopiesFullPath() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri provides "file:///Users/dev/demo-agent",
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownAgentEmbedCard(
+                        src = "file:///Users/dev/demo-agent/docs/specs/report.docx",
+                        explicitTitle = null,
+                        kind = dev.antigravity.shared.markdown.MarkdownEmbedKind.DOCUMENT,
+                        isStreamingIncomplete = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header shows the workspace-relative path, never the absolute host path.
+        composeRule.onNodeWithTag("embed-display-path").assertTextEquals(" · docs/specs/report.docx")
+
+        // Long-press copies the full path for use on the computer.
+        composeRule.onNodeWithTag("embed-display-path").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(
+            "/Users/dev/demo-agent/docs/specs/report.docx",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
     }
 
     @Test
@@ -2842,30 +3004,63 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS)
+        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS) and no stacked steer bar
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming displays the Mid-Turn Queue/Steer action bar
+        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Tapping Queue enqueues the message and shows the Queued strip with 1-tap Steer button
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
+        coordinator.settingsStore.updateAppearance {
+            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val queuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").assertIsDisplayed()
+        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Typing another draft then tapping Steer on the queued item promotes it without losing the current draft
+        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
+        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
         coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
         composeRule.waitForIdle()
-        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
         assertEquals("Keep my active draft", coordinator.chatState.value.draftInputText)
         assertTrue(
             coordinator.chatState.value.stepsByCascadeId[cid].orEmpty().any {
@@ -2873,6 +3068,12 @@ class AndroidInteractiveE2eTest {
                     it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
             },
         )
+
+        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
+        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -2958,7 +3159,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
         assertEquals(1, reconnectClickCount)
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
     }
 
@@ -3344,9 +3545,9 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Borderless Working indicator replaces old boxed loading card while streaming
+        // 1. Borderless Working… indicator replaces old boxed loading card while streaming
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
-        composeRule.onNodeWithText("Working", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working…", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. Composer shows full inline model + effort (never squished), compact shield icon, and Stop button
         composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
@@ -3902,7 +4103,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-reconnect-host").assertIsDisplayed()
         composeRule.onNodeWithText("Host Offline: Mac Mini", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Mac Mini", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Offline · 2.36.0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Ver 2.36.0", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -4962,15 +5164,30 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        // Defaults to first online host ("Windows-Workstation") with clear Desktop/Cloud radio cards
+        composeRule.onNodeWithTag("runtime-local").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("btn-switch-desktop-host").assertIsDisplayed()
         composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
 
-        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        // Tapping Cloud card selects Cloud and reveals Cloud resource options; tapping Desktop returns cleanly
+        composeRule.onNodeWithTag("runtime-cloud").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-local").assertIsNotSelected()
+        composeRule.onNodeWithTag("source-github").assertIsDisplayed()
+
         composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-local").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsNotSelected()
+
+        // Tap inline Device switcher row -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("btn-switch-desktop-host").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
@@ -4989,6 +5206,83 @@ class AndroidInteractiveE2eTest {
         assertEquals("Linux-DevBox", created?.hostName)
         assertEquals("linux-box-2", created?.originInstanceUuid)
         assertEquals("file:///Users/dev/code/sample-svc", created?.workspaceUri)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc67_createProjectBrowseRemoteFoldersCreateSubfolderAndAutoFillName() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        dev.antigravity.shared.domain.EsddVerificationFixtures.configureCoordinatorForVerifyScene(coordinator, EsddVerifySceneCase.CREATE_PROJECT)
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "dev-box-1",
+                        name = "Dev-Workstation",
+                        version = "2.38.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
+                latencyMs = 15,
+                succeededInstanceUuids = listOf("dev-box-1"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open remote folder picker from Desktop workspace card
+        composeRule.onNodeWithTag("btn-browse-folder").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("remote-folder-picker-dialog").assertIsDisplayed()
+
+        // 2. Starts at /Users/dev with non-hidden folders visible and hidden .config hidden by default
+        composeRule.onNodeWithTag("folder-row-workspace").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("folder-row-.config").fetchSemanticsNodes().size)
+
+        // 3. Drill into /Users/dev/workspace
+        composeRule.onNodeWithTag("folder-row-workspace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folder-row-ledger-svc").assertIsDisplayed()
+
+        // 4. Create a new subfolder inside /Users/dev/workspace and enter it automatically
+        composeRule.onNodeWithTag("btn-new-folder").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-new-folder-name").performTextInput("mobile-app")
+        composeRule.onNodeWithTag("btn-confirm-create-folder").performClick()
+        composeRule.waitForIdle()
+
+        // 5. Confirm selection -> populates folder path & auto-fills project name
+        composeRule.onNodeWithTag("btn-confirm-select-folder").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("remote-folder-picker-dialog").fetchSemanticsNodes().size)
+
+        // 6. Submit project -> creates desktop workspace bound to the picked folder
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull {
+            it.workspaceUri == "file:///Users/dev/workspace/mobile-app"
+        }
+        assertNotNull(created)
+        assertEquals("mobile-app", created?.name)
+        assertEquals("Dev-Workstation", created?.hostName)
+        assertEquals("dev-box-1", created?.originInstanceUuid)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -5257,15 +5551,17 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("search-input").assertIsDisplayed()
 
-        // 2. Typing filters conversations and shows Clear button
+        // 2. Typing filters conversations and shows Clear button (single match hides trailing divider)
         composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
         composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertDoesNotExist()
 
-        // 3. Clearing query restores recent conversations
+        // 3. Clearing query restores recent conversations and re-materializes the row divider
         composeRule.onNodeWithTag("btn-clear-search").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertIsDisplayed()
 
         // 4. Leading Back arrow dismisses the M3 search sheet cleanly
         composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()
@@ -5453,15 +5749,18 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val ninetyFourMinAgoMs = dev.antigravity.shared.protocol.currentTimeMillis() - 5_653_000L
         coordinator.chatStore.injectDebugSteps(
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
                     stepIndex = 199,
                     type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = ninetyFourMinAgoMs,
                     plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Starting tool verification.",
+                        response = "",
+                        thinking = "Stale historical thought from 94m ago",
                     ),
                 ),
                 CascadeStep(
@@ -5502,6 +5801,8 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Historical 94m-old zombie IN_PROGRESS thought step before trailing evidence must NEVER render stuck Thinking timer
+        composeRule.onNodeWithText("Thinking ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
@@ -5878,6 +6179,7 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc66_composerMentionAllCategoriesBrowseFiltersChipRemovalAndSendEndToEnd() {
         val searchHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnSearchServerError = java.util.concurrent.atomic.AtomicBoolean(false)
         val returnSearchUnimplemented = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.Collections.synchronizedList(mutableListOf<String>())
         val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -5977,7 +6279,10 @@ class AndroidInteractiveE2eTest {
                                 """.trimIndent()
                                 path.endsWith("/SearchWorkspaceFiles") -> {
                                     searchHits.incrementAndGet()
-                                    if (returnSearchUnimplemented.get()) {
+                                    if (returnSearchServerError.get()) {
+                                        statusLine = "HTTP/1.1 500 Internal Server Error"
+                                        """{"code":"internal","message":"workspace index unavailable"}"""
+                                    } else if (returnSearchUnimplemented.get()) {
                                         statusLine = "HTTP/1.1 404 Not Found"
                                         """{"code":"unimplemented","message":"SearchWorkspaceFiles not implemented"}"""
                                     } else {
@@ -5999,7 +6304,37 @@ class AndroidInteractiveE2eTest {
                                     sentPayloads.add(reqBody)
                                     """{"ok":true}"""
                                 }
-                                path.endsWith("/GetCascadeTrajectorySteps") -> """
+                                path.endsWith("/GetCascadeTrajectorySteps") -> if (reqBody.contains("cas-live-mention-e2e")) {
+                                    """
+                                    {
+                                      "steps": [
+                                        {
+                                          "stepIndex": 0,
+                                          "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                                          "status": "CORTEX_STEP_STATUS_DONE",
+                                          "userInput": {
+                                            "userResponse": "/plan audit auth",
+                                            "items": [
+                                              {"text": "/plan audit auth"},
+                                              {"item": {"file": {"absoluteUri": "file:///Users/dev/ledger-svc/middleware/ratelimit.go", "label": "@ratelimit.go"}}},
+                                              {"item": {"mention": {"kind": "rule_mention", "targetUri": "rule://workspace/AGENTS.md", "label": "@rule:AGENTS.md"}}},
+                                              {"item": {"mention": {"kind": "conversation_mention", "targetUri": "cas-prev-local", "label": "@Auth Refactor"}}}
+                                            ]
+                                          }
+                                        },
+                                        {
+                                          "stepIndex": 1,
+                                          "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                                          "status": "CORTEX_STEP_STATUS_IN_PROGRESS",
+                                          "plannerResponse": {
+                                            "response": "Auditing auth middleware..."
+                                          }
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                } else {
+                                    """
                                     {
                                       "steps": [
                                         {
@@ -6018,7 +6353,8 @@ class AndroidInteractiveE2eTest {
                                         }
                                       ]
                                     }
-                                """.trimIndent()
+                                    """.trimIndent()
+                                }
                                 else -> """{}"""
                             }
                             val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
@@ -6185,8 +6521,12 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan audit auth")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn-home-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.isNotEmpty()
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
                 coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
             }
             val firstPayload = sentPayloads.first()
@@ -6194,6 +6534,47 @@ class AndroidInteractiveE2eTest {
             assertTrue("ratelimit.go" in firstPayload)
             assertTrue("rule_mention" in firstPayload)
             assertTrue("conversation_mention" in firstPayload)
+
+            // 4b. While `cas-live-mention-e2e` is actively streaming: attach a FOLDER mention (`@auth/`),
+            // queue the follow-up mid-turn, then Steer it -> verifies FOLDER chip + queued strip + NEXT_INVOCATION wire payload
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.isMidTurnStreamingForComposer("cas-live-mention-e2e")
+            }
+            coordinator.chatStore.setDraftInputText("@auth")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-file:internal/auth/").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-file:internal/auth/").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
+                },
+            )
+            coordinator.chatStore.setDraftInputText("steer auth dir")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+            val sendsBeforeQueue = sentPayloads.size
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-queued-messages-strip").fetchSemanticsNodes().isNotEmpty() &&
+                    coordinator.orchestrationStore.state.value.queuedMessages.isNotEmpty()
+            }
+            assertEquals("Mid-turn Send with default WHEN_IDLE must enqueue rather than dispatch immediately", sendsBeforeQueue, sentPayloads.size)
+            val queuedFollowUp = coordinator.orchestrationStore.state.value.queuedMessages.first()
+            assertTrue(
+                queuedFollowUp.attachments.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
+                },
+            )
+            composeRule.onNodeWithTag("btn-steer-queued-${queuedFollowUp.id}").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeQueue }
+            val steeredPayload = sentPayloads.last()
+            assertTrue("steer auth dir" in steeredPayload)
+            assertTrue("internal/auth/" in steeredPayload)
+            assertTrue("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION" in steeredPayload)
 
             // 5. Navigate via real Back + Sidebar UI to idle local Chat and send attachment-only message (empty text + `@README.md` chip)
             fun openConversationViaSidebar(cascadeId: String) {
@@ -6221,7 +6602,10 @@ class AndroidInteractiveE2eTest {
             assertEquals("", coordinator.chatState.value.draftInputText)
             val beforeAttachmentOnlySends = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > beforeAttachmentOnlySends }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.size > beforeAttachmentOnlySends
+            }
             val attachOnlyPayload = sentPayloads.last()
             assertTrue("Inspect attached context: @README.md" in attachOnlyPayload)
             assertTrue("README.md" in attachOnlyPayload)
@@ -6246,10 +6630,43 @@ class AndroidInteractiveE2eTest {
             assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
             assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
 
-            // 7. Switching back to local conversation clears stale '@' draft, and unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules usable
-            returnSearchUnimplemented.set(true)
+            // Cloud live send with `@rule` + `@conv` chips -> verifies typed mentions on wire with zero host file RPCs
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            coordinator.chatStore.setDraftInputText("@Auth")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-conv:cas-prev-local").performClick()
+            composeRule.waitForIdle()
+            coordinator.chatStore.setDraftInputText("cloud audit")
+            composeRule.waitForIdle()
+            val sendsBeforeCloud = sentPayloads.size
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeCloud }
+            val cloudPayload = sentPayloads.last()
+            assertTrue("cloud audit" in cloudPayload)
+            assertTrue("rule_mention" in cloudPayload)
+            assertTrue("conversation_mention" in cloudPayload)
+            assertEquals("Cloud send with @rule and @conv must still make zero SearchWorkspaceFiles RPCs", hitsBeforeCloud, searchHits.get())
+
+            // 7. Switching back to local conversation clears stale '@' draft; test transient HTTP 500 error banner BEFORE 404 negative-cache unsupported banner
+            coordinator.chatStore.setDraftInputText("@stale")
+            composeRule.waitForIdle()
+            returnSearchServerError.set(true)
             openConversationViaSidebar("cas-prev-local")
             assertEquals("", coordinator.chatState.value.draftInputText)
+            coordinator.chatStore.setDraftInputText("@")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-host-error-banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-host-error-banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed()
+
+            returnSearchServerError.set(false)
+            returnSearchUnimplemented.set(true)
+            coordinator.chatStore.setDraftInputText("")
+            composeRule.waitForIdle()
             coordinator.chatStore.setDraftInputText("@")
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().isNotEmpty()
@@ -6261,6 +6678,92 @@ class AndroidInteractiveE2eTest {
             serverRunning.set(false)
             runCatching { server.close() }
             serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun androidProjectionStoragePeekAndRemoveStepsAndRunningEmptyChatShowsWorking() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val storage = dev.antigravity.android.core.platform.AndroidProjectionStorage(context)
+        val draftId = "cascade-new-android-cache-test"
+        val realId = "srv-android-cache-test"
+        val userStep = dev.antigravity.shared.model.CascadeStep(
+            cascadeId = realId,
+            stepIndex = 0,
+            type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            userInput = "Android cache round-trip prompt",
+        )
+        kotlinx.coroutines.runBlocking {
+            storage.saveSteps(draftId, listOf(userStep.copy(cascadeId = draftId)))
+            storage.saveSteps(realId, listOf(userStep))
+            assertEquals("Android cache round-trip prompt", storage.peekCachedSteps(realId)?.firstOrNull()?.userInput)
+            storage.removeSteps(draftId)
+            assertEquals(null, storage.peekCachedSteps(draftId))
+            assertTrue(storage.loadSteps(draftId).isEmpty())
+            assertEquals(1, storage.loadSteps(realId).size)
+        }
+
+        // Verify running conversation with only internal non-renderable step shows Working + loading pill (never blank / No visible messages)
+        val coordinator = AntigravityCoreCoordinator(
+            secretStore = dev.antigravity.shared.platform.InMemorySecretStore(),
+            networkMonitor = dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor(),
+            powerStateProvider = dev.antigravity.shared.platform.StaticPowerStateProvider(),
+            preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            val runningCid = "srv-running-internal-only"
+            coordinator.conversationSyncStore.upsertSummary(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = runningCid,
+                    title = "Active Internal Only",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                    stepCount = 1,
+                    originInstanceUuid = "inst-1",
+                    originHostName = "dev-mac",
+                ),
+            )
+            coordinator.chatStore.setActiveCascade(runningCid)
+            coordinator.chatStore.injectDebugSteps(
+                listOf(
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = runningCid,
+                        stepIndex = 0,
+                        type = dev.antigravity.shared.model.CortexStepType.CHECKPOINT,
+                        status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                    ),
+                ),
+            )
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("chat-empty-history-card").fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking {
+                storage.removeSteps(realId)
+                coordinator.close()
+            }
         }
     }
 
@@ -6347,6 +6850,76 @@ class AndroidInteractiveE2eTest {
 
         assertFalse(coordinator.isUnsentLocalNewConversation(draftId))
         composeRule.onNodeWithTag("conversation-row-$draftId").assertIsDisplayed()
+    }
+
+    @Test
+    fun composerModelSelectorWrapsContentAndSeparatesFromInputZone() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        // Pick a compact effort label so any erroneous weight(1f) hitbox expansion across trailing
+        // empty toolbar space is immediately caught by comparing against the permissions button.
+        coordinator.settingsStore.selectModel("MODEL_GOOGLE_GEMINI_4_NEON")
+        coordinator.settingsStore.selectThinkingEffort(ThinkingEffortLevel.LOW)
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Home composer: generous input tap zone + tight non-stretched model pill hitbox
+        val homeInputBounds = composeRule.onNodeWithTag("home-composer-input").getUnclippedBoundsInRoot()
+        val homeModelBounds = composeRule.onNodeWithTag("btn-model-picker").getUnclippedBoundsInRoot()
+        val homePermBounds = composeRule.onNodeWithTag("btn-permissions-preset").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Home input tap zone should be >= 38dp tall, got ${homeInputBounds.bottom - homeInputBounds.top}",
+            (homeInputBounds.bottom - homeInputBounds.top) >= 38.dp,
+        )
+        assertTrue(
+            "Home model selector must stay cleanly separated below input zone: modelTop=${homeModelBounds.top}, inputBottom=${homeInputBounds.bottom}",
+            homeModelBounds.top >= homeInputBounds.bottom + 6.dp,
+        )
+        assertTrue(
+            "Home model selector must wrap content rather than stretch across empty toolbar space: modelRight=${homeModelBounds.right}, permLeft=${homePermBounds.left}",
+            (homePermBounds.left - homeModelBounds.right) > 20.dp,
+        )
+
+        // Intentional tap on Home model selector still opens the model sheet
+        composeRule.onNodeWithTag("btn-model-picker").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+
+        // 2. Navigate to Chat composer: same generous input tap zone + tight non-stretched model pill hitbox
+        composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
+        composeRule.waitForIdle()
+
+        val chatInputBounds = composeRule.onNodeWithTag("composer-text-input").getUnclippedBoundsInRoot()
+        val chatModelBounds = composeRule.onNodeWithTag("composer-pill-model").getUnclippedBoundsInRoot()
+        val chatPermBounds = composeRule.onNodeWithTag("composer-pill-permissions").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Chat input tap zone should be >= 38dp tall, got ${chatInputBounds.bottom - chatInputBounds.top}",
+            (chatInputBounds.bottom - chatInputBounds.top) >= 38.dp,
+        )
+        assertTrue(
+            "Chat model selector must stay cleanly separated below input zone: modelTop=${chatModelBounds.top}, inputBottom=${chatInputBounds.bottom}",
+            chatModelBounds.top >= chatInputBounds.bottom + 6.dp,
+        )
+        assertTrue(
+            "Chat model selector must wrap content rather than stretch across empty toolbar space: modelRight=${chatModelBounds.right}, permLeft=${chatPermBounds.left}",
+            (chatPermBounds.left - chatModelBounds.right) > 20.dp,
+        )
+
+        // Intentional tap on Chat model selector still opens the model sheet
+        composeRule.onNodeWithTag("composer-pill-model").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 
     @Test
@@ -6453,7 +7026,1232 @@ class AndroidInteractiveE2eTest {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
     }
+
+    @Test
+    fun atc80_failedSendDrawerRedDotInlineRetryAndDismissInteraction() {
+        val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+        val coordinator = AntigravityCoreCoordinator(
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val okCid = "conv-ok-1"
+        val failedCid = "cas-a1b2c3d4"
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = okCid,
+                    title = "Healthy Session",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_700_000_000_000L,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = failedCid,
+                    title = "Audit Android failure UX",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.ERROR,
+                    stepCount = 1,
+                    updatedAtEpochMs = 1_700_000_001_000L,
+                ),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            storage.saveFailedSend(
+                dev.antigravity.shared.domain.FailedSendRequest(
+                    cascadeId = failedCid,
+                    stepIndex = 0,
+                    message = "Audit Android failure UX",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    isOptimisticDraft = true,
+                    errorMessage = "dev-mac is offline",
+                    attemptCount = 4,
+                ),
+            )
+            coordinator.hydratePersistedDeliveryState()
+        }
+        coordinator.chatStore.setActiveCascade(failedCid)
+
+        try {
+            var showChat by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showChat) {
+                        dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                            coordinator = coordinator,
+                            onNewConversation = {},
+                            onOpenAutomations = {},
+                            onOpenCustomizations = {},
+                            onOpenDisplayOptions = {},
+                            onOpenNewProject = {},
+                            onOpenConversation = { cid ->
+                                coordinator.chatStore.setActiveCascade(cid)
+                                showChat = true
+                            },
+                            onLongPressConversation = {},
+                            onOpenSettings = {},
+                            activeHighlightCascadeId = okCid,
+                        )
+                    } else {
+                        dev.antigravity.android.ui.chat.CascadeChatScreen(
+                            coordinator = coordinator,
+                            onBack = { showChat = false },
+                            onOpenDiffReview = {},
+                            onOpenPlanReview = {},
+                            onOpenAddContext = {},
+                            onOpenModelAndMode = {},
+                            onOpenOverview = {},
+                            onOpenSideQuestion = {},
+                            onOpenSwarmBoard = {},
+                            onOpenVoiceMode = {},
+                            onBiometricPrompt = { _, _ -> },
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Drawer renders glowing red dot exclusively for the failed conversation
+            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid").fetchSemanticsNodes().size)
+
+            // 2. Opening the failed conversation shows the unsent user bubble with inline !, reason, Retry, and Delete
+            composeRule.onNodeWithTag("conversation-row-$failedCid").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("btn-user-failed-exclamation").assertIsDisplayed()
+            composeRule.onNodeWithTag("step-user-failed-reason").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-retry").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").assertIsDisplayed()
+            assertEquals(
+                "Inline failed user bubble must suppress duplicate bottom error banner",
+                0,
+                composeRule.onAllNodesWithTag("chat-step-load-error-banner").fetchSemanticsNodes().size,
+            )
+
+            // 3. Tapping Delete dismisses the failed send, removes the orphan draft, and returns to drawer with red dot cleared
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(null, coordinator.chatState.value.lastFailedSendByCascadeId[failedCid])
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid").fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73_livePermissionApprovalCardDirectOneTapAndScopedMenu() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-live-perm-ui"
+        val waitingPermStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 10,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.PERMISSION,
+                permission = dev.antigravity.shared.model.PermissionInteractionSpec(
+                    action = "unsandboxed",
+                    target = "git status -sb",
+                    suggestedPersistPattern = "git *",
+                    persistSuggestionType = dev.antigravity.shared.model.PersistSuggestionType.SUGGESTED,
+                    actionDescription = "Run unsandboxed command",
+                ),
+                rawMemberKey = "permission",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, listOf(waitingPermStep))
+
+        var biometricInvoked = false
+        try {
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess ->
+                            biometricInvoked = true
+                            onSuccess()
+                        },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Live mode renders inline unsandboxed command permission card + above-composer waiting strip + scope menu
+            composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-generic-gate-more-10").performClick()
+            composeRule.onNodeWithTag("menu-allow-in-chat-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("menu-always-allow-10").assertIsDisplayed()
+
+            // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
+            composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastDispatchedInteraction != null
+            }
+            composeRule.waitForIdle()
+            assertFalse("Live in-app approval must NOT trigger mandatory BiometricPrompt", biometricInvoked)
+            assertEquals(
+                "PERMISSION_SCOPE_CONVERSATION",
+                coordinator.chatState.value.lastDispatchedInteraction?.permission?.scope,
+            )
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 10 }?.status,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun homeProjectPickerPersistsPerScopeAndSidebarNewConversationReturnsHomePreservingSelectedProject() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = sharedPrefs,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val alphaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "alpha-repo",
+            name = "alpha-repo",
+            pathDisplay = "~/code/alpha-repo",
+            workspaceUri = "file:///Users/dev/code/alpha-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-alpha",
+            activeBranch = "main",
+        )
+        val betaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "beta-repo",
+            name = "beta-repo",
+            pathDisplay = "~/code/beta-repo",
+            workspaceUri = "file:///Users/dev/code/beta-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-beta",
+            activeBranch = "main",
+        )
+        val alphaSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "conv-alpha-existing",
+            title = "Alpha Existing Thread",
+            projectSlug = alphaProject.id,
+            workspaceUri = alphaProject.workspaceUri,
+            branchName = "main",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+            isCloud = false,
+            localProjectId = "lp-alpha",
+            originInstanceUuid = "uuid-dev-mac",
+            originHostName = "MacBook-Dev",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(alphaProject, betaProject),
+            summaries = listOf(alphaSummary),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Explicitly select beta-repo from Home project picker -> persisted for current scope
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-beta-repo").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+            assertEquals(
+                "beta-repo",
+                coordinator.workspaceStore.persistedProjectIdForScope(coordinator.connectionState.value.selectedHostScope),
+            )
+
+            // 2. Open existing conversation in alpha-repo -> Home selectedProjectId remains beta-repo
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-conv-alpha-existing").performClick()
+            composeRule.waitForIdle()
+            assertEquals("conv-alpha-existing", coordinator.chatState.value.activeCascadeId)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+
+            // 3. Tapping sidebar "+ New Conversation" returns to Home with beta-repo preserved (never jumps into alpha-repo draft)
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("beta-repo", substring = true)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun pluginsScreenAutomaticallyReloadsWhenHostTransitionsFromOfflineToOnline() {
+        val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val servePlugins = java.util.concurrent.atomic.AtomicBoolean(false)
+        Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty()
+                                .split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    rem -= r
+                                }
+                            }
+                            var statusLine = "HTTP/1.1 200 OK"
+                            val bodyText = when {
+                                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                                path.endsWith("/GetAllPlugins") -> {
+                                    if (!servePlugins.get()) {
+                                        statusLine = "HTTP/1.1 503 Service Unavailable"
+                                        """{"code":"unavailable","message":"Host offline"}"""
+                                    } else {
+                                        """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                                    }
+                                }
+                                path.endsWith("/GetAllCustomAgentConfigs") -> """{"configs":[]}"""
+                                else -> "{}"
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "$statusLine\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore teardown socket errors
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            kotlinx.coroutines.runBlocking {
+                val handshake = coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
+            }
+            // Start in offline state so Plugins screen initially displays Desktop Host Unavailable
+            coordinator.connectionStore.markAllChannelHostsOffline(
+                errorMessage = "Mac Studio offline",
+                preserveCloudOnline = false,
+            )
+            coordinator.settingsStore.resetCustomizations()
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.projects.ProjectRulesAndSkillsScreen(
+                        coordinator = coordinator,
+                        isGlobalCustomizations = true,
+                        onBack = {},
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("customizations-status-card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("customizations-status-card").assertIsDisplayed()
+
+            // Host comes back online without leaving Plugins screen -> reactively reloads and renders GitHub plugin
+            servePlugins.set(true)
+            val onlineHost = coordinator.connectionState.value.activeHost!!.copy(isOnline = true)
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = onlineHost,
+                knownHosts = listOf(onlineHost),
+                statusText = "Connected · Mac Studio · 12ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
+                composeRule.onAllNodesWithText("GitHub", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("GitHub", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            serverRunning.set(false)
+            runCatching { server.close() }
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73_liveUpdateDeepLinkToCachedWorkingChatNavigatesAndShowsSyncingLatestPill() {
+        val cid = "live-update-resume-1"
+        val stepGate = java.util.concurrent.CountDownLatch(1)
+        val fetchStarted = java.util.concurrent.CountDownLatch(1)
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { s ->
+                        try {
+                            s.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(s.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty()
+                                .split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            var contentType = ""
+                            for (line in headerText.lineSequence().drop(1)) {
+                                val lower = line.lowercase()
+                                if (lower.startsWith("content-length:")) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                } else if (lower.startsWith("content-type:")) {
+                                    contentType = line.substringAfter(':').trim().lowercase()
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    rem -= r
+                                }
+                            }
+                            var statusLine = "HTTP/1.1 200 OK"
+                            val responseJson = when {
+                                path.endsWith("/GetWorkspaceInfos") ->
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") ->
+                                    """{"trajectorySummaries":{"$cid":{"summary":"Fix Step Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+                                path.endsWith("/GetCascadeTrajectorySteps") -> {
+                                    if (contentType.contains("application/proto")) {
+                                        statusLine = "HTTP/1.1 415 Unsupported Media Type"
+                                        """{"code":"invalid_argument","message":"unsupported media type application/proto"}"""
+                                    } else {
+                                        fetchStarted.countDown()
+                                        stepGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                        """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix divider"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Divider restored cleanly."}}]}"""
+                                    }
+                                }
+                                else -> "{}"
+                            }
+                            val bytes = responseJson.toByteArray(Charsets.UTF_8)
+                            val out = s.getOutputStream()
+                            out.write(
+                                ("$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                            out.write(bytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore transient close during teardown
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val deepLinkIdState = androidx.compose.runtime.mutableStateOf<String?>(null)
+        val deepLinkNonceState = androidx.compose.runtime.mutableIntStateOf(0)
+
+        try {
+            coordinator.isVerificationMode = false
+            kotlinx.coroutines.runBlocking {
+                val handshake = coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:$port",
+                    csrfToken = "csrf-tok",
+                    hostName = "Dev Mac",
+                    startSummaryStream = false,
+                )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
+            }
+            coordinator.chatStore.seedCachedSteps(
+                cid,
+                listOf(
+                    CascadeStep(
+                        stepIndex = 0,
+                        cascadeId = cid,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix divider",
+                    ),
+                    CascadeStep(
+                        stepIndex = 1,
+                        cascadeId = cid,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.IN_PROGRESS,
+                        plannerResponse = PlannerResponsePayload(thinking = "Inspecting...", response = ""),
+                    ),
+                ),
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    deepLinkCascadeId = deepLinkIdState.value,
+                    deepLinkNavigationNonce = deepLinkNonceState.intValue,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Simulate tapping the Android Live Update notification while currently on Home
+            composeRule.runOnIdle {
+                deepLinkIdState.value = cid
+                deepLinkNonceState.intValue += 1
+            }
+            composeRule.waitForIdle()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                fetchStarted.count == 0L
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("chat-syncing-latest-pill").assertIsDisplayed()
+            composeRule.onNodeWithText("Syncing latest messages...", useUnmergedTree = true).assertIsDisplayed()
+
+            // Release fresh server response -> pill clears and latest message appears
+            stepGate.countDown()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithText("Divider restored cleanly.", useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+            }
+            composeRule.onNodeWithText("Divider restored cleanly.", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            stepGate.countDown()
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc77_composerDraftsPersistAcrossColdRestartOnHomeAndChat() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val liveHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "host-draft-e2e",
+            hostname = "Dev MacBook",
+            endpointUrl = "http://127.0.0.1:8787",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+            isOnline = true,
+            latencyMs = 10,
+        )
+        val convA = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-a",
+            title = "Draft Conversation A",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+        val convB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-b",
+            title = "Draft Conversation B",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+
+        fun buildLiveCoordinator(): AntigravityCoreCoordinator {
+            val coord = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coord.connectionStore.seedVerificationConnection(
+                activeHost = liveHost,
+                knownHosts = listOf(liveHost),
+                statusText = "Connected · Dev MacBook",
+            )
+            coord.conversationSyncStore.upsertSummary(convA)
+            coord.conversationSyncStore.upsertSummary(convB)
+            return coord
+        }
+
+        // Session 1: type a Home draft and a Chat draft in Conversation A
+        val firstSession = buildLiveCoordinator()
+        firstSession.chatStore.setHomeDraftInputText("Home draft before restart")
+        firstSession.chatStore.setActiveCascade("cas-draft-a")
+        firstSession.chatStore.setDraftInputText("Chat A draft before restart")
+        kotlinx.coroutines.runBlocking { firstSession.close() }
+
+        // Session 2 (cold restart with fresh coordinator & Compose tree): verify Home draft restores
+        val restartedSession = buildLiveCoordinator()
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = restartedSession,
+                )
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("Home draft before restart")
+
+            // Typing on Home updates persisted Home draft
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Updated home draft")
+            composeRule.waitForIdle()
+            assertEquals("Updated home draft", restartedSession.chatState.value.homeDraftInputText)
+
+            // Switching to Conversation A restores A's persisted draft; Conversation B stays isolated
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-b")
+            assertEquals("", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+        } finally {
+            kotlinx.coroutines.runBlocking { restartedSession.close() }
+        }
+    }
+
+    @Test
+    fun atc73_singleTapBlankAreaDismissesKeyboardOnHomeAndChatWithoutBlockingClicks() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val hideCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val spyKeyboardController = object : androidx.compose.ui.platform.SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() {
+                hideCalls.incrementAndGet()
+            }
+        }
+        try {
+            composeRule.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalSoftwareKeyboardController provides spyKeyboardController,
+                ) {
+                    AntigravityAppRoot(
+                        coordinator = coordinator,
+                        initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Home: focus composer, then single-tap blank hero area -> clears focus & hides keyboard on first tap
+            composeRule.onNodeWithTag("home-composer-input").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
+
+            val hidesBeforeHomeTap = hideCalls.get()
+            composeRule.onNodeWithTag("home-hero-canvas").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Home blank hero area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeHomeTap,
+            )
+
+            // 2. Navigate to Chat via Sidebar and verify single-tap dismissal on Chat transcript
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
+
+            val hidesBeforeChatTap = hideCalls.get()
+            composeRule.onNodeWithTag("chat-steps-list").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Chat transcript area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeChatTap,
+            )
+
+            // 3. Interactive controls in Chat remain immediately responsive on first tap
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun pairingAutoTransitionDismissesOpenQrDialogAndKeepsHomeInteractive() {
+        val coordinator = AntigravityCoreCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+
+        // 1. Fresh install opens on Welcome -> open Connect sheet -> open QR scanner overlay
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
+
+        // 2. Background session restoration marks the coordinator paired/populated
+        coordinator.enterInteractiveDemoMode()
+        composeRule.waitForIdle()
+
+        // 3. Auto-transition to Home must also dismiss the QR overlay so Home remains fully tappable
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertDoesNotExist()
+        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-composer-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc68_addContextLiveWebParityDesktopAndCloudEndToEnd() {
+        val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val drivePluginEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sentPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var prev3 = 0
+                            var prev2 = 0
+                            var prev1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                                    break
+                                }
+                                prev3 = prev2
+                                prev2 = prev1
+                                prev1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
+                            val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            val bodyBuffer = java.io.ByteArrayOutputStream()
+                            if (contentLength > 0) {
+                                var remaining = contentLength
+                                val buf = ByteArray(minOf(remaining, 4096))
+                                while (remaining > 0) {
+                                    val read = input.read(buf, 0, minOf(remaining, buf.size))
+                                    if (read <= 0) break
+                                    bodyBuffer.write(buf, 0, read)
+                                    remaining -= read
+                                }
+                            }
+                            val reqBody = bodyBuffer.toString("UTF-8")
+
+                            val bodyText = when {
+                                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"}}"""
+                                path.endsWith("/GetWorkspaceInfos") -> """
+                                    {
+                                      "workspaceInfos": [
+                                        {
+                                          "workspaceUri": "file:///Users/dev/ledger-svc",
+                                          "gitBranch": "main",
+                                          "indexedFiles": ["internal/middleware/ratelimit.go", "internal/middleware/"]
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/GetAllCascadeTrajectories") -> """
+                                    {
+                                      "trajectorySummaries": {
+                                        "cas-existing-auth": {
+                                          "summary": "Idempotency keys for payouts",
+                                          "stepCount": 2,
+                                          "status": "CASCADE_RUN_STATUS_DONE",
+                                          "lastModifiedTime": "2026-11-11T09:00:00Z",
+                                          "workspaces": [
+                                            {"workspaceFolderAbsoluteUri": "file:///Users/dev/ledger-svc", "gitBranch": "main"}
+                                          ]
+                                        }
+                                      }
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/GetCascadeTrajectorySteps") -> """{"steps":[]}"""
+                                path.endsWith("/SearchWorkspaceFiles") -> {
+                                    searchCalls.incrementAndGet()
+                                    """
+                                    {
+                                      "recentFiles": [
+                                        {
+                                          "path": "internal/middleware/ratelimit.go",
+                                          "displayName": "ratelimit.go",
+                                          "uri": "file:///Users/dev/ledger-svc/internal/middleware/ratelimit.go",
+                                          "isDirectory": false,
+                                          "isRecent": true
+                                        }
+                                      ],
+                                      "files": [
+                                        {
+                                          "path": "internal/middleware/",
+                                          "displayName": "middleware/",
+                                          "uri": "file:///Users/dev/ledger-svc/internal/middleware/",
+                                          "isDirectory": true,
+                                          "isRecent": false
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                }
+                                path.endsWith("/GetAllPlugins") -> {
+                                    val driveEnabled = drivePluginEnabled.get()
+                                    """
+                                    {
+                                      "plugins": [
+                                        {
+                                          "id": "antigravity-plugins-official/plugin/github",
+                                          "name": "GitHub",
+                                          "path": "/Users/dev/.gemini/config/plugins/github",
+                                          "description": "PRs and Issues",
+                                          "isEnabled": true,
+                                          "disabled": false,
+                                          "isGlobal": true,
+                                          "rules": [{"name": "go-style.md", "description": "Use explicit errors"}],
+                                          "skills": [{"name": "go-testing", "description": "Table-driven Go tests"}]
+                                        },
+                                        {
+                                          "id": "antigravity-plugins-official/plugin/gdrive",
+                                          "name": "Google Drive",
+                                          "path": "/Users/dev/.gemini/config/plugins/gdrive",
+                                          "description": "Search, upload, download, and share files.",
+                                          "isEnabled": $driveEnabled,
+                                          "disabled": ${!driveEnabled},
+                                          "isGlobal": true
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                }
+                                path.endsWith("/StartCascade") -> """{"cascadeId":"cas-e2e-live-1"}"""
+                                path.endsWith("/SendUserCascadeMessage") -> {
+                                    sentPayloads.add(reqBody)
+                                    """{"ok":true}"""
+                                }
+                                path.endsWith("/ListProjects") -> """{"projects":[]}"""
+                                else -> """{}"""
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+            kotlinx.coroutines.runBlocking {
+                coordinator.refreshCustomizations(workspaceUri = null)
+            }
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Desktop Home: '+' opens Add Context overlay with Web-parity items
+            composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-photos").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-device-file").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-files").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-folder").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-mentions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-actions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-browser").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed()
+
+            // 2. Drill into live Files picker -> SearchWorkspaceFiles RPC -> select file -> Add to message
+            composeRule.onNodeWithTag("ctx-menu-files").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                searchCalls.get() >= 1 &&
+                    composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/ratelimit.go")
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("context-candidate-file:internal/middleware/ratelimit.go").performClick()
+            composeRule.onNodeWithTag("btn-add-context-apply").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION &&
+                        it.targetUri?.contains("internal/middleware/ratelimit.go") == true
+                },
+            )
+
+            // 3. Drill into live Folder picker -> select directory -> Add to message
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-folder").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("context-candidate-file:internal/middleware/").performClick()
+            composeRule.onNodeWithTag("btn-add-context-apply").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER &&
+                        it.targetUri?.contains("internal/middleware/") == true
+                },
+            )
+
+            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup with Google Drive row -> select Conversation
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-mentions").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-plugins").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mention-row-google-drive").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-conversations").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mention-row-conv:cas-existing-auth").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.CONVERSATION_MENTION &&
+                        it.targetUri == "cas-existing-auth"
+                },
+            )
+
+            // 5. Tap Actions -> closes popover, inserts '/', opens floating SlashCommandAutocompletePopup -> select /plan
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-actions").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            // 6. Tap Browser -> activates removable /browser workflow pill
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-browser").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-workflow-chip").assertIsDisplayed()
+
+            // 7. Send -> verifies real SendUserCascadeMessage payload carries /browser + file + folder + conversation mention
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Inspect staging")
+            composeRule.onNodeWithTag("btn-home-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            val sentJson = sentPayloads.first()
+            assertTrue("Expected /browser prefix in payload: $sentJson", sentJson.contains("/browser Inspect staging"))
+            assertTrue("Expected @file URI in payload: $sentJson", sentJson.contains("internal/middleware/ratelimit.go"))
+            assertTrue("Expected @folder URI in payload: $sentJson", sentJson.contains("internal/middleware/"))
+            assertTrue("Expected typed conversation mention in payload: $sentJson", sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"))
+
+            // 8. Inside Chat: Drive [Set up] navigates directly to Global Customizations (never empty picker)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertDoesNotExist()
+            composeRule.onNodeWithTag("rules-skills-screen").assertIsDisplayed()
+            composeRule.onNodeWithTag("customizations-title").assertIsDisplayed()
+
+            // 8b. Navigate back to Chat, enable Google Drive plugin on host -> refresh -> tapping Drive inserts '@drive:' directly
+            composeRule.onNodeWithTag("btn-back").performClick()
+            composeRule.waitForIdle()
+            drivePluginEnabled.set(true)
+            kotlinx.coroutines.runBlocking {
+                coordinator.refreshCustomizations(workspaceUri = null)
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                "Enabled Google Drive plugin must insert @drive: into composer draft, got: ${coordinator.chatState.value.draftInputText}",
+                coordinator.chatState.value.draftInputText.contains("@drive:"),
+            )
+
+            // 9. Cloud session parity: Files, Folder, and Drive are hidden in Cloud Add Context
+            coordinator.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+
+            // Navigate back to Home from Chat
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-photos").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-device-file").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-mentions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-actions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-browser").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-files").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-folder").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-drive").fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc68_chatHeaderMoreMenuSupportsRenamePinArchiveCopyAndHidesMutationsOnDraft() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val targetId = coordinator.chatState.value.activeCascadeId.ifBlank { "cas-rate-limiter" }
+        val initialPinned = coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isPinned
+        val initialArchived = coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isArchived
+
+        // 1. Rename via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-rename").performClick()
+        composeRule.onNodeWithTag("dialog-rename-conversation").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-rename-dialog-input").performTextReplacement("Simplified Menu Title")
+        composeRule.onNodeWithTag("chat-rename-dialog-save").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Simplified Menu Title",
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.title,
+        )
+
+        // 2. Pin / Unpin toggle via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-pin").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            !initialPinned,
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isPinned,
+        )
+
+        // 3. Archive / Unarchive toggle via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-archive").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            !initialArchived,
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isArchived,
+        )
+
+        // 4. Copy Conversation ID dismisses cleanly
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-copy-id").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-more-menu").fetchSemanticsNodes().size)
+
+        // 5. Pending draft conversation keeps Overview but hides persisted-session mutations
+        coordinator.chatStore.setPendingDraftConversation(
+            draft = dev.antigravity.shared.model.PendingDraftConversation(
+                projectId = "ledger-svc",
+                projectName = "ledger-svc",
+                workspaceUri = "file:///Users/dev/code/ledger-svc",
+                isCloud = false,
+                title = "Draft Chat",
+            ),
+            workflowCommand = null,
+            draftText = "",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-overview").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-rename").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-pin").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-archive").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-copy-id").fetchSemanticsNodes().size)
+    }
 }
-
-
-

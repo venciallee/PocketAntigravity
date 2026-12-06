@@ -25,6 +25,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var instanceUuidOverride: String?
     public var isOptimisticDraft: Bool
     public var deliveryStrategy: MessageDeliveryStrategy
+    public var stepIndex: Int?
+    public var retryCount: Int
+    public var nextRetryAt: Date?
+    public var lastErrorMessage: String?
 
     public init(
         id: UUID = UUID(),
@@ -40,7 +44,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         permissionPresetRaw: String? = nil,
         instanceUuidOverride: String? = nil,
         isOptimisticDraft: Bool = false,
-        deliveryStrategy: MessageDeliveryStrategy = .unspecified
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        stepIndex: Int? = nil,
+        retryCount: Int = 0,
+        nextRetryAt: Date? = nil,
+        lastErrorMessage: String? = nil
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -56,12 +64,17 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = instanceUuidOverride
         self.isOptimisticDraft = isOptimisticDraft
         self.deliveryStrategy = deliveryStrategy
+        self.stepIndex = stepIndex
+        self.retryCount = retryCount
+        self.nextRetryAt = nextRetryAt
+        self.lastErrorMessage = lastErrorMessage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, cascadeId, kind, messageText, createdAt
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
         case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
+        case stepIndex, retryCount, nextRetryAt, lastErrorMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +93,61 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
         self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
         self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
+        self.stepIndex = try c.decodeIfPresent(Int.self, forKey: .stepIndex)
+        self.retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
+        self.nextRetryAt = try c.decodeIfPresent(Date.self, forKey: .nextRetryAt)
+        self.lastErrorMessage = try c.decodeIfPresent(String.self, forKey: .lastErrorMessage)
+    }
+}
+
+/// Persisted record of a user message whose send failed (either immediately or after exhausting
+/// exponential-backoff auto-retries), surviving app restarts so the drawer red dot and inline
+/// Retry / Delete controls remain intact until the user resolves it.
+public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
+    public let cascadeId: String
+    public let stepIndex: Int
+    public let message: String
+    public let attachments: [ComposerAttachmentChip]
+    public let deliveryStrategy: MessageDeliveryStrategy
+    public let errorMessage: String
+    public let attemptCount: Int
+    public let failedAt: Date
+
+    public init(
+        cascadeId: String,
+        stepIndex: Int,
+        message: String,
+        attachments: [ComposerAttachmentChip] = [],
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        errorMessage: String = "Failed to send message",
+        attemptCount: Int = 0,
+        failedAt: Date = Date()
+    ) {
+        self.cascadeId = cascadeId
+        self.stepIndex = stepIndex
+        self.message = message
+        self.attachments = attachments
+        self.deliveryStrategy = deliveryStrategy
+        self.errorMessage = errorMessage
+        self.attemptCount = attemptCount
+        self.failedAt = failedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cascadeId, stepIndex, message, attachments, deliveryStrategy
+        case errorMessage, attemptCount, failedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.cascadeId = try c.decode(String.self, forKey: .cascadeId)
+        self.stepIndex = try c.decode(Int.self, forKey: .stepIndex)
+        self.message = try c.decode(String.self, forKey: .message)
+        self.attachments = try c.decodeIfPresent([ComposerAttachmentChip].self, forKey: .attachments) ?? []
+        self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
+        self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage) ?? "Failed to send message"
+        self.attemptCount = try c.decodeIfPresent(Int.self, forKey: .attemptCount) ?? 0
+        self.failedAt = try c.decodeIfPresent(Date.self, forKey: .failedAt) ?? Date()
     }
 }
 
@@ -122,15 +190,50 @@ public actor LocalProjectionStore {
     public static let defaultMaxPersistedStepFiles = 80
     public static let defaultMaxPersistedStepsBytes = 40 * 1024 * 1024
 
+    private final class StepCacheReadMirror: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache: [String: [CascadeStep]] = [:]
+
+        func get(_ cascadeId: String) -> [CascadeStep]? {
+            guard !cascadeId.isEmpty else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            guard let steps = cache[cascadeId], !steps.isEmpty else { return nil }
+            return steps
+        }
+
+        func set(_ steps: [CascadeStep], for cascadeId: String) {
+            guard !cascadeId.isEmpty else { return }
+            lock.lock()
+            cache[cascadeId] = steps
+            lock.unlock()
+        }
+
+        func remove(_ cascadeId: String) {
+            guard !cascadeId.isEmpty else { return }
+            lock.lock()
+            cache.removeValue(forKey: cascadeId)
+            lock.unlock()
+        }
+
+        func removeAll() {
+            lock.lock()
+            cache.removeAll()
+            lock.unlock()
+        }
+    }
+
     private let storageDirectory: URL
     private let hostsDirectory: URL
     private let legacyMigrationSourceDirectory: URL?
     private let maxInMemoryStepCascades: Int
     private let maxPersistedStepFiles: Int
     private let maxPersistedStepsBytes: Int
+    private let stepReadMirror = StepCacheReadMirror()
     private var cachedSummaries: [CascadeSummary] = []
     private var cachedStepsByCascade: [String: [CascadeStep]] = [:]
     private var cachedStepsAccessOrder: [String] = []
+    private var persistedStepFileBytesByName: [String: Int]? = nil
     private var cachedProjects: [ProjectWorkspace] = []
     private var cachedHostProjections: [String: HostProjectionSnapshot] = [:]
     private var hasLoadedHostProjectionsFromDisk: Bool = false
@@ -144,6 +247,8 @@ public actor LocalProjectionStore {
     private var cachedCustomizations: CustomizationsCatalog?
     private var outboxQueue: [OutboxEntry] = []
     private var hasLoadedOutboxFromDisk: Bool = false
+    private var failedSendsByCascade: [String: PersistedFailedSendRecord] = [:]
+    private var hasLoadedFailedSendsFromDisk: Bool = false
 
     private var didEnsureStorageDirectories: Bool = false
     private var didAttemptLegacyMigration: Bool = false
@@ -441,15 +546,55 @@ public actor LocalProjectionStore {
 
     private func recordInMemoryStepCache(_ steps: [CascadeStep], for cascadeId: String) {
         cachedStepsByCascade[cascadeId] = steps
+        stepReadMirror.set(steps, for: cascadeId)
         cachedStepsAccessOrder.removeAll { $0 == cascadeId }
         cachedStepsAccessOrder.append(cascadeId)
         while cachedStepsAccessOrder.count > maxInMemoryStepCascades {
             let evicted = cachedStepsAccessOrder.removeFirst()
             cachedStepsByCascade.removeValue(forKey: evicted)
+            stepReadMirror.remove(evicted)
         }
     }
 
-    private func prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+    /// Lock-protected, zero-disk-I/O synchronous lookup for steps already warmed or saved in memory.
+    /// Safe to call from the main thread on Frame 0 before entering a conversation.
+    nonisolated public func peekCachedSteps(cascadeId: String) -> [CascadeStep]? {
+        stepReadMirror.get(cascadeId)
+    }
+
+    private func ensurePersistedStepFileIndexLoaded() -> [String: Int] {
+        if let existing = persistedStepFileBytesByName {
+            return existing
+        }
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.fileSizeKey]
+        var index: [String: Int] = [:]
+        if let urls = try? fm.contentsOfDirectory(
+            at: storageDirectory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls {
+                let name = url.lastPathComponent
+                guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
+                let size = (try? url.resourceValues(forKeys: keys))?.fileSize ?? 0
+                index[name] = size
+            }
+        }
+        persistedStepFileBytesByName = index
+        return index
+    }
+
+    private func prunePersistedStepFilesIfNeeded(protectingFileName: String, writtenByteSize: Int? = nil) {
+        var index = ensurePersistedStepFileIndexLoaded()
+        if let writtenByteSize {
+            index[protectingFileName] = writtenByteSize
+            persistedStepFileBytesByName = index
+        }
+        let trackedBytes = index.values.reduce(0, +)
+        guard index.count > maxPersistedStepFiles || trackedBytes > maxPersistedStepsBytes else {
+            return
+        }
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         guard let urls = try? fm.contentsOfDirectory(
@@ -467,6 +612,7 @@ public actor LocalProjectionStore {
         }
         var entries: [StepFileEntry] = []
         var totalBytes = 0
+        var freshIndex: [String: Int] = [:]
         for url in urls {
             let name = url.lastPathComponent
             guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
@@ -474,8 +620,10 @@ public actor LocalProjectionStore {
             let size = vals?.fileSize ?? 0
             let mod = vals?.contentModificationDate ?? .distantPast
             totalBytes += size
+            freshIndex[name] = size
             entries.append(StepFileEntry(url: url, name: name, modifiedAt: mod, byteSize: size))
         }
+        persistedStepFileBytesByName = freshIndex
         guard entries.count > maxPersistedStepFiles || totalBytes > maxPersistedStepsBytes else {
             return
         }
@@ -497,8 +645,10 @@ public actor LocalProjectionStore {
             if (try? fm.removeItem(at: entry.url)) != nil {
                 remainingCount -= 1
                 remainingBytes = max(0, remainingBytes - entry.byteSize)
+                freshIndex.removeValue(forKey: entry.name)
             }
         }
+        persistedStepFileBytesByName = freshIndex
     }
 
     public func loadProjectedSteps(cascadeId: String) -> [CascadeStep] {
@@ -513,7 +663,7 @@ public actor LocalProjectionStore {
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
         }
-        let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
+        let sanitized = CascadeStep.canonicalizeSteps(decoded.map { $0.sanitizingLegacyCorruptedMcpStep() })
         recordInMemoryStepCache(sanitized, for: cascadeId)
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         return sanitized
@@ -526,8 +676,20 @@ public actor LocalProjectionStore {
         let file = storageDirectory.appendingPathComponent(fileName)
         if let data = try? JSONEncoder().encode(steps) {
             writeAtomically(data, to: file)
-            prunePersistedStepFilesIfNeeded(protectingFileName: fileName)
+            prunePersistedStepFilesIfNeeded(protectingFileName: fileName, writtenByteSize: data.count)
         }
+    }
+
+    public func removeProjectedSteps(for cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        cachedStepsByCascade.removeValue(forKey: cascadeId)
+        cachedStepsAccessOrder.removeAll { $0 == cascadeId }
+        stepReadMirror.remove(cascadeId)
+        let safeKey = Self.sanitizedFileKey(for: cascadeId)
+        let fileName = "steps_\(safeKey).json"
+        let file = storageDirectory.appendingPathComponent(fileName)
+        try? FileManager.default.removeItem(at: file)
+        persistedStepFileBytesByName?.removeValue(forKey: fileName)
     }
 
     public func loadProjectedStepsBatch(cascadeIds: [String]) -> [String: [CascadeStep]] {
@@ -718,6 +880,16 @@ public actor LocalProjectionStore {
         }
     }
 
+    public func updateOutboxEntry(_ entry: OutboxEntry) {
+        ensureOutboxLoaded()
+        if let idx = outboxQueue.firstIndex(where: { $0.id == entry.id }) {
+            outboxQueue[idx] = entry
+        } else {
+            outboxQueue.append(entry)
+        }
+        persistOutbox()
+    }
+
     public func removeOutboxEntry(id: UUID) {
         ensureOutboxLoaded()
         let before = outboxQueue.count
@@ -735,6 +907,51 @@ public actor LocalProjectionStore {
         return items
     }
 
+    private func ensureFailedSendsLoaded() {
+        migrateFromLegacyCachesIfNeeded()
+        guard !hasLoadedFailedSendsFromDisk else { return }
+        hasLoadedFailedSendsFromDisk = true
+        let file = storageDirectory.appendingPathComponent("failed_sends.json")
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode([PersistedFailedSendRecord].self, from: data) else {
+            return
+        }
+        var map: [String: PersistedFailedSendRecord] = [:]
+        for item in decoded where !item.cascadeId.isEmpty {
+            map[item.cascadeId] = item
+        }
+        failedSendsByCascade = map
+    }
+
+    private func persistFailedSends() {
+        let file = storageDirectory.appendingPathComponent("failed_sends.json")
+        if failedSendsByCascade.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+        } else if let data = try? JSONEncoder().encode(Array(failedSendsByCascade.values)) {
+            writeAtomically(data, to: file)
+        }
+    }
+
+    public func loadFailedSends() -> [PersistedFailedSendRecord] {
+        ensureFailedSendsLoaded()
+        return Array(failedSendsByCascade.values)
+    }
+
+    public func saveFailedSend(_ record: PersistedFailedSendRecord) {
+        guard !record.cascadeId.isEmpty else { return }
+        ensureFailedSendsLoaded()
+        failedSendsByCascade[record.cascadeId] = record
+        persistFailedSends()
+    }
+
+    public func removeFailedSend(cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        ensureFailedSendsLoaded()
+        if failedSendsByCascade.removeValue(forKey: cascadeId) != nil {
+            persistFailedSends()
+        }
+    }
+
     /// Clears persisted conversation summaries, per-host shards, paired host roster, projects,
     /// automations, and per-cascade step caches on explicit sign-out / disconnect.
     public func clearCachedProjections() {
@@ -747,8 +964,12 @@ public actor LocalProjectionStore {
         cachedAutomations.removeAll()
         cachedStepsByCascade.removeAll()
         cachedStepsAccessOrder.removeAll()
+        stepReadMirror.removeAll()
+        persistedStepFileBytesByName = nil
         cachedModelCatalog = nil
         cachedUsageQuota = nil
+        failedSendsByCascade.removeAll()
+        hasLoadedFailedSendsFromDisk = true
 
         let fm = FileManager.default
         let fixedFiles = [
@@ -757,7 +978,8 @@ public actor LocalProjectionStore {
             "hosts_projection.json",
             "automations_projection.json",
             "model_catalog.json",
-            "usage_quota.json"
+            "usage_quota.json",
+            "failed_sends.json"
         ]
         for name in fixedFiles {
             try? fm.removeItem(at: storageDirectory.appendingPathComponent(name))

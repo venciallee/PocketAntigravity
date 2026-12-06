@@ -7,9 +7,27 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
+import dev.antigravity.shared.model.NotificationTransitionPolicy
+
+/**
+ * Pure Kotlin presentation model describing an Android status-transition alert notification
+ * (approval gate, natural completion, or error).
+ */
+data class StatusAlertNotificationSpec(
+    val notificationId: Int,
+    val channelId: String,
+    val cascadeId: String,
+    val title: String,
+    val body: String,
+    val isApproval: Boolean,
+    val requiresBiometricApprovalAction: Boolean,
+    val hasDenyAction: Boolean,
+    val priority: Int,
+)
 
 /**
  * Pure Kotlin presentation model describing an Android 16 Live Update notification.
@@ -72,6 +90,8 @@ class LiveUpdateDismissTracker {
 object AndroidLiveUpdateBuilder {
     const val CHANNEL_LIVE_PROGRESS: String = "antigravity_live_progress"
     const val CHANNEL_WAITING_ALERTS: String = "antigravity_waiting_alerts"
+    const val CHANNEL_STATUS_ALERTS: String = "antigravity_status_alerts"
+    const val GROUP_STATUS_ALERTS: String = "com.thousandtimes.pocketagy.group.STATUS_ALERTS"
 
     const val ACTION_APPROVE_BIOMETRIC: String = "com.thousandtimes.pocketagy.action.APPROVE_BIOMETRIC"
     const val ACTION_DENY: String = "com.thousandtimes.pocketagy.action.DENY"
@@ -86,6 +106,7 @@ object AndroidLiveUpdateBuilder {
     private const val COLOR_WAITING: Int = 0xFFEBB365.toInt()
     private const val COLOR_DONE: Int = 0xFF57C88A.toInt()
     private const val COLOR_STALE: Int = 0xFF94A3B8.toInt()
+    private const val COLOR_ERROR: Int = 0xFFF07167.toInt()
     private const val COLOR_TRACK: Int = 0xFF2A3142.toInt()
 
     fun ensureChannels(context: Context) {
@@ -113,8 +134,112 @@ object AndroidLiveUpdateBuilder {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
+        val statusChannel = NotificationChannel(
+            CHANNEL_STATUS_ALERTS,
+            "Agent Run Status",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Alerts when an agent task completes or encounters an error"
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         manager.createNotificationChannel(progressChannel)
         manager.createNotificationChannel(waitingChannel)
+        manager.createNotificationChannel(statusChannel)
+    }
+
+    /**
+     * Deterministic per-cascade notification ID (distinct from `AgentProgressForegroundService.NOTIFICATION_ID`)
+     * so multiple conversations waiting for approval display independently and clear surgically per conversation.
+     */
+    fun alertNotificationId(cascadeId: String): Int {
+        val hash = cascadeId.trim().hashCode() and 0x0FFF_FFFF
+        return 50_000 + (hash % 100_000)
+    }
+
+    fun buildStatusAlertSpec(
+        event: ConversationNotificationEvent,
+        isChinese: Boolean = false,
+    ): StatusAlertNotificationSpec {
+        val preview = event.pendingActionPreview?.trim()?.takeIf { it.isNotEmpty() }
+        val isApproval = event.isApproval ||
+            event.newStatus == CortexStepStatus.WAITING ||
+            event.newStatus == CortexStepStatus.BLOCKED
+        val title = event.title.trim().ifEmpty { if (isChinese) "代理任务" else "Agent task" }
+        val body = when {
+            isApproval && preview != null ->
+                if (isChinese) "需要你确认：$preview" else "Confirmation required: $preview"
+            isApproval ->
+                if (isChinese) "$title 需要你确认后继续" else "Approval or input required in $title"
+            event.newStatus == CortexStepStatus.ERROR ->
+                if (isChinese) "$title 执行出错" else "Run encountered an error in $title"
+            else ->
+                if (isChinese) "$title 已完成" else "Agent finished working on $title"
+        }
+        val highPriority = isApproval || event.newStatus == CortexStepStatus.ERROR
+        return StatusAlertNotificationSpec(
+            notificationId = alertNotificationId(event.cascadeId),
+            channelId = if (highPriority) CHANNEL_WAITING_ALERTS else CHANNEL_STATUS_ALERTS,
+            cascadeId = event.cascadeId,
+            title = title,
+            body = body,
+            isApproval = isApproval,
+            requiresBiometricApprovalAction = isApproval,
+            hasDenyAction = isApproval,
+            priority = if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
+        )
+    }
+
+    fun buildStatusAlertNotification(
+        context: Context,
+        event: ConversationNotificationEvent,
+        contentIntent: PendingIntent,
+        approveIntent: PendingIntent? = null,
+        denyIntent: PendingIntent? = null,
+        isChinese: Boolean = false,
+    ): Notification {
+        ensureChannels(context)
+        val spec = buildStatusAlertSpec(event = event, isChinese = isChinese)
+        val accentColor = when {
+            spec.isApproval -> COLOR_WAITING
+            event.newStatus == CortexStepStatus.ERROR -> COLOR_ERROR
+            else -> COLOR_DONE
+        }
+        val builder = NotificationCompat.Builder(context, spec.channelId)
+            .setSmallIcon(R.drawable.ic_stat_brand)
+            .setColor(accentColor)
+            .setContentTitle(spec.title)
+            .setContentText(spec.body)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(spec.title)
+                    .bigText(spec.body),
+            )
+            .setContentIntent(contentIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setPriority(spec.priority)
+            .setCategory(
+                if (spec.isApproval) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS,
+            )
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setGroup(GROUP_STATUS_ALERTS)
+
+        if (spec.requiresBiometricApprovalAction && approveIntent != null) {
+            builder.addAction(
+                android.R.drawable.ic_lock_lock,
+                if (isChinese) "允许" else "Allow",
+                approveIntent,
+            )
+        }
+        if (spec.hasDenyAction && denyIntent != null) {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                if (isChinese) "拒绝" else "Deny",
+                denyIntent,
+            )
+        }
+        return builder.build()
     }
 
     fun canPostPromotedNotifications(context: Context): Boolean {
@@ -190,8 +315,10 @@ object AndroidLiveUpdateBuilder {
             isChinese = isChinese,
         )
 
+        val staleTaskCount = (waitingCount + runningCount).coerceAtLeast(1)
+
         val subtitle = when {
-            isStale -> if (isChinese) "后台同步已暂停 · 点击刷新" else "Background sync paused · Tap to refresh"
+            isStale -> if (isChinese) "后台未实时同步 · 点击查看最新进度" else "Not live in background · Tap to check"
             !snapshot.actionFeedback.isNullOrBlank() -> snapshot.actionFeedback!!
             snapshot.phase == LiveProgressPhase.RUNNING -> {
                 val action = localizedAction.ifBlank { "${snapshot.workspaceName} · ${snapshot.hostName}" }
@@ -225,7 +352,13 @@ object AndroidLiveUpdateBuilder {
         }
 
         val shortCriticalText = when {
-            isStale -> if (isChinese) "未同步" else "Paused"
+            isStale -> if (isChinese) {
+                "$staleTaskCount 任务"
+            } else if (staleTaskCount == 1) {
+                "1 task"
+            } else {
+                "$staleTaskCount tasks"
+            }
             snapshot.phase == LiveProgressPhase.WAITING_APPROVAL ->
                 if (waitingCount > 1) {
                     if (isChinese) "待确认 $waitingCount" else "$waitingCount Approve"
@@ -313,10 +446,11 @@ object AndroidLiveUpdateBuilder {
         denyIntent: PendingIntent? = null,
         stopIntent: PendingIntent? = null,
         dismissIntent: PendingIntent? = null,
+        isChineseOverride: Boolean? = null,
     ): Notification {
         runCatching { ensureChannels(context) }
 
-        val isChinese = java.util.Locale.getDefault().language.lowercase().startsWith("zh")
+        val isChinese = isChineseOverride ?: java.util.Locale.getDefault().language.lowercase().startsWith("zh")
         val spec = buildRenderSpec(snapshot, isChinese = isChinese)
         val channelId = if (!spec.isStale && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) {
             CHANNEL_WAITING_ALERTS
@@ -431,24 +565,13 @@ object AndroidLiveUpdateBuilder {
         previousStatus: CortexStepStatus,
         nextStatus: CortexStepStatus,
         wasManuallyCancelled: Boolean,
-    ): Boolean {
-        if (wasManuallyCancelled) return false
-        if (previousStatus == nextStatus) return false
-        return when (nextStatus) {
-            CortexStepStatus.WAITING,
-            CortexStepStatus.BLOCKED,
-            CortexStepStatus.ERROR,
-            -> true
-
-            CortexStepStatus.DONE -> previousStatus == CortexStepStatus.IN_PROGRESS ||
-                previousStatus == CortexStepStatus.WAITING ||
-                previousStatus == CortexStepStatus.PENDING
-
-            CortexStepStatus.CANCELLED,
-            CortexStepStatus.IN_PROGRESS,
-            CortexStepStatus.PENDING,
-            CortexStepStatus.UNSPECIFIED,
-            -> false
-        }
-    }
+        notificationsEnabled: Boolean = true,
+        suppressManualStopNotification: Boolean = true,
+    ): Boolean = NotificationTransitionPolicy.shouldNotify(
+        previousStatus = previousStatus,
+        newStatus = nextStatus,
+        wasManuallyCancelled = wasManuallyCancelled,
+        notificationsEnabled = notificationsEnabled,
+        suppressManualStopNotification = suppressManualStopNotification,
+    )
 }

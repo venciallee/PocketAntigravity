@@ -39,8 +39,17 @@ object AntigravityMotion {
             spring(dampingRatio = 0.95f, stiffness = 460f)
         }
 
-    fun drawerSettleSpring(profile: AntigravityDesignProfile): SpringSpec<Float> =
-        if (profile.usesExpressiveMotion) {
+    fun drawerSettleSpring(
+        profile: AntigravityDesignProfile,
+        isClosing: Boolean = false,
+    ): SpringSpec<Float> =
+        if (isClosing) {
+            if (profile.usesExpressiveMotion) {
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f)
+            } else {
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)
+            }
+        } else if (profile.usesExpressiveMotion) {
             spring(dampingRatio = 0.85f, stiffness = 390f)
         } else {
             spring(dampingRatio = 0.93f, stiffness = 420f)

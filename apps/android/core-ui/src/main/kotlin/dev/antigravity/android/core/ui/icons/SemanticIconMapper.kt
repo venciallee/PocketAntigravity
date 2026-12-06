@@ -29,11 +29,13 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -59,6 +61,10 @@ fun SemanticIcon.toMaterialIcon(): ImageVector = when (this) {
     SemanticIcon.EMBED_HTML_WIDGET -> Icons.Rounded.Widgets
     SemanticIcon.EMBED_IMAGE -> Icons.Rounded.Image
     SemanticIcon.EMBED_SVG -> Icons.Rounded.Brush
+    SemanticIcon.EMBED_VIDEO -> Icons.Rounded.SmartDisplay
+    SemanticIcon.EMBED_AUDIO -> Icons.Rounded.GraphicEq
+    SemanticIcon.EMBED_PDF -> Icons.Rounded.PictureAsPdf
+    SemanticIcon.EMBED_DOCUMENT -> Icons.Rounded.Description
     SemanticIcon.EMBED_MARKDOWN -> Icons.Rounded.Description
     SemanticIcon.EMBED_WEB_LINK -> Icons.Rounded.Public
     SemanticIcon.EMBED_SIDECAR -> Icons.Rounded.Extension

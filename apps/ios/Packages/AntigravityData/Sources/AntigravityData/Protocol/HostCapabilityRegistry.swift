@@ -101,6 +101,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case agentStatePaging
     case analyticsFeedback
     case workspaceFileSearch
+    case remoteDirectoryBrowser
 
     public var displayTitle: String {
         switch self {
@@ -123,6 +124,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .agentStatePaging: return "Agent State Step Paging"
         case .analyticsFeedback: return "Response Feedback Telemetry"
         case .workspaceFileSearch: return "Workspace File Search (@ Mentions)"
+        case .remoteDirectoryBrowser: return "Remote Folder Browser"
         }
     }
 
@@ -135,7 +137,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .turnDiff, .gitVcs, .conversationOverview, .sideQuestion,
              .permissionPreset, .customizationsCatalog,
              .fullTextSearch, .backgroundTaskControl, .thinkingEffortExtra,
-             .orchestratorModels, .usageQuota, .workspaceFileSearch:
+             .orchestratorModels, .usageQuota, .workspaceFileSearch, .remoteDirectoryBrowser:
             return AntigravitySemVer(major: 2, minor: 33, patch: 0)
         case .revertToStep:
             return AntigravitySemVer(major: 2, minor: 15, patch: 0)
@@ -174,6 +176,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
         case .analyticsFeedback: return ["RecordAnalyticsEvent"]
         case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
+        case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
         case .thinkingEffortExtra, .orchestratorModels, .usageQuota, .streamChunking:
             return []
         }
@@ -216,6 +219,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .analyticsFeedback
         case "SearchWorkspaceFiles":
             return .workspaceFileSearch
+        case "GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory":
+            return .remoteDirectoryBrowser
         default:
             return nil
         }
@@ -250,6 +255,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         "OpenWorkspaceInFinder",
         "ProjectUpdatesStream",
         "ReadArtifactFile",
+        "ReadFile",
         "ReadProject",
         "SendPlanReviewComments",
         "SendUserCascadeMessage",
@@ -884,6 +890,7 @@ public enum ProtocolCompatibilityEngine: Sendable {
         case "EXTRA": return "HIGH"
         case "extra": return "high"
         case "THINKING_EFFORT_EXTRA", "THINKING_EFFORT_XHIGH": return "THINKING_EFFORT_HIGH"
+        case "PERMISSION_SCOPE_GLOBAL", "PERMISSION_SCOPE_WORKSPACE", "PERMISSION_SCOPE_PROJECT": return "PERMISSION_SCOPE_CONVERSATION"
         case "PERMISSION_SCOPE_CONVERSATION", "PERMISSION_SCOPE_ALWAYS": return "PERMISSION_SCOPE_TURN"
         case "PERMISSION_SCOPE_TURN": return "PERMISSION_SCOPE_ONCE"
         case "ARTIFACT_REVIEW_MODE_TURBO": return "ARTIFACT_REVIEW_MODE_AUTO"

@@ -94,6 +94,8 @@ public data class PermissionInteractionSpec(
     public val reason: String? = null,
     public val pluginName: String? = null,
     public val toolIconName: String? = null,
+    public val actionDescription: String? = null,
+    public val shellName: String? = null,
 )
 
 @Serializable
@@ -192,7 +194,11 @@ public data class CascadeUserInteractionPayload(
     public val genericConfirm: Boolean? = null,
     public val approvalScope: String? = null,
     public val rawMemberKey: String? = null,
+    public val trajectoryId: String? = null,
 ) {
+    /** Authoritative `CascadeUserInteraction.trajectory_id` (falls back to [cascadeId]). */
+    public val effectiveTrajectoryId: String
+        get() = trajectoryId?.trim()?.takeIf { it.isNotEmpty() } ?: cascadeId
     @Serializable
     public data class RunCommandAnswer(
         public val confirm: Boolean,

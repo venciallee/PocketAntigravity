@@ -26,6 +26,7 @@ import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import dev.antigravity.shared.domain.DurableOutboxEntry
+import dev.antigravity.shared.domain.FailedSendRequest
 import dev.antigravity.shared.domain.HostProjectionShard
 import dev.antigravity.shared.domain.ProjectionStoragePort
 import dev.antigravity.shared.model.CascadeStep
@@ -39,6 +40,7 @@ import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
 import dev.antigravity.shared.platform.SilentCookieRenewalResult
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -228,41 +230,84 @@ class AndroidSecretStore(
  */
 class AndroidNetworkReachabilityMonitor(
     context: Context,
+    private val unsatisfiedDebounceMs: Long = ConnectionPowerPolicy.NETWORK_UNSATISFIED_DEBOUNCE_MS,
 ) : NetworkReachabilityMonitoring {
     private val connectivityManager: ConnectivityManager? =
         context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
+    private val debounceHandler = Handler(Looper.getMainLooper())
     private var activeCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastEmittedStatus: NetworkReachabilityStatus? = null
+    private var pendingUnsatisfiedRunnable: Runnable? = null
 
     @SuppressLint("MissingPermission")
     override fun start(onChange: (NetworkReachabilityStatus) -> Unit) {
         synchronized(lock) {
             stopLocked()
             val manager = connectivityManager ?: run {
+                lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
                 onChange(NetworkReachabilityStatus.Unsatisfied)
                 return
             }
 
-            onChange(currentSnapshot(manager))
+            fun dispatchStatus(status: NetworkReachabilityStatus, allowDebounce: Boolean) {
+                var emitImmediately: NetworkReachabilityStatus? = null
+                synchronized(lock) {
+                    if (status.isSatisfied) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (!allowDebounce || lastEmittedStatus == null || unsatisfiedDebounceMs <= 0L) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied && pendingUnsatisfiedRunnable == null) {
+                        val runnable = Runnable {
+                            var shouldEmit = false
+                            synchronized(lock) {
+                                pendingUnsatisfiedRunnable = null
+                                if (activeCallback != null && lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied) {
+                                    lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
+                                    shouldEmit = true
+                                }
+                            }
+                            if (shouldEmit) {
+                                onChange(NetworkReachabilityStatus.Unsatisfied)
+                            }
+                        }
+                        pendingUnsatisfiedRunnable = runnable
+                        debounceHandler.postDelayed(runnable, unsatisfiedDebounceMs)
+                    }
+                }
+                emitImmediately?.let(onChange)
+            }
+
+            dispatchStatus(currentSnapshot(manager), allowDebounce = false)
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onChange(snapshotFor(network, manager.getNetworkCapabilities(network)))
+                    dispatchStatus(snapshotFor(network, manager.getNetworkCapabilities(network)), allowDebounce = true)
                 }
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
                 ) {
-                    onChange(snapshotFor(network, networkCapabilities))
+                    dispatchStatus(snapshotFor(network, networkCapabilities), allowDebounce = true)
                 }
 
                 override fun onLost(network: Network) {
-                    onChange(currentSnapshot(manager))
+                    dispatchStatus(currentSnapshot(manager), allowDebounce = true)
                 }
 
                 override fun onUnavailable() {
-                    onChange(NetworkReachabilityStatus.Unsatisfied)
+                    dispatchStatus(NetworkReachabilityStatus.Unsatisfied, allowDebounce = true)
                 }
             }
 
@@ -270,7 +315,7 @@ class AndroidNetworkReachabilityMonitor(
                 manager.registerDefaultNetworkCallback(callback)
                 activeCallback = callback
             }.onFailure {
-                onChange(currentSnapshot(manager))
+                dispatchStatus(currentSnapshot(manager), allowDebounce = false)
             }
         }
     }
@@ -282,6 +327,9 @@ class AndroidNetworkReachabilityMonitor(
     }
 
     private fun stopLocked() {
+        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+        pendingUnsatisfiedRunnable = null
+        lastEmittedStatus = null
         val callback = activeCallback ?: return
         activeCallback = null
         runCatching {
@@ -346,7 +394,10 @@ class AndroidPreferencesStore(
 ) : KeyValuePreferencesStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
-    override fun getString(key: String): String? = prefs.getString(key, null)
+    override fun getString(key: String): String? {
+        AntigravityPerfTrace.recordPreferencesReadIfMainThread()
+        return prefs.getString(key, null)
+    }
 
     override fun putString(key: String, value: String?) {
         prefs.edit().apply {
@@ -369,6 +420,9 @@ class AndroidProjectionStorage(
     private val effectiveMaxPersistedStepsBytes: Long = maxPersistedStepsBytes.coerceAtLeast(64L * 1024L)
     private val fileLocks = ConcurrentHashMap<String, Mutex>()
     private val stepsPruneLock = Mutex()
+    // Guarded by stepsPruneLock. Lazily populated from disk once so routine saveSteps calls
+    // avoid rescanning projectionsDir on every write when file count and byte budgets are healthy.
+    private var persistedStepFileBytesByName: MutableMap<String, Long>? = null
     private val stepsCacheLock = Any()
     private val stepsMemoryCache = object : LinkedHashMap<String, List<CascadeStep>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CascadeStep>>?): Boolean =
@@ -471,29 +525,83 @@ class AndroidProjectionStorage(
         }
     }
 
+    override fun peekCachedSteps(cascadeId: String): List<CascadeStep>? {
+        if (cascadeId.isBlank()) return null
+        return synchronized(stepsCacheLock) {
+            stepsMemoryCache[cascadeId]?.takeIf { it.isNotEmpty() }
+        }
+    }
+
     override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
         synchronized(stepsCacheLock) {
             stepsMemoryCache[cascadeId] = steps
         }
         val fileName = stepsFileName(cascadeId)
+        val encoded = PlatformJson.encodeToString(steps)
+        val writtenBytes = encoded.toByteArray(Charsets.UTF_8).size.toLong()
         withContext(Dispatchers.IO) {
             lockFor(fileName).withLock {
-                writeText(fileName, PlatformJson.encodeToString(steps))
+                writeText(fileName, encoded)
             }
-            prunePersistedStepFilesIfNeeded(protectingFileName = fileName)
+            prunePersistedStepFilesIfNeeded(
+                protectingFileName = fileName,
+                writtenBytes = writtenBytes,
+            )
         }
     }
 
-    private suspend fun prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+    override suspend fun removeSteps(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        synchronized(stepsCacheLock) {
+            stepsMemoryCache.remove(cascadeId)
+        }
+        val fileName = stepsFileName(cascadeId)
+        withContext(Dispatchers.IO) {
+            lockFor(fileName).withLock {
+                delete(fileName)
+            }
+            stepsPruneLock.withLock {
+                persistedStepFileBytesByName?.remove(fileName)
+            }
+        }
+    }
+
+    private suspend fun prunePersistedStepFilesIfNeeded(
+        protectingFileName: String,
+        writtenBytes: Long,
+    ) {
         stepsPruneLock.withLock {
-            val files = projectionsDir.listFiles { file ->
-                file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
-            } ?: return@withLock
-            var totalBytes = files.sumOf { it.length() }
-            var remainingCount = files.size
+            val index = persistedStepFileBytesByName ?: buildPersistedStepFileIndex().also {
+                persistedStepFileBytesByName = it
+            }
+            index[protectingFileName] = writtenBytes
+
+            var totalBytes = 0L
+            for (bytes in index.values) {
+                totalBytes += bytes
+            }
+            var remainingCount = index.size
             if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
                 return@withLock
             }
+
+            // Over budget: scan disk once for authoritative modification timestamps and exact sizes.
+            val files = projectionsDir.listFiles { file ->
+                file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
+            } ?: return@withLock
+            val refreshed = HashMap<String, Long>(files.size)
+            totalBytes = 0L
+            for (file in files) {
+                val len = file.length()
+                refreshed[file.name] = len
+                totalBytes += len
+            }
+            remainingCount = files.size
+            if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
+                persistedStepFileBytesByName = refreshed
+                return@withLock
+            }
+
             val sortedOldestFirst = files.sortedWith(
                 compareBy<File> { it.lastModified() }.thenBy { it.name },
             )
@@ -506,9 +614,22 @@ class AndroidProjectionStorage(
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     remainingCount -= 1
                     totalBytes = (totalBytes - fileBytes).coerceAtLeast(0L)
+                    refreshed.remove(file.name)
                 }
             }
+            persistedStepFileBytesByName = refreshed
         }
+    }
+
+    private fun buildPersistedStepFileIndex(): MutableMap<String, Long> {
+        val files = projectionsDir.listFiles { file ->
+            file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
+        } ?: return HashMap()
+        val index = HashMap<String, Long>(files.size)
+        for (file in files) {
+            index[file.name] = file.length()
+        }
+        return index
     }
 
     override suspend fun loadPendingOutbox(): List<DurableOutboxEntry> = withContext(Dispatchers.IO) {
@@ -534,6 +655,23 @@ class AndroidProjectionStorage(
         }
     }
 
+    override suspend fun updateOutbox(entry: DurableOutboxEntry) {
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_PENDING_OUTBOX).withLock {
+                val existing = readText(FILE_PENDING_OUTBOX)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<DurableOutboxEntry>>(raw) }.getOrNull()
+                }.orEmpty().toMutableList()
+                val idx = existing.indexOfFirst { it.id == entry.id }
+                if (idx >= 0) {
+                    existing[idx] = entry
+                } else {
+                    existing.add(entry)
+                }
+                writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
     override suspend fun removeOutbox(entryId: String) {
         withContext(Dispatchers.IO) {
             lockFor(FILE_PENDING_OUTBOX).withLock {
@@ -542,6 +680,39 @@ class AndroidProjectionStorage(
                 }.orEmpty()
                 val updated = existing.filterNot { it.id == entryId }
                 writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(updated))
+            }
+        }
+    }
+
+    override suspend fun loadFailedSends(): List<FailedSendRequest> = withContext(Dispatchers.IO) {
+        lockFor(FILE_FAILED_SENDS).withLock {
+            val raw = readText(FILE_FAILED_SENDS) ?: return@withLock emptyList()
+            runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    override suspend fun saveFailedSend(request: FailedSendRequest) {
+        if (request.cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty().filterNot { it.cascadeId == request.cascadeId } + request
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
+    override suspend fun removeFailedSend(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty()
+                val updated = existing.filterNot { it.cascadeId == cascadeId }
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(updated))
             }
         }
     }
@@ -557,6 +728,9 @@ class AndroidProjectionStorage(
                         runCatching { file.deleteRecursively() }
                     }
                 }
+            }
+            stepsPruneLock.withLock {
+                persistedStepFileBytesByName = null
             }
         }
     }
@@ -580,6 +754,7 @@ class AndroidProjectionStorage(
         private const val FILE_HOST_SHARDS = "host_shards.json"
         private const val FILE_KNOWN_HOSTS = "known_hosts.json"
         private const val FILE_PENDING_OUTBOX = "pending_outbox.json"
+        private const val FILE_FAILED_SENDS = "failed_sends.json"
         private const val MAX_CACHED_CONVERSATIONS = 48
         const val DEFAULT_MAX_PERSISTED_STEP_FILES = 80
         const val DEFAULT_MAX_PERSISTED_STEPS_BYTES = 40L * 1024L * 1024L

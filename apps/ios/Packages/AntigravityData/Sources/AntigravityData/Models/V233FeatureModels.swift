@@ -2004,6 +2004,7 @@ public struct VoiceDictationDraftSession: Sendable, Equatable {
 /// `shared/core-model/VoiceDictationLanguage.kt` (`VoiceWaveformNormalizer`).
 public enum VoiceWaveformNormalizer {
     public static let defaultBarCount: Int = 36
+    public static let stepIntervalSeconds: Double = 0.055
 
     private static let linearNoiseFloorRms: Double = 0.004
     private static let linearMinDb: Double = -50.0
@@ -2011,6 +2012,9 @@ public enum VoiceWaveformNormalizer {
 
     private static let androidMinRmsDb: Float = -0.5
     private static let androidMaxRmsDb: Float = 10.0
+
+    private static let attackTimeConstantSeconds: Double = 0.045
+    private static let releaseTimeConstantSeconds: Double = 0.115
 
     public static func initialSamples(count: Int = defaultBarCount) -> [Float] {
         guard count > 0 else { return [] }
@@ -2040,6 +2044,23 @@ public enum VoiceWaveformNormalizer {
             ? (prev * 0.30 + next * 0.70)
             : (prev * 0.62 + next * 0.38)
         return blended < 0.02 ? 0 : min(max(blended, 0), 1)
+    }
+
+    /// Applies frame-rate-independent fast-attack / natural-decay envelope smoothing so 60Hz and
+    /// 120Hz ProMotion displays converge along the exact same acoustic curve.
+    public static func smoothLevelForDelta(
+        previous: Float,
+        incoming: Float,
+        deltaSeconds: Double
+    ) -> Float {
+        let prev = min(max(previous, 0), 1)
+        let next = min(max(incoming, 0), 1)
+        guard deltaSeconds.isFinite, deltaSeconds > 0 else { return prev }
+        let clampedDt = min(max(deltaSeconds, 0), 0.25)
+        let tau = next >= prev ? attackTimeConstantSeconds : releaseTimeConstantSeconds
+        let alpha = Float(min(max(1.0 - exp(-clampedDt / tau), 0), 1))
+        let blended = prev + (next - prev) * alpha
+        return (blended < 0.015 && next <= 0.015) ? 0 : min(max(blended, 0), 1)
     }
 
     /// Shifts a rolling waveform buffer left by 1 slot and appends `sample` at the right edge.
@@ -2204,6 +2225,42 @@ public struct ConversationTurnSummary: Codable, Sendable, Equatable, Identifiabl
     }
 }
 
+/// Structured local notification payload emitted when a live conversation transitions
+/// into a user-notifiable state (approval required, run completed, or error).
+public struct LocalNotificationEvent: Sendable, Equatable {
+    public let id: String
+    public let cascadeId: String
+    public let title: String
+    public let body: String
+    public let newStatus: CortexStepStatus
+    public let isApproval: Bool
+    public let stepIndex: Int
+    public let totalSteps: Int
+    public let pendingActionPreview: String?
+
+    public init(
+        id: String,
+        cascadeId: String,
+        title: String,
+        body: String,
+        newStatus: CortexStepStatus,
+        isApproval: Bool,
+        stepIndex: Int = 1,
+        totalSteps: Int = 1,
+        pendingActionPreview: String? = nil
+    ) {
+        self.id = id
+        self.cascadeId = cascadeId
+        self.title = title
+        self.body = body
+        self.newStatus = newStatus
+        self.isApproval = isApproval
+        self.stepIndex = stepIndex
+        self.totalSteps = totalSteps
+        self.pendingActionPreview = pendingActionPreview
+    }
+}
+
 /// Evaluates whether a conversation status transition should emit a proactive push/local notification,
 /// and provides surgical per-conversation notification cleanup filtering (never clearing sibling tasks).
 public enum NotificationPolicy: Sendable {
@@ -2250,8 +2307,11 @@ public enum NotificationPolicy: Sendable {
         let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         return delivered.compactMap { item in
-            let matchesUserInfo = item.userInfoCascadeId == trimmed
+            let matchesUserInfo = item.userInfoCascadeId.map {
+                $0 == trimmed || AntigravityCloudDetector.matchesCascadeIdentifier($0, trimmed)
+            } ?? false
             let matchesThread = item.threadIdentifier == trimmed
+                || AntigravityCloudDetector.matchesCascadeIdentifier(item.threadIdentifier, trimmed)
             return (matchesUserInfo || matchesThread) ? item.identifier : nil
         }
     }

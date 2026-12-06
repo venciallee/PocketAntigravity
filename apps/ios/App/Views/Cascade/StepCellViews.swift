@@ -38,6 +38,7 @@ public enum ChatRelativeTimeFormatter: Sendable {
 public struct UserPromptContextBubbleView: View {
     public let promptText: String?
     public let contextChips: [String]
+    public let attachedMedia: [StepMediaAttachment]
     public let store: AntigravitySessionStore?
     public let isQueuedInOutbox: Bool
     public let deliveryStrategy: MessageDeliveryStrategy
@@ -48,13 +49,21 @@ public struct UserPromptContextBubbleView: View {
     public let isAnimatedRelativeTime: Bool
     public let isRevertEligible: Bool
     public let onRequestRevert: (() -> Void)?
+    public let failedSendError: String?
+    public let failedSendAttemptCount: Int
+    public let retryingStatus: KmpOutboxRetryInfo?
+    public let onRetryFailedSend: (() -> Void)?
+    public let onDismissFailedSend: (() -> Void)?
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
     @State private var isConfirmingRevert: Bool = false
+    @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
+    @State private var attachedArtifactURI: String? = nil
 
     public init(
         promptText: String? = nil,
         contextChips: [String] = ["@transfers.go", "Skill · go-testing"],
+        attachedMedia: [StepMediaAttachment] = [],
         store: AntigravitySessionStore? = nil,
         isQueuedInOutbox: Bool = false,
         deliveryStrategy: MessageDeliveryStrategy = .unspecified,
@@ -64,10 +73,16 @@ public struct UserPromptContextBubbleView: View {
         showFooterActions: Bool = false,
         isAnimatedRelativeTime: Bool = true,
         isRevertEligible: Bool = true,
-        onRequestRevert: (() -> Void)? = nil
+        onRequestRevert: (() -> Void)? = nil,
+        failedSendError: String? = nil,
+        failedSendAttemptCount: Int = 0,
+        retryingStatus: KmpOutboxRetryInfo? = nil,
+        onRetryFailedSend: (() -> Void)? = nil,
+        onDismissFailedSend: (() -> Void)? = nil
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
+        self.attachedMedia = attachedMedia
         self.store = store
         self.isQueuedInOutbox = isQueuedInOutbox
         self.deliveryStrategy = deliveryStrategy
@@ -78,81 +93,222 @@ public struct UserPromptContextBubbleView: View {
         self.isAnimatedRelativeTime = isAnimatedRelativeTime
         self.isRevertEligible = isRevertEligible
         self.onRequestRevert = onRequestRevert
+        self.failedSendError = failedSendError
+        self.failedSendAttemptCount = failedSendAttemptCount
+        self.retryingStatus = retryingStatus
+        self.onRetryFailedSend = onRetryFailedSend
+        self.onDismissFailedSend = onDismissFailedSend
+    }
+
+    private var isFailedSend: Bool {
+        failedSendError != nil
     }
 
     private var copyablePromptText: String {
         promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    private func queuedRetryStatusLabel(canSendNow: Bool) -> String {
+        if let retry = retryingStatus, retry.maxAttempts > 0 {
+            if retry.isRetryingNow {
+                let currentAttempt = min(retry.attemptCount + 1, retry.maxAttempts)
+                return lang.t(
+                    "Retrying (\(currentAttempt)/\(retry.maxAttempts))…",
+                    "正在重试 (\(currentAttempt)/\(retry.maxAttempts))…"
+                )
+            }
+            if retry.attemptCount > 0 {
+                return lang.t(
+                    "Retrying (\(retry.attemptCount)/\(retry.maxAttempts)) · Waiting…",
+                    "已重试 \(retry.attemptCount)/\(retry.maxAttempts) · 等待重连…"
+                )
+            }
+        }
+        return canSendNow
+            ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
+            : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
+    }
+
     public var body: some View {
         HStack {
-            Spacer(minLength: 48)
-            VStack(alignment: .trailing, spacing: 5) {
-                VStack(alignment: .leading, spacing: 7) {
-                    if let promptText, !promptText.isEmpty {
-                        AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+            Spacer(minLength: isFailedSend ? 16 : 48)
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    if isFailedSend {
+                        Button {
+                            onRetryFailedSend?()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(AntigravityTheme.statusError)
+                                    .frame(width: 24, height: 24)
+                                Image(systemName: "exclamationmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(lang.t("Retry sending message", "重试发送消息"))
+                        .accessibilityIdentifier("btn-user-failed-exclamation")
                     }
 
-                    if !contextChips.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(contextChips, id: \.self) { chip in
-                                    Text(chip)
-                                        .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
-                                        .foregroundStyle(AntigravityTheme.inkLabel)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(AntigravityTheme.surfacePopover)
-                                        .clipShape(Capsule())
+                    VStack(alignment: .leading, spacing: 7) {
+                        let imageMedia = attachedMedia.filter(\.isImage)
+                        let nonImageMedia = attachedMedia.filter { !$0.isImage && $0.uri?.isEmpty == false }
+                        let handledMediaLabelsLower = Set((imageMedia + nonImageMedia).map { $0.label.lowercased() })
+                        let remainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+
+                        if !imageMedia.isEmpty {
+                            if imageMedia.count == 1, let only = imageMedia.first {
+                                StepMediaThumbnailView(
+                                    media: only,
+                                    store: store,
+                                    width: 210,
+                                    height: 150,
+                                    cornerRadius: 14
+                                ) {
+                                    imagePreviewPresentation = ImagePreviewPresentation(
+                                        items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                        initialIndex: 0
+                                    )
+                                }
+                            } else {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(Array(imageMedia.enumerated()), id: \.element.id) { idx, media in
+                                            StepMediaThumbnailView(
+                                                media: media,
+                                                store: store,
+                                                width: 88,
+                                                height: 88,
+                                                cornerRadius: 12
+                                            ) {
+                                                imagePreviewPresentation = ImagePreviewPresentation(
+                                                    items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                                    initialIndex: idx
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if isQueuedInOutbox {
-                        let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
-                        HStack(spacing: 8) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "clock")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(
-                                    canSendNow
-                                        ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
-                                        : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
-                                )
-                                .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .foregroundStyle(AntigravityTheme.statusWaiting)
-
-                            if canSendNow, let store {
-                                Button {
-                                    Task { await store.replayPendingOutboxNow() }
-                                } label: {
-                                    Text(lang.t("Send now", "立即发送"))
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        if !nonImageMedia.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(nonImageMedia) { media in
+                                        Button {
+                                            if let uri = media.uri, !uri.isEmpty {
+                                                AntigravityHaptics.selection()
+                                                attachedArtifactURI = uri
+                                            }
+                                        } label: {
+                                            let kind = MarkdownEmbedKind.detect(from: media.uri ?? media.label)
+                                            HStack(spacing: 5) {
+                                                Image(systemName: kind.semanticIcon.sfSymbolName)
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                                Text(media.label)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(AntigravityTheme.inkLabel)
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(AntigravityTheme.surfacePopover)
+                                            .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("btn-user-queued-send-now")
                             }
                         }
-                        .accessibilityIdentifier("step-user-queued-badge")
+
+                        if let promptText, !promptText.isEmpty {
+                            AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                        }
+
+                        if !remainingContextChips.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(remainingContextChips, id: \.self) { chip in
+                                        Text(chip)
+                                            .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
+                                            .foregroundStyle(AntigravityTheme.inkLabel)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(AntigravityTheme.surfacePopover)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                            }
+                        }
+
+                        if isQueuedInOutbox && !isFailedSend {
+                            let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
+                            HStack(spacing: 8) {
+                                HStack(spacing: 5) {
+                                    if retryingStatus?.isRetryingNow == true {
+                                        AntigravityThinSpinnerView(
+                                            isAnimated: true,
+                                            size: 11,
+                                            lineWidth: 1.6,
+                                            tint: AntigravityTheme.statusWaiting
+                                        )
+                                    } else {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(queuedRetryStatusLabel(canSendNow: canSendNow))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .foregroundStyle(AntigravityTheme.statusWaiting)
+
+                                if canSendNow, let store {
+                                    Button {
+                                        Task { await store.replayPendingOutboxNow() }
+                                    } label: {
+                                        Text(lang.t("Send now", "立即发送"))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("btn-user-queued-send-now")
+                                }
+                            }
+                            .accessibilityIdentifier("step-user-queued-badge")
+                        }
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(AntigravityTheme.composerUserBubble)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(isFailedSend ? AntigravityTheme.surfaceErrorCardTint : Color.clear)
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(
+                                isFailedSend ? AntigravityTheme.borderErrorCard : AntigravityTheme.glassHairline,
+                                lineWidth: isFailedSend ? 1.0 : 0.75
+                            )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 10)
-                .background(AntigravityTheme.composerUserBubble)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if showFooterActions && !isQueuedInOutbox {
+                if let failedReason = failedSendError {
+                    failedSendActionRow(reason: failedReason)
+                } else if showFooterActions && !isQueuedInOutbox {
                     userBubbleFooterRow
                 }
 
-                if deliveryStrategy == .nextInvocation && !isQueuedInOutbox {
+                if deliveryStrategy == .nextInvocation && !isQueuedInOutbox && !isFailedSend {
                     HStack(spacing: 4) {
                         Image(systemName: "bolt.fill")
                             .font(.system(size: 10, weight: .bold))
@@ -184,6 +340,92 @@ public struct UserPromptContextBubbleView: View {
                 "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
+        .sheet(
+            isPresented: Binding(
+                get: { attachedArtifactURI != nil },
+                set: { if !$0 { attachedArtifactURI = nil } }
+            )
+        ) {
+            if let uri = attachedArtifactURI {
+                RemoteArtifactPreviewSheet(uri: uri, store: store)
+            }
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #else
+        .sheet(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func failedSendActionRow(reason: String) -> some View {
+        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let retrySuffix: String = failedSendAttemptCount > 0
+            ? lang.t(" (retried \(failedSendAttemptCount)×)", "（已重试 \(failedSendAttemptCount) 次）")
+            : ""
+        let summaryLabel: String = trimmedReason.isEmpty
+            ? lang.t("Send failed\(retrySuffix)", "发送失败\(retrySuffix)")
+            : lang.t("Send failed · \(trimmedReason)\(retrySuffix)", "发送失败 · \(trimmedReason)\(retrySuffix)")
+
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(summaryLabel)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AntigravityTheme.statusError)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("step-user-failed-reason")
+
+            HStack(spacing: 10) {
+                if let onDismissFailedSend {
+                    Button {
+                        onDismissFailedSend()
+                    } label: {
+                        Text(lang.t("Delete", "删除"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-user-failed-dismiss")
+                }
+
+                if let onRetryFailedSend {
+                    Button {
+                        onRetryFailedSend()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(lang.t("Retry", "重试发送"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background(Capsule().fill(AntigravityTheme.statusError))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-user-failed-retry")
+                }
+            }
+        }
+        .padding(.trailing, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("step-user-failed-actions")
     }
 
     @ViewBuilder
@@ -455,9 +697,21 @@ public struct CollapsibleThoughtRowView: View {
                     if isStreaming {
                         AntigravityRunningArcIndicatorView(isAnimated: true)
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let elapsed = Int(max(Double(durationSeconds), context.date.timeIntervalSince(startedAt ?? context.date)))
-                            let sec = max(1, elapsed)
-                            Text(lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…"))
+                            let rawElapsed: Int? = {
+                                if let startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+                                    let delta = Int(context.date.timeIntervalSince(startedAt))
+                                    // Guard against stale/historical timestamps producing absurd timers (e.g. 5653s).
+                                    if delta >= 0 && delta <= 1800 {
+                                        return max(durationSeconds, max(1, delta))
+                                    }
+                                    return durationSeconds > 1 ? durationSeconds : nil
+                                }
+                                return durationSeconds > 1 ? durationSeconds : nil
+                            }()
+                            let label = rawElapsed.map { sec in
+                                lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…")
+                            } ?? lang.t("Thinking…", "思考中…")
+                            Text(label)
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         }
@@ -803,7 +1057,9 @@ public struct InlineCommandApprovalCardView: View {
         case .denied:
             return lang.t("Command denied", "已拒绝执行")
         case .approvedFaceID:
-            return lang.t("Approved with Face ID", "已通过 Face ID 批准")
+            return store.isVerificationMode
+                ? lang.t("Approved with Face ID", "已通过 Face ID 批准")
+                : lang.t("Command approved", "已批准执行")
         case nil:
             return lang.t("Run this command?", "运行此命令？")
         }
@@ -857,11 +1113,15 @@ public struct InlineCommandApprovalCardView: View {
                 .accessibilityIdentifier("btn-command-deny")
 
                 Button {
-                    authenticateWithFaceIDAndApprove()
+                    if store.isVerificationMode {
+                        authenticateWithFaceIDAndApprove()
+                    } else {
+                        commitDirectApproval()
+                    }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "faceid")
-                            .font(.system(size: 15, weight: .semibold))
+                        Image(systemName: store.isVerificationMode ? "faceid" : "checkmark")
+                            .font(.system(size: store.isVerificationMode ? 15 : 13.5, weight: .bold))
                         Text(lang.t("Allow", "允许"))
                             .font(.system(size: 14.5, weight: .bold))
                     }
@@ -890,6 +1150,13 @@ public struct InlineCommandApprovalCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-command-approval")
+    }
+
+    private func commitDirectApproval() {
+        resolutionState = .approvedFaceID
+        if let targetIdx = stepIndex ?? store.pendingWaitingStep?.stepIndex {
+            store.resolveWaitingStep(stepIndex: targetIdx, decision: .allowOnce)
+        }
     }
 
     private func authenticateWithFaceIDAndApprove() {
@@ -1033,9 +1300,10 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    AntigravityFileIconView(
+                                        path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                        size: 18
+                                    )
                                     if ca.hasResolvedFilePath {
                                         Text(ca.fileName)
                                             .font(.system(size: 12.5, design: .monospaced))
@@ -1074,9 +1342,11 @@ public struct CascadeEvidenceGroupCardView: View {
                                 store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "doc.text.magnifyingglass")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    AntigravityFileIconView(
+                                        path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                        isDirectory: step.type == .listDirectory,
+                                        size: 18
+                                    )
                                     Text(vf.fileName)
                                         .font(.system(size: 12.5, design: .monospaced))
                                         .foregroundStyle(AntigravityTheme.inkReading)
@@ -1149,7 +1419,7 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
-                        } else if let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                        } else if let summary = step.displayToolSummary, !summary.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1166,7 +1436,8 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             }
                             .frame(minHeight: 24)
-                        } else if step.isGenericToolStep && (step.status == .inProgress || step.status == .pending) {
+                        } else if (step.isGenericToolStep || step.isUnrecognizedForwardStep)
+                                    && (step.status == .inProgress || step.status == .pending) {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1226,13 +1497,25 @@ public struct CascadeStepCellView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
-                let eligibleForRevert = RevertPreviewResult.canRevertUserStep(
+                let matchedFailedSend: PersistedFailedSendRecord? = {
+                    guard let failed = store.lastFailedSendByCascadeId[step.cascadeId] else { return nil }
+                    if step.stepIndex == failed.stepIndex { return failed }
+                    let trimmedStep = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let trimmedFailed = failed.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lastUserIdx = store.stepsByCascadeId[step.cascadeId]?.last(where: { $0.type == .userInput })?.stepIndex
+                    if step.stepIndex == lastUserIdx && !trimmedFailed.isEmpty && trimmedStep == trimmedFailed {
+                        return failed
+                    }
+                    return nil
+                }()
+                let eligibleForRevert = matchedFailedSend == nil && store.isStepRevertible(
                     step,
                     isCloudConversation: isCloudConversation
                 )
                 UserPromptContextBubbleView(
                     promptText: step.userInput,
                     contextChips: step.attachedMentions,
+                    attachedMedia: step.attachedMedia,
                     store: store,
                     isQueuedInOutbox: step.isQueuedInOutbox,
                     deliveryStrategy: step.deliveryStrategy,
@@ -1242,13 +1525,24 @@ public struct CascadeStepCellView: View {
                     showFooterActions: shouldAnimateLive,
                     isAnimatedRelativeTime: shouldAnimateLive,
                     isRevertEligible: eligibleForRevert,
-                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil
+                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil,
+                    failedSendError: matchedFailedSend?.errorMessage,
+                    failedSendAttemptCount: matchedFailedSend?.attemptCount ?? 0,
+                    retryingStatus: step.isQueuedInOutbox ? store.retryingOutboxByCascadeId[step.cascadeId] : nil,
+                    onRetryFailedSend: matchedFailedSend != nil ? {
+                        store.retryLastFailedSend(for: step.cascadeId)
+                    } : nil,
+                    onDismissFailedSend: matchedFailedSend != nil ? {
+                        store.dismissFailedSend(for: step.cascadeId)
+                    } : nil
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")
 
             case .plannerResponse, .notifyUser:
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
+                    && store.isCascadeStreaming
+                    && isTrailingItem
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
                 let isStreamingThought = isTrailingItem
@@ -1298,8 +1592,7 @@ public struct CascadeStepCellView: View {
                                 store.currentRoute = .planReview
                             } else if store.activeArtifacts.contains(where: { $0.artifactPath == tappedPath }) {
                                 store.presentedSheet = .richArtifactViewer(artifactPath: tappedPath)
-                            } else if ResolvedEmbedResource.isEmbeddableTextArtifactPath(tappedPath)
-                                || MarkdownEmbedKind.detect(from: tappedPath) == .image {
+                            } else if ResolvedEmbedResource.isPreviewableArtifactPath(tappedPath) {
                                 previewArtifactURI = tappedPath
                             } else {
                                 MarkdownClipboardHelper.copyText(MarkdownLinkFormatting.cleanDisplayPath(tappedPath))
@@ -1390,16 +1683,18 @@ public struct CascadeStepCellView: View {
             case .codeAction:
                 if let ca = step.codeAction {
                     Button {
-                        if ca.isArtifactFile {
+                        let embedKind = MarkdownEmbedKind.detect(from: ca.targetFileUri)
+                        if ca.isArtifactFile || [.image, .video, .audio, .pdf, .document].contains(embedKind) {
                             previewArtifactURI = ca.targetFileUri
                         } else {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            AntigravityFileIconView(
+                                path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                size: 18
+                            )
                             if ca.hasResolvedFilePath {
                                 Text(lang.t("Edited", "已编辑"))
                                     .font(.system(size: 13))
@@ -1442,13 +1737,20 @@ public struct CascadeStepCellView: View {
                 if let vf = step.viewFile, !step.isWaitingForUser {
                     Button {
                         if step.type != .listDirectory {
-                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            let embedKind = MarkdownEmbedKind.detect(from: vf.fileUri)
+                            if [.htmlWidget, .svg, .image, .video, .audio, .pdf, .document].contains(embedKind) {
+                                previewArtifactURI = vf.fileUri
+                            } else {
+                                store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            }
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            AntigravityFileIconView(
+                                path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                isDirectory: step.type == .listDirectory,
+                                size: 18
+                            )
                             Text(vf.fileName)
                                 .font(.system(size: 13, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkReading)
@@ -1539,7 +1841,7 @@ public struct CascadeStepCellView: View {
 
             case .generic:
                 if !step.isWaitingForUser,
-                   let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let summary = step.displayToolSummary,
                    !summary.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "wrench.and.screwdriver")
@@ -1559,9 +1861,9 @@ public struct CascadeStepCellView: View {
             default:
                 if step.isErrorMessageStep {
                     ErrorMessageStepCardView(step: step, store: store)
-                } else if step.isGenericToolStep {
+                } else if step.isGenericToolStep || step.isUnrecognizedForwardStep {
                     if !step.isWaitingForUser,
-                       let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let summary = step.displayToolSummary,
                        !summary.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "wrench.and.screwdriver")
@@ -1581,13 +1883,6 @@ public struct CascadeStepCellView: View {
                     AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("step-prose-\(step.stepIndex)")
-                } else if step.isUnrecognizedForwardStep {
-                    UnknownStepFallbackCardView(
-                        stepIndex: step.stepIndex,
-                        rawTypeName: step.rawTypeName,
-                        fallbackSummary: step.fallbackSummary,
-                        status: step.status
-                    )
                 }
             }
 
@@ -1980,64 +2275,5 @@ private struct ErrorMessageStepCardView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
-    }
-}
-
-/// Forward-compatible fallback card rendered when a newer Antigravity Desktop emits a `CortexStepType`
-/// unrecognized by this iOS build, preserving visibility instead of silently dropping the step.
-private struct UnknownStepFallbackCardView: View {
-    let stepIndex: Int
-    let rawTypeName: String?
-    let fallbackSummary: String?
-    let status: CortexStepStatus
-    @Environment(\.appLanguage) private var lang
-
-    private var formattedTypeLabel: String {
-        let raw = (rawTypeName ?? "Unknown Step")
-            .replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "")
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? lang.t("Newer Desktop Step", "新版桌面端步骤") : raw.capitalized
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                Text(formattedTypeLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineLimit(1)
-                Spacer()
-                Text(status.localizedTitle(for: lang))
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(AntigravityTheme.surfaceBadge, in: Capsule())
-            }
-            if let summary = fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(4)
-            }
-            Text(lang.t(
-                "Synced from a newer Antigravity Desktop version · Update iOS app for full view",
-                "来自更新版本 Antigravity 桌面端的步骤 · 请更新 iOS 客户端以查看完整内容"
-            ))
-                .font(.system(size: 11))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .accessibilityIdentifier("card-unknown-forward-step-\(stepIndex)")
     }
 }

@@ -2,9 +2,11 @@ package dev.antigravity.android.ui.pairing
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +25,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LaptopMac
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -68,8 +75,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +91,7 @@ import dev.antigravity.android.BuildConfig
 import dev.antigravity.android.R
 import dev.antigravity.android.core.ui.components.AntigravityBrandIconBadge
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
+import dev.antigravity.android.core.ui.motion.antigravityTactilePress
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -115,6 +128,7 @@ fun SettingsAndCustomizationsScreen(
     onScanNewQr: () -> Unit = onOpenPairing,
     onExitDemoMode: () -> Unit = onOpenPairing,
     onBack: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
@@ -130,6 +144,9 @@ fun SettingsAndCustomizationsScreen(
         mutableStateOf(connectionState.activeHost?.instanceId ?: "macbook-pro-local")
     }
     var didRefreshHosts by remember { mutableStateOf(false) }
+    var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
+    var didCopyDiagnostics by remember { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
 
     val appearance = settingsState.appearance
     val activeHost = connectionState.activeHost
@@ -227,6 +244,7 @@ fun SettingsAndCustomizationsScreen(
             isDemoMode = isDemoMode,
             showDisconnectAction = connectionState.hasPairedBackend || isDemoMode || coordinator.isVerificationMode,
             onBack = { showMoreSubpage = false },
+            onRequestNotificationPermission = onRequestNotificationPermission,
             onDisconnect = {
                 if (isDemoMode) {
                     onExitDemoMode()
@@ -414,10 +432,17 @@ fun SettingsAndCustomizationsScreen(
                                 "Open Antigravity on Mac/PC → Remote Control",
                                 "在 Mac/PC 上打开 Antigravity → 远程控制",
                             )
-                            isOnlineConnected -> tr(
-                                "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
-                                "$channelLabel · ${latencyMs}ms · $sessionCount 个会话",
-                            )
+                            isOnlineConnected -> if (syncState.isUsingShortPollingFallback) {
+                                tr(
+                                    "$channelLabel · ${latencyMs}ms · HTTP Polling Fallback",
+                                    "$channelLabel · ${latencyMs}ms · HTTP 短链轮询兜底",
+                                )
+                            } else {
+                                tr(
+                                    "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
+                                    "$channelLabel · ${latencyMs}ms · $sessionCount 个会话",
+                                )
+                            }
                             isCloudOnlyOnline -> tr(
                                 "Antigravity Cloud · Local hosts offline · $sessionCount sessions",
                                 "Antigravity Cloud · 本地主机离线 · $sessionCount 个会话",
@@ -633,6 +658,145 @@ fun SettingsAndCustomizationsScreen(
             }
         }
 
+        if (connectionState.hasPairedBackend && !coordinator.isVerificationMode && !isDemoMode) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card-connection-diagnostics"),
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.subtleDivider),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { diagnosticsExpanded = !diagnosticsExpanded }
+                            .padding(vertical = 2.dp)
+                            .testTag("btn-connection-diagnostics-toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MonitorHeart,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = tr("Connection Diagnostics", "连接诊断"),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                        )
+                        if (syncState.isUsingShortPollingFallback) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.statusWaiting.copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    text = tr("HTTP Fallback", "HTTP 短链兜底"),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.statusWaiting,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Icon(
+                            imageVector = if (diagnosticsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    if (diagnosticsExpanded) {
+                        val report = remember(
+                            connectionState.recentDiagnosticEvents,
+                            connectionState.lifecyclePhase,
+                            connectionState.statusText,
+                            syncState.isStreamHealthy,
+                            syncState.isUsingShortPollingFallback,
+                        ) {
+                            coordinator.connectionDiagnosticsReport()
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("connection-diagnostics-report"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceElevated,
+                        ) {
+                            Text(
+                                text = report.ifBlank { tr("No recent connection events.", "暂无近期连接事件。") },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(report))
+                                    didCopyDiagnostics = true
+                                    scope.launch {
+                                        try {
+                                            delay(1_500L)
+                                            didCopyDiagnostics = false
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("btn-copy-connection-diagnostics"),
+                                shape = RoundedCornerShape(100.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                                    contentColor = colors.accentPeriwinkle,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (didCopyDiagnostics) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (didCopyDiagnostics) tr("Copied", "已复制") else tr("Copy Report", "复制诊断报告"),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(22.dp))
 
         // 2. Available Hosts
@@ -686,12 +850,20 @@ fun SettingsAndCustomizationsScreen(
         displayHosts.forEach { host ->
             val isSelected = selectedHostId == host.instanceId
             val hostOnline = connectionState.isLocalHostOnline(host.instanceId, host.hostname)
+            val onlineText = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
+            val versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, lang)
+            val versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, lang)
+            val rowInteractionSource = remember(host.instanceId) { MutableInteractionSource() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
+                    .antigravityTactilePress(rowInteractionSource, pressedScale = 0.98f)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable {
+                    .clickable(
+                        interactionSource = rowInteractionSource,
+                        indication = LocalIndication.current,
+                    ) {
                         selectedHostId = host.instanceId
                         coordinator.selectHostScope(
                             AgentsHostFilterScope.LocalHost(id = host.instanceId, name = host.hostname),
@@ -708,7 +880,7 @@ fun SettingsAndCustomizationsScreen(
                     tint = if (isSelected) colors.accentPeriwinkle else colors.inkMuted,
                     modifier = Modifier.size(22.dp),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = host.hostname,
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -716,14 +888,58 @@ fun SettingsAndCustomizationsScreen(
                             fontWeight = FontWeight.Normal,
                         ),
                         color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    val onlineText = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
-                    val cleanVer = host.version.removePrefix("v")
-                    Text(
-                        text = if (cleanVer.isBlank()) onlineText else "$onlineText · $cleanVer",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = if (hostOnline) colors.statusDone else colors.inkSecondary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = onlineText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (hostOnline) colors.statusDone else colors.statusError,
+                            maxLines = 1,
+                        )
+                        if (versionBadge != null) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(0.75.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .testTag("settings-host-version-${host.instanceId}")
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = versionA11y ?: versionBadge
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sell,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = versionBadge,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -968,6 +1184,7 @@ private fun SettingsMoreSubpage(
     isDemoMode: Boolean = false,
     showDisconnectAction: Boolean = true,
     onBack: () -> Unit,
+    onRequestNotificationPermission: () -> Unit = {},
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1293,6 +1510,9 @@ private fun SettingsMoreSubpage(
             checked = appearance.notificationsEnabled,
             onCheckedChange = { enabled ->
                 coordinator.settingsStore.updateAppearance { it.copy(notificationsEnabled = enabled) }
+                if (enabled) {
+                    onRequestNotificationPermission()
+                }
             },
             testTag = "switch-notif-approval",
         )
@@ -1311,6 +1531,9 @@ private fun SettingsMoreSubpage(
             checked = appearance.liveUpdatesEnabled,
             onCheckedChange = { enabled ->
                 coordinator.settingsStore.updateAppearance { it.copy(liveUpdatesEnabled = enabled) }
+                if (enabled) {
+                    onRequestNotificationPermission()
+                }
             },
             testTag = "switch-notif-live-updates",
         )
