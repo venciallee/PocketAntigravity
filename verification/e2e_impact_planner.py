@@ -161,9 +161,12 @@ def classify_file(path: str) -> dict[str, Any]:
     # 4b. CI workflow YAML & impact planner -> Ubuntu fast gates + Stage 1 (zero macOS/Chrome unless Swift/UI changed or [full-e2e])
     if norm in {
         "verification/e2e_impact_planner.py",
+        "verification/adaptive_batch_gatekeeper.py",
+        "scripts/audit-release-e2e-gaps.py",
         ".github/workflows/macos-xcode-verify.yml",
+        ".github/workflows/batch-e2e.yml",
     }:
-        res = _empty_impact("ci-planner-workflow", "CI impact planner or workflow orchestration changed (verified via Ubuntu fast gates & self-tests)")
+        res = _empty_impact("ci-planner-workflow", "CI impact planner, batch gatekeeper, E2E gap auditor, or workflow orchestration changed (verified via Ubuntu fast gates & self-tests)")
         res["esdd_stages"] = [1]
         return res
 
@@ -494,6 +497,13 @@ def classify_file(path: str) -> dict[str, Any]:
             res["esdd_screens"] = ["UE13_LIVE_ACTIVITY_SPEC"]
             return res
 
+        if rel.startswith("Models/"):
+            res = _empty_impact("data-models-pure", "Data models changed (verified via swift test + iOS compile)")
+            res["gate1_swift_data_tests"] = True
+            res["gate2_v233"] = True
+            res["gate3_ios_build"] = True
+            return res
+
         # Unmapped Swift file under AntigravityData -> conservative escalation
         res = _empty_impact("data-unmapped", f"Unmapped AntigravityData source '{norm}' — escalating to full")
         res["escalate_full"] = True
@@ -533,7 +543,20 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_screens"] = ["UE03_CONTEXT_MENU_PIN"]
         return res
 
-    if norm == "apps/ios/App/ViewControllers/Projects/CreateProjectSheetView.swift":
+    if norm.startswith("apps/ios/App/ViewControllers/Home/"):
+        res = _empty_impact("ui-home", "Agents Home / Sidebar view (UE01) changed")
+        res["gate3_ios_build"] = True
+        res["xcuitests"] = [
+            "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
+            "testSidebarProjectCollapseAndConversationNavigationBack",
+        ]
+        res["simulator_screens"] = ["UE01_AGENTS_HOME"]
+        res["esdd_stages"] = [1, 3, 4]
+        res["esdd_tcs"] = ["TC-01"]
+        res["esdd_screens"] = ["UE01_AGENTS_HOME"]
+        return res
+
+    if norm.startswith("apps/ios/App/ViewControllers/Projects/"):
         res = _empty_impact("ui-create-project", "Create Project sheet (UE05) changed")
         res["gate3_ios_build"] = True
         res["simulator_screens"] = ["UE05_CREATE_PROJECT"]
@@ -542,7 +565,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_screens"] = ["UE05_CREATE_PROJECT"]
         return res
 
-    if norm == "apps/ios/App/ViewControllers/Automations/AutomationsViewController.swift":
+    if norm.startswith("apps/ios/App/ViewControllers/Automations/"):
         res = _empty_impact("ui-automations", "Automations view (UE06) changed")
         res["gate3_ios_build"] = True
         res["xcuitests"] = ["testAutomationsCreateWithPromptDraftFlow"]
@@ -562,41 +585,15 @@ def classify_file(path: str) -> dict[str, Any]:
         return res
 
     if (
-        norm in {
-            "apps/ios/App/ViewControllers/Cascade/CascadeChatViewController.swift",
-            "apps/ios/App/ViewControllers/Cascade/InteractionGateSheetController.swift",
-            "apps/ios/App/ViewControllers/Cascade/ConversationOverviewSheetView.swift",
-            "apps/ios/App/ViewControllers/Cascade/SideQuestionSheetView.swift",
-            "apps/ios/App/ViewControllers/Cascade/SwarmBoardSheetView.swift",
-            "apps/ios/App/ViewControllers/Cascade/VoiceModeSheetView.swift",
-            "apps/ios/App/Services/VoiceInputManager.swift",
-        }
+        norm.startswith("apps/ios/App/ViewControllers/Cascade/")
         or norm.startswith("apps/ios/App/Views/Cascade/")
+        or norm == "apps/ios/App/Services/VoiceInputManager.swift"
     ):
         res = _empty_impact("ui-cascade-chat", "Cascade Chat stream, step cards or interaction gate (UE07) changed")
         res["gate3_ios_build"] = True
         res["xcuitests"] = [
             "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
             "testComposeFABStartCascadeAndStreamedReply",
-            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
-        ]
-        res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
-        res["esdd_stages"] = [1, 3, 4]
-        res["esdd_tcs"] = ["TC-07", "TC-08"]
-        res["esdd_screens"] = ["UE07_CHAT_AND_COMPOSER"]
-        return res
-
-    if norm in {
-        "apps/ios/App/Views/Composer/ChatComposerView.swift",
-        "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
-        "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
-        "apps/ios/App/Views/Composer/MentionAutocompletePopupView.swift",
-    }:
-        res = _empty_impact("ui-composer", "Chat Composer or Permissions sheet (UE07) changed")
-        res["gate3_ios_build"] = True
-        res["xcuitests"] = [
-            "testComposeFABStartCascadeAndStreamedReply",
-            "testAutomationsCreateWithPromptDraftFlow",
             "testComposerSlashAndMentionEndToEndOnHomeAndChat",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
@@ -625,16 +622,18 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_screens"] = ["UE09_MODEL_AND_MODE"]
         return res
 
-    if norm in {
-        "apps/ios/App/ViewControllers/Inspector/ImplementationPlanReviewViewController.swift",
-        "apps/ios/App/ViewControllers/Inspector/RichArtifactViewerSheet.swift",
-    }:
-        res = _empty_impact("ui-plan-review", "Implementation Plan & Artifact Review (UE11) changed")
+    if norm.startswith("apps/ios/App/Views/Composer/"):
+        res = _empty_impact("ui-composer", "Chat Composer or Composer sheet/toolbar (UE07) changed")
         res["gate3_ios_build"] = True
-        res["simulator_screens"] = ["UE11_PLAN_REVIEW"]
+        res["xcuitests"] = [
+            "testComposeFABStartCascadeAndStreamedReply",
+            "testAutomationsCreateWithPromptDraftFlow",
+            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
+        ]
+        res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]
-        res["esdd_tcs"] = ["TC-12"]
-        res["esdd_screens"] = ["UE11_PLAN_REVIEW"]
+        res["esdd_tcs"] = ["TC-07", "TC-08"]
+        res["esdd_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         return res
 
     if norm == "apps/ios/App/ViewControllers/Inspector/TurnDiffReviewViewController.swift":
@@ -644,6 +643,15 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_stages"] = [1, 3, 4]
         res["esdd_tcs"] = ["TC-13"]
         res["esdd_screens"] = ["UE12_TURN_DIFF_REVIEW"]
+        return res
+
+    if norm.startswith("apps/ios/App/ViewControllers/Inspector/"):
+        res = _empty_impact("ui-plan-review", "Implementation Plan & Artifact Review (UE11) changed")
+        res["gate3_ios_build"] = True
+        res["simulator_screens"] = ["UE11_PLAN_REVIEW"]
+        res["esdd_stages"] = [1, 3, 4]
+        res["esdd_tcs"] = ["TC-12"]
+        res["esdd_screens"] = ["UE11_PLAN_REVIEW"]
         return res
 
     if norm.startswith("apps/ios/App/ViewControllers/Pairing/"):
@@ -825,6 +833,7 @@ def build_verification_plan(
     *,
     changed_files: list[str],
     force_mode: str = "auto",
+    pr_fast: bool = False,
     event_name: str = "",
     ref: str = "",
     head_ref: str = "",
@@ -952,8 +961,37 @@ def build_verification_plan(
         android_unit_and_roborazzi = True
         android_emulator_e2e = True
 
+    run_ios_device_build = gate3_ios_build
+    android_release_and_visual = android_unit_and_roborazzi
+    run_kmp_ios_xcframework = is_release or fm == "full"
+
+    # PR Fast Lane: compile + unit/JVM-Compose tests + static guardrails only.
+    # Heavy Simulator XCUITests, KVM Emulator E2E, R8 Release/Roborazzi, WatchOS Sim,
+    # iphoneos secondary build, and Chrome ESDD are consolidated into adaptive Batch E2E
+    # and mandatory Release Full E2E unless explicitly opted in via release/full-e2e markers.
+    effective_pr_fast = bool(pr_fast and not is_release and fm not in ("full", "release"))
+    if effective_pr_fast:
+        mode = "pr-fast"
+        if gate3_ios_build or run_watchos_sim:
+            # Ensure every iOS/Watch PR runs both Swift 6 AntigravityData XCTests and pure xcodebuild compile
+            gate1 = True
+        ordered_xcuitests = []
+        run_live_app_rpc = False
+        ordered_sim_screens = []
+        run_watchos_sim = False
+        run_ios_device_build = False
+        ordered_esdd_stages = [1]
+        ordered_esdd_tcs = []
+        ordered_esdd_screens = []
+        esdd_full = False
+        android_release_and_visual = False
+        android_emulator_e2e = False
+        run_kmp_ios_xcframework = False
+
     if not gate3_ios_build:
         ios_simulator_mode = "skip"
+    elif effective_pr_fast:
+        ios_simulator_mode = "build-only"
     elif mode in ("release", "full"):
         ios_simulator_mode = "full"
     elif not ordered_xcuitests and not run_live_app_rpc and not ordered_sim_screens:
@@ -969,6 +1007,7 @@ def build_verification_plan(
     return {
         "mode": mode,
         "isRelease": is_release,
+        "prFast": effective_pr_fast,
         "escalationReasons": escalation_reasons,
         "changedFiles": clean_files,
         "impactedDomains": sorted(domains),
@@ -980,13 +1019,16 @@ def build_verification_plan(
             "gate2LiveRPC": gate2_live_rpc,
             "gate2V233Capabilities": gate2_v233,
             "gate3IOSBuild": gate3_ios_build,
+            "runIOSDeviceBuild": run_ios_device_build,
             "iosSimulatorMode": ios_simulator_mode,
             "runWatchOSSim": run_watchos_sim,
             "runLiveAppRPC": run_live_app_rpc,
             "needsMacOS": needs_macos,
             "needsAndroid": needs_android,
             "androidUnitAndRoborazzi": android_unit_and_roborazzi,
+            "androidReleaseAndVisual": android_release_and_visual,
             "androidEmulatorE2E": android_emulator_e2e,
+            "runKmpIosXcframework": run_kmp_ios_xcframework,
             "runKmpFullRelease": is_release,
         },
         "xcuitests": ordered_xcuitests,
@@ -1002,6 +1044,7 @@ def build_verification_plan(
         "android": {
             "needs_android": needs_android,
             "android_unit_and_roborazzi": android_unit_and_roborazzi,
+            "android_release_and_visual": android_release_and_visual,
             "android_emulator_e2e": android_emulator_e2e,
         },
     }
@@ -1014,6 +1057,8 @@ def render_markdown_summary(plan: dict[str, Any]) -> str:
 
     if is_release:
         badge = "🚀 FULL RELEASE E2E (Mandatory 100% Verification)"
+    elif mode == "pr-fast":
+        badge = "⚡ PR FAST GATE (Compile + Unit/JVM Tests + Static Guardrails; Heavy E2E Batched)"
     elif mode == "full":
         badge = "🛡️ FULL E2E (Core/Global Blast Radius Escalation)"
     else:
@@ -1047,13 +1092,15 @@ def render_markdown_summary(plan: dict[str, Any]) -> str:
             f"| `[Gate 1]` Swift 6 `AntigravityData` XCTests | {'✅ RUN' if gates['gate1SwiftDataTests'] else '⏭️ SKIP'} | {'apps/ios/Packages/AntigravityData impacted or full' if gates['gate1SwiftDataTests'] else 'apps/ios/Packages/AntigravityData untouched'} |",
             f"| `[Gate 2]` Live Connect-RPC + v2.33 Capabilities + Compat Matrix | {'✅ RUN' if (gates['gate2LiveRPC'] or gates['gate2V233Capabilities']) else '⏭️ SKIP'} | LiveRPC/Matrix=`{gates['gate2LiveRPC']}`, v2.33=`{gates['gate2V233Capabilities']}` |",
             f"| `[Gate 3]` Xcode iOS Build (`PocketAGY.app`) | {'✅ RUN' if gates['gate3IOSBuild'] else '⏭️ SKIP'} | Mode=`{gates['iosSimulatorMode']}` |",
-            f"| `[Gate 3c]` Apple Watch Simulator (`PocketAGYWatch.app`, W01–W08) | {'✅ RUN' if gates.get('runWatchOSSim') else '⏭️ SKIP'} | {'Watch app/bridge/specs impacted or full' if gates.get('runWatchOSSim') else 'Watch target unaffected'} |",
-            f"| `[Gate 3b]` Real Simulator XCUITests | {'✅ RUN (' + str(len(plan['xcuitests'])) + '/' + str(len(ALL_XCUITESTS)) + ')' if plan['xcuitests'] else '⏭️ SKIP (0/' + str(len(ALL_XCUITESTS)) + ')'} | {', '.join(f'`{t}`' for t in plan['xcuitests']) or 'None impacted'} |",
-            f"| `[Gate 4]` Live Simulator App Connect-RPC Handshake | {'✅ RUN' if gates['runLiveAppRPC'] else '⏭️ SKIP'} | {'Connection/RPC impacted or full' if gates['runLiveAppRPC'] else 'Unaffected'} |",
-            f"| `[Gate 5]` Native Simulator UE Screenshots | {'✅ RUN (' + str(len(plan['simulatorScreens'])) + '/13)' if plan['simulatorScreens'] else '⏭️ SKIP (0/13)'} | {', '.join(f'`{s}`' for s in plan['simulatorScreens']) or 'None impacted'} |",
-            f"| `[Android A1]` Lint + JVM Unit/Compose E2E + Roborazzi 13-Screen Visual Compare | {'✅ RUN' if gates['androidUnitAndRoborazzi'] else '⏭️ SKIP'} | {'apps/android, specs/android, shared/KMP impacted or release' if gates['androidUnitAndRoborazzi'] else 'Android unaffected'} |",
-            f"| `[Android A2]` KVM Emulator Instrumented E2E (`connectedDebugAndroidTest`) | {'✅ RUN' if gates['androidEmulatorE2E'] else '⏭️ SKIP'} | {'apps/android/** impacted or release' if gates['androidEmulatorE2E'] else 'Skipped (no apps/android runtime change)'} |",
-            f"| `[Release]` Full KMP JVM + XCFramework E2E | {'✅ RUN' if gates['runKmpFullRelease'] else '⏭️ SKIP'} | {'Enforced on release' if gates['runKmpFullRelease'] else 'Handled by kmp-verify.yml when shared/ changes'} |",
+            f"| `[Gate 3d]` iOS Device Build (`iphoneos arm64`) | {'✅ RUN' if gates.get('runIOSDeviceBuild') else '⏭️ SKIP'} | {'Full/Release/Scoped iOS check' if gates.get('runIOSDeviceBuild') else 'Deferred to Adaptive Batch E2E / Release'} |",
+            f"| `[Gate 3c]` Apple Watch Simulator (`PocketAGYWatch.app`, W01–W08) | {'✅ RUN' if gates.get('runWatchOSSim') else '⏭️ SKIP'} | {'Watch app/bridge/specs impacted or full' if gates.get('runWatchOSSim') else 'Deferred to Batch E2E / unaffected'} |",
+            f"| `[Gate 3b]` Real Simulator XCUITests | {'✅ RUN (' + str(len(plan['xcuitests'])) + '/' + str(len(ALL_XCUITESTS)) + ')' if plan['xcuitests'] else '⏭️ SKIP (0/' + str(len(ALL_XCUITESTS)) + ')'} | {', '.join(f'`{t}`' for t in plan['xcuitests']) or ('Deferred to Adaptive Batch E2E / Release' if plan.get('prFast') else 'None impacted')} |",
+            f"| `[Gate 4]` Live Simulator App Connect-RPC Handshake | {'✅ RUN' if gates['runLiveAppRPC'] else '⏭️ SKIP'} | {'Connection/RPC impacted or full' if gates['runLiveAppRPC'] else ('Deferred to Adaptive Batch E2E / Release' if plan.get('prFast') else 'Unaffected')} |",
+            f"| `[Gate 5]` Native Simulator UE Screenshots | {'✅ RUN (' + str(len(plan['simulatorScreens'])) + '/13)' if plan['simulatorScreens'] else '⏭️ SKIP (0/13)'} | {', '.join(f'`{s}`' for s in plan['simulatorScreens']) or ('Deferred to Adaptive Batch E2E / Release' if plan.get('prFast') else 'None impacted')} |",
+            f"| `[Android A1]` Debug Build + Lint + JVM Unit & Compose E2E | {'✅ RUN' if gates['androidUnitAndRoborazzi'] else '⏭️ SKIP'} | {'apps/android, specs/android, shared/KMP impacted or release' if gates['androidUnitAndRoborazzi'] else 'Android unaffected'} |",
+            f"| `[Android A1b]` R8 Release APK/AAB + 16KB + Roborazzi Visual Compare | {'✅ RUN' if gates.get('androidReleaseAndVisual') else '⏭️ SKIP'} | {'Full/Release/Batch E2E' if gates.get('androidReleaseAndVisual') else 'Deferred to Adaptive Batch E2E / Release'} |",
+            f"| `[Android A2]` KVM Emulator Instrumented E2E (`connectedDebugAndroidTest`) | {'✅ RUN' if gates['androidEmulatorE2E'] else '⏭️ SKIP'} | {'Full/Release/Batch E2E' if gates['androidEmulatorE2E'] else 'Deferred to Adaptive Batch E2E / Release'} |",
+            f"| `[KMP iOS]` KMP iOS Simulator Tests + XCFramework | {'✅ RUN' if (gates.get('runKmpIosXcframework') or gates['runKmpFullRelease']) else '⏭️ SKIP'} | {'Release/Full E2E' if (gates.get('runKmpIosXcframework') or gates['runKmpFullRelease']) else 'JVM runs on PR; iOS Simulator tests consolidated in Batch E2E'} |",
             "",
         ]
     )
@@ -1188,9 +1235,11 @@ def write_github_outputs(github_output_path: Path, plan: dict[str, Any]) -> None
     kv = {
         "mode": plan["mode"],
         "is_release": "true" if plan["isRelease"] else "false",
+        "pr_fast": "true" if plan.get("prFast", False) else "false",
         "needs_macos": "true" if gates["needsMacOS"] else "false",
         "needs_android": "true" if gates["needsAndroid"] else "false",
         "android_unit_and_roborazzi": "true" if gates["androidUnitAndRoborazzi"] else "false",
+        "android_release_and_visual": "true" if gates.get("androidReleaseAndVisual", False) else "false",
         "android_emulator_e2e": "true" if gates["androidEmulatorE2E"] else "false",
         "run_gate0": "true" if gates["gate0DocSync"] else "false",
         "run_compat_guardrails": "true" if gates.get("gate0CompatGuardrails", False) else "false",
@@ -1198,9 +1247,11 @@ def write_github_outputs(github_output_path: Path, plan: dict[str, Any]) -> None
         "run_gate2_live_rpc": "true" if gates["gate2LiveRPC"] else "false",
         "run_gate2_v233": "true" if gates["gate2V233Capabilities"] else "false",
         "run_gate3_ios_build": "true" if gates["gate3IOSBuild"] else "false",
+        "run_ios_device_build": "true" if gates.get("runIOSDeviceBuild", False) else "false",
         "ios_simulator_mode": gates["iosSimulatorMode"],
         "run_watchos_sim": "true" if gates.get("runWatchOSSim", False) else "false",
         "run_live_app_rpc": "true" if gates["runLiveAppRPC"] else "false",
+        "run_kmp_ios_xcframework": "true" if gates.get("runKmpIosXcframework", False) else "false",
         "run_kmp_full_release": "true" if gates["runKmpFullRelease"] else "false",
         "esdd_full": "true" if esdd["full"] else "false",
         "esdd_needs_browser": "true" if esdd_needs_browser else "false",
@@ -1312,6 +1363,7 @@ def run_self_tests() -> None:
     assert p9a["android"] == {
         "needs_android": True,
         "android_unit_and_roborazzi": True,
+        "android_release_and_visual": True,
         "android_emulator_e2e": True,
     }
     assert p9a["gates"]["gate0CompatGuardrails"] is False
@@ -1392,6 +1444,7 @@ def run_self_tests() -> None:
         assert pr["android"] == {
             "needs_android": True,
             "android_unit_and_roborazzi": True,
+            "android_release_and_visual": True,
             "android_emulator_e2e": True,
         }
         assert pr["gates"]["gate0CompatGuardrails"] is True
@@ -1476,7 +1529,55 @@ def run_self_tests() -> None:
     assert p18["gates"]["runWatchOSSim"] is True
     assert p18["gates"]["iosSimulatorMode"] == "build-only"
 
-    print("✓ e2e_impact_planner self-test PASSED (18/18 scenarios + Watch + Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
+    # 19. PR Fast Lane: iOS + Android + shared change -> Swift tests + pure iOS compile (build-only) + Android debug/unit, ZERO simulator/emulator/R8/Chrome
+    p19 = build_verification_plan(
+        changed_files=[
+            "apps/ios/App/Navigation/AntigravityShellController.swift",
+            "apps/android/app/src/main/kotlin/MainActivity.kt",
+            "shared/core-domain/src/commonMain/kotlin/Store.kt",
+        ],
+        pr_fast=True,
+    )
+    assert p19["mode"] == "pr-fast" and p19["prFast"] is True and not p19["isRelease"]
+    assert p19["gates"]["needsMacOS"] is True
+    assert p19["gates"]["gate1SwiftDataTests"] is True
+    assert p19["gates"]["gate3IOSBuild"] is True
+    assert p19["gates"]["iosSimulatorMode"] == "build-only"
+    assert p19["gates"]["runIOSDeviceBuild"] is False
+    assert p19["gates"]["runWatchOSSim"] is False
+    assert p19["gates"]["runLiveAppRPC"] is False
+    assert p19["xcuitests"] == [] and p19["simulatorScreens"] == []
+    assert p19["gates"]["needsAndroid"] is True
+    assert p19["gates"]["androidUnitAndRoborazzi"] is True
+    assert p19["gates"]["androidReleaseAndVisual"] is False
+    assert p19["gates"]["androidEmulatorE2E"] is False
+    assert p19["gates"]["runKmpIosXcframework"] is False
+    assert p19["esdd"]["stages"] == [1] and p19["esdd"]["testCases"] == [] and p19["esdd"]["screens"] == []
+
+    # 20. PR Fast Lane MUST automatically yield to full-e2e / release label or release branch
+    p20 = build_verification_plan(
+        changed_files=["apps/ios/App/Views/Composer/VoiceRecordingToolbarView.swift"],
+        pr_fast=True,
+        labels=["full-e2e"],
+    )
+    assert p20["mode"] == "release" and p20["isRelease"] is True and p20["prFast"] is False
+    assert p20["gates"]["iosSimulatorMode"] == "full"
+    assert p20["gates"]["runIOSDeviceBuild"] is True
+    assert p20["gates"]["androidReleaseAndVisual"] is True
+    assert p20["gates"]["androidEmulatorE2E"] is True
+    assert p20["gates"]["runKmpIosXcframework"] is True
+
+    # 21. Directory prefix rules prevent newly added UI/model files from triggering full escalation
+    p21 = build_verification_plan(
+        changed_files=[
+            "apps/ios/App/Views/Composer/VoiceRecordingToolbarView.swift",
+            "apps/ios/App/ViewControllers/Automations/AutomationDetailAndEditView.swift",
+        ]
+    )
+    assert p21["mode"] == "scoped" and not p21["isRelease"]
+    assert p21["gates"]["iosSimulatorMode"] == "scoped"
+
+    print("✓ e2e_impact_planner self-test PASSED (21/21 scenarios + PR-fast lane + Watch/Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
 
 
 def main() -> int:
@@ -1485,6 +1586,12 @@ def main() -> int:
     parser.add_argument("--mode", choices=["auto", "full", "release"], default=os.environ.get("ANTIGRAVITY_E2E_MODE", "auto"))
     parser.add_argument("--release", action="store_true", help="Shorthand for --mode release")
     parser.add_argument("--full", action="store_true", help="Shorthand for --mode full")
+    parser.add_argument(
+        "--pr-fast",
+        action="store_true",
+        default=os.environ.get("ANTIGRAVITY_PR_FAST", "").strip().lower() in ("1", "true", "yes"),
+        help="PR Fast Lane: compile + unit/JVM tests + static guardrails only (defers heavy simulators/R8/Chrome E2E unless release/full-e2e triggered)",
+    )
     parser.add_argument("--base", default=None, help="Git base ref/SHA for diff")
     parser.add_argument("--head", default=None, help="Git head ref/SHA for diff")
     parser.add_argument("--include-working-tree", action="store_true", help="Include uncommitted local changes")
@@ -1549,6 +1656,7 @@ def main() -> int:
     plan = build_verification_plan(
         changed_files=changed_files,
         force_mode=force_mode,
+        pr_fast=args.pr_fast,
         event_name=gh["event_name"],
         ref=gh["ref"],
         head_ref=gh["head_ref"],

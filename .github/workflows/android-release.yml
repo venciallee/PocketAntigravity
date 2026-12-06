@@ -25,16 +25,86 @@ on:
       - "android-v*"
       - "v*"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: android-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  verify-release-e2e-passed:
+    name: Enforce Pre-Release Full E2E Green Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Verify Full Release E2E Passed for Release Commit SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_RELEASE: ${{ inputs.publish_github_release || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${PUBLISH_RELEASE}" != "true" ]; then
+            echo "[INFO] Unsigned dry-run packaging requested; checking Batch/Release E2E status for ${TARGET_SHA} (non-blocking)."
+          fi
+
+          check_sha_green() {
+            local run_ids
+            run_ids="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/batch-e2e.yml/runs?head_sha=${TARGET_SHA}&per_page=10" \
+              --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id' 2>/dev/null || true)"
+            for rid in ${run_ids}; do
+              local verdict
+              verdict="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=20" \
+                --jq '.jobs[] | select(.name == "Record Green Baseline Marker & Sync Regression Issue") | .conclusion' 2>/dev/null || true)"
+              if [ "${verdict}" = "success" ]; then
+                echo "✅ Verified full E2E green run #${rid} for ${TARGET_SHA}."
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          if check_sha_green; then
+            exit 0
+          fi
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${PUBLISH_RELEASE}" != "true" ]; then
+            echo "::warning::Commit ${TARGET_SHA} does not yet have a passing Batch/Release Full E2E run (allowed for unsigned dry-run only)."
+            exit 0
+          fi
+
+          # When a release tag is pushed directly, batch-e2e.yml starts in parallel on the same SHA.
+          # Wait up to 75 minutes for an active run on this exact SHA before blocking publication.
+          echo "Waiting for active Adaptive Batch & Release Full E2E run on ${TARGET_SHA}..."
+          for attempt in $(seq 1 150); do
+            if check_sha_green; then
+              exit 0
+            fi
+            active_count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/batch-e2e.yml/runs?head_sha=${TARGET_SHA}&per_page=10" \
+              --jq '[.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length' 2>/dev/null || echo "0")"
+            if [ "${active_count}" = "0" ]; then
+              if [ "${attempt}" -le 2 ]; then
+                sleep 10
+                continue
+              fi
+              echo "::error::Pre-release E2E gate FAILED: no passing or in-progress Batch/Release Full E2E run found for ${TARGET_SHA}. Run 'Adaptive Batch & Release Full E2E Verification' (mode=release) and resolve any E2E gaps before publishing."
+              exit 1
+            fi
+            echo "  [${attempt}/150] Batch/Release E2E still running for ${TARGET_SHA}; sleeping 30s..."
+            sleep 30
+          done
+
+          echo "::error::Timed out waiting for Batch/Release Full E2E on ${TARGET_SHA}."
+          exit 1
+
   build-android-release:
     name: Build Signed APK (GitHub Releases) & AAB (Google Play) + 16KB Check
+    needs: verify-release-e2e-passed
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
