@@ -974,6 +974,9 @@ extension AntigravitySessionStore {
         if !isVerificationMode {
             preferencesStore.set(language.rawValue, forKey: Self.appLanguageDefaultsKey)
             saveAppearancePreferences()
+            Task.detached(priority: .utility) {
+                SharedAppGroupLanguageStore.save(language)
+            }
         }
     }
 
@@ -982,8 +985,12 @@ extension AntigravitySessionStore {
         preferencesStore.set(snapshot.appearanceMode.rawValue, forKey: Self.appearanceModeDefaultsKey)
         preferencesStore.set(snapshot.language.rawValue, forKey: Self.appLanguageDefaultsKey)
         let storeRef = projectionStore
+        let isVerify = isVerificationMode
         Task {
             await storeRef.saveAppearancePreferences(snapshot)
+            if !isVerify {
+                SharedAppGroupLanguageStore.save(snapshot.language)
+            }
         }
     }
 
@@ -1013,6 +1020,12 @@ extension AntigravitySessionStore {
                 preferencesStore.set(localPermissionPreset.rawValue, forKey: Self.localPermissionDefaultsKey)
             }
             appearancePreferences = prefs
+            if !isVerificationMode {
+                let syncedLanguage = prefs.language
+                Task.detached(priority: .utility) {
+                    SharedAppGroupLanguageStore.save(syncedLanguage)
+                }
+            }
             for idx in projects.indices {
                 projects[idx].isExpandedInHome = !prefs.collapsedProjectIds.contains(projects[idx].id)
             }
