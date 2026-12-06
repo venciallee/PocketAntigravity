@@ -3793,10 +3793,11 @@ public class AntigravityCoreCoordinator(
             isCloud = resolvedIsCloud,
             instanceUuidOverride = resolvedOriginUuid,
         )
-        if (!succeeded && shouldMarkIdle && previousSummaryStatus != null) {
+        if (!succeeded && shouldMarkIdle) {
+            val statusToRestore = previousSummaryStatus ?: CortexStepStatus.IN_PROGRESS
             conversationSyncStore.updateSummaries { list ->
                 list.map { item ->
-                    if (item.cascadeId == targetCascadeId) item.copy(status = previousSummaryStatus) else item
+                    if (item.cascadeId == targetCascadeId) item.copy(status = statusToRestore) else item
                 }
             }
         }

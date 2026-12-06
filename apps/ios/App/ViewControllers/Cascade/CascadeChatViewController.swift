@@ -2192,7 +2192,7 @@ private struct RevertConfirmationSheetView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 160)
+                    .frame(maxHeight: 110)
                 }
             }
         }

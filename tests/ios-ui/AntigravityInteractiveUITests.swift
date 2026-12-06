@@ -1902,10 +1902,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             revertConfirmBtn.waitForExistence(timeout: 5),
             "Tapping Revert must present the Confirm Undo sheet with destructive Revert action"
         )
-        let revertCancelBtn = app.buttons["btn-cancel-user-revert"]
-        let revertFilesToggle = app.switches["toggle-revert-files"]
+        let revertCancelBtn = app.buttons["btn-cancel-user-revert"].firstMatch
+        let revertFilesToggle = app.switches["toggle-revert-files"].firstMatch
         XCTAssertTrue(revertCancelBtn.exists, "Confirm Undo sheet must include Cancel action")
-        XCTAssertTrue(revertFilesToggle.exists, "Confirm Undo sheet must include Revert file changes toggle")
+        XCTAssertTrue(revertFilesToggle.waitForExistence(timeout: 3), "Confirm Undo sheet must include Revert file changes toggle")
         attachScreenshot(named: "04c_Live_Revert_Confirmation_Sheet")
         revertCancelBtn.tap()
         XCTAssertTrue(

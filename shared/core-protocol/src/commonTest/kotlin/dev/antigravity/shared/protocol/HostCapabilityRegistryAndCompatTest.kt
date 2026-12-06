@@ -877,11 +877,11 @@ class HostCapabilityRegistryAndCompatTest {
     }
 
     @Test
-    fun testRevertToCascadeStepDesktopPreviewConversationOnlySafetyAndCloudDirectProto() = runTest {
+    fun testRevertToCascadeStepDesktopPreviewConversationOnlySafetyAndCloudDirectProto() = kotlinx.coroutines.test.runTest {
         // 1. Capability registry tracks verified upstream methods (never legacy RevertConversationToStep)
-        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.forMethod("RevertToCascadeStep"))
-        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.forMethod("GetRevertPreview"))
-        assertNull(HostCapability.forMethod("RevertConversationToStep"))
+        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("RevertToCascadeStep"))
+        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("GetRevertPreview"))
+        assertNull(HostCapability.capabilityForMethod("RevertConversationToStep"))
 
         // 2. Resilient enum decoding for RevertCodeActionType
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
