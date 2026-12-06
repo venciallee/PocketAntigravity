@@ -117,6 +117,7 @@ private sealed interface AppRoute {
     data object AddContext : AppRoute
     data class SlashMenu(val includeSideQuestionPreview: Boolean = false) : AppRoute
     data object ModelAndMode : AppRoute
+    data object VoiceMode : AppRoute
     data object StructuredQuestion : AppRoute
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
@@ -631,6 +632,10 @@ fun AntigravityAppRoot(
         val didChangeCascade = cascadeId != chatState.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
+            if (!cascadeId.startsWith("cascade-new-")) {
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
+            }
         }
         previewFileDiffTarget = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
@@ -666,6 +671,7 @@ fun AntigravityAppRoot(
             AppRoute.AddContext,
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
+            AppRoute.VoiceMode,
             AppRoute.LiveUpdatesSpec,
             -> AppRoute.NewConversationHome
 
@@ -848,16 +854,7 @@ fun AntigravityAppRoot(
                                 navigateTo(AppRoute.PermissionsPreset(isRemote = isRemote))
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
-                            onOpenVoiceMode = {
-                                val targetCascade = coordinator.chatState.value.activeCascadeId
-                                    .ifBlank { coordinator.syncState.value.summaries.firstOrNull()?.cascadeId.orEmpty() }
-                                    .ifBlank { if (coordinator.isVerificationMode) "cas-rate-limiter" else "" }
-                                if (targetCascade.isNotBlank()) {
-                                    coordinator.chatStore.setActiveCascade(targetCascade)
-                                    currentRoute = AppRoute.CascadeChat(targetCascade)
-                                    activeChatOverlay = ChatOverlaySheet.VOICE_MODE
-                                }
-                            },
+                            onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
                             onOpenReSignIn = {
                                 val relayUrl = connectionState.activeHost?.endpointUrl
                                     ?.takeIf { it.startsWith("https://") }
@@ -873,6 +870,7 @@ fun AntigravityAppRoot(
                             },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
                             initialSearchOpen = initialShowcaseScene == AndroidShowcaseScene.GLOBAL_SEARCH,
+                            sendScope = scope,
                         )
                     }
 
@@ -1000,6 +998,7 @@ fun AntigravityAppRoot(
                                         stepSyncRetryNonce += 1
                                     }
                                 },
+                                sendScope = scope,
                             )
 
                             when (activeChatOverlay) {
@@ -1132,6 +1131,13 @@ fun AntigravityAppRoot(
                         )
                     }
 
+                    AppRoute.VoiceMode -> {
+                        VoiceModeSheet(
+                            coordinator = coordinator,
+                            onDismiss = { navigateTo(AppRoute.NewConversationHome) },
+                        )
+                    }
+
                     AppRoute.StructuredQuestion -> {
                         StructuredQuestionScreen(
                             coordinator = coordinator,
@@ -1151,6 +1157,7 @@ fun AntigravityAppRoot(
                         TurnDiffReviewScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
+                            sendScope = scope,
                         )
                     }
 

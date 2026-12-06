@@ -191,6 +191,7 @@ import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
 import dev.antigravity.shared.model.canRevertUserStep
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -224,6 +225,7 @@ fun CascadeChatScreen(
     onOpenVoiceMode: () -> Unit,
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit,
     onRetryLoadSteps: () -> Unit = {},
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -234,6 +236,7 @@ fun CascadeChatScreen(
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
     val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -463,7 +466,7 @@ fun CascadeChatScreen(
             coordinator.chatStore.setDraftInputText("")
             coordinator.workspaceStore.clearComposerChips()
             isAutoScrollPinnedToBottom = true
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     coordinator.sendMessage(
                         cascadeId = materialized.cascadeId,
@@ -510,7 +513,7 @@ fun CascadeChatScreen(
             }
             if (shouldSteerMidTurn) {
                 isAutoScrollPinnedToBottom = true
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         coordinator.steerMessage(
                             cascadeId = activeCascadeId,
@@ -544,7 +547,7 @@ fun CascadeChatScreen(
             MessageDeliveryStrategy.UNSPECIFIED
         }
         isAutoScrollPinnedToBottom = true
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.sendMessage(
                     cascadeId = activeCascadeId,
@@ -2157,9 +2160,9 @@ fun CascadeChatScreen(
                 val ctx = chatMentionContext
                 if (ctx == null || resolvedIsCloud) {
                     isSearchingMentionHostFiles = false
-                    if (ctx == null) {
+                    mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                    if (ctx == null || mentionBrowseFilter == dev.antigravity.shared.model.MentionBrowseCategory.PLUGINS) {
                         mentionBrowseFilter = null
-                        mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
                     }
                     return@LaunchedEffect
                 }
@@ -2176,8 +2179,10 @@ fun CascadeChatScreen(
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (_: Throwable) {
-                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                } catch (err: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                    )
                 }
                 isSearchingMentionHostFiles = false
             }
@@ -2224,6 +2229,7 @@ fun CascadeChatScreen(
                     isCloudSession = resolvedIsCloud,
                     isSearchingHostFiles = isSearchingMentionHostFiles,
                     hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                    hostSearchErrorMessage = mentionHostSearchResult.errorMessage,
                     activeBrowseFilter = mentionBrowseFilter,
                     onSelectBrowseFilter = { mentionBrowseFilter = it },
                     onSelectCandidate = { candidate ->

@@ -1797,6 +1797,11 @@ extension AntigravitySessionStore {
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
+            if !isUnsentLocalNewConversation(cascadeId) {
+                composerDraftText = ""
+                composerAttachments = []
+                isSlashPopupDismissedManually = false
+            }
         }
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
@@ -2231,7 +2236,8 @@ extension AntigravitySessionStore {
         isCloudSession: Bool,
         workspaceUri: String,
         hostSearchFiles: [WorkspaceFileSearchItem] = [],
-        browseFilter: MentionBrowseCategory? = nil
+        browseFilter: MentionBrowseCategory? = nil,
+        activeCascadeId activeCascadeIdOverride: String? = nil
     ) -> [ContextCandidateItem] {
         let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
         let liveRules = (isLive && !hasLiveCustomizationsCatalog) ? [] : customizations.rules
@@ -2255,7 +2261,7 @@ extension AntigravitySessionStore {
             conversations: summaries,
             plugins: livePlugins,
             fixtureCandidates: fixtures,
-            activeCascadeId: activeCascadeId,
+            activeCascadeId: activeCascadeIdOverride ?? activeCascadeId,
             browseFilter: browseFilter
         )
     }
