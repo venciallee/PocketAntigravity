@@ -1485,10 +1485,14 @@ extension AntigravitySessionStore {
             return (.inProgress, true)
         }
         if currentStatus == .inProgress || currentStatus == .pending {
-            if hasCompletedAssistantReply && !endsMidTurn {
+            let hasBackgroundInProgress = turnTail.contains(where: {
+                !$0.isInternalHousekeepingStep
+                    && ($0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox))
+            })
+            if hasCompletedAssistantReply && !endsMidTurn && !hasBackgroundInProgress {
                 return (.done, false)
             }
-            if remoteSteps.isEmpty || endsMidTurn || !hasCompletedAssistantReply {
+            if remoteSteps.isEmpty || endsMidTurn || !hasCompletedAssistantReply || hasBackgroundInProgress {
                 return (.inProgress, true)
             }
             return (.done, false)

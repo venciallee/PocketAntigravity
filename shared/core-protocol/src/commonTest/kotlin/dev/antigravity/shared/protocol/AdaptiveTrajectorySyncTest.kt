@@ -5963,7 +5963,28 @@ class AdaptiveTrajectorySyncTest {
             val cid = "cas-ignored-offset-short"
             // Summary advertises knownStepCount = 100, but server ignores step_offset and returns 95 steps starting at 0
             // (which is < knownStepCount=100, yet > tailWindow+4=52). Must re-index at 0..94, NOT 52..146!
-            val serverStepsBytes = buildSyntheticProtoStepsResponse(count = 95)
+            fun varint(v: Int): ByteArray {
+                var n = v.toUInt()
+                val out = mutableListOf<Byte>()
+                while (n > 0x7Fu) {
+                    out.add(((n and 0x7Fu) or 0x80u).toByte())
+                    n = n shr 7
+                }
+                out.add((n and 0x7Fu).toByte())
+                return out.toByteArray()
+            }
+            fun lenField(fieldNum: Int, payload: ByteArray): ByteArray =
+                varint((fieldNum shl 3) or 2) + varint(payload.size) + payload
+            fun varintField(fieldNum: Int, value: Int): ByteArray =
+                varint((fieldNum shl 3) or 0) + varint(value)
+            val serverStepsBytes = (0 until 95).fold(ByteArray(0)) { acc, idx ->
+                val stepBytes = if (idx == 0) {
+                    varintField(1, 14) + varintField(4, 3) + lenField(19, lenField(1, "Start $idx".encodeToByteArray()))
+                } else {
+                    varintField(1, 15) + varintField(4, 3) + lenField(20, lenField(1, "Reply $idx".encodeToByteArray()))
+                }
+                acc + lenField(1, stepBytes)
+            }
             val engine = MockEngine { req ->
                 if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
                     respond(
