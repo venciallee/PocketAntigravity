@@ -10586,7 +10586,7 @@ public class AntigravityKmpRpcClient(
                         if (trimmedCid.isNotEmpty() && candidate.isNotEmpty()) {
                             recordDirectCloudConversationMatch(trimmedCid, candidate)
                         }
-                        val decoded = DirectOnePlatformCodec.decodeReadFileResponse(res.data)
+                        val decoded = DirectOnePlatformCodec.decodeReadFileResponse(res.payload)
                         if (decoded.content.isEmpty()) break
                         chunks.add(decoded.content)
                         totalBytes += decoded.content.size
@@ -10628,7 +10628,7 @@ public class AntigravityKmpRpcClient(
         val maxBytes = maxEmbedFileBytes(mime)
         val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
             cascadeId.isNotEmpty() &&
-            isKnownCloudCascade(cascadeId, isCloudHint = false)
+            isKnownCloudCascade(cascadeId, isCloud = false)
 
         // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/ReadFile` for known Cloud conversations
         var triedDirectCloud = false

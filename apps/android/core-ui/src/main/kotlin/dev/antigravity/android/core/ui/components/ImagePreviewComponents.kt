@@ -368,7 +368,7 @@ internal fun MarkdownInlineImageCard(
     }
     var loadedBitmap by remember(src) {
         val initial = if (src.startsWith("data:", ignoreCase = true)) {
-            ResolvedEmbedResource.decodeDataURI(src)?.binaryData?.let { bytes ->
+            ResolvedEmbedResource.decodeDataUri(src)?.binaryData?.let { bytes ->
                 AntigravityAndroidImageCache.decodeBytesSync(
                     cacheKey = "uri:$src:420",
                     bytes = bytes,
