@@ -2,15 +2,24 @@ package dev.antigravity.android.ui.projects
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +37,7 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -44,9 +54,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,17 +66,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.motion.AntigravityMotion
+import dev.antigravity.android.core.ui.motion.antigravityTactilePress
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.antigravityColors
+import dev.antigravity.android.core.ui.theme.antigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.GitHubRepoItem
@@ -103,7 +118,9 @@ fun CreateProjectScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val designProfile = MaterialTheme.antigravityDesignProfile
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -127,6 +144,7 @@ fun CreateProjectScreen(
         mutableStateOf(targetResolution.defaultHost?.instanceId)
     }
     var hostMenuExpanded by remember { mutableStateOf(false) }
+    var deviceRowMenuExpanded by remember { mutableStateOf(false) }
 
     var sourceKind by remember { mutableStateOf(ProjectSourceKind.NONE) }
     var repoSearchQuery by remember { mutableStateOf("") }
@@ -405,18 +423,32 @@ fun CreateProjectScreen(
                 )
             } else {
                 val activeDesktopName = selectedOnlineHost?.displayName ?: tr("Desktop", "桌面设备")
-                val segmentCount = if (targetResolution.isCloudAvailable) 2 else 1
+                val desktopSubtitle = if (targetResolution.canSwitchLocalHosts) {
+                    tr(
+                        "${targetResolution.onlineHosts.size} online",
+                        "${targetResolution.onlineHosts.size} 台在线",
+                    )
+                } else {
+                    activeDesktopName
+                }
 
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    SingleChoiceSegmentedButtonRow(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
                             .testTag("runtime-segmented-row"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         val isLocalSelected = effectiveRunsOn == ProjectRuntimeTarget.MAC_BOOK_PRO
-                        SegmentedButton(
-                            selected = isLocalSelected,
+                        RuntimeOptionCard(
+                            icon = Icons.Rounded.Computer,
+                            title = tr("Desktop", "桌面设备"),
+                            subtitle = desktopSubtitle,
+                            statusDotColor = colors.statusDone,
+                            isSelected = isLocalSelected,
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (isLocalSelected && targetResolution.canSwitchLocalHosts) {
                                     hostMenuExpanded = true
                                 } else {
@@ -426,73 +458,33 @@ fun CreateProjectScreen(
                                     }
                                 }
                             },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = segmentCount),
-                            icon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.statusDone),
-                                )
-                            },
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = colors.surfaceActiveTab,
-                                activeContentColor = colors.pillActiveForeground,
-                                inactiveContainerColor = colors.canvasObsidian,
-                                inactiveContentColor = colors.inkReading,
-                                activeBorderColor = colors.cardBorder,
-                                inactiveBorderColor = colors.cardBorder,
-                            ),
-                            modifier = Modifier.testTag("runtime-local"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = activeDesktopName,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (targetResolution.canSwitchLocalHosts) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowDropDown,
-                                        contentDescription = tr("Switch online device", "切换在线设备"),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag("runtime-local"),
+                        )
 
                         if (targetResolution.isCloudAvailable) {
                             val isCloudSelected = effectiveRunsOn == ProjectRuntimeTarget.CLOUD
-                            SegmentedButton(
-                                selected = isCloudSelected,
+                            RuntimeOptionCard(
+                                icon = Icons.Rounded.Cloud,
+                                title = tr("Cloud", "云端"),
+                                subtitle = tr("Always online", "随时在线"),
+                                statusDotColor = null,
+                                isSelected = isCloudSelected,
                                 onClick = {
+                                    if (!isCloudSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     hostMenuExpanded = false
+                                    deviceRowMenuExpanded = false
                                     runsOn = ProjectRuntimeTarget.CLOUD
                                 },
-                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = segmentCount),
-                                icon = {
-                                    Icon(
-                                        imageVector = if (isCloudSelected) Icons.Rounded.Check else Icons.Rounded.Cloud,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                colors = SegmentedButtonDefaults.colors(
-                                    activeContainerColor = colors.surfaceActiveTab,
-                                    activeContentColor = colors.pillActiveForeground,
-                                    inactiveContainerColor = colors.canvasObsidian,
-                                    inactiveContentColor = colors.inkReading,
-                                    activeBorderColor = colors.cardBorder,
-                                    inactiveBorderColor = colors.cardBorder,
-                                ),
-                                modifier = Modifier.testTag("runtime-cloud"),
-                            ) {
-                                Text(tr("Cloud", "云端"), maxLines = 1)
-                            }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("runtime-cloud"),
+                            )
                         }
                     }
 
@@ -532,6 +524,7 @@ fun CreateProjectScreen(
                                     }
                                 } else null,
                                 onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedHostId = host.instanceId
                                     runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
                                     hostMenuExpanded = false
@@ -540,27 +533,17 @@ fun CreateProjectScreen(
                         }
                     }
                 }
-
-                Text(
-                    text = if (effectiveRunsOn == ProjectRuntimeTarget.CLOUD) {
-                        tr(
-                            "Runs in Antigravity Cloud and keeps working while your computer sleeps.",
-                            "在 Antigravity 云端运行，电脑休眠时也可继续执行。",
-                        )
-                    } else {
-                        tr(
-                            "Opens or creates a project workspace on $activeDesktopName.",
-                            "在 $activeDesktopName 上打开或创建本地项目工作区。",
-                        )
-                    },
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
-                    color = colors.inkSecondary,
-                )
             }
 
             // 3. Target-Specific Minimal Form Fields
-            when (effectiveRunsOn) {
-                ProjectRuntimeTarget.CLOUD -> {
+            AnimatedContent(
+                targetState = effectiveRunsOn,
+                transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
+                label = "createProjectRuntimeForm",
+            ) { activeTarget ->
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    when (activeTarget) {
+                        ProjectRuntimeTarget.CLOUD -> {
                     OutlinedTextField(
                         value = projectName,
                         onValueChange = { projectName = it },
@@ -619,17 +602,17 @@ fun CreateProjectScreen(
                                 { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             } else null,
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.surfaceActiveTab,
-                                selectedLabelColor = colors.pillActiveForeground,
-                                selectedLeadingIconColor = colors.pillActiveForeground,
-                                containerColor = colors.canvasObsidian,
+                                selectedContainerColor = colors.surfaceSelectionTint,
+                                selectedLabelColor = colors.inkReading,
+                                selectedLeadingIconColor = colors.accentPeriwinkle,
+                                containerColor = colors.surfaceCard,
                                 labelColor = colors.inkReading,
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = isGithub,
                                 borderColor = colors.cardBorder,
-                                selectedBorderColor = colors.surfaceActiveTab,
+                                selectedBorderColor = colors.accentPeriwinkle,
                             ),
                             modifier = Modifier.testTag("source-github"),
                         )
@@ -645,17 +628,17 @@ fun CreateProjectScreen(
                                 { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             } else null,
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.surfaceActiveTab,
-                                selectedLabelColor = colors.pillActiveForeground,
-                                selectedLeadingIconColor = colors.pillActiveForeground,
-                                containerColor = colors.canvasObsidian,
+                                selectedContainerColor = colors.surfaceSelectionTint,
+                                selectedLabelColor = colors.inkReading,
+                                selectedLeadingIconColor = colors.accentPeriwinkle,
+                                containerColor = colors.surfaceCard,
                                 labelColor = colors.inkReading,
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = isDrive,
                                 borderColor = colors.cardBorder,
-                                selectedBorderColor = colors.surfaceActiveTab,
+                                selectedBorderColor = colors.accentPeriwinkle,
                             ),
                             modifier = Modifier.testTag("source-drive"),
                         )
@@ -845,6 +828,103 @@ fun CreateProjectScreen(
                         color = colors.accentPeriwinkle,
                     )
 
+                    if (targetResolution.canSwitchLocalHosts) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        deviceRowMenuExpanded = true
+                                    }
+                                    .testTag("btn-switch-desktop-host"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = tr("Device", "设备"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.statusDone),
+                                    )
+                                    Text(
+                                        text = hostName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = tr("Switch online device", "切换在线设备"),
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = deviceRowMenuExpanded,
+                                onDismissRequest = { deviceRowMenuExpanded = false },
+                                containerColor = colors.surfacePopover,
+                            ) {
+                                targetResolution.onlineHosts.forEach { host ->
+                                    val isChosen = host.instanceId == selectedOnlineHost?.instanceId
+                                    DropdownMenuItem(
+                                        modifier = Modifier.testTag("host-option-${host.instanceId}"),
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.statusDone),
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                text = host.displayName,
+                                                color = colors.inkReading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        trailingIcon = if (isChosen) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = colors.accentPeriwinkle,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedHostId = host.instanceId
+                                            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
+                                            deviceRowMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = projectName,
                         onValueChange = { projectName = it },
@@ -900,6 +980,130 @@ fun CreateProjectScreen(
                 null -> {
                     Spacer(modifier = Modifier.height(4.dp))
                 }
+            }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuntimeOptionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    statusDotColor: Color?,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val interactionSource = remember { MutableInteractionSource() }
+    val unselectedBorder = if (colors.isDark) colors.cardBorder else Color.Black.copy(alpha = 0.13f)
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) colors.surfaceSelectionTint else colors.surfaceCard,
+        animationSpec = tween(durationMillis = 160),
+        label = "runtimeCardContainer",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) colors.accentPeriwinkle else unselectedBorder,
+        animationSpec = tween(durationMillis = 160),
+        label = "runtimeCardBorder",
+    )
+
+    Surface(
+        modifier = modifier
+            .antigravityTactilePress(interactionSource = interactionSource, pressedScale = 0.97f)
+            .clip(RoundedCornerShape(14.dp))
+            .selectable(
+                selected = isSelected,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isSelected) colors.accentPeriwinkle else colors.inkSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.inkReading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentPeriwinkle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = colors.inkOnPrimaryCta,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .border(
+                                width = 1.5.dp,
+                                color = colors.inkMuted.copy(alpha = 0.65f),
+                                shape = CircleShape,
+                            ),
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.5.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = if (isSelected) colors.inkLabel else colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
