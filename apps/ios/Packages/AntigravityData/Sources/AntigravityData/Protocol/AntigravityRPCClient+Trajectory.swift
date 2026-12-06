@@ -231,6 +231,7 @@ extension AntigravityRPCClient {
 
     private static func isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep) -> Bool {
         let typeMatches = cached.type == remote.type
+            || (cached.isGenericToolStep && remote.isGenericToolStep)
             || (cached.type == .unspecified && cached.rawTypeName != nil && cached.rawTypeName == remote.rawTypeName)
         guard typeMatches else { return false }
         let cachedTs = cached.createdAt.timeIntervalSince1970
@@ -4857,10 +4858,12 @@ extension AntigravityRPCClient {
                 && step.rawTypeName != nil
             return needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
         }
-        guard !targets.isEmpty else { return steps }
-
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         var repaired = steps
+        if targets.isEmpty {
+            applyLearnedWireStepTypesLocally(to: &repaired, hostKey: hostKey)
+            return repaired
+        }
         var fetchedJsonByStepIndex: [Int: CascadeStep] = [:]
         var networkProbes = 0
 
@@ -4880,7 +4883,7 @@ extension AntigravityRPCClient {
             if !needsInteractionRepair,
                let wireTypeKey,
                let learnedType = learnedWireStepTypeByHost[wireTypeKey],
-               Self.isHousekeepingStepType(learnedType) {
+               (Self.isHousekeepingStepType(learnedType) || learnedType == .generic) {
                 var normalized = current
                 normalized.type = learnedType
                 normalized.rawTypeName = nil
@@ -4962,7 +4965,33 @@ extension AntigravityRPCClient {
                 }
             }
         }
+        applyLearnedWireStepTypesLocally(to: &repaired, hostKey: hostKey)
         return repaired
+    }
+
+    private func applyLearnedWireStepTypesLocally(to steps: inout [CascadeStep], hostKey: String) {
+        guard !learnedWireStepTypeByHost.isEmpty || !learnedHousekeepingWireKeys.isEmpty else { return }
+        for idx in steps.indices {
+            let current = steps[idx]
+            guard current.type == .unspecified else { continue }
+            if current.isWaitingForUser && current.requestedInteraction?.isUnrecognizedWireMember == true {
+                continue
+            }
+            guard let rawType = current.rawTypeName else { continue }
+            let wireTypeKey = "\(hostKey)|\(rawType)"
+            if let learnedType = learnedWireStepTypeByHost[wireTypeKey],
+               (Self.isHousekeepingStepType(learnedType) || learnedType == .generic) {
+                var normalized = current
+                normalized.type = learnedType
+                normalized.rawTypeName = nil
+                steps[idx] = normalized
+            } else if learnedHousekeepingWireKeys.contains(wireTypeKey) {
+                var normalized = current
+                normalized.type = .checkpoint
+                normalized.rawTypeName = nil
+                steps[idx] = normalized
+            }
+        }
     }
 
 

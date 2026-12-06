@@ -660,4 +660,219 @@ class HostCapabilityRegistryAndCompatTest {
             "404 on RecordAnalyticsEvent must negative-cache capability on older hosts",
         )
     }
+
+    @Test
+    fun genericToolStepsAndWebSearchGroupIntoCollapsedEvidenceWithoutUnknownFallback() = kotlinx.coroutines.test.runTest {
+        val cid = "cas-generic-tools"
+
+        // 1. Two consecutive Antigravity 2.0 CORTEX_STEP_TYPE_GENERIC tool calls (RUNNING + QUEUED)
+        val genericRunningJson = buildJsonObject {
+            put("stepIndex", 2)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_RUNNING")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("query", "Kotlin multiplatform coroutine cancellation guide")
+                }
+            )
+        }
+        val genericQueuedJson = buildJsonObject {
+            put("stepIndex", 3)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_QUEUED")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("query", "Swift 6 structured concurrency best practices")
+                }
+            )
+        }
+        val step2 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericRunningJson, cid, 2))
+        val step3 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericQueuedJson, cid, 3))
+
+        assertEquals(CortexStepType.GENERIC, step2.type)
+        assertEquals(CortexStepStatus.IN_PROGRESS, step2.status)
+        assertTrue(step2.isGenericToolStep)
+        assertFalse(step2.isUnrecognizedForwardStep)
+        assertNull(step2.rawTypeName)
+        assertEquals("Kotlin multiplatform coroutine cancellation guide", step2.fallbackSummary)
+        assertTrue(step2.hasRenderableChatContent)
+
+        assertEquals(CortexStepType.GENERIC, step3.type)
+        assertEquals(CortexStepStatus.PENDING, step3.status)
+        assertTrue(step3.isGenericToolStep)
+        assertFalse(step3.isUnrecognizedForwardStep)
+        assertEquals("Swift 6 structured concurrency best practices", step3.fallbackSummary)
+
+        // 2. CORTEX_STEP_TYPE_GENERIC carrying explicit search_web tool metadata upgrades cleanly to SEARCH
+        val genericWebSearchJson = buildJsonObject {
+            put("stepIndex", 4)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("toolName", "search_web")
+                    put(
+                        "args",
+                        buildJsonObject {
+                            put("query", "Connect-RPC streaming framing spec")
+                        }
+                    )
+                }
+            )
+        }
+        val step4 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericWebSearchJson, cid, 4))
+        assertEquals(CortexStepType.SEARCH, step4.type)
+        assertEquals("Connect-RPC streaming framing spec", step4.search?.query)
+        assertEquals("web", step4.search?.scopeDirectory)
+        assertFalse(step4.isUnrecognizedForwardStep)
+
+        // 3. Top-level searchWeb step decodes into SearchPayload cleanly
+        val directWebSearchJson = buildJsonObject {
+            put("stepIndex", 5)
+            put("type", "CORTEX_STEP_TYPE_SEARCH_WEB")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "searchWeb",
+                buildJsonObject {
+                    put("query", "Material 3 expressive sheet specs")
+                }
+            )
+        }
+        val step5 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(directWebSearchJson, cid, 5))
+        assertEquals(CortexStepType.SEARCH, step5.type)
+        assertEquals("Material 3 expressive sheet specs", step5.search?.query)
+        assertEquals("web", step5.search?.scopeDirectory)
+
+        // 4. Legacy offline-cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_GENERIC self-heals & groups
+        val legacyCachedGeneric = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 6,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
+            fallbackSummary = "Cached tool search query",
+        )
+        assertTrue(legacyCachedGeneric.isGenericToolStep)
+        assertFalse(legacyCachedGeneric.isUnrecognizedForwardStep)
+        assertTrue(legacyCachedGeneric.hasRenderableChatContent)
+
+        // 5. All 5 consecutive non-waiting generic/search tool steps collapse into ONE EvidenceGroup
+        val userStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Compare concurrency guides",
+        )
+        val thoughtStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                response = "",
+                thinking = "Searching documentation in parallel.",
+                thinkingDurationSeconds = 6.0,
+            ),
+        )
+        val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric)
+        )
+        assertEquals(3, displayItems.size, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed EvidenceGroup")
+        val group = displayItems[2] as? dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group)
+        assertEquals(5, group.steps.size)
+
+        // 6. A WAITING generic tool step stays standalone (never swallowed into EvidenceGroup)
+        val waitingGeneric = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 7,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            fallbackSummary = "Approve external network call",
+            requestedInteraction = RequestedInteraction(
+                kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION,
+                rawMemberKey = "permission",
+                rawSummary = "Allow sample API call",
+            ),
+        )
+        val withWaiting = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(userStep, step2, step3, waitingGeneric)
+        )
+        assertEquals(3, withWaiting.size)
+        assertTrue(withWaiting[1] is dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup)
+        val standaloneWaiting = withWaiting[2] as? dev.antigravity.shared.model.CascadeDisplayItem.Single
+        assertNotNull(standaloneWaiting)
+        assertEquals(7, standaloneWaiting.step.stepIndex)
+
+        // 7. Binary wire repair learns GENERIC wire type from tail probe and heals earlier steps with 0 extra RPCs
+        var repairCalls = 0
+        val mockEngine = MockEngine { req ->
+            if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
+                repairCalls += 1
+                respond(
+                    content = """{"steps":[{"stepIndex":30,"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE","generic":{"query":"tail tool call"}}]}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "host-generic-wire",
+                hostname = "Dev Mac",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42425",
+            ),
+            csrfToken = "test-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+        val longHistory = mutableListOf<CascadeStep>()
+        longHistory.add(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.UNSPECIFIED,
+                status = CortexStepStatus.DONE,
+                rawTypeName = "STEP_TYPE_142",
+                fallbackSummary = "earlier binary generic tool",
+            )
+        )
+        for (i in 1..29) {
+            longHistory.add(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = i,
+                    type = CortexStepType.CHECKPOINT,
+                    status = CortexStepStatus.DONE,
+                )
+            )
+        }
+        longHistory.add(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 30,
+                type = CortexStepType.UNSPECIFIED,
+                status = CortexStepStatus.DONE,
+                rawTypeName = "STEP_TYPE_142",
+                fallbackSummary = "tail binary generic tool",
+            )
+        )
+        val repaired = client.repairUnrecognizedWireStepsIfNeeded(longHistory, cascadeId = cid)
+        assertEquals(1, repairCalls, "Only a single tail JSON probe should be required to learn GENERIC wire type")
+        assertEquals(CortexStepType.GENERIC, repaired[30].type)
+        assertNull(repaired[30].rawTypeName)
+        assertEquals(CortexStepType.GENERIC, repaired[0].type, "Earlier step >24 from tail should also heal via learned GENERIC wire type with 0 extra RPCs")
+        assertNull(repaired[0].rawTypeName)
+        assertEquals("earlier binary generic tool", repaired[0].fallbackSummary)
+    }
 }

@@ -4013,6 +4013,156 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testGenericToolStepsAndWebSearchGroupIntoCollapsedEvidence() throws {
+        let cid = "cas-generic-tools-ios"
+
+        // 1. Two consecutive Antigravity 2.0 CORTEX_STEP_TYPE_GENERIC tool calls (RUNNING + QUEUED)
+        let runningGenericJSON: JSONValue = .object([
+            "stepIndex": .int(2),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_RUNNING"),
+            "generic": .object([
+                "query": .string("Kotlin multiplatform coroutine cancellation guide")
+            ])
+        ])
+        let queuedGenericJSON: JSONValue = .object([
+            "stepIndex": .int(3),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_QUEUED"),
+            "generic": .object([
+                "query": .string("Swift 6 structured concurrency best practices")
+            ])
+        ])
+        let step2 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(runningGenericJSON, cascadeId: cid, fallbackIndex: 2))
+        let step3 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(queuedGenericJSON, cascadeId: cid, fallbackIndex: 3))
+
+        XCTAssertEqual(step2.type, .generic)
+        XCTAssertEqual(step2.status, .inProgress)
+        XCTAssertTrue(step2.isGenericToolStep)
+        XCTAssertFalse(step2.isUnrecognizedForwardStep)
+        XCTAssertNil(step2.rawTypeName)
+        XCTAssertEqual(step2.fallbackSummary, "Kotlin multiplatform coroutine cancellation guide")
+        XCTAssertTrue(step2.hasRenderableChatContent)
+
+        XCTAssertEqual(step3.type, .generic)
+        XCTAssertEqual(step3.status, .pending)
+        XCTAssertTrue(step3.isGenericToolStep)
+        XCTAssertFalse(step3.isUnrecognizedForwardStep)
+        XCTAssertEqual(step3.fallbackSummary, "Swift 6 structured concurrency best practices")
+
+        // 2. CORTEX_STEP_TYPE_GENERIC with search_web metadata upgrades to .search cleanly
+        let genericWebSearchJSON: JSONValue = .object([
+            "stepIndex": .int(4),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("search_web"),
+                "args": .object([
+                    "query": .string("Connect-RPC streaming framing spec")
+                ])
+            ])
+        ])
+        let step4 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(genericWebSearchJSON, cascadeId: cid, fallbackIndex: 4))
+        XCTAssertEqual(step4.type, .search)
+        XCTAssertEqual(step4.search?.query, "Connect-RPC streaming framing spec")
+        XCTAssertEqual(step4.search?.scopeDirectory, "web")
+        XCTAssertFalse(step4.isUnrecognizedForwardStep)
+
+        // 3. Top-level searchWeb step decodes into SearchPayload cleanly
+        let directWebSearchJSON: JSONValue = .object([
+            "stepIndex": .int(5),
+            "type": .string("CORTEX_STEP_TYPE_SEARCH_WEB"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "searchWeb": .object([
+                "query": .string("SwiftUI liquid glass sheet specs")
+            ])
+        ])
+        let step5 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(directWebSearchJSON, cascadeId: cid, fallbackIndex: 5))
+        XCTAssertEqual(step5.type, .search)
+        XCTAssertEqual(step5.search?.query, "SwiftUI liquid glass sheet specs")
+        XCTAssertEqual(step5.search?.scopeDirectory, "web")
+
+        // 4. Legacy offline-cached UNSPECIFIED + CORTEX_STEP_TYPE_GENERIC self-heals & groups
+        let legacyCachedGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 6,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_GENERIC",
+            fallbackSummary: "Cached tool search query"
+        )
+        XCTAssertTrue(legacyCachedGeneric.isGenericToolStep)
+        XCTAssertFalse(legacyCachedGeneric.isUnrecognizedForwardStep)
+        XCTAssertTrue(legacyCachedGeneric.hasRenderableChatContent)
+
+        // 5. All consecutive non-waiting generic/search tool steps collapse into ONE evidenceGroup
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Compare concurrency guides"
+        )
+        let thoughtStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(
+                response: "",
+                thinking: "Searching documentation in parallel.",
+                thinkingDurationSeconds: 6
+            )
+        )
+        let items = CascadeDisplayItem.buildDisplayItems(
+            from: [userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric]
+        )
+        XCTAssertEqual(items.count, 3, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed evidenceGroup")
+        if case .evidenceGroup(_, let grouped) = items[2] {
+            XCTAssertEqual(grouped.count, 5)
+        } else {
+            XCTFail("Consecutive generic/search tool steps must collapse into one evidenceGroup")
+        }
+
+        // 6. A WAITING generic tool step stays standalone so approval gate is always visible
+        let waitingGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 7,
+            type: .generic,
+            status: .waiting,
+            requestedInteraction: RequestedInteraction(
+                kind: .approvalInteraction,
+                rawMemberKey: "permission",
+                rawSummary: "Allow sample API call"
+            ),
+            fallbackSummary: "Approve external network call"
+        )
+        let withWaiting = CascadeDisplayItem.buildDisplayItems(from: [userStep, step2, step3, waitingGeneric])
+        XCTAssertEqual(withWaiting.count, 3)
+        if case .single(let standalone) = withWaiting[2] {
+            XCTAssertEqual(standalone.stepIndex, 7)
+        } else {
+            XCTFail("Waiting generic tool step must never be collapsed into evidenceGroup")
+        }
+
+        // 7. Completed generic tool step keeps mid-turn streaming active until final assistant reply arrives
+        let completedGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 2,
+            type: .generic,
+            status: .done,
+            fallbackSummary: "Completed tool call"
+        )
+        let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: [userStep, completedGeneric],
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(reconciled.status, .inProgress)
+        XCTAssertTrue(reconciled.stillActive)
+    }
+
+    @MainActor
     func testDirectOnePlatformExtendedCloudOpsAndReconnectRaceGuard() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()

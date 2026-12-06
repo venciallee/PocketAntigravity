@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
@@ -77,6 +78,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
@@ -2338,7 +2340,8 @@ private fun CascadeStepItemView(
         }
 
         // 2. Forward-Compatible Generic Fallback Interaction Gate
-        step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null -> {
+        (step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null) ||
+            (step.isWaitingForUser && step.isGenericToolStep) -> {
             GenericFallbackInteractionCard(
                 step = step,
                 onAllowOnce = onApproveCommand,
@@ -2359,6 +2362,41 @@ private fun CascadeStepItemView(
         // 4. Forward-Compatible Unknown Step Card (non-waiting)
         step.isUnrecognizedForwardStep -> {
             UnknownForwardStepCard(step = step)
+        }
+
+        // 4a. Unified Antigravity 2.0 Generic Tool Step (when rendered standalone)
+        step.isGenericToolStep -> {
+            val summary = step.fallbackSummary?.trim().orEmpty()
+            if (summary.isNotEmpty()) {
+                val colors = LocalAntigravityColors.current
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Build,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkReading,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
 
         // 4. v2.33 Multi-Agent / Tool / Voice Summary Cards
@@ -2745,7 +2783,8 @@ private fun EvidenceGroupCompactRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggle)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("row-worked-for-${item.id}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -2872,12 +2911,84 @@ private fun EvidenceGroupCompactRow(
                                 }
                             }
 
+                            ev.search != null -> {
+                                val sc = requireNotNull(ev.search)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = sc.query,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (sc.matchCount > 0) {
+                                        Text(
+                                            text = tr("${sc.matchCount} matches", "${sc.matchCount} 处匹配"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                    } else if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                                        Text(
+                                            text = ev.status.displayBadgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                    }
+                                }
+                            }
+
+                            ev.isGenericToolStep -> {
+                                val summary = ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: tr("Running tool…", "正在执行工具…")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Build,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkReading,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                                        Text(
+                                            text = ev.status.displayBadgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                    }
+                                }
+                            }
+
                             else -> {
                                 val label = ev.runCommand?.let { cmd ->
                                     ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                                } ?: ev.search?.let {
-                                    "Search: " + it.query
-                                } ?: ev.type.name
+                                } ?: ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: ev.type.name
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,

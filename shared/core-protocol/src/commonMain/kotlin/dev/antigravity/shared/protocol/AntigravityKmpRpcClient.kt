@@ -4491,10 +4491,14 @@ public class AntigravityKmpRpcClient(
                     !step.rawTypeName.isNullOrBlank()
             needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
         }
-        if (targetIndices.isEmpty()) return steps
-
         val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
         val repaired = steps.toMutableList()
+        if (targetIndices.isEmpty()) {
+            // Even when no tail probe is scheduled, still apply already-learned 0-RPC wire types
+            // (e.g. GENERIC or housekeeping steps discovered on earlier turns) across the whole slice.
+            applyLearnedWireStepTypesLocally(repaired, hostKey)
+            return repaired
+        }
         val fetchedJsonByStepIndex = linkedMapOf<Int, CascadeStep>()
         var networkProbes = 0
 
@@ -4507,7 +4511,7 @@ public class AntigravityKmpRpcClient(
             val cacheKey = "$hostKey|$cascadeId|$stepIndex"
             val wireTypeKey = current.rawTypeName?.let { "$hostKey|$it" }
 
-            // 1. Check per-step repair cache & learned housekeeping wire types (0 RPCs)
+            // 1. Check per-step repair cache & learned housekeeping / generic tool wire types (0 RPCs)
             val (cachedStep, learnedType, isLearnedHousekeeping, alreadyAttempted) = stateMutex.withLock {
                 val cached = repairedStepCache[cacheKey]
                 val lType = wireTypeKey?.let { learnedWireStepTypeByHost[it] }
@@ -4519,7 +4523,9 @@ public class AntigravityKmpRpcClient(
                 repaired[idx] = mergeRepairedStep(current, cachedStep)
                 continue
             }
-            if (!needsInteractionRepair && learnedType != null && isHousekeepingStepType(learnedType)) {
+            if (!needsInteractionRepair && learnedType != null &&
+                (isHousekeepingStepType(learnedType) || learnedType == CortexStepType.GENERIC)
+            ) {
                 repaired[idx] = current.copy(type = learnedType, rawTypeName = null)
                 continue
             }
@@ -4614,13 +4620,39 @@ public class AntigravityKmpRpcClient(
                 }
             }
         }
+        applyLearnedWireStepTypesLocally(repaired, hostKey)
         return repaired
+    }
+
+    private suspend fun applyLearnedWireStepTypesLocally(
+        steps: MutableList<CascadeStep>,
+        hostKey: String,
+    ) {
+        val (learnedTypes, learnedHousekeeping) = stateMutex.withLock {
+            learnedWireStepTypeByHost.toMap() to learnedHousekeepingWireKeys.toSet()
+        }
+        if (learnedTypes.isEmpty() && learnedHousekeeping.isEmpty()) return
+        for (idx in steps.indices) {
+            val current = steps[idx]
+            if (current.type != CortexStepType.UNSPECIFIED) continue
+            if (current.isWaitingForUser && current.requestedInteraction?.isUnrecognizedWireMember == true) continue
+            val rawType = current.rawTypeName ?: continue
+            val wireTypeKey = "$hostKey|$rawType"
+            val learnedType = learnedTypes[wireTypeKey]
+            when {
+                learnedType != null && (isHousekeepingStepType(learnedType) || learnedType == CortexStepType.GENERIC) ->
+                    steps[idx] = current.copy(type = learnedType, rawTypeName = null)
+                wireTypeKey in learnedHousekeeping ->
+                    steps[idx] = current.copy(type = CortexStepType.CHECKPOINT, rawTypeName = null)
+            }
+        }
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private fun isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep): Boolean {
         val typeMatches = cached.type == remote.type ||
+            (cached.isGenericToolStep && remote.isGenericToolStep) ||
             (cached.type == CortexStepType.UNSPECIFIED && cached.rawTypeName != null && cached.rawTypeName == remote.rawTypeName)
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 0L && remote.createdAtEpochMs > 0L) {

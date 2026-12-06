@@ -1356,12 +1356,12 @@ extension AntigravitySessionStore {
                 return false
             }
             switch lastVisible.type {
-            case .userInput, .taskBoundary, .viewFile, .viewContentChunk, .search, .listDirectory, .codeAction:
+            case .userInput, .taskBoundary, .viewFile, .viewContentChunk, .search, .listDirectory, .codeAction, .generic:
                 return true
             case .runCommand:
                 return lastVisible.runCommand?.exitCode == nil || !hasCompletedAssistantReply
             default:
-                return false
+                return lastVisible.isGenericToolStep
             }
         }()
 
@@ -2351,6 +2351,7 @@ extension AntigravitySessionStore {
 
     internal static func isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep) -> Bool {
         let typeMatches = cached.type == remote.type
+            || (cached.isGenericToolStep && remote.isGenericToolStep)
             || (cached.type == .unspecified && cached.rawTypeName != nil && cached.rawTypeName == remote.rawTypeName)
         guard typeMatches else { return false }
         if cached.createdAt.timeIntervalSince1970 > 1.0 && remote.createdAt.timeIntervalSince1970 > 1.0 {
