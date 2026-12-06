@@ -1383,7 +1383,7 @@ public class CascadeChatDomainStore(
     }
     @Throws(Throwable::class)
     public suspend fun syncSteps(
-        client: AntigravityKmpRpcClient,
+        client: AntigravityKmpRpcClient?,
         cascadeId: String,
         knownStepCount: Int = 0,
         isCloud: Boolean = false,
@@ -1438,6 +1438,12 @@ public class CascadeChatDomainStore(
                 }
             }
         }
+
+        if (client == null) {
+            clearLoadingState(cascadeId)
+            return existingSteps
+        }
+        val activeClient = client
 
         // Idle cached fast-path (0 RTT): if the conversation is terminal or idle (`CASCADE_RUN_STATUS_IDLE`
         // maps to `CortexStepStatus.UNSPECIFIED`) and cached steps already satisfy `knownStepCount`
@@ -1523,7 +1529,7 @@ public class CascadeChatDomainStore(
                 cascadeId = cascadeId,
                 forceNewRequest = forceRefresh,
             ) {
-                client.fetchAllTrajectorySteps(
+                activeClient.fetchAllTrajectorySteps(
                     cascadeId = cascadeId,
                     knownStepCount = knownStepCount,
                     isCloud = isCloud,
