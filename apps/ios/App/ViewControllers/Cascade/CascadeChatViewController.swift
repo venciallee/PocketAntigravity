@@ -36,6 +36,8 @@ public struct CascadeChatViewController: View {
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
+    @State private var isRenameAlertPresented: Bool = false
+    @State private var renameDraftTitle: String = ""
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
     @State private var isChatMentionPopupDismissed: Bool = false
@@ -1052,6 +1054,7 @@ public struct CascadeChatViewController: View {
         }
         .onDisappear {
             pendingRevertStep = nil
+            isRenameAlertPresented = false
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()
@@ -1081,6 +1084,17 @@ public struct CascadeChatViewController: View {
                 }
             )
             .antigravityAdaptiveSheet(detents: [.medium, .large])
+        }
+        .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
+            TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)
+            Button(lang.t("Cancel", "取消"), role: .cancel) {}
+            Button(lang.t("Save", "保存")) {
+                let trimmed = renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && !store.activeCascadeId.isEmpty {
+                    store.renameCascade(store.activeCascadeId, newTitle: trimmed)
+                }
+            }
+            .disabled(renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -1664,6 +1678,10 @@ public struct CascadeChatViewController: View {
             ? "\(projectLabel) · \(effectiveHeaderHostLabel)"
             : "\(projectLabel) · \(branchLabel) · \(effectiveHeaderHostLabel)"
         let showDiffPill = activePendingDraft == nil && (!isLiveOrPaired || store.totalDiffAdditions > 0 || store.totalDiffDeletions > 0)
+        let targetCascadeId = activePendingDraft == nil ? store.activeCascadeId : ""
+        let hasPersistedConversation = !targetCascadeId.isEmpty
+        let isPinned = store.activeSummary?.isPinned ?? false
+        let isArchived = store.activeSummary?.isArchived ?? false
         let isHeaderOffline = store.hasPairedBackend && !isActiveSessionHostOnline
         let envBadgeAccessibilityLabel = isActiveSessionCloud
             ? lang.t("Cloud environment", "云端环境")
@@ -1766,51 +1784,57 @@ public struct CascadeChatViewController: View {
                 .accessibilityIdentifier("chat-diff-pill")
             }
 
-            // `•••` Overflow Menu
+            // `•••` Overflow Menu (aligned with Antigravity Browser titlebar-more-actions + Overview)
             Menu {
                 Button {
                     store.presentedSheet = .conversationOverview
                 } label: {
                     Label(lang.t("Conversation Overview", "对话概览"), systemImage: "sidebar.right")
                 }
-                Button {
-                    store.startVoiceMode()
-                } label: {
-                    Label(lang.t("Start Voice Mode", "启动语音模式"), systemImage: "waveform")
-                }
-                Divider()
-                Button(lang.t("Open Implementation Plan", "打开实施方案")) {
-                    store.currentRoute = .planReview
-                }
-                Button(lang.t("Review Turn Changes", "审查本轮变更")) {
-                    store.currentRoute = .turnDiffReview
-                }
-                Button {
-                    if let activeSummary = store.activeSummary,
-                       !AntigravityCloudDetector.isNoProjectSlug(activeSummary.projectSlug) {
-                        store.customizationsPresentationScope = .project(
-                            projectId: store.selectedProjectId,
-                            projectName: activeSummary.projectSlug,
-                            workspaceUri: activeSummary.workspaceUri,
-                            originInstanceUuid: activeSummary.originInstanceUuid,
-                            isCloud: activeSummary.isCloud
-                        )
-                        store.activeRoute = .rulesAndSkills
-                    } else if let proj = store.selectedProject {
-                        store.openProjectCustomizations(projectId: proj.id)
-                    } else {
-                        store.openGlobalCustomizations()
+                .accessibilityIdentifier("chat-menu-overview")
+
+                if hasPersistedConversation {
+                    Divider()
+
+                    Button {
+                        renameDraftTitle = navTitle
+                        isRenameAlertPresented = true
+                    } label: {
+                        Label(lang.t("Rename", "重命名"), systemImage: "pencil")
                     }
-                } label: {
-                    Label(lang.t("Rules & Skills", "规则与技能"), systemImage: "doc.text")
-                }
-                Button {
-                    store.presentedSheet = .permissionsPreset
-                } label: {
-                    Label(lang.t("Permissions", "权限设置"), systemImage: "shield.lefthalf.filled")
-                }
-                Button(lang.t("Refresh Trajectory Steps", "刷新执行轨迹")) {
-                    triggerRetryOrReconnect()
+                    .accessibilityIdentifier("chat-menu-rename")
+
+                    Button {
+                        AntigravityHaptics.selection()
+                        store.togglePinCascade(targetCascadeId)
+                    } label: {
+                        Label(
+                            isPinned ? lang.t("Unpin", "取消置顶") : lang.t("Pin", "置顶"),
+                            systemImage: isPinned ? "pin.slash" : "pin"
+                        )
+                    }
+                    .accessibilityIdentifier("chat-menu-pin")
+
+                    Button {
+                        AntigravityHaptics.selection()
+                        store.setCascadeArchived(targetCascadeId, isArchived: !isArchived)
+                    } label: {
+                        Label(
+                            isArchived ? lang.t("Unarchive", "取消归档") : lang.t("Archive", "归档"),
+                            systemImage: isArchived ? "tray.and.arrow.up" : "archivebox"
+                        )
+                    }
+                    .accessibilityIdentifier("chat-menu-archive")
+
+                    Button {
+                        #if canImport(UIKit)
+                        UIPasteboard.general.string = targetCascadeId
+                        #endif
+                        AntigravityHaptics.selection()
+                    } label: {
+                        Label(lang.t("Copy Conversation ID", "复制会话 ID"), systemImage: "doc.on.doc")
+                    }
+                    .accessibilityIdentifier("chat-menu-copy-id")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -1818,6 +1842,7 @@ public struct CascadeChatViewController: View {
                     .foregroundStyle(AntigravityTheme.inkReading)
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
+            .accessibilityLabel(lang.t("More options", "更多操作"))
             .accessibilityIdentifier("btn-chat-more")
         }
         .padding(.leading, 12)
