@@ -122,12 +122,46 @@ public actor LocalProjectionStore {
     public static let defaultMaxPersistedStepFiles = 80
     public static let defaultMaxPersistedStepsBytes = 40 * 1024 * 1024
 
+    private final class StepCacheReadMirror: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cache: [String: [CascadeStep]] = [:]
+
+        func get(_ cascadeId: String) -> [CascadeStep]? {
+            guard !cascadeId.isEmpty else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            guard let steps = cache[cascadeId], !steps.isEmpty else { return nil }
+            return steps
+        }
+
+        func set(_ steps: [CascadeStep], for cascadeId: String) {
+            guard !cascadeId.isEmpty else { return }
+            lock.lock()
+            cache[cascadeId] = steps
+            lock.unlock()
+        }
+
+        func remove(_ cascadeId: String) {
+            guard !cascadeId.isEmpty else { return }
+            lock.lock()
+            cache.removeValue(forKey: cascadeId)
+            lock.unlock()
+        }
+
+        func removeAll() {
+            lock.lock()
+            cache.removeAll()
+            lock.unlock()
+        }
+    }
+
     private let storageDirectory: URL
     private let hostsDirectory: URL
     private let legacyMigrationSourceDirectory: URL?
     private let maxInMemoryStepCascades: Int
     private let maxPersistedStepFiles: Int
     private let maxPersistedStepsBytes: Int
+    private let stepReadMirror = StepCacheReadMirror()
     private var cachedSummaries: [CascadeSummary] = []
     private var cachedStepsByCascade: [String: [CascadeStep]] = [:]
     private var cachedStepsAccessOrder: [String] = []
@@ -442,12 +476,20 @@ public actor LocalProjectionStore {
 
     private func recordInMemoryStepCache(_ steps: [CascadeStep], for cascadeId: String) {
         cachedStepsByCascade[cascadeId] = steps
+        stepReadMirror.set(steps, for: cascadeId)
         cachedStepsAccessOrder.removeAll { $0 == cascadeId }
         cachedStepsAccessOrder.append(cascadeId)
         while cachedStepsAccessOrder.count > maxInMemoryStepCascades {
             let evicted = cachedStepsAccessOrder.removeFirst()
             cachedStepsByCascade.removeValue(forKey: evicted)
+            stepReadMirror.remove(evicted)
         }
+    }
+
+    /// Lock-protected, zero-disk-I/O synchronous lookup for steps already warmed or saved in memory.
+    /// Safe to call from the main thread on Frame 0 before entering a conversation.
+    nonisolated public func peekCachedSteps(cascadeId: String) -> [CascadeStep]? {
+        stepReadMirror.get(cascadeId)
     }
 
     private func ensurePersistedStepFileIndexLoaded() -> [String: Int] {
@@ -566,6 +608,16 @@ public actor LocalProjectionStore {
             writeAtomically(data, to: file)
             prunePersistedStepFilesIfNeeded(protectingFileName: fileName, writtenByteSize: data.count)
         }
+    }
+
+    public func removeProjectedSteps(for cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        cachedStepsByCascade.removeValue(forKey: cascadeId)
+        cachedStepsAccessOrder.removeAll { $0 == cascadeId }
+        stepReadMirror.remove(cascadeId)
+        let safeKey = Self.sanitizedFileKey(for: cascadeId)
+        let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
+        try? FileManager.default.removeItem(at: file)
     }
 
     public func loadProjectedStepsBatch(cascadeIds: [String]) -> [String: [CascadeStep]] {
@@ -785,6 +837,7 @@ public actor LocalProjectionStore {
         cachedAutomations.removeAll()
         cachedStepsByCascade.removeAll()
         cachedStepsAccessOrder.removeAll()
+        stepReadMirror.removeAll()
         persistedStepFileBytesByName = nil
         cachedModelCatalog = nil
         cachedUsageQuota = nil

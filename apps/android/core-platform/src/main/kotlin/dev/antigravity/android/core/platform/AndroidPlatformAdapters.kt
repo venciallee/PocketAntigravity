@@ -474,6 +474,13 @@ class AndroidProjectionStorage(
         }
     }
 
+    override fun peekCachedSteps(cascadeId: String): List<CascadeStep>? {
+        if (cascadeId.isBlank()) return null
+        return synchronized(stepsCacheLock) {
+            stepsMemoryCache[cascadeId]?.takeIf { it.isNotEmpty() }
+        }
+    }
+
     override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
         synchronized(stepsCacheLock) {
             stepsMemoryCache[cascadeId] = steps
@@ -489,6 +496,19 @@ class AndroidProjectionStorage(
                 protectingFileName = fileName,
                 writtenBytes = writtenBytes,
             )
+        }
+    }
+
+    override suspend fun removeSteps(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        synchronized(stepsCacheLock) {
+            stepsMemoryCache.remove(cascadeId)
+        }
+        val fileName = stepsFileName(cascadeId)
+        withContext(Dispatchers.IO) {
+            lockFor(fileName).withLock {
+                delete(fileName)
+            }
         }
     }
 

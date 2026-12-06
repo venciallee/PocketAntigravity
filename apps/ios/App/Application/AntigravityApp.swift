@@ -243,18 +243,33 @@ public struct AntigravityApp: App {
             // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
-            if !store.isNetworkingSuspended,
-               case .cascadeChat(let cid) = store.activeRoute,
-               !cid.isEmpty {
+            if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
                 if store.isUnsentLocalNewConversation(cid) {
                     store.isLoadingSteps = false
+                    store.isSyncingLatestSteps = false
                 } else {
                     let isEmpty = (store.stepsByCascadeId[cid] ?? []).isEmpty
                     if isEmpty {
                         store.isLoadingSteps = true
                     }
-                    if !store.hasActiveStepSync(for: cid) {
-                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: isEmpty)
+                    let returnedFromBackground = oldPhase == .background
+                        || store.isNetworkingSuspended
+                        || !store.isLiveBackendConnected
+                    if returnedFromBackground
+                        && (store.hasPairedBackend || store.isLiveBackendConnected)
+                        && store.isDeviceNetworkReachable {
+                        store.isSyncingLatestSteps = true
+                    }
+                    // While networking is suspended, `resumeNetworkingFromForeground()` below performs the
+                    // single post-restore sync, so never fire a doomed duplicate sync here.
+                    if !store.isNetworkingSuspended
+                        && (!store.hasActiveStepSync(for: cid) || returnedFromBackground || store.isSyncingLatestSteps) {
+                        store.syncStepsForCascade(
+                            cid,
+                            pollUntilIdle: true,
+                            forceRefresh: isEmpty,
+                            showLatestSyncIndicator: store.isSyncingLatestSteps || returnedFromBackground
+                        )
                     }
                 }
             }
@@ -323,7 +338,7 @@ public struct AntigravityApp: App {
                 LiveActivityCoordinator.shared.setAppForeground(true, store: store)
                 if !pathId.isEmpty {
                     NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: pathId)
-                    store.selectCascade(pathId)
+                    store.selectCascade(pathId, prioritizeLatestRefresh: true)
                 }
                 return
             case "changes", "diff":

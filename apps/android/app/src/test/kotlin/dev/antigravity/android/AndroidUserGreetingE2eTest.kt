@@ -40,12 +40,12 @@ class AndroidUserGreetingE2eTest {
         }
 
         // Before GetUserStatus resolves, live Home shows clean nameless greeting (never "Alex")
-        composeRule.onNodeWithText("Welcome back.\nWhere should\nwe pick up?").assertIsDisplayed()
+        composeRule.onNodeWithText("Welcome back.\nWhat can I help with?").assertIsDisplayed()
         composeRule.onNodeWithText("Alex", substring = true).assertDoesNotExist()
 
         // Once GetUserStatus populates the real user name, greeting updates dynamically
         coordinator.connectionStore.setUserDisplayName("Vencial Lee", persist = false)
-        composeRule.onNodeWithText("Welcome back,\nVencial. Where\nshould we pick up?").assertIsDisplayed()
+        composeRule.onNodeWithText("Welcome back, Vencial.\nWhat can I help with?").assertIsDisplayed()
         composeRule.onNodeWithText("Alex", substring = true).assertDoesNotExist()
     }
 }

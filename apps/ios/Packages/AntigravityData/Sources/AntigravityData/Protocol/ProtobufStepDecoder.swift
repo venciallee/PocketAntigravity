@@ -96,11 +96,11 @@ public enum ProtobufStepCodec {
         case 122: return .workspaceApi            // WORKSPACE_API
         case 130: return .subagentInvocation      // SUBAGENT_INVOCATION
         case 131: return .dynamicWorkflow         // DYNAMIC_WORKFLOW
-        case 132: return .swarmBoard              // SWARM_BOARD
+        case 132: return .generic                 // Antigravity 2.0 unified generic tool step; synthetic SwarmBoard on field 132 upgrades explicitly
         case 133: return .mcpToolCall             // MCP_TOOL_CALL
         case 134: return .backgroundTask          // BACKGROUND_TASK
         case 135: return .sideQuestion            // SIDE_QUESTION
-        case 137: return .unspecified             // internal-only rawValue; upstream GENERIC wire IDs are learned via JSON
+        case 137: return .unspecified             // internal-only rawValue; upstream GENERIC wire IDs are decoded via 132 or learned via JSON
         default:
             return CortexStepType(rawValue: raw) ?? .unspecified
         }
@@ -1014,17 +1014,42 @@ public enum ProtobufStepCodec {
                         unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
                     }
                 }
-            case (132, 2): // SwarmBoard
+            case (132, 2): // Synthetic SwarmBoard or upstream Antigravity 2.0 generic tool payload
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    if (rawType == 0 || rawType == 132),
-                       let swId = extractSingleLineStringField(nested, targetField: 1),
-                       let title = extractSingleLineStringField(nested, targetField: 2) {
-                        let memberNames = extractRepeatedStringField(nested, targetField: 3)
+                    let swId = extractSingleLineStringField(nested, targetField: 1)
+                    let title = extractSingleLineStringField(nested, targetField: 2)
+                    let memberNames = extractRepeatedStringField(nested, targetField: 3)
+                    let isGenuineSwarm = (rawType == 0 || rawType == 132)
+                        && swId != nil
+                        && title != nil
+                        && (swId!.lowercased().hasPrefix("swarm") || !memberNames.isEmpty)
+                    if isGenuineSwarm, let swId, let title {
                         let members = memberNames.map { name in
                             SwarmMemberItem(name: name, role: "Specialist", status: .inProgress)
                         }
                         swarmBoardPayload = SwarmBoardPayload(swarmId: swId, title: title, members: members, posts: [])
                         stepType = .swarmBoard
+                    } else if let decodedTool = decodeGenericToolSubmessage(
+                        nested,
+                        defaultIndex: defaultIndex,
+                        strictForKnownToolKeys: rawType != 132 && stepType != .generic
+                    ) {
+                        switch decodedTool {
+                        case .housekeeping:
+                            stepType = .ephemeralMessage
+                            unknownPayloadSummary = nil
+                        case .runCommand(let payload):
+                            if runCommandPayload == nil { runCommandPayload = payload }
+                            stepType = .runCommand
+                        case .search(let payload):
+                            if searchPayload == nil { searchPayload = payload }
+                            stepType = .search
+                        case .generic(let summary):
+                            if stepType == .unspecified { stepType = .generic }
+                            if unknownPayloadSummary == nil, let summary, !summary.isEmpty {
+                                unknownPayloadSummary = summary
+                            }
+                        }
                     } else if unknownPayloadSummary == nil {
                         unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
                     }
@@ -1060,10 +1085,33 @@ public enum ProtobufStepCodec {
                 }
             default:
                 if wireType == 2 {
-                    if let nested = readLengthDelimited(from: data, offset: &offset),
-                       unknownPayloadSummary == nil,
-                       fieldNumber > 6 {
-                        unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
+                    if let nested = readLengthDelimited(from: data, offset: &offset), fieldNumber > 6 {
+                        let isGenericCandidate = rawType == 132 || stepType == .generic || stepType == .unspecified
+                        if isGenericCandidate && stepType != .ephemeralMessage,
+                           let decodedTool = decodeGenericToolSubmessage(
+                               nested,
+                               defaultIndex: defaultIndex,
+                               strictForKnownToolKeys: rawType != 132 && stepType != .generic
+                           ) {
+                            switch decodedTool {
+                            case .housekeeping:
+                                stepType = .ephemeralMessage
+                                unknownPayloadSummary = nil
+                            case .runCommand(let payload):
+                                if runCommandPayload == nil { runCommandPayload = payload }
+                                stepType = .runCommand
+                            case .search(let payload):
+                                if searchPayload == nil { searchPayload = payload }
+                                stepType = .search
+                            case .generic(let summary):
+                                if stepType == .unspecified { stepType = .generic }
+                                if unknownPayloadSummary == nil, let summary, !summary.isEmpty {
+                                    unknownPayloadSummary = summary
+                                }
+                            }
+                        } else if unknownPayloadSummary == nil {
+                            unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
+                        }
                     }
                 } else {
                     skipField(wireType: wireType, data: data, offset: &offset)
@@ -1080,7 +1128,6 @@ public enum ProtobufStepCodec {
         }
         if (rawType == 130 && subagentPayload == nil && stepType == .subagentInvocation)
             || (rawType == 131 && dynamicWorkflowPayload == nil && stepType == .dynamicWorkflow)
-            || (rawType == 132 && swarmBoardPayload == nil && stepType == .swarmBoard)
             || (rawType == 133 && mcpToolCallPayload == nil && stepType == .mcpToolCall) {
             stepType = .unspecified
         }
@@ -1692,6 +1739,296 @@ public enum ProtobufStepCodec {
         let joined = tokens.prefix(3).joined(separator: " · ")
         let summary = joined.count > 240 ? String(joined.prefix(240)) : joined
         return summary.isEmpty ? nil : (false, summary)
+    }
+
+    private enum DecodedGenericTool {
+        case housekeeping
+        case runCommand(RunCommandPayload)
+        case search(SearchPayload)
+        case generic(String?)
+    }
+
+    private static let knownGenericToolArgKeys: Set<String> = [
+        "steps", "focus", "commandline", "proposedcommandline", "command", "cwd",
+        "toolsummary", "tool_summary", "waitmsbeforeasync", "bypasssandbox", "isdaemon",
+        "notificationtimeoutseconds", "path", "filepath", "fileuri", "targetfile",
+        "startline", "endline", "byteoffset", "overwrite", "append", "target", "replacement",
+        "edits", "query", "pattern", "domain", "prompt", "role", "typename", "description"
+    ]
+
+    private static let ignoredGenericArgKeys: Set<String> = [
+        "waitmsbeforeasync", "bypasssandbox", "isdaemon", "notificationtimeoutseconds",
+        "startline", "endline", "byteoffset", "overwrite", "append", "exacttiming",
+        "maxiterations", "timercondition", "durationseconds", "model", "workspace",
+        "typename", "taskid", "recipient", "conversationids", "action", "toolcallid",
+        "callid", "id", "status", "type"
+    ]
+
+    private static func isProtoArgKey(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw.count <= 64, let first = raw.first else { return false }
+        guard first.isLetter || first == "_" else { return false }
+        return raw.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." || $0 == "-" }
+    }
+
+    private static func isTimestampStatusOutput(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower.hasPrefix("created at:")
+            && (lower.contains("completed at:") || lower.hasSuffix("ok"))
+    }
+
+    /// Parses a Protobuf map entry (`map<string, string>` or `map<string, google.protobuf.Value>`).
+    private static func tryParseProtobufMapEntry(_ bytes: Data) -> (String, String)? {
+        guard bytes.count >= 3, bytes.count <= 65_536 else { return nil }
+        var offset = 0
+        var key: String? = nil
+        var value = ""
+        var sawField2 = false
+        while offset < bytes.count {
+            guard let tag = readVarint(from: bytes, offset: &offset) else { return nil }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            switch (fieldNumber, wireType) {
+            case (1, 2):
+                guard let keyBytes = readLengthDelimited(from: bytes, offset: &offset),
+                      let k = decodeValidatedUtf8String(keyBytes, allowNewlines: false)?
+                          .trimmingCharacters(in: .whitespacesAndNewlines),
+                      isProtoArgKey(k) else {
+                    return nil
+                }
+                key = k
+            case (2, 2):
+                sawField2 = true
+                guard let valBytes = readLengthDelimited(from: bytes, offset: &offset) else { return nil }
+                if let direct = decodeValidatedUtf8String(valBytes, allowNewlines: true)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) {
+                    value = direct
+                } else if let strVal = extractStringField(valBytes, targetField: 3, allowNewlines: true)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) {
+                    value = strVal
+                } else if let boolVal = extractVarintField(valBytes, targetField: 4) {
+                    value = boolVal != 0 ? "true" : "false"
+                } else {
+                    let joined = extractOrderedReadableStringsDeep(valBytes, maxDepth: 2).joined(separator: " · ")
+                    value = joined.count > 240 ? String(joined.prefix(240)) : joined
+                }
+            case (2, 0):
+                sawField2 = true
+                guard let num = readVarint(from: bytes, offset: &offset) else { return nil }
+                value = String(num)
+            case (2, 1):
+                sawField2 = true
+                guard offset + 8 <= bytes.count else { return nil }
+                offset += 8
+            default:
+                return nil
+            }
+        }
+        guard let finalKey = key, sawField2 else { return nil }
+        return (finalKey, value)
+    }
+
+    private static func collectGenericToolWireData(
+        _ data: Data,
+        kvOrder: inout [String],
+        kvLower: inout [String: String],
+        standalone: inout [String],
+        maxDepth: Int = 4
+    ) {
+        guard !data.isEmpty, data.count <= 65_536 else { return }
+        var offset = 0
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { return }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            guard fieldNumber > 0 && fieldNumber <= 536_870_911 else { return }
+            switch wireType {
+            case 0:
+                guard readVarint(from: data, offset: &offset) != nil else { return }
+            case 1:
+                guard offset + 8 <= data.count else { return }
+                offset += 8
+            case 2:
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return }
+                if bytes.isEmpty { continue }
+                if let entry = tryParseProtobufMapEntry(bytes) {
+                    let lk = entry.0.lowercased()
+                    if kvLower[lk] == nil {
+                        kvOrder.append(lk)
+                        kvLower[lk] = entry.1
+                    } else if kvLower[lk]?.isEmpty == true && !entry.1.isEmpty {
+                        kvLower[lk] = entry.1
+                    }
+                    continue
+                }
+                if let direct = decodeValidatedUtf8String(bytes, allowNewlines: true)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   isHumanReadableText(direct) {
+                    if !isTimestampStatusOutput(direct) {
+                        standalone.append(direct)
+                    }
+                } else if maxDepth > 0 {
+                    collectGenericToolWireData(
+                        bytes,
+                        kvOrder: &kvOrder,
+                        kvLower: &kvLower,
+                        standalone: &standalone,
+                        maxDepth: maxDepth - 1
+                    )
+                }
+            case 5:
+                guard offset + 4 <= data.count else { return }
+                offset += 4
+            default:
+                return
+            }
+        }
+    }
+
+    private static func decodeGenericToolSubmessage(
+        _ nested: Data,
+        defaultIndex: Int,
+        strictForKnownToolKeys: Bool
+    ) -> DecodedGenericTool? {
+        var kvOrder: [String] = []
+        var kvLower: [String: String] = [:]
+        var standalone: [String] = []
+        collectGenericToolWireData(nested, kvOrder: &kvOrder, kvLower: &kvLower, standalone: &standalone, maxDepth: 4)
+
+        let hasKnownToolKey = kvLower.keys.contains(where: { knownGenericToolArgKeys.contains($0) })
+        let normalizedStandalone = standalone.compactMap { raw -> String? in
+            let stripped = raw.hasPrefix("default_api:")
+                ? String(raw.dropFirst("default_api:".count))
+                : raw
+            let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let explicitToolName = normalizedStandalone.first(where: { token in
+            let lt = token.lowercased()
+            return lt == "update_steps" || lt == "update_focus"
+                || lt == "run_command" || lt == "search_web" || lt == "web_search"
+                || lt == "grep_search" || lt == "find_by_name"
+                || lt == "read_file" || lt == "edit_file" || lt == "write_file"
+        })?.lowercased()
+
+        if strictForKnownToolKeys && !hasKnownToolKey && explicitToolName == nil {
+            return nil
+        }
+
+        let cmdLine = nonEmpty(kvLower["commandline"])
+            ?? nonEmpty(kvLower["proposedcommandline"])
+            ?? nonEmpty(kvLower["command"])
+        let pathVal = nonEmpty(kvLower["path"])
+            ?? nonEmpty(kvLower["filepath"])
+            ?? nonEmpty(kvLower["fileuri"])
+            ?? nonEmpty(kvLower["targetfile"])
+        let queryVal = nonEmpty(kvLower["query"]) ?? nonEmpty(kvLower["pattern"])
+
+        // 1. UI-control tools (`update_steps`, `update_focus`) — hidden from chat timeline (matches Antigravity Web)
+        let stepsVal = (kvLower["steps"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let looksLikeStepsChecklist = kvLower["steps"] != nil && (
+            (stepsVal.hasPrefix("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\"")))
+                || stepsVal.contains("in_progress")
+                || stepsVal.contains("pending")
+                || stepsVal.contains("done")
+        )
+        let isUiControlTool = explicitToolName == "update_steps"
+            || explicitToolName == "update_focus"
+            || (kvLower["focus"] != nil && cmdLine == nil && pathVal == nil && queryVal == nil)
+            || (looksLikeStepsChecklist && cmdLine == nil && pathVal == nil && queryVal == nil)
+        if isUiControlTool {
+            return .housekeeping
+        }
+
+        // 2. Terminal command (`run_command`)
+        if let cmdLine {
+            let cwd = nonEmpty(kvLower["cwd"]) ?? "~"
+            return .runCommand(
+                RunCommandPayload(
+                    commandId: "cmd-\(defaultIndex)",
+                    commandLine: cmdLine,
+                    proposedCommandLine: cmdLine,
+                    cwd: cwd
+                )
+            )
+        }
+
+        // 3. Search (`search_web`, `grep_search`, `find_by_name`)
+        if let queryVal {
+            let isWeb = explicitToolName == "search_web"
+                || explicitToolName == "web_search"
+                || kvLower["domain"] != nil
+            let scope = nonEmpty(kvLower["domain"])
+                ?? nonEmpty(kvLower["searchpath"])
+                ?? nonEmpty(kvLower["searchdirectory"])
+                ?? (isWeb ? "web" : ".")
+            return .search(SearchPayload(query: queryVal, scopeDirectory: scope, matchCount: 0))
+        }
+
+        // 4. Other generic tools: pick the cleanest human-readable summary, skipping technical arg keys
+        let pathBaseName: String? = pathVal.map { rawPath in
+            let clean = ResolvedEmbedResource.normalizePath(rawPath).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let last = clean.split(separator: "/").last, !last.isEmpty {
+                return String(last)
+            }
+            return clean
+        }
+
+        let kvFallback: String? = {
+            for k in kvOrder where !ignoredGenericArgKeys.contains(k) {
+                guard let cleanV = nonEmpty(kvLower[k]) else { continue }
+                let lv = cleanV.lowercased()
+                if lv == "true" || lv == "false" || cleanV.allSatisfy(\.isNumber) || isTimestampStatusOutput(cleanV) {
+                    continue
+                }
+                return cleanV
+            }
+            return nil
+        }()
+
+        let standaloneFallback = normalizedStandalone.first(where: { token in
+            let lt = token.lowercased()
+            return !ignoredGenericArgKeys.contains(lt)
+                && lt != "true"
+                && lt != "false"
+                && !token.allSatisfy(\.isNumber)
+                && !isTimestampStatusOutput(token)
+        })
+
+        let preferredSummaryKeys = [
+            "toolsummary", "tool_summary", "description", "summary", "title"
+        ]
+        let secondarySummaryKeys = [
+            "role", "prompt", "url", "question", "message", "reason"
+        ]
+        var rawChosen: String? = nil
+        for key in preferredSummaryKeys {
+            if let hit = nonEmpty(kvLower[key]) {
+                rawChosen = hit
+                break
+            }
+        }
+        if rawChosen == nil {
+            rawChosen = pathBaseName
+        }
+        if rawChosen == nil {
+            for key in secondarySummaryKeys {
+                if let hit = nonEmpty(kvLower[key]) {
+                    rawChosen = hit
+                    break
+                }
+            }
+        }
+        if rawChosen == nil {
+            rawChosen = kvFallback ?? standaloneFallback
+        }
+        if rawChosen == nil
+            && (kvLower["waitmsbeforeasync"] != nil || kvLower["bypasssandbox"] != nil || kvLower["isdaemon"] != nil) {
+            rawChosen = "Ran command"
+        }
+
+        let truncated = rawChosen.map { $0.count > 240 ? String($0.prefix(240)) : $0 }
+        return .generic(truncated)
     }
 
     /// Safely extracts readable UTF-8 strings from an unknown Protobuf submessage

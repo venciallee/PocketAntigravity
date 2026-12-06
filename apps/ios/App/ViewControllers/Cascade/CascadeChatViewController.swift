@@ -37,6 +37,7 @@ public struct CascadeChatViewController: View {
     @State private var isSettlingAutoScroll: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var draftState: ChatDraftUIState
+    @State private var chatBodyHeight: CGFloat = 520
 
     public init(
         store: AntigravitySessionStore,
@@ -228,15 +229,26 @@ public struct CascadeChatViewController: View {
             &+ (streamingFlag &* 53)
     }
 
+    private var isActivelyConnectingForChat: Bool {
+        guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
+        guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        guard !store.isUnsentLocalNewConversation(store.activeCascadeId) else { return false }
+        return !store.isLiveBackendConnected
+            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
+    }
+
     private var isShowingHistoryLoadPill: Bool {
         guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        if store.isUnsentLocalNewConversation(store.activeCascadeId) {
+            return false
+        }
+        if isActivelyConnectingForChat || store.isSyncingLatestSteps {
+            return true
+        }
         if store.displayItems.isEmpty {
-            if store.isUnsentLocalNewConversation(store.activeCascadeId) {
-                return false
-            }
             return store.isLoadingSteps
-                || (!store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting))
+                || store.isCascadeStreaming
         }
         return store.isLoadingSteps && !store.isCascadeStreaming
     }
@@ -249,13 +261,19 @@ public struct CascadeChatViewController: View {
             )
         }
         guard isShowingHistoryLoadPill else { return nil }
-        if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
+        if isActivelyConnectingForChat {
             let cleanHost = effectiveHeaderHostLabel
                 .replacingOccurrences(of: "Connecting · ", with: "")
                 .replacingOccurrences(of: "连接中 · ", with: "")
             return (
                 lang.t("Connecting to \(cleanHost)...", "正在连接 \(cleanHost)..."),
                 "chat-loading-steps"
+            )
+        }
+        if store.isSyncingLatestSteps {
+            return (
+                lang.t("Syncing latest messages...", "正在同步最新消息..."),
+                "chat-syncing-latest-pill"
             )
         }
         if store.displayItems.isEmpty {
@@ -455,10 +473,12 @@ public struct CascadeChatViewController: View {
                     .overlay(AntigravityTheme.subtleDivider)
             }
 
-            GeometryReader { chatProxy in
-                ZStack(alignment: .bottom) {
-                    VStack(spacing: 0) {
-                        ScrollViewReader { scrollProxy in
+            // Avoid wrapping the chat scroll view + docked composer in a `GeometryReader`
+            // with an explicit fixed frame so SwiftUI's native keyboard safe-area layout
+            // tracks `.scrollDismissesKeyboard(.interactively)` smoothly frame-by-frame.
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
                     if !isStaticESDDFixtureView && allDisplayItems.isEmpty {
                         ScrollView {
@@ -587,7 +607,7 @@ public struct CascadeChatViewController: View {
 
                                             if store.isCascadeStreaming && !lastItemShowsActiveProgress {
                                                 AntigravityWorkingIndicatorView(
-                                                    title: lang.t("Working", "处理中"),
+                                                    title: lang.t("Working…", "处理中…"),
                                                     isAnimated: shouldAnimateLive
                                                 )
                                                 .padding(.horizontal, 4)
@@ -821,7 +841,12 @@ public struct CascadeChatViewController: View {
                                     store.retryLastFailedSend()
                                 } else {
                                     store.stepLoadErrorText = nil
-                                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                    store.syncStepsForCascade(
+                                        store.activeCascadeId,
+                                        pollUntilIdle: true,
+                                        forceRefresh: true,
+                                        showLatestSyncIndicator: true
+                                    )
                                 }
                             }
                             .font(.system(size: 12, weight: .semibold))
@@ -884,10 +909,14 @@ public struct CascadeChatViewController: View {
                         workspaceUri: activeChatMentionWorkspaceUri,
                         instanceUuidOverride: activePendingDraft?.originInstanceUuid ?? store.activeSummary?.originInstanceUuid,
                         lang: lang,
-                        containerHeight: chatProxy.size.height
+                        containerHeight: chatBodyHeight
                     )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(chatBodyHeight - newHeight) > 1 {
+                    chatBodyHeight = newHeight
                 }
-                .frame(width: chatProxy.size.width, height: chatProxy.size.height)
             }
         }
         .background(AntigravityTheme.canvasObsidian)
@@ -900,7 +929,12 @@ public struct CascadeChatViewController: View {
             if nowConnected && !store.activeCascadeId.isEmpty
                 && !store.isUnsentLocalNewConversation(store.activeCascadeId)
                 && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
-                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                store.syncStepsForCascade(
+                    store.activeCascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: store.isSyncingLatestSteps
+                )
                 store.flushNextQueuedMessageIfIdle()
             }
         }
@@ -983,6 +1017,7 @@ public struct CascadeChatViewController: View {
             if case .cascadeChat = store.activeRoute {
                 return
             }
+            dismissChatKeyboard()
             anchoredCascadeId = nil
             hasSettledInitialScroll = false
             initialSettleSnapCount = 0
@@ -1137,7 +1172,17 @@ public struct CascadeChatViewController: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-pending-draft-card")
         } else if isShowingHistoryLoadPill {
-            EmptyView()
+            if store.isCascadeStreaming {
+                AntigravityWorkingIndicatorView(
+                    title: lang.t("Working…", "处理中…"),
+                    isAnimated: shouldAnimateLive
+                )
+                .padding(.horizontal, 4)
+                .padding(.top, 52)
+                .accessibilityIdentifier("chat-inline-working-indicator")
+            } else {
+                EmptyView()
+            }
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)
@@ -1599,6 +1644,7 @@ public struct CascadeChatViewController: View {
                 accessibilityLabel: lang.t("Back", "返回"),
                 accessibilityIdentifier: "btn-back-sessions"
             ) {
+                dismissChatKeyboard()
                 store.discardPendingDraftConversation()
                 store.discardUnsentEmptyLocalDrafts()
                 if let onBack {
@@ -2131,6 +2177,21 @@ private struct RevertConfirmationSheetView: View {
     }
 }
 
+/// Shared by the chat screen and its isolated autocomplete overlay so every dismissal path
+/// (back, route exit, client-action slash commands) fully ends editing across scenes.
+@MainActor
+private func dismissChatKeyboard() {
+    #if canImport(UIKit)
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    for scene in UIApplication.shared.connectedScenes {
+        guard let windowScene = scene as? UIWindowScene else { continue }
+        for window in windowScene.windows {
+            _ = window.endEditing(true)
+        }
+    }
+    #endif
+}
+
 /// Isolated draft/composer UI state so typing and composer-height adjustments never invalidate
 /// `CascadeChatViewController.body` or trigger full message-list diffing.
 @MainActor
@@ -2208,9 +2269,7 @@ private struct CascadeAutocompleteOverlay: View {
         if cmd.executionKind == .clientAction {
             draftState.draftText = ""
             store.composerDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
+            dismissChatKeyboard()
             _ = store.executeImmediateSlashClientAction(cmd)
             return
         }
