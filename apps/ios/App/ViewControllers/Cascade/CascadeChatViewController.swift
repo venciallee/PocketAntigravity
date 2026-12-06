@@ -26,6 +26,7 @@ public struct CascadeChatViewController: View {
     @State private var isTurnStopped: Bool = false
     @State private var visibleTailLimit: Int = 60
     @State private var isLoadingOlderMessages: Bool = false
+    @State private var isPullRefreshing: Bool = false
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
     @State private var olderMessagesLoadTask: Task<Void, Never>?
@@ -38,6 +39,7 @@ public struct CascadeChatViewController: View {
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
+    @State private var chatBodyHeight: CGFloat = 520
     @State private var isChatMentionPopupDismissed: Bool = false
 
     public init(
@@ -62,13 +64,23 @@ public struct CascadeChatViewController: View {
         )
     }
 
+    private func dismissChatKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                _ = window.endEditing(true)
+            }
+        }
+        #endif
+    }
+
     private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
         if cmd.executionKind == .clientAction {
             chatDraftText = ""
             store.composerDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
+            dismissChatKeyboard()
             _ = store.executeImmediateSlashClientAction(cmd)
             return
         }
@@ -270,20 +282,35 @@ public struct CascadeChatViewController: View {
             &+ (streamingFlag &* 53)
     }
 
-    private var isShowingHistoryLoadPill: Bool {
+    private var isActivelyConnectingForChat: Bool {
         guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        guard !store.isUnsentLocalNewConversation(store.activeCascadeId) else { return false }
+        return !store.isLiveBackendConnected
+            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
+    }
+
+    private var isShowingHistoryLoadPill: Bool {
+        guard !isPullRefreshing else { return false }
+        guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
+        guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        if store.isUnsentLocalNewConversation(store.activeCascadeId) {
+            return false
+        }
+        if isActivelyConnectingForChat || store.isSyncingLatestSteps {
+            return true
+        }
         if store.displayItems.isEmpty {
-            if store.isUnsentLocalNewConversation(store.activeCascadeId) {
-                return false
-            }
             return store.isLoadingSteps
-                || (!store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting))
+                || store.isCascadeStreaming
         }
         return store.isLoadingSteps && !store.isCascadeStreaming
     }
 
     private var floatingHistoryLoadingPillState: (title: String, accessibilityId: String)? {
+        if isPullRefreshing {
+            return nil
+        }
         if isLoadingOlderMessages {
             return (
                 lang.t("Loading older messages...", "正在加载更早消息..."),
@@ -291,13 +318,19 @@ public struct CascadeChatViewController: View {
             )
         }
         guard isShowingHistoryLoadPill else { return nil }
-        if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
+        if isActivelyConnectingForChat {
             let cleanHost = effectiveHeaderHostLabel
                 .replacingOccurrences(of: "Connecting · ", with: "")
                 .replacingOccurrences(of: "连接中 · ", with: "")
             return (
                 lang.t("Connecting to \(cleanHost)...", "正在连接 \(cleanHost)..."),
                 "chat-loading-steps"
+            )
+        }
+        if store.isSyncingLatestSteps {
+            return (
+                lang.t("Syncing latest messages...", "正在同步最新消息..."),
+                "chat-syncing-latest-pill"
             )
         }
         if store.displayItems.isEmpty {
@@ -390,24 +423,34 @@ public struct CascadeChatViewController: View {
 
     @MainActor
     private func loadOlderMessages(scrollProxy: ScrollViewProxy, anchorItemId: String?) {
-        guard !isLoadingOlderMessages else { return }
+        guard !isLoadingOlderMessages, !isPullRefreshing else { return }
         let hiddenCount = max(0, store.displayItems.count - visibleTailLimit)
         guard hiddenCount > 0 else { return }
 
         isLoadingOlderMessages = true
+        autoScrollSettleTask?.cancel()
+        autoScrollSettleTask = nil
+        isSettlingAutoScroll = false
+        store.isAutoScrollPinnedToBottom = false
         olderMessagesLoadTask?.cancel()
+
+        // Expand immediately without an artificial sleep so `anchorItemId` cannot go stale
+        // while the user is still flinging upward or live updates mutate the list.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            visibleTailLimit += 60
+        }
         olderMessagesLoadTask = Task { @MainActor in
-            if shouldAnimateLive {
-                try? await Task.sleep(for: .milliseconds(280))
-            }
-            guard !Task.isCancelled else { return }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                visibleTailLimit += 60
-            }
             if let anchorItemId {
-                DispatchQueue.main.async {
+                await Task.yield()
+                guard !Task.isCancelled else {
+                    isLoadingOlderMessages = false
+                    return
+                }
+                var snapTx = Transaction()
+                snapTx.disablesAnimations = true
+                withTransaction(snapTx) {
                     scrollProxy.scrollTo(anchorItemId, anchor: .top)
                 }
             }
@@ -481,6 +524,7 @@ public struct CascadeChatViewController: View {
         let renderedItems = hiddenPrefixCount > 0
             ? Array(allDisplayItems.suffix(visibleTailLimit))
             : allDisplayItems
+        let pullToRefreshPolicy = currentPullToRefreshPolicy(hiddenPrefixCount: hiddenPrefixCount)
         let floatingPill = floatingHistoryLoadingPillState
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext
@@ -500,15 +544,17 @@ public struct CascadeChatViewController: View {
                     .overlay(AntigravityTheme.subtleDivider)
             }
 
-            GeometryReader { chatProxy in
-                let popupMaxHeight = min(
-                    340,
-                    max(120, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
-                )
+            let popupMaxHeight = min(
+                340,
+                max(120, chatBodyHeight - max(chatComposerHeight, 104) - 24)
+            )
 
-                ZStack(alignment: .bottom) {
-                    VStack(spacing: 0) {
-                        ScrollViewReader { scrollProxy in
+            // Avoid wrapping the chat scroll view + docked composer in a `GeometryReader`
+            // with an explicit fixed frame so SwiftUI's native keyboard safe-area layout
+            // tracks `.scrollDismissesKeyboard(.interactively)` smoothly frame-by-frame.
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
                     if !isStaticESDDFixtureView && allDisplayItems.isEmpty {
                         ScrollView {
@@ -517,7 +563,15 @@ public struct CascadeChatViewController: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
+                            .background(
+                                ChatScrollViewPullToRefreshBridge(
+                                    isEnabled: pullToRefreshPolicy.isRefreshControlEnabled
+                                ) {
+                                    await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
+                                }
+                            )
                         }
+                        .scrollBounceBehavior(.always, axes: .vertical)
                         .scrollDismissesKeyboard(.interactively)
                     } else {
                         ScrollView {
@@ -548,7 +602,7 @@ public struct CascadeChatViewController: View {
                                                 .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
                                                 .accessibilityIdentifier("btn-load-earlier-messages")
                                                 .onAppear {
-                                                    if hasSettledInitialScroll && !isLoadingOlderMessages {
+                                                    if hasSettledInitialScroll && !isLoadingOlderMessages && !isPullRefreshing {
                                                         loadOlderMessages(
                                                             scrollProxy: scrollProxy,
                                                             anchorItemId: renderedItems.first?.id
@@ -557,14 +611,14 @@ public struct CascadeChatViewController: View {
                                                 }
                                             }
 
-                                            let lastRenderedItemId = renderedItems.last?.id
+                                            let trailingDisplayItemId = allDisplayItems.last?.id
                                             let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
-                                                isTrailingItem: true,
+                                                isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
                                                 isSessionStreaming: store.isCascadeStreaming
                                             ) ?? false
 
                                             ForEach(renderedItems) { item in
-                                                let isTrailingItem = item.id == lastRenderedItemId
+                                                let isTrailingItem = (item.id == trailingDisplayItemId)
                                                 Group {
                                                     switch item {
                                                     case .single(let step):
@@ -637,7 +691,7 @@ public struct CascadeChatViewController: View {
 
                                             if store.isCascadeStreaming && !lastItemShowsActiveProgress {
                                                 AntigravityWorkingIndicatorView(
-                                                    title: lang.t("Working", "处理中"),
+                                                    title: lang.t("Working…", "处理中…"),
                                                     isAnimated: shouldAnimateLive
                                                 )
                                                 .padding(.horizontal, 4)
@@ -657,8 +711,16 @@ public struct CascadeChatViewController: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
+                            .background(
+                                ChatScrollViewPullToRefreshBridge(
+                                    isEnabled: pullToRefreshPolicy.isRefreshControlEnabled
+                                ) {
+                                    await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
+                                }
+                            )
                         }
                         .id(isStaticESDDFixtureView ? "chat-scroll-esdd" : "chat-scroll-\(store.activeCascadeId)")
+                        .scrollBounceBehavior(.always, axes: .vertical)
                         .defaultScrollAnchor(
                             isStaticESDDFixtureView ? nil : .bottom,
                             for: .initialOffset
@@ -871,7 +933,12 @@ public struct CascadeChatViewController: View {
                                     store.retryLastFailedSend()
                                 } else {
                                     store.stepLoadErrorText = nil
-                                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                    store.syncStepsForCascade(
+                                        store.activeCascadeId,
+                                        pollUntilIdle: true,
+                                        forceRefresh: true,
+                                        showLatestSyncIndicator: true
+                                    )
                                 }
                             }
                             .font(.system(size: 12, weight: .semibold))
@@ -969,17 +1036,24 @@ public struct CascadeChatViewController: View {
                                 isChatMentionPopupDismissed = true
                             }
                         )
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, max(chatComposerHeight, 96) + 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .frame(width: chatProxy.size.width, height: chatProxy.size.height)
-                .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(chatBodyHeight - newHeight) > 1 {
+                    chatBodyHeight = newHeight
+                }
+            }
+            .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
         }
         .background(AntigravityTheme.canvasObsidian)
-        .onChange(of: chatDraftText) { _, _ in
+        .onChange(of: chatDraftText) { _, newValue in
+            if !isStaticESDDFixtureView && store.composerDraftText != newValue {
+                store.composerDraftText = newValue
+            }
             store.isSlashPopupDismissedManually = false
             isChatMentionPopupDismissed = false
         }
@@ -997,7 +1071,12 @@ public struct CascadeChatViewController: View {
             if nowConnected && !store.activeCascadeId.isEmpty
                 && !store.isUnsentLocalNewConversation(store.activeCascadeId)
                 && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
-                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                store.syncStepsForCascade(
+                    store.activeCascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: store.isSyncingLatestSteps
+                )
                 store.flushNextQueuedMessageIfIdle()
             }
         }
@@ -1021,6 +1100,9 @@ public struct CascadeChatViewController: View {
             }
         }
         .task(id: store.activeCascadeId) {
+            if !isStaticESDDFixtureView && chatDraftText != store.composerDraftText {
+                chatDraftText = store.composerDraftText
+            }
             isTurnStopped = false
             isChatMentionPopupDismissed = false
             pendingRevertStep = nil
@@ -1030,6 +1112,7 @@ public struct CascadeChatViewController: View {
             autoScrollSettleTask = nil
             isSettlingAutoScroll = false
             isLoadingOlderMessages = false
+            isPullRefreshing = false
             visibleTailLimit = 60
             isUserScrolling = false
             store.isAutoScrollPinnedToBottom = true
@@ -1077,9 +1160,11 @@ public struct CascadeChatViewController: View {
             autoScrollSettleTask = nil
             isSettlingAutoScroll = false
             isLoadingOlderMessages = false
+            isPullRefreshing = false
             if case .cascadeChat = store.activeRoute {
                 return
             }
+            dismissChatKeyboard()
             anchoredCascadeId = nil
             hasSettledInitialScroll = false
             initialSettleSnapCount = 0
@@ -1234,7 +1319,17 @@ public struct CascadeChatViewController: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-pending-draft-card")
         } else if isShowingHistoryLoadPill {
-            EmptyView()
+            if store.isCascadeStreaming {
+                AntigravityWorkingIndicatorView(
+                    title: lang.t("Working…", "处理中…"),
+                    isAnimated: shouldAnimateLive
+                )
+                .padding(.horizontal, 4)
+                .padding(.top, 52)
+                .accessibilityIdentifier("chat-inline-working-indicator")
+            } else {
+                EmptyView()
+            }
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)
@@ -1468,6 +1563,77 @@ public struct CascadeChatViewController: View {
         return shouldWatch ? "\(store.activeCascadeId)|\(store.activeHost.channel.rawValue)" : ""
     }
 
+    private func currentPullToRefreshPolicy(hiddenPrefixCount: Int) -> ChatPullToRefreshPolicy {
+        let isConnectingNow = !store.isLiveBackendConnected
+            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
+        let hasInFlightSync = !store.activeCascadeId.isEmpty
+            && store.inFlightStepSyncCascadeId == store.activeCascadeId
+        return ChatPullToRefreshPolicy.evaluate(
+            isVerificationOrFixture: isStaticESDDFixtureView
+                || (store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected),
+            hasPendingDraft: activePendingDraft != nil,
+            activeCascadeId: store.activeCascadeId,
+            isUnsentLocalNewConversation: store.isUnsentLocalNewConversation(store.activeCascadeId),
+            hasPairedOrConnectedBackend: store.hasPairedBackend || store.isLiveBackendConnected,
+            isLoadingSteps: store.isLoadingSteps,
+            hasInFlightStepSync: hasInFlightSync,
+            isLoadingOlderMessages: isLoadingOlderMessages,
+            hiddenPrefixCount: hiddenPrefixCount,
+            isCascadeStreaming: store.isCascadeStreaming,
+            isConnectingToBackend: isConnectingNow,
+            isRefreshingRelayHosts: store.isRefreshingRelayHosts,
+            isPullRefreshing: isPullRefreshing
+        )
+    }
+
+    @MainActor
+    private func performPullToRefresh(hiddenPrefixCount: Int) async {
+        let policy = currentPullToRefreshPolicy(hiddenPrefixCount: hiddenPrefixCount)
+        guard policy.canStartRefresh else { return }
+        let targetCascadeId = store.activeCascadeId
+        isPullRefreshing = true
+        defer { isPullRefreshing = false }
+
+        if store.lastFailedSendByCascadeId[targetCascadeId] == nil {
+            store.stepLoadErrorText = nil
+        }
+
+        if !store.isDeviceNetworkReachable || !isActiveSessionHostOnline {
+            if !isActiveSessionCloud && store.activeHost.channel == .cloudRelay && store.isDeviceNetworkReachable {
+                await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+                guard !Task.isCancelled, store.activeCascadeId == targetCascadeId else { return }
+                if store.isSummaryHostOnline(store.activeSummary) {
+                    await store.refreshStepsForCascade(targetCascadeId)
+                    return
+                }
+            }
+            if !isActiveSessionCloud,
+               let originId = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid,
+               !originId.isEmpty {
+                let hostLabel = store.resolvedHostName(
+                    forInstanceUuid: originId,
+                    fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
+                )
+                let hostReachable = await store.refreshConversationsForHostScope(
+                    .localHost(id: originId, name: hostLabel),
+                    forceFullSync: true
+                )
+                guard !Task.isCancelled, store.activeCascadeId == targetCascadeId else { return }
+                if hostReachable {
+                    await store.refreshStepsForCascade(targetCascadeId)
+                }
+            } else {
+                await store.reconnectNow(userInitiated: true)
+                guard !Task.isCancelled, store.activeCascadeId == targetCascadeId else { return }
+                if isActiveSessionHostOnline {
+                    await store.refreshStepsForCascade(targetCascadeId)
+                }
+            }
+        } else {
+            await store.refreshStepsForCascade(targetCascadeId)
+        }
+    }
+
     private func triggerRetryOrReconnect() {
         if activePendingDraft != nil {
             Task {
@@ -1696,6 +1862,7 @@ public struct CascadeChatViewController: View {
                 accessibilityLabel: lang.t("Back", "返回"),
                 accessibilityIdentifier: "btn-back-sessions"
             ) {
+                dismissChatKeyboard()
                 store.discardPendingDraftConversation()
                 store.discardUnsentEmptyLocalDrafts()
                 if let onBack {
@@ -1828,9 +1995,6 @@ public struct CascadeChatViewController: View {
                     store.presentedSheet = .permissionsPreset
                 } label: {
                     Label(lang.t("Permissions", "权限设置"), systemImage: "shield.lefthalf.filled")
-                }
-                Button(lang.t("Refresh Trajectory Steps", "刷新执行轨迹")) {
-                    triggerRetryOrReconnect()
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -2173,9 +2337,7 @@ private struct RevertConfirmationSheetView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(preview.files) { file in
                                 HStack(spacing: 8) {
-                                    Image(systemName: "doc.text")
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(AntigravityTheme.inkMuted)
+                                    AntigravityFileIconView(path: file.displayPath, size: 18)
                                     Text(file.displayPath)
                                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                                         .foregroundStyle(AntigravityTheme.inkReading)
@@ -2227,3 +2389,136 @@ private struct RevertConfirmationSheetView: View {
         }
     }
 }
+
+#if canImport(UIKit)
+/// Bridges a native `UIRefreshControl` directly onto the enclosing `UIScrollView` so pull-to-refresh
+/// can be dynamically enabled/disabled without changing SwiftUI `ScrollView` structural identity
+/// (never resetting scroll position) and without showing a phantom spinner while loading.
+private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
+    let isEnabled: Bool
+    let action: @MainActor () async -> Void
+
+    final class ProbeView: UIView {
+        var onHierarchyChanged: (() -> Void)?
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            onHierarchyChanged?()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onHierarchyChanged?()
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var isEnabled: Bool
+        var action: @MainActor () async -> Void
+        let refreshControl = UIRefreshControl()
+        weak var attachedScrollView: UIScrollView?
+        private var refreshTask: Task<Void, Never>?
+
+        init(isEnabled: Bool, action: @escaping @MainActor () async -> Void) {
+            self.isEnabled = isEnabled
+            self.action = action
+            super.init()
+            refreshControl.addTarget(self, action: #selector(handleValueChanged), for: .valueChanged)
+        }
+
+        func sync(from probeView: UIView) {
+            if attachedScrollView == nil {
+                attachedScrollView = findEnclosingScrollView(from: probeView)
+            }
+            guard let scrollView = attachedScrollView else { return }
+            if isEnabled {
+                if scrollView.refreshControl !== refreshControl {
+                    scrollView.refreshControl = refreshControl
+                }
+            } else if !refreshControl.isRefreshing {
+                if scrollView.refreshControl === refreshControl {
+                    scrollView.refreshControl = nil
+                }
+            }
+        }
+
+        func detach() {
+            refreshTask?.cancel()
+            refreshTask = nil
+            if refreshControl.isRefreshing {
+                refreshControl.endRefreshing()
+            }
+            if attachedScrollView?.refreshControl === refreshControl {
+                attachedScrollView?.refreshControl = nil
+            }
+            attachedScrollView = nil
+        }
+
+        @objc private func handleValueChanged() {
+            guard isEnabled, refreshTask == nil else {
+                refreshControl.endRefreshing()
+                return
+            }
+            let runAction = action
+            refreshTask = Task { @MainActor [weak self] in
+                defer {
+                    self?.refreshTask = nil
+                    self?.refreshControl.endRefreshing()
+                    if let self, !self.isEnabled, self.attachedScrollView?.refreshControl === self.refreshControl {
+                        self.attachedScrollView?.refreshControl = nil
+                    }
+                }
+                await runAction()
+            }
+        }
+
+        private func findEnclosingScrollView(from view: UIView) -> UIScrollView? {
+            var current: UIView? = view.superview
+            while let candidate = current {
+                if let scrollView = candidate as? UIScrollView {
+                    return scrollView
+                }
+                current = candidate.superview
+            }
+            return nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, action: action)
+    }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        let coordinator = context.coordinator
+        view.onHierarchyChanged = { [weak view] in
+            guard let view else { return }
+            coordinator.sync(from: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.action = action
+        context.coordinator.sync(from: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: ProbeView, coordinator: Coordinator) {
+        uiView.onHierarchyChanged = nil
+        coordinator.detach()
+    }
+}
+#else
+private struct ChatScrollViewPullToRefreshBridge: View {
+    let isEnabled: Bool
+    let action: @MainActor () async -> Void
+
+    var body: some View {
+        Color.clear
+    }
+}
+#endif

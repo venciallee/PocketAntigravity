@@ -1048,7 +1048,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(mediaObj["description"]?.stringValue, "photo-1.jpg")
         XCTAssertNil(mediaObj["uri"], "Device-local file:// URI must not leak to Cloud Relay media entry")
 
-        // 2. JSON step decoder extracts `userInput.media` labels into `attachedMentions`
+        // 2. JSON step decoder extracts `userInput.media` labels into `attachedMentions` AND structured `attachedMedia`
         let stepJson: JSONValue = .object([
             "stepIndex": .int(0),
             "type": .string("CORTEX_STEP_TYPE_USER_INPUT"),
@@ -1058,6 +1058,7 @@ final class AntigravityV233Tests: XCTestCase {
                 "media": .array([
                     .object([
                         "mimeType": .string("image/jpeg"),
+                        "inlineData": .string("iVBORw0KGgo="),
                         "description": .string("photo-1.jpg")
                     ])
                 ])
@@ -1065,8 +1066,76 @@ final class AntigravityV233Tests: XCTestCase {
         ])
         let decoded = AntigravityRPCClient.decodeJSONStep(stepJson, cascadeId: "cas-photo", fallbackIndex: 0)
         XCTAssertEqual(decoded?.attachedMentions, ["photo-1.jpg"])
+        XCTAssertEqual(decoded?.attachedMedia.count, 1)
+        XCTAssertEqual(decoded?.attachedMedia.first?.label, "photo-1.jpg")
+        XCTAssertEqual(decoded?.attachedMedia.first?.mimeType, "image/jpeg")
+        XCTAssertEqual(decoded?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        XCTAssertEqual(decoded?.attachedMedia.first?.isImage, true)
 
-        // 3. Creating a conversation from Home with image attachment only (empty text) dispatches message
+        // 2b. Protobuf step decoder extracts CortexStepUserInput field 6 media into `attachedMedia`
+        func pbVarint(_ v: UInt64) -> Data {
+            var n = v
+            var out = Data()
+            repeat {
+                var b = UInt8(n & 0x7F)
+                n >>= 7
+                if n != 0 { b |= 0x80 }
+                out.append(b)
+            } while n != 0
+            return out
+        }
+        func pbLd(_ field: UInt64, _ payload: Data) -> Data {
+            pbVarint((field << 3) | 2) + pbVarint(UInt64(payload.count)) + payload
+        }
+        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let mediaPayload = pbLd(1, Data("image/png".utf8)) + pbLd(2, pngHeader) + pbLd(4, Data("proto-shot.png".utf8))
+        let uiPayload = pbLd(2, Data("Inspect proto shot".utf8)) + pbLd(6, mediaPayload)
+        let stepPayload = pbVarint((1 << 3) | 0) + pbVarint(14) + pbVarint((4 << 3) | 0) + pbVarint(3) + pbLd(19, uiPayload)
+        let protoDecoded = ProtobufStepCodec.decodeStepsResponse(pbLd(1, stepPayload), cascadeId: "cas-proto-media")
+        XCTAssertEqual(protoDecoded.count, 1)
+        XCTAssertEqual(protoDecoded.first?.attachedMedia.first?.label, "proto-shot.png")
+        XCTAssertEqual(protoDecoded.first?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        XCTAssertTrue(protoDecoded.first?.attachedMentions.contains("proto-shot.png") == true)
+
+        // 2c. Upstream CortexStepUserInput field 9 Media (`5 = uri`, `6 = thumbnail`, `9 = display_name`)
+        let upstreamMediaPayload = pbLd(1, Data("image/jpeg".utf8))
+            + pbLd(3, pbLd(1, Data("blob-123".utf8)))
+            + pbLd(5, Data("file:///Users/dev/brain/uploaded_media.jpg".utf8))
+            + pbLd(6, pngHeader)
+            + pbLd(9, Data("model-picker.jpg".utf8))
+        let upstreamUiPayload = pbLd(2, Data("Check attachment".utf8)) + pbLd(9, upstreamMediaPayload)
+        let upstreamStepPayload = pbVarint((1 << 3) | 0) + pbVarint(14) + pbVarint((4 << 3) | 0) + pbVarint(3) + pbLd(19, upstreamUiPayload)
+        let upstreamDecoded = ProtobufStepCodec.decodeStepsResponse(pbLd(1, upstreamStepPayload), cascadeId: "cas-upstream-media")
+        XCTAssertEqual(upstreamDecoded.count, 1)
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.label, "model-picker.jpg")
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.uri, "file:///Users/dev/brain/uploaded_media.jpg")
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.thumbnailBase64Data, "iVBORw0KGgo=")
+
+        // 2d. DirectOnePlatform ReadFile codec + video/pdf/html previewable path helpers
+        let readReq = DirectOnePlatformCodec.encodeReadFileRequest(
+            uri: "file:///Users/dev/brain/model_picker_redesign.html",
+            conversationId: "cas-html-1",
+            userInitiated: true,
+            offset: 1024
+        )
+        XCTAssertFalse(readReq.isEmpty)
+        let htmlBytes = Data("<html><body><h1>Model Picker</h1></body></html>".utf8)
+        let readRespPayload = pbLd(1, htmlBytes) + pbVarint((3 << 3) | 0) + pbVarint(1)
+        let decodedReadResp = DirectOnePlatformCodec.decodeReadFileResponse(readRespPayload)
+        XCTAssertEqual(String(data: decodedReadResp.content, encoding: .utf8), "<html><body><h1>Model Picker</h1></body></html>")
+        XCTAssertTrue(decodedReadResp.truncated)
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/demo.mp4"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/spec.pdf"))
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/demo.mp4"), "video/mp4")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/spec.pdf"), "application/pdf")
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/demo.mp4"), .video)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/spec.pdf"), .pdf)
+        XCTAssertEqual(
+            ResolvedEmbedResource.toFileURIIfLocalPath("/Users/dev/brain/model_picker_redesign.html"),
+            "file:///Users/dev/brain/model_picker_redesign.html"
+        )
+
+        // 3. Creating a conversation from Home with image attachment only (empty text) dispatches message & retains media
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         let photoChip = ComposerAttachmentChip(
             id: "photo-chip-1",
@@ -1086,9 +1155,31 @@ final class AntigravityV233Tests: XCTestCase {
         try? await Task.sleep(nanoseconds: 120_000_000)
         let sentSteps = store.stepsByCascadeId[newId] ?? []
         XCTAssertTrue(
-            sentSteps.contains(where: { $0.type == .userInput && $0.attachedMentions.contains("photo-1.jpg") }),
-            "Home image-only send must materialize and attach the picked photo on the created conversation"
+            sentSteps.contains(where: {
+                $0.type == .userInput
+                    && $0.attachedMentions.contains("photo-1.jpg")
+                    && $0.attachedMedia.first?.inlineBase64Data == "iVBORw0KGgo="
+            }),
+            "Home image-only send must materialize and attach the picked photo thumbnail data on the created conversation"
         )
+
+        // 4. Merging remote steps that strip `inlineData` preserves local thumbnail bytes
+        if let localUser = sentSteps.first(where: { $0.type == .userInput }) {
+            let remoteWithoutBytes = CascadeStep(
+                cascadeId: newId,
+                stepIndex: localUser.stepIndex,
+                type: .userInput,
+                status: .done,
+                userInput: localUser.userInput,
+                attachedMentions: ["photo-1.jpg"],
+                attachedMedia: [StepMediaAttachment(id: "srv-0", label: "photo-1.jpg", mimeType: "image/jpeg")]
+            )
+            let merged = store.mergeRemoteStepsPreservingOptimisticTurn(
+                cascadeId: newId,
+                remoteSteps: [remoteWithoutBytes]
+            )
+            XCTAssertEqual(merged.first?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        }
     }
 
     // MARK: - TC-25: Model-First Grouping & Effort-Variant Resolution
@@ -1944,5 +2035,157 @@ final class AntigravityV233Tests: XCTestCase {
             ConnectionPowerPolicy.activeLiveSyncInterval(channel: .directHost, isLowPowerMode: true),
             10.0
         )
+    }
+
+    // MARK: - Persistent Composer Drafts (Home + Per-Conversation Across Restarts)
+
+    @MainActor
+    func testComposerDraftsPersistAcrossColdRestartAndConversationSwitches() async {
+        func makeProjectionDir(_ label: String) -> URL {
+            FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)")
+        }
+
+        let sharedPrefs = InMemoryPreferencesStore()
+        let store1 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-1")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        store1.hasPairedBackend = true
+        store1.isLiveBackendConnected = false
+
+        // 1. Save Home draft and per-conversation drafts independently
+        store1.homeDraftText = "Investigate checkout latency "
+        store1.selectCascade("cas-alpha")
+        store1.composerDraftText = "Add retry backoff for alpha"
+        store1.selectCascade("v1/6b2f9e0a-1234-5678")
+        XCTAssertEqual(store1.composerDraftText, "", "Switching to another conversation must not bleed prior draft")
+        store1.composerDraftText = "Audit cloud run"
+        store1.selectCascade("cas-alpha")
+        XCTAssertEqual(store1.composerDraftText, "Add retry backoff for alpha")
+
+        // 2. Cold restart with a fresh live store sharing preferencesStore restores Home & per-conversation drafts
+        let store2 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-2")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store2.homeDraftText, "Investigate checkout latency ")
+        store2.selectCascade("cas-alpha")
+        XCTAssertEqual(store2.composerDraftText, "Add retry backoff for alpha")
+        // Bare UUID resolves saved `v1/<uuid>` Cloud draft
+        store2.selectCascade("6b2f9e0a-1234-5678")
+        XCTAssertEqual(store2.composerDraftText, "Audit cloud run")
+
+        // 3. Reconnect / handshake on cold start must NOT wipe persisted drafts
+        let liveHost = RemoteHostInstance(
+            instanceId: "host-draft-test",
+            hostname: "Dev MacBook",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:8787")!,
+            isOnline: true
+        )
+        store2.hasPairedBackend = true
+        store2.selectCascade("cas-alpha")
+        let summaryAlpha = CascadeSummary(
+            cascadeId: "cas-alpha",
+            title: "Alpha",
+            projectSlug: "demo-svc",
+            workspaceUri: "file:///Users/dev/demo-svc",
+            status: .done,
+            stepCount: 1,
+            statusSubtitle: "Done"
+        )
+        let summaryCloud = CascadeSummary(
+            cascadeId: "v1/6b2f9e0a-1234-5678",
+            title: "Cloud Run",
+            projectSlug: "demo-svc",
+            workspaceUri: "cloud://demo-svc",
+            status: .done,
+            stepCount: 1,
+            statusSubtitle: "Done",
+            isCloud: true
+        )
+        store2.summaries = [summaryAlpha, summaryCloud]
+        let handshake = BackendHandshakeResult(
+            latencyMs: 12,
+            workspaces: [],
+            summaries: [summaryAlpha, summaryCloud]
+        )
+        store2.applyVerifiedLiveConnection(
+            host: liveHost,
+            client: AntigravityRPCClient(host: liveHost, csrfToken: "csrf-test"),
+            handshake: handshake
+        )
+        XCTAssertEqual(store2.homeDraftText, "Investigate checkout latency ")
+        XCTAssertEqual(store2.composerDraftText, "Add retry backoff for alpha")
+
+        // 4. Sending clears only that conversation's persisted draft
+        store2.sendCurrentDraft()
+        XCTAssertEqual(store2.composerDraftText, "")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "cas-alpha"), "")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "6b2f9e0a-1234-5678"), "Audit cloud run")
+
+        // 5. Optimistic ID migration carries saved draft to canonical server ID
+        store2.selectCascade("cas-11223344")
+        store2.composerDraftText = "Carry me to canonical id"
+        store2.migrateDraft(from: "cas-11223344", to: "srv-canonical-99")
+        store2.activeCascadeId = "srv-canonical-99"
+        XCTAssertEqual(store2.activeCascadeId, "srv-canonical-99")
+        XCTAssertEqual(store2.composerDraftText, "Carry me to canonical id")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "srv-canonical-99"), "Carry me to canonical id")
+
+        // 6. Deleting a conversation removes its persisted draft
+        store2.deleteCascade("v1/6b2f9e0a-1234-5678")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "6b2f9e0a-1234-5678"), "")
+
+        // 7. Entering Demo Mode never overwrites persisted user drafts
+        store2.enterInteractiveDemoMode()
+        store2.homeDraftText = "Demo draft"
+        store2.composerDraftText = "Demo chat draft"
+
+        let store3 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-3")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store3.homeDraftText, "Investigate checkout latency ")
+        store3.selectCascade("srv-canonical-99")
+        XCTAssertEqual(store3.composerDraftText, "Carry me to canonical id")
+
+        // 8. LRU cap bounds conversation drafts to 50 without evicting Home draft
+        for i in 1...60 {
+            store3.selectCascade("cas-lru-\(i)")
+            store3.composerDraftText = "Draft #\(i)"
+        }
+        XCTAssertEqual(store3.draftsByCascadeId.count, AntigravitySessionStore.maxPersistedDraftConversations)
+        XCTAssertEqual(store3.savedDraft(forCascadeId: "cas-lru-1"), "")
+        XCTAssertEqual(store3.savedDraft(forCascadeId: "cas-lru-60"), "Draft #60")
+        XCTAssertEqual(store3.homeDraftText, "Investigate checkout latency ")
+
+        // 9. Disconnect / sign-out clears all persisted drafts
+        await store3.disconnectBackendAndClearKeychain()
+        XCTAssertEqual(store3.homeDraftText, "")
+        XCTAssertEqual(store3.composerDraftText, "")
+        XCTAssertTrue(store3.draftsByCascadeId.isEmpty)
+        XCTAssertNil(sharedPrefs.string(forKey: AntigravitySessionStore.composerDraftsDefaultsKey))
+
+        // 10. Corrupt JSON degrades safely to empty
+        sharedPrefs.set("{invalid-json", forKey: AntigravitySessionStore.composerDraftsDefaultsKey)
+        let store4 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-4")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store4.homeDraftText, "")
+        XCTAssertTrue(store4.draftsByCascadeId.isEmpty)
     }
 }

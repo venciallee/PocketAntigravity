@@ -272,6 +272,7 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
         stepSyncGeneration &+= 1
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         stepLoadErrorText = nil
     }
 
@@ -698,7 +699,7 @@ extension AntigravitySessionStore {
         if let cached = displayItemsCacheByCascadeId[cid] {
             return cached
         }
-        let built = CascadeDisplayItem.buildDisplayItems(from: steps)
+        let built = CascadeDisplayItem.buildDisplayItems(from: CascadeStep.canonicalizeSteps(steps))
         displayItemsCacheByCascadeId[cid] = built
         return built
     }
@@ -725,13 +726,28 @@ extension AntigravitySessionStore {
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
         }
-        if CascadeStep.hasTrailingActiveStep(in: activeSteps) {
-            return true
-        }
         if let summary = activeSummary {
             if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {
                 return false
             }
+        }
+        let now = Date()
+        let withinOptimistic = (optimisticActiveUntilByCascadeId[activeCascadeId].map { $0 > now } ?? false)
+            && !activeSteps.isEmpty
+            && !hasQueuedOutbox
+            && lastFailedSendByCascadeId[activeCascadeId] == nil
+            && !CascadeStep.hasTerminalTurnOutcome(in: activeSteps)
+        let summarySettledIdle = activeSummary?.status == .done || activeSummary?.status == .unspecified
+        let hasActiveTrailing: Bool = {
+            if summarySettledIdle && !withinOptimistic {
+                return CascadeStep.hasFreshActiveTrailingStep(in: activeSteps, now: now)
+            }
+            return CascadeStep.hasActiveTrailingStep(in: activeSteps)
+        }()
+        if hasActiveTrailing {
+            return true
+        }
+        if let summary = activeSummary {
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
@@ -747,15 +763,7 @@ extension AntigravitySessionStore {
                 return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
-           optimisticUntil > Date(),
-           !activeSteps.isEmpty,
-           !hasQueuedOutbox,
-           lastFailedSendByCascadeId[activeCascadeId] == nil,
-           !CascadeStep.hasTerminalTurnOutcome(in: activeSteps) {
-            return true
-        }
-        return false
+        return withinOptimistic
     }
 
     /// `true` when the active conversation is actively running model/tool execution (and NOT paused
@@ -1808,7 +1816,7 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func selectCascade(_ rawCascadeId: String) {
+    public func selectCascade(_ rawCascadeId: String, prioritizeLatestRefresh: Bool = false) {
         discardPendingDraftConversation()
         let matchedIdx = summaries.firstIndex(where: { $0.cascadeId == rawCascadeId })
             ?? summaries.firstIndex(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, rawCascadeId) })
@@ -1821,18 +1829,26 @@ extension AntigravitySessionStore {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
         let didChangeCascade = cascadeId != activeCascadeId
+        if didChangeCascade && !activeCascadeId.isEmpty {
+            flushPendingStepsPersistence(for: activeCascadeId)
+        }
         activeCascadeId = cascadeId
+        if (stepsByCascadeId[cascadeId] ?? []).isEmpty,
+           let peekedSteps = projectionStore.peekCachedSteps(cascadeId: cascadeId),
+           !peekedSteps.isEmpty {
+            stepsByCascadeId[cascadeId] = peekedSteps
+        }
         if didChangeCascade && !isVerificationMode {
             activeTurnDiffs = []
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
             if !isUnsentLocalNewConversation(cascadeId) {
-                composerDraftText = ""
                 composerAttachments = []
                 isSlashPopupDismissedManually = false
             }
         }
+        isSyncingLatestSteps = false
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
         var shouldSyncViewedAnnotation = false
@@ -1888,7 +1904,24 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            if prioritizeLatestRefresh && !isVerificationMode {
+                let isCloudTarget = resolveEffectiveCloudRuntime(for: cascadeId, summary: selectedSummary)
+                let isConfirmedOfflineLocal = hasPairedBackend
+                    && isLiveBackendConnected
+                    && !isCloudTarget
+                    && !isSummaryHostOnline(selectedSummary)
+                if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
+                    isSyncingLatestSteps = true
+                }
+                syncStepsForCascade(
+                    cascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            }
         } else {
             cancelActiveStepSyncAndResetLoading()
         }
@@ -2156,6 +2189,7 @@ extension AntigravitySessionStore {
         let removedSteps = stepsByCascadeId.removeValue(forKey: cascadeId)
         clearPendingPinOverride(cascadeId: cascadeId)
         clearPendingUnreadOverride(cascadeId: cascadeId)
+        removeDraft(forCascadeId: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId

@@ -495,9 +495,15 @@ public struct RemotePairingViewController: View {
                             }()
                             let isInstOnline = (store.isVerificationMode || store.isDeviceNetworkReachable) && inst.status.isReachable
                             let isRefreshingThisHost = store.isRefreshingHost(instanceId: inst.uuid, hostname: inst.name)
+                            let statusBadge = isInstOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线")
+                            let versionBadge = RemoteHostInstance.formatHostVersionBadge(inst.version, language: lang)
+                            let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(inst.version, language: lang)
                             Button {
+                                AntigravityHaptics.selection()
                                 if store.isVerificationMode {
-                                    store.selectHostScope(.localHost(id: inst.uuid, name: inst.name))
+                                    withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                        store.selectHostScope(.localHost(id: inst.uuid, name: inst.name))
+                                    }
                                 } else {
                                     Task {
                                         let connected = await store.switchToRelayInstance(inst)
@@ -529,18 +535,45 @@ public struct RemotePairingViewController: View {
                                         }
                                         .offset(x: 3, y: -3)
                                     }
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Text(inst.name)
                                             .font(.system(size: 15.5, weight: .semibold))
                                             .foregroundStyle(isInstOnline ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                                        let statusBadge = isInstOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线")
-                                        let versionPart = inst.version.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "v", with: "")
-                                        let subtitleLine = versionPart.isEmpty ? statusBadge : "\(statusBadge) · \(versionPart)"
-                                        Text(subtitleLine)
-                                            .font(.system(size: 12.5, weight: .regular, design: .monospaced))
-                                            .foregroundStyle(isInstOnline ? AntigravityTheme.textSecondary : AntigravityTheme.statusError)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        HStack(spacing: 6) {
+                                            Text(statusBadge)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(isInstOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
+                                                .lineLimit(1)
+                                            if let versionBadge {
+                                                HStack(spacing: 3.5) {
+                                                    Image(systemName: "tag")
+                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .foregroundStyle(AntigravityTheme.textMuted)
+                                                        .accessibilityHidden(true)
+                                                    Text(versionBadge)
+                                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                                        .foregroundStyle(AntigravityTheme.textSecondary)
+                                                        .lineLimit(1)
+                                                }
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(AntigravityTheme.surfaceElevated)
+                                                )
+                                                .overlay(
+                                                    Capsule()
+                                                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                                                )
+                                                .accessibilityElement(children: .ignore)
+                                                .accessibilityLabel(versionA11y ?? versionBadge)
+                                                .accessibilityIdentifier("settings-host-version-\(inst.uuid)")
+                                            }
+                                        }
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 8)
                                     if isRefreshingThisHost {
                                         ProgressView()
                                             .controlSize(.small)
@@ -562,9 +595,17 @@ public struct RemotePairingViewController: View {
                                             lineWidth: 1
                                         )
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .animation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion), value: isSelected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.98))
                             .accessibilityIdentifier("settings-host-\(inst.uuid)")
+                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                            .accessibilityLabel(
+                                [inst.name, statusBadge, versionA11y]
+                                    .compactMap { $0 }
+                                    .joined(separator: ", ")
+                            )
                         }
                     }
                 }

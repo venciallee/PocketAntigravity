@@ -237,29 +237,34 @@ extension AntigravityRPCClient {
         let cachedTs = cached.createdAt.timeIntervalSince1970
         let remoteTs = remote.createdAt.timeIntervalSince1970
         if cachedTs > 1_000_000_000 && remoteTs > 1_000_000_000 {
-            if abs(cachedTs - remoteTs) <= 2.0 {
-                return true
-            }
+            return abs(cachedTs - remoteTs) <= 2.0
         }
         switch cached.type {
         case .userInput:
-            return cached.userInput == remote.userInput
+            return !(cached.userInput?.isEmpty ?? true) && cached.userInput == remote.userInput
         case .viewFile, .listDirectory, .viewContentChunk:
-            return cached.viewFile?.fileUri == remote.viewFile?.fileUri
+            return !(cached.viewFile?.fileUri.isEmpty ?? true) && cached.viewFile?.fileUri == remote.viewFile?.fileUri
         case .codeAction:
-            return cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+            return !(cached.codeAction?.targetFileUri.isEmpty ?? true) && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
         case .runCommand:
-            return cached.runCommand?.commandLine == remote.runCommand?.commandLine
+            return !(cached.runCommand?.commandLine.isEmpty ?? true) && cached.runCommand?.commandLine == remote.runCommand?.commandLine
         case .search:
-            return cached.search?.query == remote.search?.query
+            return !(cached.search?.query.isEmpty ?? true) && cached.search?.query == remote.search?.query
         case .taskBoundary:
-            return cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+            return !(cached.taskBoundary?.taskName.isEmpty ?? true) && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
         case .plannerResponse, .notifyUser:
             let cachedResp = cached.plannerResponse?.response ?? ""
             let remoteResp = remote.plannerResponse?.response ?? ""
-            return cachedResp.isEmpty || remoteResp.hasPrefix(String(cachedResp.prefix(24)))
+            if !cachedResp.isEmpty {
+                return remoteResp.hasPrefix(String(cachedResp.prefix(24)))
+            }
+            let cachedThinking = cached.plannerResponse?.thinking ?? ""
+            let remoteThinking = remote.plannerResponse?.thinking ?? ""
+            return !cachedThinking.isEmpty && remoteThinking.hasPrefix(String(cachedThinking.prefix(24)))
         default:
-            return true
+            let cachedSummary = (cached.fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let remoteSummary = (remote.fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !cachedSummary.isEmpty && cachedSummary == remoteSummary
         }
     }
 
@@ -511,7 +516,6 @@ extension AntigravityRPCClient {
         let looksLikeFullUnfilteredResponse = deltaOffset > 0
             && deltaSteps.count >= existingSteps.count
             && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
-            && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1))
 
         if looksLikeFullUnfilteredResponse {
             stepOffsetIgnoredHosts.insert(hostKey)
@@ -523,10 +527,17 @@ extension AntigravityRPCClient {
             }
         }
         guard matchesAnchor else { return nil }
+        if deltaSteps.count >= 2,
+           deltaOffset > 0,
+           existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           deltaSteps[1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 {
+            return nil
+        }
 
         var merged = Array(existingSteps.prefix(deltaOffset))
         merged.append(contentsOf: deltaSteps)
-        return merged
+        return CascadeStep.canonicalizeSteps(merged)
     }
 
     internal static let directCloudConversationPrefixes: [String] = [
@@ -2657,6 +2668,7 @@ extension AntigravityRPCClient {
                     let shouldRefreshInstances: Bool = {
                         if isClientCloudStreamTimeout { return false }
                         if cachedRelayInstances.isEmpty { return true }
+                        if !isRemoteCloud && primaryError == nil { return true }
                         if let err = primaryError, case let AntigravityRPCError.httpError(code, _) = err {
                             return code == 502 || code == 503 || code == 504
                                 || ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err)
@@ -2680,7 +2692,10 @@ extension AntigravityRPCClient {
                     ?? resolvedInstanceUuid
                     ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : nil)
                 let familySeed = instancesToSearch.first(where: { $0.uuid == seedUuid })?.name
-                    ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : "")
+                    ?? (instanceUuidOverride == nil
+                        ? (resolvedInstanceUuid.flatMap { resId in instancesToSearch.first(where: { $0.uuid == resId })?.name }
+                            ?? (!Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : ""))
+                        : "")
                 let now = Date()
                 let peerCandidates = instancesToSearch
                     .filter { inst in
@@ -3022,7 +3037,11 @@ extension AntigravityRPCClient {
                         repairUnknownSteps: false
                     )
                     if !tailSteps.isEmpty {
-                        let serverIgnoredOffset = tailOffset > 0 && tailSteps.count >= knownStepCount
+                        let serverIgnoredOffset = tailOffset > 0 && (
+                            tailSteps.count >= knownStepCount
+                                || tailSteps.count > tailWindow + 4
+                                || (tailSteps.first?.type == .userInput && tailSteps.count > tailWindow)
+                        )
                         if serverIgnoredOffset {
                             stepOffsetIgnoredHosts.insert(hostKey)
                             wokenInstanceCascadeKeys.insert(wakeKey)
@@ -3320,7 +3339,7 @@ extension AntigravityRPCClient {
         //   with live un-checkpointed turns or SQLite-backed state, fall back to `StreamAgentStateUpdates`.
         // - For dormant Cloud chats: if `LoadTrajectory` succeeded in waking the conversation into daemon
         //   memory during Path 2 while legacy unary RPCs still returned empty/404, retry `StreamAgentStateUpdates`.
-        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0))
+        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0 || !isBackgroundPreload))
             || (isRemoteCloud && wakeFlag.isWoken())
         if shouldRetryStream {
             do {
@@ -3778,9 +3797,8 @@ extension AntigravityRPCClient {
                         && !isMetadataProbe
                         && activeTailStartIndex == nil)
                 if sawMainTrajectory && isReportedEmpty {
-                    if !isRemoteCloud && knownStepCount == 0 {
-                        return .completeNow
-                    }
+                    // Wait through `emptyZeroGraceSeconds` instead of aborting on Frame 1, because
+                    // Antigravity 2.x may emit an initial empty stub while hydrating SQLite/disk steps on Frame 2.
                     // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently emits
                     // an initial `totalLength: 0` placeholder while hydrating remote steps (~1.5-4s).
                     // Never arm a short kill timer prematurely on an open stream.
@@ -3908,7 +3926,11 @@ extension AntigravityRPCClient {
         let readerTask = Task<Void, Error> {
             for try await frameObj in stream {
                 if Task.isCancelled { break }
-                let decoded = Self.decodeAgentStateStepsUpdate(frameObj, cascadeId: cascadeId)
+                let decoded = Self.decodeAgentStateStepsUpdate(
+                    frameObj,
+                    cascadeId: cascadeId,
+                    requestedStartIndex: activeTailStartIndex
+                )
                 let action = state.apply(
                     decoded,
                     isRemoteCloud: isRemoteCloud,
@@ -4327,7 +4349,10 @@ extension AntigravityRPCClient {
         let skipCloudTrajectoryFallback = isRemoteCloud
             && loadTrajectoryFailedNotFound
             && (firstStepsFailedNotFound || cloudStreamSupported)
-        if !skipCloudTrajectoryFallback && rawSteps.isEmpty && (firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken) {
+        let shouldTryGetCascadeTrajectory = !skipCloudTrajectoryFallback
+            && rawSteps.isEmpty
+            && (!isRemoteCloud || firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken)
+        if shouldTryGetCascadeTrajectory {
             let trajVariants: [CloudTrajectoryBackendField?] = isRemoteCloud
                 ? orderedCloudBackendFields(for: "GetCascadeTrajectory", targetUuid: targetUuid).map { Optional($0) }
                 : [nil]
