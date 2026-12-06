@@ -1678,6 +1678,7 @@ extension AntigravitySessionStore {
         isMutatingAutomation = false
         automationsErrorText = nil
         isAutomationsAuthExpired = false
+        resetCloudTriggerAuthState()
         hostCapabilitiesByKey.removeAll()
         compatibilityNoticeText = nil
         isCloudReauthRequired = false
@@ -3626,6 +3627,7 @@ extension AntigravitySessionStore {
         }
         automationsErrorText = nil
         isAutomationsAuthExpired = false
+        resetCloudTriggerAuthState()
         lastAutomationsSyncAt = nil
         if !wasAlreadyPaired {
             automations = []

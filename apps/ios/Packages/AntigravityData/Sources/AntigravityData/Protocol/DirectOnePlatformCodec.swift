@@ -883,6 +883,136 @@ public enum DirectOnePlatformCodec: Sendable {
         return w.data
     }
 
+    /// `google.gca.aicode.v1alpha.ListTriggerOptionsRequest`:
+    /// field 1 (`string`): `agent_id` (optional).
+    public static func encodeListTriggerOptionsRequest(agentId: String? = nil) -> Data {
+        var w = ProtoWriter()
+        if let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            w.writeStringField(1, trimmed)
+        }
+        return w.data
+    }
+
+    /// `google.gca.aicode.v1alpha.ListTriggerOptionsResponse`:
+    /// - field 1 (`repeated TriggerOption`): `trigger_options`
+    /// - field 2 (`bool`): `oauth_consent_required`
+    /// - field 3 (`string`): `oauth_authorize_uri`
+    public static func decodeListTriggerOptionsResponse(_ data: Data) -> CloudTriggerAuthState {
+        var r = Reader(data: data)
+        var options: [CloudTriggerOption] = []
+        var oauthConsentRequired = false
+        var oauthAuthorizeUri: String? = nil
+        while r.hasRemaining {
+            guard let (f, w) = r.readTag() else { break }
+            switch (f, w) {
+            case (1, 2):
+                if let sub = r.readLengthDelimited(),
+                   let opt = decodeTriggerOptionProto(sub) {
+                    options.append(opt)
+                }
+            case (2, 0):
+                oauthConsentRequired = (r.readVarint() ?? 0) != 0
+            case (3, 2):
+                let uri = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !uri.isEmpty { oauthAuthorizeUri = uri }
+            default:
+                r.skipField(wireType: w)
+            }
+        }
+        return CloudTriggerAuthState(
+            options: options,
+            oauthConsentRequired: oauthConsentRequired,
+            oauthAuthorizeUri: oauthConsentRequired ? oauthAuthorizeUri : nil
+        )
+    }
+
+    private static func decodeTriggerOptionProto(_ data: Data) -> CloudTriggerOption? {
+        var r = Reader(data: data)
+        var id = ""
+        var displayName = ""
+        var description = ""
+        var category = 1
+        var oauthConsentRequired = false
+        var oauthAuthorizeUri: String? = nil
+        while r.hasRemaining {
+            guard let (f, w) = r.readTag() else { break }
+            switch (f, w) {
+            case (1, 2): id = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (2, 2): displayName = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (3, 2): description = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (4, 0): category = Int(r.readVarint() ?? 1)
+            case (6, 0): oauthConsentRequired = (r.readVarint() ?? 0) != 0
+            case (7, 2):
+                let uri = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !uri.isEmpty { oauthAuthorizeUri = uri }
+            default:
+                r.skipField(wireType: w)
+            }
+        }
+        guard !id.isEmpty else { return nil }
+        return CloudTriggerOption(
+            id: id,
+            displayName: displayName.isEmpty ? id : displayName,
+            description: description,
+            category: category,
+            oauthConsentRequired: oauthConsentRequired,
+            oauthAuthorizeUri: oauthConsentRequired ? oauthAuthorizeUri : nil
+        )
+    }
+
+    /// `google.gca.aicode.v1alpha.RenewTriggerCredentialsRequest`:
+    /// - field 1 (`repeated string`): `trigger_ids`
+    /// - field 2 (`string`): `agent_id`
+    public static func encodeRenewTriggerCredentialsRequest(
+        triggerIds: [String] = [],
+        agentId: String? = nil
+    ) -> Data {
+        var w = ProtoWriter()
+        for rawId in triggerIds {
+            let clean = stripCloudTriggerPrefix(rawId).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                w.writeStringField(1, clean)
+            }
+        }
+        if let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            w.writeStringField(2, trimmed)
+        }
+        return w.data
+    }
+
+    /// `google.gca.aicode.v1alpha.RenewTriggerCredentialsResponse`:
+    /// - field 1 (`int32`): `renewed_count`
+    /// - field 2 (`int32`): `trigger_count`
+    /// - field 3 (`google.protobuf.Timestamp`): `agent_credential_expire_time`
+    /// - field 4 (`bool`): `agent_credential_refresh_required`
+    public static func decodeRenewTriggerCredentialsResponse(_ data: Data) -> CloudTriggerRenewCredentialsResult {
+        var r = Reader(data: data)
+        var renewedCount = 0
+        var triggerCount = 0
+        var expireMs: Int64? = nil
+        var refreshRequired = false
+        while r.hasRemaining {
+            guard let (f, w) = r.readTag() else { break }
+            switch (f, w) {
+            case (1, 0): renewedCount = Int(r.readVarint() ?? 0)
+            case (2, 0): triggerCount = Int(r.readVarint() ?? 0)
+            case (3, 2):
+                if let ts = r.readLengthDelimited(), let d = decodeTimestampDate(ts) {
+                    expireMs = Int64(d.timeIntervalSince1970 * 1000.0)
+                }
+            case (4, 0): refreshRequired = (r.readVarint() ?? 0) != 0
+            default:
+                r.skipField(wireType: w)
+            }
+        }
+        return CloudTriggerRenewCredentialsResult(
+            renewedCount: renewedCount,
+            triggerCount: triggerCount,
+            agentCredentialExpireTimeEpochMs: expireMs,
+            agentCredentialRefreshRequired: refreshRequired
+        )
+    }
+
     private static func encodeTriggerMessage(
         triggerId: String?,
         state: Int?,
@@ -937,6 +1067,7 @@ public enum DirectOnePlatformCodec: Sendable {
         var projectId: String? = nil
         var interactionId: String? = nil
         var lastErrorCid: String? = nil
+        var credentialExpirationMs: Int64? = nil
         var lastFired: Date? = nil
         var lastErrorCode = 0
         var modelLabel: String? = nil
@@ -985,6 +1116,10 @@ public enum DirectOnePlatformCodec: Sendable {
                     if !k.isEmpty && !v.isEmpty { fieldsMap[k] = v }
                 }
             case (13, 2): summary = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (14, 2):
+                if let ts = r.readLengthDelimited(), let d = decodeTimestampDate(ts) {
+                    credentialExpirationMs = Int64(d.timeIntervalSince1970 * 1000.0)
+                }
             case (15, 2):
                 if let p = AntigravityCloudDetector.nonSentinelCloudProjectId(r.readString()) {
                     projectId = p
@@ -1077,7 +1212,9 @@ public enum DirectOnePlatformCodec: Sendable {
             isScheduleBuiltin: isCron,
             originInstanceUuid: cloudTriggerOriginUuid,
             repeatsLabel: scheduleLabel,
-            timezoneLabel: timeZone
+            timezoneLabel: timeZone,
+            optionId: optionId.isEmpty ? nil : optionId,
+            credentialExpirationTimeEpochMs: credentialExpirationMs
         )
     }
 

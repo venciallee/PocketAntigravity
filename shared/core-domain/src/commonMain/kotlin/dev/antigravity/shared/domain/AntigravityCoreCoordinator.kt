@@ -12,6 +12,8 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeSummaryTitleResolver
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
+import dev.antigravity.shared.model.CloudTriggerAuthState
+import dev.antigravity.shared.model.CloudTriggerRenewCredentialsResult
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
@@ -175,6 +177,7 @@ public class AntigravityCoreCoordinator(
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
     internal var outboxBackoffDelaysMs: List<Long> = OutboxRetryPolicy.BACKOFF_DELAYS_MS
+    private var cloudTriggerOAuthPollJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
     private var lastBackendActivityAtMs: Long = 0L
     private var lastRelayTopologyProbeAtMs: Long = 0L
@@ -4647,6 +4650,70 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
+    public suspend fun listCloudTriggerOptions(): CloudTriggerAuthState? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        return client.listCloudTriggerOptions()
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun renewCloudTriggerCredentials(
+        triggerIds: List<String> = emptyList(),
+    ): CloudTriggerRenewCredentialsResult? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        return client.renewCloudTriggerCredentials(triggerIds = triggerIds)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun beginCloudTriggerOAuthAuthorization(optionId: String? = null): String? {
+        cloudTriggerOAuthPollJob?.cancel()
+        cloudTriggerOAuthPollJob = null
+        val client = awaitActiveClientIfConnecting()
+        return workspaceStore.beginCloudTriggerOAuthAuthorization(
+            client = client,
+            optionId = optionId,
+        )
+    }
+
+    public fun resumeCloudTriggerOAuthPollingIfAwaiting() {
+        if (!workspaceStore.state.value.isAwaitingCloudTriggerOAuthReturn) return
+        if (cloudTriggerOAuthPollJob?.isActive == true) return
+        cloudTriggerOAuthPollJob = scope.launch {
+            try {
+                val client = awaitActiveClientIfConnecting() ?: return@launch
+                val effectiveAllHosts = connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost
+                workspaceStore.pollCloudTriggerOAuthCompletion(
+                    client = client,
+                    includeAllOnlineLocalHosts = effectiveAllHosts,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // OAuth polling errors are surfaced via workspaceStore state.
+            }
+        }
+    }
+
+    public fun cancelCloudTriggerOAuthPolling() {
+        cloudTriggerOAuthPollJob?.cancel()
+        cloudTriggerOAuthPollJob = null
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun renewAllCloudTriggerCredentials(): CloudTriggerRenewCredentialsResult? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        val effectiveAllHosts = connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost
+        return workspaceStore.renewCloudTriggerCredentials(
+            client = client,
+            triggerIds = emptyList(),
+            includeAllOnlineLocalHosts = effectiveAllHosts,
+        )
+    }
+
+    public fun clearCloudTriggerAuthNotice() {
+        workspaceStore.clearCloudTriggerAuthNotice()
+    }
+
+    @Throws(Throwable::class)
     public suspend fun switchToRelayInstance(instance: RelayInstanceInfo) {
         hostSwitchGeneration += 1L
         postConnectSyncJob?.cancel()
@@ -6107,6 +6174,8 @@ public class AntigravityCoreCoordinator(
         relayTopologyEpoch.update { it + 1L }
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        cloudTriggerOAuthPollJob?.cancel()
+        cloudTriggerOAuthPollJob = null
         val activePostConnect = postConnectSyncJob
         postConnectSyncJob = null
         activePostConnect?.cancelAndJoin()
@@ -6137,6 +6206,7 @@ public class AntigravityCoreCoordinator(
         dismissCapabilityError()
         settingsStore.resetModelCatalogForSignOut()
         settingsStore.resetCustomizations()
+        workspaceStore.resetCloudTriggerAuthState()
         connectionStore.disconnectAndClearCredentials()
     }
 
@@ -6145,6 +6215,8 @@ public class AntigravityCoreCoordinator(
         hostSwitchGeneration += 1L
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        cloudTriggerOAuthPollJob?.cancel()
+        cloudTriggerOAuthPollJob = null
         postConnectSyncJob?.cancel()
         postConnectSyncJob = null
         cloudBackfillJob?.cancel()

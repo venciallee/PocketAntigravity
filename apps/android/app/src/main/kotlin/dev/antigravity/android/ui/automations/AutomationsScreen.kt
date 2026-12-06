@@ -1,5 +1,7 @@
 package dev.antigravity.android.ui.automations
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,16 +32,19 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +73,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,11 +87,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.StatusDot
@@ -96,8 +106,12 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationRunStatus
 import dev.antigravity.shared.model.AutomationSectionKind
+import dev.antigravity.shared.model.CloudTriggerAuthState
+import dev.antigravity.shared.model.TriggerCredentialExpiryStatus
+import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -117,9 +131,33 @@ fun AutomationsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner, coordinator) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !coordinator.isVerificationMode) {
+                coordinator.resumeCloudTriggerOAuthPollingIfAwaiting()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(workspaceState.cloudTriggerAuthNotice, workspaceState.cloudTriggerAuthNoticeIsError) {
+        val notice = workspaceState.cloudTriggerAuthNotice
+        if (!notice.isNullOrEmpty() && !workspaceState.cloudTriggerAuthNoticeIsError) {
+            delay(6_000L)
+            if (coordinator.workspaceStore.state.value.cloudTriggerAuthNotice == notice) {
+                coordinator.clearCloudTriggerAuthNotice()
+            }
+        }
+    }
 
     LaunchedEffect(
         connectionState.isConnected,
@@ -382,7 +420,67 @@ fun AutomationsScreen(
                 }
             }
 
-            // Non-blocking background sync indicator & instant live empty-state Create with Prompt card
+            // Non-blocking background sync indicator & Cloud Trigger OAuth / credential status callouts
+            if (!coordinator.isVerificationMode) {
+                val authNotice = workspaceState.cloudTriggerAuthNotice
+                if (!authNotice.isNullOrEmpty()) {
+                    CloudTriggerAuthNoticeBanner(
+                        notice = authNotice,
+                        isError = workspaceState.cloudTriggerAuthNoticeIsError,
+                        onDismiss = { coordinator.clearCloudTriggerAuthNotice() },
+                    )
+                }
+
+                val authState = workspaceState.cloudTriggerAuthState
+                if (authState.needsOAuthConsent(automations)) {
+                    CloudTriggerOAuthConsentBanner(
+                        pendingOptionNames = authState.pendingOptionNames(automations),
+                        isBusy = workspaceState.isAuthorizingCloudTriggers,
+                        onConnect = {
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    val validatedUrl = coordinator.beginCloudTriggerOAuthAuthorization()
+                                    if (validatedUrl != null) {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validatedUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Handled via workspaceStore.cloudTriggerAuthNotice
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    val expiryStatus = remember(automations) {
+                        CloudTriggerAuthState.credentialExpiryStatus(
+                            automations = automations,
+                            nowEpochMs = currentTimeMillis(),
+                        )
+                    }
+                    if (expiryStatus != TriggerCredentialExpiryStatus.NONE) {
+                        CloudTriggerCredentialExpiryBanner(
+                            status = expiryStatus,
+                            isBusy = workspaceState.isRenewingTriggerCredentials,
+                            onRefresh = {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    try {
+                                        coordinator.renewAllCloudTriggerCredentials()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Handled via workspaceStore.cloudTriggerAuthNotice
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
             if (!coordinator.isVerificationMode && workspaceState.isLoadingAutomations && !isPullRefreshing) {
                 Row(
                     modifier = Modifier
@@ -705,6 +803,249 @@ fun AutomationsScreen(
                     }
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun localizedCloudTriggerNotice(raw: String): String = when (raw) {
+    "Refreshed credentials for all automations." ->
+        tr("Refreshed credentials for all automations.", "已刷新全部自动化任务的凭证。")
+    "Account connection was not completed." ->
+        tr("Account connection was not completed.", "账号关联尚未完成。")
+    "Failed to refresh credentials" ->
+        tr("Failed to refresh credentials", "刷新凭证失败。")
+    "OAuth authorization URL is not available for remote automations." ->
+        tr(
+            "OAuth authorization URL is not available for remote automations.",
+            "当前无法获取云端自动化授权链接，请稍后重试或在网页端完成关联。",
+        )
+    else -> raw
+}
+
+@Composable
+private fun CloudTriggerOAuthConsentBanner(
+    pendingOptionNames: List<String>,
+    isBusy: Boolean,
+    onConnect: () -> Unit,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val message = if (pendingOptionNames.isNotEmpty()) {
+        val enNames = pendingOptionNames.joinToString(", ")
+        val zhNames = pendingOptionNames.joinToString("、")
+        tr(
+            "Connect an account for $enNames so the agent can run automations while you're offline.",
+            "关联 $zhNames 账号，以便在你离线时运行云端自动化任务。",
+        )
+    } else {
+        tr(
+            "Connect an account so the agent can run automations while you're offline.",
+            "关联账号，以便在你离线时运行云端自动化任务。",
+        )
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("banner-cloud-trigger-oauth-consent"),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.statusWaiting.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = colors.statusWaiting,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkReading,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = onConnect,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .testTag("btn-cloud-trigger-oauth-connect"),
+                shape = RoundedCornerShape(100.dp),
+                border = BorderStroke(1.dp, colors.cardBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.inkReading,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.inkReading,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (isBusy) tr("Refreshing…", "正在关联…") else tr("Connect", "关联"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudTriggerCredentialExpiryBanner(
+    status: TriggerCredentialExpiryStatus,
+    isBusy: Boolean,
+    onRefresh: () -> Unit,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val isExpired = status == TriggerCredentialExpiryStatus.EXPIRED
+    val accent = if (isExpired) colors.statusError else colors.statusWaiting
+    val message = if (isExpired) {
+        tr(
+            "Credentials for one or more automations have expired.",
+            "一个或多个云端自动化任务的凭证已过期。",
+        )
+    } else {
+        tr(
+            "Credentials for one or more automations expire in less than a week.",
+            "一个或多个云端自动化任务的凭证将在一周内过期。",
+        )
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("banner-cloud-trigger-credential-expiry"),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkReading,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .testTag("btn-cloud-trigger-renew-credentials"),
+                shape = RoundedCornerShape(100.dp),
+                border = BorderStroke(1.dp, colors.cardBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.inkReading,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.inkReading,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (isBusy) tr("Refreshing…", "刷新中…") else tr("Refresh", "刷新凭证"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudTriggerAuthNoticeBanner(
+    notice: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val isSuccess = notice == "Refreshed credentials for all automations."
+    val accent = when {
+        isError -> colors.statusError
+        isSuccess -> colors.statusDone
+        else -> colors.statusWaiting
+    }
+    val icon = when {
+        isError -> Icons.Rounded.WarningAmber
+        isSuccess -> Icons.Rounded.CheckCircle
+        else -> Icons.Rounded.Info
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("banner-cloud-trigger-auth-notice"),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = localizedCloudTriggerNotice(notice),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkReading,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("Dismiss", "关闭"),
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

@@ -4,6 +4,9 @@ import dev.antigravity.shared.model.AgentDisplayOptions
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationSectionKind
+import dev.antigravity.shared.model.CloudTriggerAuthState
+import dev.antigravity.shared.model.CloudTriggerOAuthValidator
+import dev.antigravity.shared.model.CloudTriggerRenewCredentialsResult
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ContextCandidateItem
 import dev.antigravity.shared.model.GitHubRepoItem
@@ -20,6 +23,9 @@ import dev.antigravity.shared.protocol.HostCapability
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +48,13 @@ public data class WorkspaceAndAutomationState(
     public val selectedProjectId: String = "ledger-svc",
     public val newProjectDraft: NewProjectDraft = NewProjectDraft(),
     public val isLoadingAutomations: Boolean = false,
+    public val cloudTriggerAuthState: CloudTriggerAuthState = CloudTriggerAuthState(),
+    public val isAuthorizingCloudTriggers: Boolean = false,
+    public val isAwaitingCloudTriggerOAuthReturn: Boolean = false,
+    public val pendingCloudTriggerOAuthOptionId: String? = null,
+    public val isRenewingTriggerCredentials: Boolean = false,
+    public val cloudTriggerAuthNotice: String? = null,
+    public val cloudTriggerAuthNoticeIsError: Boolean = false,
     public val lastCapabilityError: String? = null,
 )
 
@@ -98,6 +111,13 @@ public class WorkspaceAndAutomationStore(
                     selectedRepo = availableRepos.firstOrNull(),
                     projectName = "ledger-svc-cloud",
                 ),
+                cloudTriggerAuthState = CloudTriggerAuthState(),
+                isAuthorizingCloudTriggers = false,
+                isAwaitingCloudTriggerOAuthReturn = false,
+                pendingCloudTriggerOAuthOptionId = null,
+                isRenewingTriggerCredentials = false,
+                cloudTriggerAuthNotice = null,
+                cloudTriggerAuthNoticeIsError = false,
                 lastCapabilityError = null,
             )
         }
@@ -272,6 +292,7 @@ public class WorkspaceAndAutomationStore(
 
     public companion object {
         public const val PINNED_SECTION_COLLAPSE_ID: String = "__pinned__"
+        public val DEFAULT_OAUTH_POLL_BACKOFF_MS: List<Long> = listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
         internal const val KEY_PINNED_PROJECT_IDS: String = "antigravity.kmp.pinnedProjectIds.v1"
         internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"
@@ -351,14 +372,30 @@ public class WorkspaceAndAutomationStore(
             _state.update { it.copy(isLoadingAutomations = true) }
         }
         return try {
-            val remote = client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+            val (remote, optionsSnapshot) = coroutineScope {
+                val automationsDeferred = async {
+                    client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+                }
+                val optionsDeferred = async {
+                    try {
+                        client.listCloudTriggerOptions()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                automationsDeferred.await() to optionsDeferred.await()
+            }
             _state.update { prev ->
+                val nextAuth = optionsSnapshot ?: prev.cloudTriggerAuthState
                 prev.copy(
                     automations = remote,
                     selectedAutomationId = prev.selectedAutomationId.takeIf { id ->
                         remote.any { it.id == id }
                     } ?: remote.firstOrNull()?.id.orEmpty(),
                     isLoadingAutomations = false,
+                    cloudTriggerAuthState = nextAuth,
                     lastCapabilityError = null,
                 )
             }
@@ -374,6 +411,292 @@ public class WorkspaceAndAutomationStore(
                 recordCapabilityError(ProtocolCompatibilityEngine.formatUserFacingRpcError(e))
             }
             _state.value.automations
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshCloudTriggerAuthState(
+        client: AntigravityKmpRpcClient?,
+    ): CloudTriggerAuthState {
+        if (client == null) return _state.value.cloudTriggerAuthState
+        return try {
+            val latest = client.listCloudTriggerOptions()
+            _state.update { it.copy(cloudTriggerAuthState = latest) }
+            latest
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            _state.value.cloudTriggerAuthState
+        }
+    }
+
+    /**
+     * Resolves and strictly validates a one-time Google OAuth offline consent URL (`https://accounts.google.com/...`)
+     * for Cloud Automations, clears the one-time URI from memory immediately, and arms foreground return polling.
+     */
+    @Throws(Throwable::class)
+    public suspend fun beginCloudTriggerOAuthAuthorization(
+        client: AntigravityKmpRpcClient?,
+        optionId: String? = null,
+    ): String? {
+        if (client == null) {
+            _state.update {
+                it.copy(
+                    cloudTriggerAuthNotice = "Failed to refresh credentials",
+                    cloudTriggerAuthNoticeIsError = true,
+                )
+            }
+            return null
+        }
+        _state.update {
+            it.copy(
+                isAuthorizingCloudTriggers = true,
+                cloudTriggerAuthNotice = null,
+                cloudTriggerAuthNoticeIsError = false,
+            )
+        }
+        try {
+            var snapshot = _state.value.cloudTriggerAuthState
+            val currentAutomations = _state.value.automations
+            val targetOptionId = optionId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (snapshot.isGlobalOAuthConsentRequired) null else snapshot.pendingOptionIds(currentAutomations).firstOrNull()
+            var candidateUri = snapshot.resolveAuthorizeUri(targetOptionId)
+            if (candidateUri == null) {
+                snapshot = client.listCloudTriggerOptions()
+                _state.update { it.copy(cloudTriggerAuthState = snapshot) }
+                val refreshedTarget = optionId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: if (snapshot.isGlobalOAuthConsentRequired) null else snapshot.pendingOptionIds(currentAutomations).firstOrNull()
+                val stillRequired = if (refreshedTarget != null && !snapshot.isGlobalOAuthConsentRequired) {
+                    snapshot.options.any { it.id == refreshedTarget && it.oauthConsentRequired }
+                } else {
+                    snapshot.needsOAuthConsent(currentAutomations)
+                }
+                if (!stillRequired) {
+                    _state.update {
+                        it.copy(
+                            isAuthorizingCloudTriggers = false,
+                            isAwaitingCloudTriggerOAuthReturn = false,
+                            pendingCloudTriggerOAuthOptionId = null,
+                            cloudTriggerAuthNotice = "Refreshed credentials for all automations.",
+                            cloudTriggerAuthNoticeIsError = false,
+                        )
+                    }
+                    return null
+                }
+                candidateUri = snapshot.resolveAuthorizeUri(refreshedTarget)
+            }
+
+            // Immediately scrub one-time authorize URI from memory regardless of validation outcome.
+            _state.update { prev ->
+                prev.copy(cloudTriggerAuthState = prev.cloudTriggerAuthState.clearingOneTimeAuthorizeUri(targetOptionId))
+            }
+
+            val validated = CloudTriggerOAuthValidator.validateAuthorizeUri(candidateUri)
+            if (validated == null) {
+                _state.update {
+                    it.copy(
+                        isAuthorizingCloudTriggers = false,
+                        isAwaitingCloudTriggerOAuthReturn = false,
+                        pendingCloudTriggerOAuthOptionId = null,
+                        cloudTriggerAuthNotice = "OAuth authorization URL is not available for remote automations.",
+                        cloudTriggerAuthNoticeIsError = true,
+                    )
+                }
+                return null
+            }
+
+            _state.update {
+                it.copy(
+                    isAuthorizingCloudTriggers = false,
+                    isAwaitingCloudTriggerOAuthReturn = true,
+                    pendingCloudTriggerOAuthOptionId = targetOptionId,
+                )
+            }
+            return validated
+        } catch (e: CancellationException) {
+            _state.update { it.copy(isAuthorizingCloudTriggers = false) }
+            throw e
+        } catch (_: Throwable) {
+            _state.update {
+                it.copy(
+                    isAuthorizingCloudTriggers = false,
+                    isAwaitingCloudTriggerOAuthReturn = false,
+                    pendingCloudTriggerOAuthOptionId = null,
+                    cloudTriggerAuthNotice = "Failed to refresh credentials",
+                    cloudTriggerAuthNoticeIsError = true,
+                )
+            }
+            return null
+        }
+    }
+
+    /**
+     * Polls `ListTriggerOptions` with upstream's backoff (`[2s, 4s, 8s, 16s, 30s]`) after the user
+     * returns from the system browser OAuth consent page.
+     */
+    @Throws(Throwable::class)
+    public suspend fun pollCloudTriggerOAuthCompletion(
+        client: AntigravityKmpRpcClient?,
+        includeAllOnlineLocalHosts: Boolean = true,
+        backoffDelaysMs: List<Long> = DEFAULT_OAUTH_POLL_BACKOFF_MS,
+    ): Boolean {
+        if (client == null || !_state.value.isAwaitingCloudTriggerOAuthReturn) return false
+        val targetOptionId = _state.value.pendingCloudTriggerOAuthOptionId
+
+        fun isStillRequired(snapshot: CloudTriggerAuthState, automations: List<AutomationItem>): Boolean {
+            return if (targetOptionId != null && !snapshot.isGlobalOAuthConsentRequired) {
+                snapshot.options.any { it.id == targetOptionId && it.oauthConsentRequired }
+            } else {
+                snapshot.needsOAuthConsent(automations)
+            }
+        }
+
+        _state.update { it.copy(isAuthorizingCloudTriggers = true) }
+        try {
+            val attempts = listOf(0L) + backoffDelaysMs
+            for (waitMs in attempts) {
+                if (waitMs > 0L) delay(waitMs)
+                if (!_state.value.isAwaitingCloudTriggerOAuthReturn) {
+                    _state.update { it.copy(isAuthorizingCloudTriggers = false) }
+                    return false
+                }
+                val latest = try {
+                    client.listCloudTriggerOptions()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+
+                _state.update { it.copy(cloudTriggerAuthState = latest) }
+                val currentAutomations = _state.value.automations
+                if (!isStillRequired(latest, currentAutomations)) {
+                    // Best-effort renew active triggers for newly consented option, matching upstream web behavior.
+                    if (targetOptionId != null) {
+                        val activeIds = currentAutomations
+                            .filter { it.isEnabled && it.optionId == targetOptionId }
+                            .map { it.id }
+                        if (activeIds.isNotEmpty()) {
+                            performLiveCapabilityWrite(
+                                client = client,
+                                capability = HostCapability.SIDECAR_AUTOMATIONS,
+                                onUnsupported = {},
+                                rollback = {},
+                            ) { rpc ->
+                                rpc.renewCloudTriggerCredentials(triggerIds = activeIds)
+                            }
+                        }
+                    }
+                    refreshAutomations(
+                        client = client,
+                        silent = true,
+                        includeAllOnlineLocalHosts = includeAllOnlineLocalHosts,
+                    )
+                    _state.update {
+                        it.copy(
+                            isAuthorizingCloudTriggers = false,
+                            isAwaitingCloudTriggerOAuthReturn = false,
+                            pendingCloudTriggerOAuthOptionId = null,
+                            cloudTriggerAuthNotice = "Refreshed credentials for all automations.",
+                            cloudTriggerAuthNoticeIsError = false,
+                        )
+                    }
+                    return true
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    isAuthorizingCloudTriggers = false,
+                    isAwaitingCloudTriggerOAuthReturn = false,
+                    pendingCloudTriggerOAuthOptionId = null,
+                    cloudTriggerAuthNotice = "Account connection was not completed.",
+                    cloudTriggerAuthNoticeIsError = false,
+                )
+            }
+            return false
+        } catch (e: CancellationException) {
+            _state.update { it.copy(isAuthorizingCloudTriggers = false) }
+            throw e
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun renewCloudTriggerCredentials(
+        client: AntigravityKmpRpcClient?,
+        triggerIds: List<String> = emptyList(),
+        includeAllOnlineLocalHosts: Boolean = true,
+    ): CloudTriggerRenewCredentialsResult? {
+        if (client == null || _state.value.isRenewingTriggerCredentials) return null
+        _state.update {
+            it.copy(
+                isRenewingTriggerCredentials = true,
+                cloudTriggerAuthNotice = null,
+                cloudTriggerAuthNoticeIsError = false,
+            )
+        }
+        var writeFailed = false
+        return try {
+            val result = performLiveCapabilityWrite(
+                client = client,
+                capability = HostCapability.SIDECAR_AUTOMATIONS,
+                onUnsupported = { msg ->
+                    writeFailed = true
+                    recordCapabilityError(msg)
+                    _state.update {
+                        it.copy(
+                            cloudTriggerAuthNotice = "Failed to refresh credentials",
+                            cloudTriggerAuthNoticeIsError = true,
+                        )
+                    }
+                },
+                rollback = { writeFailed = true },
+            ) { rpc ->
+                rpc.renewCloudTriggerCredentials(triggerIds = triggerIds)
+            }
+            if (!writeFailed && result != null) {
+                refreshAutomations(
+                    client = client,
+                    silent = true,
+                    includeAllOnlineLocalHosts = includeAllOnlineLocalHosts,
+                )
+                _state.update {
+                    it.copy(
+                        isRenewingTriggerCredentials = false,
+                        cloudTriggerAuthNotice = "Refreshed credentials for all automations.",
+                        cloudTriggerAuthNoticeIsError = false,
+                    )
+                }
+            } else {
+                _state.update { it.copy(isRenewingTriggerCredentials = false) }
+            }
+            result
+        } catch (e: CancellationException) {
+            _state.update { it.copy(isRenewingTriggerCredentials = false) }
+            throw e
+        }
+    }
+
+    public fun clearCloudTriggerAuthNotice() {
+        _state.update {
+            it.copy(
+                cloudTriggerAuthNotice = null,
+                cloudTriggerAuthNoticeIsError = false,
+            )
+        }
+    }
+
+    public fun resetCloudTriggerAuthState() {
+        _state.update {
+            it.copy(
+                cloudTriggerAuthState = CloudTriggerAuthState(),
+                isAuthorizingCloudTriggers = false,
+                isAwaitingCloudTriggerOAuthReturn = false,
+                pendingCloudTriggerOAuthOptionId = null,
+                isRenewingTriggerCredentials = false,
+                cloudTriggerAuthNotice = null,
+                cloudTriggerAuthNoticeIsError = false,
+            )
         }
     }
 

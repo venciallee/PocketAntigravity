@@ -1454,18 +1454,42 @@ extension AntigravitySessionStore {
             if case .localHost = selectedHostScope { return false }
             return true
         }()
+        let engineRef = kmpEngine
+        let clientRef = rpcClient
         do {
-            let remote: [AutomationItem]
-            if let engine = kmpEngine,
-               let kmpItems = try await engine.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts) {
-                remote = kmpItems
-            } else if let client = rpcClient {
-                remote = try await client.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts)
-            } else {
+            async let automationsTask: (items: [AutomationItem], usedClientFallback: Bool)? = {
+                if let engineRef,
+                   let kmpItems = try await engineRef.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts) {
+                    return (kmpItems, false)
+                }
+                if let clientRef {
+                    let swiftItems = try await clientRef.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts)
+                    return (swiftItems, true)
+                }
+                return nil
+            }()
+            async let optionsTask: CloudTriggerAuthState? = {
+                if let engineRef {
+                    return await Self.fetchKmpCloudTriggerAuthStateBestEffort(engine: engineRef)
+                }
+                if let clientRef {
+                    return await Self.fetchClientCloudTriggerAuthStateBestEffort(client: clientRef)
+                }
+                return nil
+            }()
+
+            guard let result = try await automationsTask else {
                 return
             }
-            let reconciled = Self.reconcileAutomations(remote, with: summaries)
+            var fetchedOptions = await optionsTask
+            if fetchedOptions == nil, result.usedClientFallback, engineRef != nil, let clientRef {
+                fetchedOptions = await Self.fetchClientCloudTriggerAuthStateBestEffort(client: clientRef)
+            }
+            let reconciled = Self.reconcileAutomations(result.items, with: summaries)
             automations = reconciled
+            if let fetchedOptions {
+                cloudTriggerAuthState = fetchedOptions
+            }
             automationsErrorText = nil
             isAutomationsAuthExpired = false
             lastAutomationsSyncAt = Date()
@@ -1473,6 +1497,249 @@ extension AntigravitySessionStore {
         } catch {
             recordAutomationError(error, silent: silent)
         }
+    }
+
+    private static func fetchKmpCloudTriggerAuthStateBestEffort(
+        engine: any AntigravityKmpEnginePort
+    ) async -> CloudTriggerAuthState? {
+        do {
+            return try await engine.listCloudTriggerOptions()
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // Best-effort probe: never fail the main Automations list if Cloud Trigger options aren't supported.
+            return nil
+        }
+    }
+
+    private static func fetchClientCloudTriggerAuthStateBestEffort(
+        client: AntigravityRPCClient
+    ) async -> CloudTriggerAuthState? {
+        do {
+            return try await client.listCloudTriggerOptions()
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // Best-effort probe: never fail the main Automations list if Cloud Trigger options aren't supported.
+            return nil
+        }
+    }
+
+    private func fetchCloudTriggerAuthStateBestEffort() async -> CloudTriggerAuthState? {
+        if let engine = kmpEngine {
+            if let kmpState = await Self.fetchKmpCloudTriggerAuthStateBestEffort(engine: engine) {
+                return kmpState
+            }
+            if engine.hasActiveBackendClient {
+                return nil
+            }
+        }
+        if let client = rpcClient {
+            return await Self.fetchClientCloudTriggerAuthStateBestEffort(client: client)
+        }
+        return nil
+    }
+
+    /// Resolves and strictly validates a one-time Google OAuth consent URL (`https://accounts.google.com/...`)
+    /// for Cloud Automations, clears the one-time URI from memory immediately, and arms foreground return polling.
+    public func beginCloudTriggerOAuthAuthorization(optionId: String? = nil) async -> URL? {
+        cloudTriggerOAuthPollTask?.cancel()
+        cloudTriggerOAuthPollTask = nil
+        isAuthorizingCloudTriggers = true
+        cloudTriggerAuthNotice = nil
+        cloudTriggerAuthNoticeIsError = false
+        defer { isAuthorizingCloudTriggers = false }
+
+        var snapshot = cloudTriggerAuthState
+        let trimmedOption = optionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetOptionId: String? = {
+            if let trimmedOption, !trimmedOption.isEmpty { return trimmedOption }
+            return snapshot.isGlobalOAuthConsentRequired ? nil : snapshot.pendingOptionIds(for: automations).first
+        }()
+
+        var candidateUri = snapshot.resolveAuthorizeUri(optionId: targetOptionId)
+        if candidateUri == nil {
+            do {
+                if let engine = kmpEngine, let refreshed = try await engine.listCloudTriggerOptions() {
+                    snapshot = refreshed
+                } else if let client = rpcClient {
+                    snapshot = try await client.listCloudTriggerOptions()
+                }
+                cloudTriggerAuthState = snapshot
+            } catch is CancellationError {
+                return nil
+            } catch {
+                isAwaitingCloudTriggerOAuthReturn = false
+                pendingCloudTriggerOAuthOptionId = nil
+                cloudTriggerAuthNotice = "Failed to refresh credentials"
+                cloudTriggerAuthNoticeIsError = true
+                return nil
+            }
+
+            let refreshedTarget: String? = {
+                if let trimmedOption, !trimmedOption.isEmpty { return trimmedOption }
+                return snapshot.isGlobalOAuthConsentRequired ? nil : snapshot.pendingOptionIds(for: automations).first
+            }()
+            let stillRequired: Bool = {
+                if let refreshedTarget, !snapshot.isGlobalOAuthConsentRequired {
+                    return snapshot.options.contains(where: { $0.id == refreshedTarget && $0.oauthConsentRequired })
+                }
+                return snapshot.needsOAuthConsent(for: automations)
+            }()
+            if !stillRequired {
+                isAwaitingCloudTriggerOAuthReturn = false
+                pendingCloudTriggerOAuthOptionId = nil
+                cloudTriggerAuthNotice = "Refreshed credentials for all automations."
+                cloudTriggerAuthNoticeIsError = false
+                return nil
+            }
+            candidateUri = snapshot.resolveAuthorizeUri(optionId: refreshedTarget)
+        }
+
+        // Scrub one-time authorize URI from memory immediately before opening browser.
+        cloudTriggerAuthState = cloudTriggerAuthState.clearingOneTimeAuthorizeUri(optionId: targetOptionId)
+
+        guard let validatedURL = CloudTriggerOAuthValidator.validateAuthorizeURL(candidateUri) else {
+            isAwaitingCloudTriggerOAuthReturn = false
+            pendingCloudTriggerOAuthOptionId = nil
+            cloudTriggerAuthNotice = "OAuth authorization URL is not available for remote automations."
+            cloudTriggerAuthNoticeIsError = true
+            return nil
+        }
+
+        isAwaitingCloudTriggerOAuthReturn = true
+        pendingCloudTriggerOAuthOptionId = targetOptionId
+        return validatedURL
+    }
+
+    /// Starts cancellable backoff polling (`[2s, 4s, 8s, 16s, 30s]`) when the user returns to the app
+    /// from Safari after authorizing Cloud Automations.
+    public func handleForegroundReturnForCloudTriggerOAuth(
+        backoffDelaysSeconds: [Double] = [2.0, 4.0, 8.0, 16.0, 30.0]
+    ) {
+        guard isAwaitingCloudTriggerOAuthReturn else { return }
+        if let existing = cloudTriggerOAuthPollTask, !existing.isCancelled {
+            return
+        }
+        cloudTriggerOAuthPollTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.pollCloudTriggerOAuthCompletion(backoffDelaysSeconds: backoffDelaysSeconds)
+            self.cloudTriggerOAuthPollTask = nil
+        }
+    }
+
+    @discardableResult
+    public func pollCloudTriggerOAuthCompletion(
+        backoffDelaysSeconds: [Double] = [2.0, 4.0, 8.0, 16.0, 30.0]
+    ) async -> Bool {
+        guard isAwaitingCloudTriggerOAuthReturn else { return false }
+        let targetOptionId = pendingCloudTriggerOAuthOptionId
+        isAuthorizingCloudTriggers = true
+        defer { isAuthorizingCloudTriggers = false }
+
+        func isStillRequired(_ state: CloudTriggerAuthState) -> Bool {
+            if let targetOptionId, !state.isGlobalOAuthConsentRequired {
+                return state.options.contains(where: { $0.id == targetOptionId && $0.oauthConsentRequired })
+            }
+            return state.needsOAuthConsent(for: automations)
+        }
+
+        let delays: [Double] = [0.0] + backoffDelaysSeconds
+        for waitSec in delays {
+            if waitSec > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000.0))
+                } catch {
+                    return false
+                }
+            }
+            guard isAwaitingCloudTriggerOAuthReturn else { return false }
+            guard let latest = await fetchCloudTriggerAuthStateBestEffort() else { continue }
+            cloudTriggerAuthState = latest
+            if !isStillRequired(latest) {
+                if let targetOptionId {
+                    let activeIds = automations
+                        .filter { $0.isEnabled && $0.optionId == targetOptionId }
+                        .map(\.id)
+                    if !activeIds.isEmpty {
+                        do {
+                            if let engine = kmpEngine,
+                               let _ = try await engine.renewCloudTriggerCredentials(triggerIds: activeIds) {
+                                // Renewed via KMP engine
+                            } else if let client = rpcClient {
+                                _ = try await client.renewCloudTriggerCredentials(triggerIds: activeIds)
+                            }
+                        } catch {
+                            await handleLiveCapabilityWriteError(
+                                error,
+                                capability: .sidecarAutomations,
+                                fallbackActionLabel: "Refresh trigger credentials"
+                            )
+                        }
+                    }
+                }
+                await refreshAutomations(silent: true)
+                isAwaitingCloudTriggerOAuthReturn = false
+                pendingCloudTriggerOAuthOptionId = nil
+                cloudTriggerAuthNotice = "Refreshed credentials for all automations."
+                cloudTriggerAuthNoticeIsError = false
+                return true
+            }
+        }
+
+        isAwaitingCloudTriggerOAuthReturn = false
+        pendingCloudTriggerOAuthOptionId = nil
+        cloudTriggerAuthNotice = "Account connection was not completed."
+        cloudTriggerAuthNoticeIsError = false
+        return false
+    }
+
+    public func renewAllCloudTriggerCredentials() async {
+        guard !isRenewingTriggerCredentials else { return }
+        guard kmpEngine != nil || rpcClient != nil else { return }
+        isRenewingTriggerCredentials = true
+        cloudTriggerAuthNotice = nil
+        cloudTriggerAuthNoticeIsError = false
+        defer { isRenewingTriggerCredentials = false }
+
+        do {
+            if let engine = kmpEngine,
+               let _ = try await engine.renewCloudTriggerCredentials(triggerIds: []) {
+                // Renewed via KMP engine
+            } else if let client = rpcClient {
+                _ = try await client.renewCloudTriggerCredentials(triggerIds: [])
+            } else {
+                return
+            }
+            await refreshAutomations(silent: true)
+            cloudTriggerAuthNotice = "Refreshed credentials for all automations."
+            cloudTriggerAuthNoticeIsError = false
+        } catch {
+            await handleLiveCapabilityWriteError(
+                error,
+                capability: .sidecarAutomations,
+                fallbackActionLabel: "Refresh trigger credentials"
+            )
+            cloudTriggerAuthNotice = "Failed to refresh credentials"
+            cloudTriggerAuthNoticeIsError = true
+        }
+    }
+
+    public func clearCloudTriggerAuthNotice() {
+        cloudTriggerAuthNotice = nil
+        cloudTriggerAuthNoticeIsError = false
+    }
+
+    public func resetCloudTriggerAuthState() {
+        cloudTriggerOAuthPollTask?.cancel()
+        cloudTriggerOAuthPollTask = nil
+        cloudTriggerAuthState = CloudTriggerAuthState()
+        isAuthorizingCloudTriggers = false
+        isAwaitingCloudTriggerOAuthReturn = false
+        pendingCloudTriggerOAuthOptionId = nil
+        isRenewingTriggerCredentials = false
+        cloudTriggerAuthNotice = nil
+        cloudTriggerAuthNoticeIsError = false
     }
 
     @discardableResult
