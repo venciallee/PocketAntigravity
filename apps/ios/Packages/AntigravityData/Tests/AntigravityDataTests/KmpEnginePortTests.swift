@@ -3306,6 +3306,196 @@ final class KmpEnginePortTests: XCTestCase {
     }
 
     @MainActor
+    func testSendUsesSingleIncrementalSyncPersistsMigratedUuidAndDebouncesStreamingDiskSaves() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-send-perf-test-\(UUID().uuidString)", isDirectory: true)
+        let projectionStore = LocalProjectionStore(storageDirectory: tempDir, maxPersistedStepFiles: 4)
+        let engine = SendPerfKmpEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projectionStore,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        defer {
+            store.suspendNetworkingForBackground()
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        store.isVerificationMode = false
+        store.isNetworkingSuspended = false
+        store.isDeviceNetworkReachable = true
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = RemoteHostInstance(
+            instanceId: "inst-perf-mac",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-perf-mac")!,
+            isOnline: true
+        )
+        store.hosts = [store.activeHost]
+
+        // 1. Existing conversation send triggers incremental syncSteps (NEVER duplicate forceSyncSteps)
+        let existingCid = "srv-perf-existing-1"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: existingCid,
+                title: "Existing Perf Session",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .done,
+                stepCount: 2,
+                isCloud: false,
+                originInstanceUuid: "inst-perf-mac",
+                originHostName: "demo-mac"
+            )
+        ]
+        store.stepsByCascadeId[existingCid] = [
+            CascadeStep(cascadeId: existingCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Hi"),
+            CascadeStep(cascadeId: existingCid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Ready"))
+        ]
+        store.activeCascadeId = existingCid
+        store.composerDraftText = "Check send latency"
+        store.sendCurrentDraft()
+
+        for _ in 0..<40 {
+            let syncCount = await engine.syncStepsCalls.count
+            if syncCount >= 1 { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let existingSyncCalls = await engine.syncStepsCalls
+        let existingForceSyncCalls = await engine.forceSyncStepsCalls
+        XCTAssertEqual(existingSyncCalls, [existingCid], "Post-send KMP sync must use incremental syncSteps once")
+        XCTAssertTrue(existingForceSyncCalls.isEmpty, "Post-send KMP sync must not discard history via forceSyncSteps")
+
+        // 2. Draft migration persists migrated steps to disk under the newly resolved server UUID
+        let resolvedServerUuid = "srv-perf-migrated-2"
+        await engine.setNextResolvedCascadeId(resolvedServerUuid)
+        let localDraftId = "cas-draft-perf-2"
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: localDraftId,
+                title: "New Chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .pending,
+                stepCount: 0,
+                isCloud: false,
+                originInstanceUuid: "inst-perf-mac",
+                originHostName: "demo-mac"
+            )
+        )
+        store.activeCascadeId = localDraftId
+        store.composerDraftText = "First message in new session"
+        store.sendCurrentDraft()
+
+        for _ in 0..<40 {
+            if store.activeCascadeId == resolvedServerUuid {
+                let freshDisk = LocalProjectionStore(storageDirectory: tempDir)
+                let savedSteps = await freshDisk.loadProjectedSteps(cascadeId: resolvedServerUuid)
+                if !savedSteps.isEmpty { break }
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.activeCascadeId, resolvedServerUuid)
+        let migratedFromDisk = await LocalProjectionStore(storageDirectory: tempDir)
+            .loadProjectedSteps(cascadeId: resolvedServerUuid)
+        XCTAssertFalse(
+            migratedFromDisk.isEmpty,
+            "Migrated draft steps must be persisted under the resolved server UUID so reopen never blanks out"
+        )
+
+        // 3. The first live frame is checkpointed immediately (no streaming starvation), later same-count
+        //    streaming snapshots with isSnapshotComplete=true debounce disk writes, and terminal idle flushes immediately
+        let streamCid = "srv-perf-stream-3"
+        store.activeCascadeId = streamCid
+        store.startKmpLiveChatSubscriptionIfNeeded()
+        await engine.emitLiveUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: streamCid,
+                steps: [
+                    CascadeStep(cascadeId: streamCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Stream test"),
+                    CascadeStep(cascadeId: streamCid, stepIndex: 1, type: .plannerResponse, status: .inProgress, plannerResponse: PlannerResponsePayload(response: "Token chunk 1"))
+                ],
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: true
+            )
+        )
+        for _ in 0..<25 {
+            if store.stepsByCascadeId[streamCid]?.count == 2 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId[streamCid]?.count, 2)
+        for _ in 0..<40 {
+            let checkpoint = await LocalProjectionStore(storageDirectory: tempDir)
+                .loadProjectedSteps(cascadeId: streamCid)
+            if checkpoint.last?.plannerResponse?.response == "Token chunk 1" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        await engine.emitLiveUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: streamCid,
+                steps: [
+                    CascadeStep(cascadeId: streamCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Stream test"),
+                    CascadeStep(cascadeId: streamCid, stepIndex: 1, type: .plannerResponse, status: .inProgress, plannerResponse: PlannerResponsePayload(response: "Token chunk 1 2"))
+                ],
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: true
+            )
+        )
+        for _ in 0..<25 {
+            if store.stepsByCascadeId[streamCid]?.last?.plannerResponse?.response == "Token chunk 1 2" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId[streamCid]?.last?.plannerResponse?.response, "Token chunk 1 2")
+        // Before the debounce fires, disk must still hold the first-frame checkpoint, not every streaming token
+        let diskDuringStream = await LocalProjectionStore(storageDirectory: tempDir)
+            .loadProjectedSteps(cascadeId: streamCid)
+        XCTAssertEqual(
+            diskDuringStream.last?.plannerResponse?.response,
+            "Token chunk 1",
+            "Actively streaming frames with isSnapshotComplete=true must debounce disk persistence"
+        )
+
+        // Terminal IDLE frame flushes immediately
+        await engine.emitLiveUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: streamCid,
+                steps: [
+                    CascadeStep(cascadeId: streamCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Stream test"),
+                    CascadeStep(cascadeId: streamCid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Final answer"))
+                ],
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        for _ in 0..<40 {
+            let flushed = await LocalProjectionStore(storageDirectory: tempDir)
+                .loadProjectedSteps(cascadeId: streamCid)
+            if flushed.last?.plannerResponse?.response == "Final answer" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let diskAfterIdle = await LocalProjectionStore(storageDirectory: tempDir)
+            .loadProjectedSteps(cascadeId: streamCid)
+        XCTAssertEqual(diskAfterIdle.last?.plannerResponse?.response, "Final answer")
+
+        // 4. LocalProjectionStore index clears cleanly and enforces bounded LRU file count
+        await projectionStore.clearCachedProjections()
+        for idx in 1...6 {
+            let lruCid = "cas-index-lru-\(idx)"
+            await projectionStore.saveProjectedSteps(
+                [CascadeStep(cascadeId: lruCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Entry \(idx)")],
+                for: lruCid
+            )
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let stepFiles = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+            .filter { $0.hasPrefix("steps_") && $0.hasSuffix(".json") } ?? []
+        XCTAssertLessThanOrEqual(stepFiles.count, 4, "Indexed LocalProjectionStore must still enforce LRU file cap")
+    }
+
+    @MainActor
     func testOfflineAutomationDraftSendReturnsFalsePreservesDraftAndKmpAutomationsAndOutboxMigrate() async throws {
         let engine = AutomationAndOutboxMigrationKmpEngineDouble()
         let offlineHost = RemoteHostInstance(
@@ -3602,6 +3792,155 @@ private actor AutomationAndOutboxMigrationKmpEngineDouble: AntigravityKmpEngineP
     func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
     func resolveGitHubPullRequests(_ pullRequests: [GitHubPullRequestInfo], forceRefresh: Bool) async -> [GitHubPullRequestInfo] { [] }
     nonisolated func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
+}
+
+private final class SendPerfLiveHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<KmpLiveChatUpdate>.Continuation?
+
+    func makeLiveStream() -> AsyncStream<KmpLiveChatUpdate> {
+        AsyncStream { continuation in
+            self.lock.lock()
+            self.continuation = continuation
+            self.lock.unlock()
+        }
+    }
+
+    func emit(_ update: KmpLiveChatUpdate) {
+        lock.lock()
+        let cont = continuation
+        lock.unlock()
+        cont?.yield(update)
+    }
+}
+
+private actor SendPerfKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "SendPerfKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=SendPerfKmpEngineDouble" }
+
+    private let hub = SendPerfLiveHub()
+    var syncStepsCalls: [String] = []
+    var forceSyncStepsCalls: [String] = []
+    var nextResolvedCascadeId: String?
+
+    func setNextResolvedCascadeId(_ cid: String?) {
+        nextResolvedCascadeId = cid
+    }
+
+    func emitLiveUpdate(_ update: KmpLiveChatUpdate) {
+        hub.emit(update)
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 10, workspaces: [], summaries: [], resolvedHostname: hostName, isSelectedHostOnline: true)
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 10, workspaces: [], summaries: [], resolvedHostname: hostName, isSelectedHostOnline: true)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 10, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [], latencyMs: 10)
+    }
+
+    func syncSteps(
+        cascadeId: String,
+        knownStepCount: Int,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> [CascadeStep] {
+        syncStepsCalls.append(cascadeId)
+        return [
+            CascadeStep(cascadeId: cascadeId, stepIndex: 0, type: .userInput, status: .done, userInput: "Synced")
+        ]
+    }
+
+    func forceSyncSteps(
+        cascadeId: String,
+        knownStepCount: Int,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> [CascadeStep] {
+        forceSyncStepsCalls.append(cascadeId)
+        return [
+            CascadeStep(cascadeId: cascadeId, stepIndex: 0, type: .userInput, status: .done, userInput: "ForceSynced")
+        ]
+    }
+
+    nonisolated func startLiveChatStream(cascadeId: String, isCloud: Bool, instanceUuidOverride: String?) {}
+    nonisolated func stopLiveChatStream() {}
+    nonisolated func liveChatUpdatesStream() -> AsyncStream<KmpLiveChatUpdate> { hub.makeLiveStream() }
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> { AsyncStream { $0.finish() } }
+
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> String {
+        nextResolvedCascadeId ?? "srv-perf-new"
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool
+    ) async throws -> KmpSendMessageResult {
+        let resolved = nextResolvedCascadeId ?? cascadeId
+        nextResolvedCascadeId = nil
+        return KmpSendMessageResult(resolvedCascadeId: resolved, dispatchedLive: true, queuedInOutbox: false)
+    }
+
+    func resolveWaitingInteraction(
+        step: CascadeStep,
+        decision: InteractionDecision,
+        workspaceUri: String?,
+        instanceUuidOverride: String?
+    ) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
 }
 
 private actor GatedResumeSyncKmpEngineDouble: AntigravityKmpEnginePort {

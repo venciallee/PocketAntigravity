@@ -165,6 +165,7 @@ public actor LocalProjectionStore {
     private var cachedSummaries: [CascadeSummary] = []
     private var cachedStepsByCascade: [String: [CascadeStep]] = [:]
     private var cachedStepsAccessOrder: [String] = []
+    private var persistedStepFileBytesByName: [String: Int]? = nil
     private var cachedProjects: [ProjectWorkspace] = []
     private var cachedHostProjections: [String: HostProjectionSnapshot] = [:]
     private var hasLoadedHostProjectionsFromDisk: Bool = false
@@ -491,7 +492,39 @@ public actor LocalProjectionStore {
         stepReadMirror.get(cascadeId)
     }
 
-    private func prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+    private func ensurePersistedStepFileIndexLoaded() -> [String: Int] {
+        if let existing = persistedStepFileBytesByName {
+            return existing
+        }
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.fileSizeKey]
+        var index: [String: Int] = [:]
+        if let urls = try? fm.contentsOfDirectory(
+            at: storageDirectory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls {
+                let name = url.lastPathComponent
+                guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
+                let size = (try? url.resourceValues(forKeys: keys))?.fileSize ?? 0
+                index[name] = size
+            }
+        }
+        persistedStepFileBytesByName = index
+        return index
+    }
+
+    private func prunePersistedStepFilesIfNeeded(protectingFileName: String, writtenByteSize: Int? = nil) {
+        var index = ensurePersistedStepFileIndexLoaded()
+        if let writtenByteSize {
+            index[protectingFileName] = writtenByteSize
+            persistedStepFileBytesByName = index
+        }
+        let trackedBytes = index.values.reduce(0, +)
+        guard index.count > maxPersistedStepFiles || trackedBytes > maxPersistedStepsBytes else {
+            return
+        }
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         guard let urls = try? fm.contentsOfDirectory(
@@ -509,6 +542,7 @@ public actor LocalProjectionStore {
         }
         var entries: [StepFileEntry] = []
         var totalBytes = 0
+        var freshIndex: [String: Int] = [:]
         for url in urls {
             let name = url.lastPathComponent
             guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
@@ -516,8 +550,10 @@ public actor LocalProjectionStore {
             let size = vals?.fileSize ?? 0
             let mod = vals?.contentModificationDate ?? .distantPast
             totalBytes += size
+            freshIndex[name] = size
             entries.append(StepFileEntry(url: url, name: name, modifiedAt: mod, byteSize: size))
         }
+        persistedStepFileBytesByName = freshIndex
         guard entries.count > maxPersistedStepFiles || totalBytes > maxPersistedStepsBytes else {
             return
         }
@@ -539,8 +575,10 @@ public actor LocalProjectionStore {
             if (try? fm.removeItem(at: entry.url)) != nil {
                 remainingCount -= 1
                 remainingBytes = max(0, remainingBytes - entry.byteSize)
+                freshIndex.removeValue(forKey: entry.name)
             }
         }
+        persistedStepFileBytesByName = freshIndex
     }
 
     public func loadProjectedSteps(cascadeId: String) -> [CascadeStep] {
@@ -568,7 +606,7 @@ public actor LocalProjectionStore {
         let file = storageDirectory.appendingPathComponent(fileName)
         if let data = try? JSONEncoder().encode(steps) {
             writeAtomically(data, to: file)
-            prunePersistedStepFilesIfNeeded(protectingFileName: fileName)
+            prunePersistedStepFilesIfNeeded(protectingFileName: fileName, writtenByteSize: data.count)
         }
     }
 
@@ -578,8 +616,10 @@ public actor LocalProjectionStore {
         cachedStepsAccessOrder.removeAll { $0 == cascadeId }
         stepReadMirror.remove(cascadeId)
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
-        let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
+        let fileName = "steps_\(safeKey).json"
+        let file = storageDirectory.appendingPathComponent(fileName)
         try? FileManager.default.removeItem(at: file)
+        persistedStepFileBytesByName?.removeValue(forKey: fileName)
     }
 
     public func loadProjectedStepsBatch(cascadeIds: [String]) -> [String: [CascadeStep]] {
@@ -800,6 +840,7 @@ public actor LocalProjectionStore {
         cachedStepsByCascade.removeAll()
         cachedStepsAccessOrder.removeAll()
         stepReadMirror.removeAll()
+        persistedStepFileBytesByName = nil
         cachedModelCatalog = nil
         cachedUsageQuota = nil
 

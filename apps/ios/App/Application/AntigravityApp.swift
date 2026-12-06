@@ -253,7 +253,8 @@ public struct AntigravityApp: App {
                     store.isLoadingSteps = false
                     store.isSyncingLatestSteps = false
                 } else {
-                    if (store.stepsByCascadeId[cid] ?? []).isEmpty {
+                    let isEmpty = (store.stepsByCascadeId[cid] ?? []).isEmpty
+                    if isEmpty {
                         store.isLoadingSteps = true
                     }
                     let returnedFromBackground = oldPhase == .background
@@ -264,12 +265,14 @@ public struct AntigravityApp: App {
                         && store.isDeviceNetworkReachable {
                         store.isSyncingLatestSteps = true
                     }
+                    // While networking is suspended, `resumeNetworkingFromForeground()` below performs the
+                    // single post-restore sync, so never fire a doomed duplicate sync here.
                     if !store.isNetworkingSuspended
                         && (!store.hasActiveStepSync(for: cid) || returnedFromBackground || store.isSyncingLatestSteps) {
                         store.syncStepsForCascade(
                             cid,
                             pollUntilIdle: true,
-                            forceRefresh: true,
+                            forceRefresh: isEmpty,
                             showLatestSyncIndicator: store.isSyncingLatestSteps || returnedFromBackground
                         )
                     }

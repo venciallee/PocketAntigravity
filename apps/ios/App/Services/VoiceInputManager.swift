@@ -447,6 +447,24 @@ public final class VoiceInputManager {
     }
 
     public func stopRecording() {
+        #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+        let hasAudioObjects = audioEngine != nil
+            || recognitionTask != nil
+            || activeRequestBox != nil
+            || isAudioSessionActive
+            || watchdogTask != nil
+            || refineTask != nil
+            || finalWaitContinuation != nil
+        #else
+        let hasAudioObjects = false
+        #endif
+        guard hasActiveOrFinalizingSession
+            || startTask != nil
+            || activeDraftUpdateCallback != nil
+            || !liveTranscript.isEmpty
+            || hasAudioObjects else {
+            return
+        }
         recordingSessionToken = UUID()
         draftSession.cancelSession()
         startTask?.cancel()
