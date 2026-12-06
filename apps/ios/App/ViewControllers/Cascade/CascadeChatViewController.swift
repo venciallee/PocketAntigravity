@@ -924,7 +924,8 @@ public struct CascadeChatViewController: View {
                             store: store,
                             draftState: draftState,
                             isActiveSessionCloud: isActiveSessionCloud,
-                            isSendBlocked: isPendingDraftSendBlocked
+                            isSendBlocked: isPendingDraftSendBlocked,
+                            persistsDraftToStore: !isStaticESDDFixtureView
                         ) {
                             if let draft = activePendingDraft {
                                 draftTargetSelectorBar(draft: draft)
@@ -954,15 +955,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        // Mirror the isolated composer draft into the persisted store draft (#246) so per-conversation
-        // drafts survive cold restarts. Slash/mention popup resets and the store -> draft restore now
-        // live in CascadeComposerDockSection; only the persistence push needs parent scope here
-        // (isStaticESDDFixtureView). The != guards keep this two-way sync loop-free.
-        .onChange(of: draftState.draftText) { _, newValue in
-            if !isStaticESDDFixtureView && store.composerDraftText != newValue {
-                store.composerDraftText = newValue
-            }
-        }
         .onChange(of: store.isCascadeStreaming) { _, streaming in
             if streaming {
                 isTurnStopped = false
@@ -2351,6 +2343,8 @@ private struct CascadeComposerDockSection<Header: View>: View {
     @Bindable var draftState: ChatDraftUIState
     let isActiveSessionCloud: Bool
     let isSendBlocked: Bool
+    /// False for the static ESDD fixture view, whose sample draft must not overwrite the store draft.
+    let persistsDraftToStore: Bool
     @ViewBuilder let header: () -> Header
 
     var body: some View {
@@ -2374,7 +2368,11 @@ private struct CascadeComposerDockSection<Header: View>: View {
                 draftState.composerHeight = newHeight
             }
         }
-        .onChange(of: draftState.draftText) { _, _ in
+        .onChange(of: draftState.draftText) { _, newValue in
+            // Persist per-conversation drafts (#246); the != guards keep the two-way sync loop-free.
+            if persistsDraftToStore && store.composerDraftText != newValue {
+                store.composerDraftText = newValue
+            }
             store.isSlashPopupDismissedManually = false
             draftState.isMentionPopupDismissed = false
         }

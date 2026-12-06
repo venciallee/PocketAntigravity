@@ -2666,8 +2666,8 @@ class AdaptiveTrajectorySyncTest {
             val json = Json { ignoreUnknownKeys = true }
             var streamFallbackCalls = 0
             var jsonFallbackCalls = 0
-            val tailBinaryPayload = buildBinaryPlannerSteps(32)
-            val tailB64 = tailBinaryPayload.toByteString().base64()
+            val knownStepCount = 60
+            var requestedTailStart = -1
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
@@ -2711,6 +2711,9 @@ class AdaptiveTrajectorySyncTest {
                                 }
                             }
                             if (startIdx >= 20) {
+                                // Honor the requested offset like a real server: return steps startIdx..<knownStepCount.
+                                requestedTailStart = startIdx
+                                val tailB64 = buildBinaryPlannerSteps(knownStepCount - startIdx).toByteString().base64()
                                 respond(
                                     content = """["$tailB64",[["content-type","application/proto"]]]""",
                                     status = HttpStatusCode.OK,
@@ -2750,13 +2753,18 @@ class AdaptiveTrajectorySyncTest {
             val partialSnapshots = mutableListOf<List<CascadeStep>>()
             val result = client.fetchAllTrajectorySteps(
                 cascadeId = localCid,
-                knownStepCount = 60,
+                knownStepCount = knownStepCount,
                 isCloud = false,
                 onPartialSteps = { partialSnapshots.add(it) },
             )
 
-            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat >=50 steps must paint 32 tail steps first")
-            assertEquals(32, result.size, "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out")
+            assertTrue(requestedTailStart > 0, "Long Cloud Relay local chat must request a tail slice first")
+            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat must paint the tail window first")
+            assertEquals(
+                knownStepCount - requestedTailStart,
+                result.size,
+                "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out",
+            )
             assertEquals(1, streamFallbackCalls, "Must fast-try StreamAgentStateUpdates before falling back to preserved tail")
             assertEquals(0, jsonFallbackCalls, "Must NOT discard tail steps and burn Path 2 JSON fallbacks")
         }
