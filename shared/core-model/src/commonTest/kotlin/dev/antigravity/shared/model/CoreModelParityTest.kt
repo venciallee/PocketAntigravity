@@ -302,5 +302,22 @@ class CoreModelParityTest {
         val doubleBase64Estimate = (rawTotal.toLong() * 16L) / 9L
         assertTrue(doubleBase64Estimate < 3_000_000L, "Double Base64 payload must stay well under gRPC 4 MB ceiling")
     }
+
+    @Test
+    fun testOfficialGoogleSubscriptionLinksUseGoogleAppOnly() {
+        assertTrue(OfficialGoogleSubscriptionLinks.IOS_GOOGLE_APP_STORE_URL.contains("id284815942"))
+        assertEquals("com.google.android.googlequicksearchbox", OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE)
+        assertTrue(
+            OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL.contains(
+                "com.google.android.googlequicksearchbox",
+            ),
+        )
+        val enNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(AppLanguage.ENGLISH)
+        val zhNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(AppLanguage.ZH_HANS)
+        assertTrue(enNotice.lowercase().contains("third-party"))
+        assertFalse(enNotice.contains("Google One"))
+        assertTrue(zhNotice.contains("第三方"))
+        assertFalse(zhNotice.contains("Google One"))
+    }
 }
 

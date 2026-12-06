@@ -2487,12 +2487,10 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
 
 /// Official store links & third-party client disclosure copy for paid Google AI Pro / Ultra models.
 /// PocketAntigravity is an independent third-party client and does NOT process in-app purchases;
-/// users subscribe via the official Google or Google One app and refresh their catalog.
+/// users subscribe via the official Google app and refresh their catalog.
 public enum OfficialGoogleSubscriptionLinks {
-    public static let iosGoogleOneAppStoreURLString = "https://apps.apple.com/app/google-one/id1451784328"
     public static let iosGoogleAppStoreURLString = "https://apps.apple.com/app/google/id284815942"
 
-    public static var iosGoogleOneAppStoreURL: URL? { URL(string: iosGoogleOneAppStoreURLString) }
     public static var iosGoogleAppStoreURL: URL? { URL(string: iosGoogleAppStoreURLString) }
 
     public static func paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Bool = false) -> String {
@@ -2505,8 +2503,8 @@ public enum OfficialGoogleSubscriptionLinks {
 
     public static func thirdPartyPurchaseNotice(language: AppLanguage) -> String {
         language.t(
-            "This is a third-party app and does not support purchases. To use this model, please download the official Google or Google One app to subscribe, then tap Refresh.",
-            "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 或 Google One 应用购买，开通后点击刷新即可同步。"
+            "This is a third-party app and does not support purchases. To use this model, please download the official Google app to subscribe, then tap Refresh.",
+            "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 应用购买，开通后点击刷新即可同步。"
         )
     }
 }
