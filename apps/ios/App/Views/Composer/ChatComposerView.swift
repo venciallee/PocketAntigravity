@@ -400,6 +400,9 @@ public struct ChatComposerView: View {
             if !isHomeComposer && !activeQueuedMessages.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(activeQueuedMessages) { queued in
+                        let queuedPreview = queued.text.isEmpty
+                            ? queued.attachments.map(\.label).joined(separator: ", ")
+                            : queued.text
                         HStack(spacing: 8) {
                             Button {
                                 store.restoreQueuedMessageToComposer(id: queued.id)
@@ -409,7 +412,7 @@ public struct ChatComposerView: View {
                                     Image(systemName: "clock.arrow.circlepath")
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(AntigravityTheme.statusWaiting)
-                                    Text(lang.t("Queued: \(queued.text)", "排队中：\(queued.text)"))
+                                    Text(lang.t("Queued: \(queuedPreview)", "排队中：\(queuedPreview)"))
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(AntigravityTheme.inkLabel)
                                         .lineLimit(1)
@@ -419,7 +422,7 @@ public struct ChatComposerView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(lang.t("Edit queued message: \(queued.text)", "编辑排队消息：\(queued.text)"))
+                            .accessibilityLabel(lang.t("Edit queued message: \(queuedPreview)", "编辑排队消息：\(queuedPreview)"))
                             .accessibilityIdentifier("btn-edit-queued-\(queued.id)")
 
                             Button {

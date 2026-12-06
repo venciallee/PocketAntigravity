@@ -941,8 +941,11 @@ fun CascadeChatScreen(
                                             tint = colors.statusWaiting,
                                             modifier = Modifier.size(14.dp),
                                         )
+                                        val queuedPreview = queued.text.ifBlank {
+                                            queued.attachments.joinToString(", ") { it.label }
+                                        }
                                         Text(
-                                            text = tr("Queued: ${queued.text}", "排队中：${queued.text}"),
+                                            text = tr("Queued: $queuedPreview", "排队中：$queuedPreview"),
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                                             color = colors.inkLabel,
                                             maxLines = 1,
@@ -952,7 +955,7 @@ fun CascadeChatScreen(
 
                                     Surface(
                                         onClick = {
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                 try {
                                                     coordinator.steerQueuedMessage(
                                                         queuedId = queued.id,
