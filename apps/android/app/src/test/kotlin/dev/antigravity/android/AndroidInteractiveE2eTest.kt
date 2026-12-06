@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -5159,6 +5160,108 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc64_automationsPullToRefreshReloadsLiveAutomations() {
+        val getSidecarsCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnAutomation = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path.orEmpty()
+            // Drain request body cleanly for HTTP keep-alive reuse.
+            exchange.requestBody.use { it.readBytes() }
+            val bodyText = when {
+                path.endsWith("/GetSidecars") -> {
+                    getSidecarsCalls.incrementAndGet()
+                    if (returnAutomation.get()) {
+                        """
+                        {
+                          "sidecars": [
+                            {
+                              "sidecarId": "auto-pull-digest",
+                              "status": "RUNNING",
+                              "config": {
+                                "builtin": "schedule",
+                                "displayName": "Morning PR digest",
+                                "description": "Every weekday at 09:00: Summarize open pull requests",
+                                "args": ["agentapi", "new-conversation", "--cron", "0 9 * * 1-5", "--prompt", "Summarize open pull requests"]
+                              },
+                              "userConfig": {
+                                "enabled": true
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    } else {
+                        """{"sidecars":[]}"""
+                    }
+                }
+                path.endsWith("/GetSidecarEvents") -> """{"events":[]}"""
+                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"}}"""
+                path.endsWith("/ListProjects") -> """{"projects":[]}"""
+                else -> """{}"""
+            }
+            val bytes = bodyText.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.address.port}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.automations.AutomationsScreen(
+                        coordinator = coordinator,
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() >= 1 && !coordinator.workspaceStore.state.value.isLoadingAutomations
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automations-empty-card").assertIsDisplayed()
+            composeRule.onNodeWithText("Refresh Automations", substring = true).assertDoesNotExist()
+
+            val callsBeforePull = getSidecarsCalls.get()
+            returnAutomation.set(true)
+
+            composeRule.onNodeWithTag("automations-pull-refresh").performTouchInput {
+                swipeDown(startY = height * 0.55f, endY = height * 0.95f, durationMillis = 300L)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() > callsBeforePull &&
+                    coordinator.workspaceStore.state.value.automations.any { it.id == "auto-pull-digest" }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automation-card-auto-pull-digest").assertIsDisplayed()
+            composeRule.onNodeWithText("Morning PR digest", substring = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            server.stop(0)
+        }
     }
 }
 

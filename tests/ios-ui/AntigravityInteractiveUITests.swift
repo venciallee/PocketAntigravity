@@ -16,6 +16,13 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var summariesMap: [String: [String: Any]] = [:]
     private var createdCounter = 0
     private var recordedFeedbackEvents: [[String: String]] = []
+    private var automationsRefreshCount = 0
+
+    func automationsRefreshRequestCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return automationsRefreshCount
+    }
 
     func feedbackEventsSnapshot() -> [[String: String]] {
         lock.lock()
@@ -495,8 +502,10 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let slice = startIdx < endIdx ? Array(allSteps[startIdx..<endIdx]) : []
             responseDict = ["steps": slice]
         } else if path.hasSuffix("/ListAutomations") {
+            automationsRefreshCount += 1
             responseDict = ["automations": []]
         } else if path.hasSuffix("/GetSidecars") {
+            automationsRefreshCount += 1
             responseDict = ["sidecars": []]
         } else if path.hasSuffix("/GetSidecarEvents") {
             responseDict = ["events": []]
@@ -1510,6 +1519,45 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             newAutomationButton.label.contains("New"),
             "New automation button copy must match PC reference"
+        )
+
+        let filterMenuButton = app.buttons["btn-automations-filter"]
+        XCTAssertTrue(
+            filterMenuButton.waitForExistence(timeout: 5),
+            "Automations top-right filter menu button must exist"
+        )
+        filterMenuButton.tap()
+        let scheduledMenuItem = app.buttons["Scheduled"]
+        XCTAssertTrue(
+            scheduledMenuItem.waitForExistence(timeout: 3),
+            "Filter menu must display section filter options"
+        )
+        XCTAssertFalse(
+            app.buttons["Refresh Automations"].exists,
+            "Top-right Automations menu must not contain 'Refresh Automations' (pull-to-refresh replaces it)"
+        )
+        XCTAssertFalse(
+            app.staticTexts["Refresh Automations"].exists,
+            "Top-right Automations menu must not display 'Refresh Automations' label"
+        )
+        // Dismiss the filter menu and verify pull-to-refresh reloads automations even in the empty state.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.85)).tap()
+        let menuDismissDeadline = Date().addingTimeInterval(2.0)
+        while scheduledMenuItem.exists && Date() < menuDismissDeadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        let refreshCountBeforePull = server.automationsRefreshRequestCount()
+        let pullStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        let pullEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullEnd)
+        let pullDeadline = Date().addingTimeInterval(6.0)
+        while server.automationsRefreshRequestCount() <= refreshCountBeforePull && Date() < pullDeadline {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertGreaterThan(
+            server.automationsRefreshRequestCount(),
+            refreshCountBeforePull,
+            "Pull-to-refresh on Automations must reload automations from the host"
         )
 
         createWithPromptButton.tap()
