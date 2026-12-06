@@ -5983,6 +5983,102 @@ class CoreDomainStoreTest {
                 "listAutomations must skip local GetSidecars/ListProjects when cached relay roster knows host is offline",
             )
 
+            // 5. Verify includeAllOnlineLocalHosts=true queries online peer desktop hosts even when activeHost is offline.
+            listAutomationsLocalRpcCount = 0
+            offlineClient.listAutomations(includeAllOnlineLocalHosts = true)
+            assertTrue(
+                listAutomationsLocalRpcCount > 0,
+                "listAutomations(includeAllOnlineLocalHosts=true) must query reachable peer desktop hosts",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testReplayPendingOutboxMigratesOptimisticAutomationDraftAndTargetsOnlinePeerHost() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineHostId = "host-offline-primary"
+            val onlinePeerId = "host-online-peer"
+            val serverCascadeId = "srv-replayed-auto-1001"
+            val validKey = "AI" + "zaSyOUTBOXMIGRATE0000000000000000000"
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$offlineHostId",["Workstation-A","2.36.0",true],1,[1740000000,0]],["$onlinePeerId",["Workstation-B","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                        val respJson = when {
+                            bodyText.contains("StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
+                            bodyText.contains("GetWorkspaceInfos") -> """{"workspaces":[]}"""
+                            else -> """{"trajectorySummaries":{}}"""
+                        }
+                        val b64 = ByteString.of(*respJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineHostId",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            // Primary host goes offline while peer host remains online.
+            coordinator.connectionStore.markInstanceOffline(instanceUuid = offlineHostId)
+            assertFalse(coordinator.connectionState.value.activeHost?.isOnline == true)
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(onlinePeerId, null))
+
+            // Enqueue an optimistic Create-with-Prompt draft targeted at the online peer host while primary host is offline.
+            val optimisticCid = "cas-auto9911"
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-auto-1",
+                    cascadeId = optimisticCid,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "/automation Summarize daily updates",
+                    stepIndex = 0,
+                    workspaceUri = "",
+                    isCloud = false,
+                    instanceUuidOverride = onlinePeerId,
+                    isOptimisticDraft = true,
+                )
+            )
+            coordinator.chatStore.setActiveCascade(optimisticCid)
+
+            val replayResult = coordinator.replayPendingOutbox()
+            assertEquals(1, replayResult.replayedCount)
+            assertEquals(serverCascadeId, replayResult.migratedCascadeIds[optimisticCid])
+            assertEquals(serverCascadeId, coordinator.chatState.value.activeCascadeId)
+
             coordinator.close()
         }
     }
@@ -6776,6 +6872,168 @@ class CoreDomainStoreTest {
             )
             assertTrue(unsupported.isHostUnsupported)
             assertNotNull(unsupported.unsupportedMessage)
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun unsentEmptyLocalDraftsAreExcludedFromMentionsCachePersistenceAndDiscardedOnLeave() = runTest {
+        withContext(Dispatchers.Default) {
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val host = RemoteHostInstance(
+                instanceId = "inst-draft-clean-1",
+                hostname = "dev-mac",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/inst-draft-clean-1",
+                isOnline = true,
+            )
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = host,
+                knownHosts = listOf(host),
+                statusText = "Connected · dev-mac",
+            )
+            val persistedSummary = CascadeSummary(
+                cascadeId = "server-conv-existing-1",
+                title = "Existing Server Session",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                branchName = "main",
+                status = CortexStepStatus.DONE,
+                stepCount = 4,
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+                updatedAtEpochMs = 1_700_000_000_000L,
+            )
+            coordinator.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = listOf(
+                    ProjectWorkspace(
+                        id = "sample-svc",
+                        name = "sample-svc",
+                        pathDisplay = "/Users/dev/sample-svc",
+                        workspaceUri = "file:///Users/dev/sample-svc",
+                        runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = "dev-mac",
+                        activeBranch = "main",
+                        originInstanceUuid = "inst-draft-clean-1",
+                    ),
+                ),
+                summaries = listOf(persistedSummary),
+            )
+
+            // 1. Create an unsent local draft (nothing typed/sent yet)
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "New Conversation",
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+            )
+            assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+
+            // 2. Unsent empty draft must NOT appear in @ mention conversation candidates
+            val mentionCandidates = coordinator.filteredMentionCandidates(
+                query = "",
+                isCloudSession = false,
+                workspaceUri = "file:///Users/dev/sample-svc",
+                activeCascadeId = "",
+            )
+            assertFalse(
+                mentionCandidates.any { it.id == "conv:$draftId" || it.title == "New Conversation" },
+                "Unsent empty local draft must not appear in @ mention candidates",
+            )
+            assertTrue(
+                mentionCandidates.any { it.id == "conv:server-conv-existing-1" },
+                "Existing server conversation must remain in @ mention candidates",
+            )
+
+            // 3. Stale persisted unsent empty local drafts are filtered out on cold cache hydration
+            val stalePersistedDraft = CascadeSummary(
+                cascadeId = "cascade-new-stale-999",
+                title = "New Conversation",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                branchName = "main",
+                status = CortexStepStatus.UNSPECIFIED,
+                stepCount = 0,
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+                updatedAtEpochMs = 1_700_000_005_000L,
+            )
+            storage.saveHostShards(
+                listOf(
+                    HostProjectionShard(
+                        hostKey = "host:inst-draft-clean-1",
+                        instanceId = "inst-draft-clean-1",
+                        hostname = "dev-mac",
+                        isCloud = false,
+                        summaries = listOf(stalePersistedDraft, persistedSummary),
+                        projects = emptyList(),
+                        updatedAtEpochMs = 1_700_000_005_000L,
+                    ),
+                ),
+            )
+            val coldCoordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coldCoordinator.conversationSyncStore.hydrateFromCache()
+            assertFalse(
+                coldCoordinator.syncState.value.summaries.any { it.cascadeId == "cascade-new-stale-999" },
+                "Stale persisted unsent empty local draft must be dropped on hydrateFromCache",
+            )
+            assertTrue(
+                coldCoordinator.syncState.value.summaries.any { it.cascadeId == "server-conv-existing-1" },
+            )
+            coldCoordinator.close()
+
+            // 4. Discarding abandoned drafts removes unsent draft cleanly while preserving existing summaries
+            coordinator.discardUnsentEmptyLocalDrafts()
+            assertFalse(
+                coordinator.syncState.value.summaries.any { it.cascadeId == draftId },
+                "discardUnsentEmptyLocalDrafts must remove abandoned unsent draft summary",
+            )
+            assertEquals("", coordinator.chatState.value.activeCascadeId)
+            assertTrue(
+                coordinator.syncState.value.summaries.any { it.cascadeId == "server-conv-existing-1" },
+            )
+
+            // 5. Once a draft has a sent user step, it is no longer unsent and survives discardUnsentEmptyLocalDrafts
+            val sentDraftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "Fix auth regression",
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+            )
+            coordinator.chatStore.injectDebugSteps(
+                listOf(
+                    CascadeStep(
+                        cascadeId = sentDraftId,
+                        stepIndex = 0,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix auth regression",
+                    ),
+                ),
+            )
+            assertFalse(coordinator.isUnsentLocalNewConversation(sentDraftId))
+            coordinator.discardUnsentEmptyLocalDrafts()
+            assertTrue(
+                coordinator.syncState.value.summaries.any { it.cascadeId == sentDraftId },
+                "Draft with sent user step must NOT be discarded",
+            )
 
             coordinator.close()
         }
