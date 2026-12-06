@@ -33,6 +33,7 @@ public struct AgentsHomeViewController: View {
     @State private var homeDraftText: String
     @State private var homeCanvasHeight: CGFloat = 480
     @State private var isHomeMentionPopupDismissed: Bool = false
+    @State private var isHomeSlashPopupForced: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -418,6 +419,13 @@ public struct AgentsHomeViewController: View {
 
     private var activeHomeSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if isHomeSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isSelectedProjectCloud,
+                isNewConversation: true
+            )
+        }
         return store.filteredSlashCommands(
             for: homeDraftText,
             isRemoteOverride: isSelectedProjectCloud,
@@ -432,6 +440,7 @@ public struct AgentsHomeViewController: View {
     }
 
     private func handleHomeSlashSelection(_ cmd: SlashCommandItem) {
+        isHomeSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             homeDraftText = ""
             dismissHomeKeyboard()
@@ -586,6 +595,7 @@ public struct AgentsHomeViewController: View {
                         },
                         onDismiss: {
                             store.isSlashPopupDismissedManually = true
+                            isHomeSlashPopupForced = false
                         }
                     )
                     .padding(.horizontal, 14)
@@ -603,6 +613,17 @@ public struct AgentsHomeViewController: View {
                         maxHeight: popupMaxHeight,
                         onSelectCandidate: { candidate in
                             handleHomeMentionSelection(candidate)
+                        },
+                        onSelectGoogleDrive: {
+                            if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                                let base = MentionAutocompleteEngine.applySelection(toDraft: homeDraftText)
+                                homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                                isHomeMentionPopupDismissed = false
+                            } else {
+                                isHomeMentionPopupDismissed = true
+                                dismissHomeKeyboard()
+                                store.openGlobalCustomizations()
+                            }
                         },
                         onDismiss: {
                             isHomeMentionPopupDismissed = true
@@ -648,6 +669,7 @@ public struct AgentsHomeViewController: View {
             }
             store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
+            isHomeSlashPopupForced = false
         }
         .onChange(of: store.homeDraftText) { _, newValue in
             if homeDraftText != newValue {
@@ -1154,6 +1176,21 @@ public struct AgentsHomeViewController: View {
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
+                onRequestOpenMentions: { token in
+                    isHomeSlashPopupForced = false
+                    homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: homeDraftText, token: token)
+                    isHomeMentionPopupDismissed = false
+                },
+                onRequestOpenActions: {
+                    isHomeMentionPopupDismissed = true
+                    store.isSlashPopupDismissedManually = false
+                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: homeDraftText) {
+                        homeDraftText = prepared
+                        isHomeSlashPopupForced = false
+                    } else {
+                        isHomeSlashPopupForced = true
+                    }
+                },
                 onSubmitDraft: { promptText in
                     homeDraftText = ""
                     store.homeDraftText = ""
@@ -1165,12 +1202,21 @@ public struct AgentsHomeViewController: View {
                             ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
                     }()
                     let attachments = store.composerAttachments
-                    let cleanTitle = String(promptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                    let workflowPrefix = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let trimmedPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let combinedPrompt: String = {
+                        if workflowPrefix.isEmpty { return trimmedPrompt }
+                        if trimmedPrompt.isEmpty { return workflowPrefix }
+                        if trimmedPrompt.lowercased().hasPrefix(workflowPrefix.lowercased()) { return trimmedPrompt }
+                        return "\(workflowPrefix) \(trimmedPrompt)"
+                    }()
+                    store.composerWorkflowCommand = nil
+                    let cleanTitle = String(combinedPrompt.prefix(48))
                     let fallbackTitle = attachments.first?.label ?? lang.t("New Conversation", "新建对话")
                     _ = store.createConversationInProject(
                         slug,
                         title: cleanTitle.isEmpty ? fallbackTitle : cleanTitle,
-                        initialPrompt: promptText,
+                        initialPrompt: combinedPrompt,
                         initialAttachments: attachments,
                         isCloudOverride: isSelectedProjectCloud
                     )

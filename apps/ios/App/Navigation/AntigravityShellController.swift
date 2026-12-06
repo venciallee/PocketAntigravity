@@ -564,9 +564,12 @@ public struct AntigravityRootContainerView: View {
                             startExpanded: true,
                             showHomeBackdrop: false,
                             isPresentedAsNativeSheet: true,
+                            isCloudSession: store.activeSummary?.isCloud ?? (store.selectedHostScope == .antigravityCloud),
+                            workspaceUri: store.activeSummary?.workspaceUri ?? store.selectedWorkspaceUri,
+                            instanceUuidOverride: store.activeSummary?.originInstanceUuid,
                             onDismiss: { store.presentedSheet = nil }
                         )
-                        .antigravityLiquidGlassSheet(detents: [.fraction(0.86), .large], dragIndicator: .visible)
+                        .antigravityLiquidGlassSheet(detents: [.fraction(0.76), .large], dragIndicator: .visible)
                     case .displayOptions:
                         DisplayOptionsSheetView(
                             store: store,

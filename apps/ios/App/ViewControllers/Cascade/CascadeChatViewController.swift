@@ -43,6 +43,7 @@ public struct CascadeChatViewController: View {
     @State private var chatComposerHeight: CGFloat = 116
     @State private var chatBodyHeight: CGFloat = 520
     @State private var isChatMentionPopupDismissed: Bool = false
+    @State private var isChatSlashPopupForced: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -59,6 +60,13 @@ public struct CascadeChatViewController: View {
 
     private var activeChatSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if isChatSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isActiveSessionCloud,
+                isNewConversation: activePendingDraft != nil
+            )
+        }
         return store.filteredSlashCommands(
             for: chatDraftText,
             isRemoteOverride: isActiveSessionCloud,
@@ -79,6 +87,7 @@ public struct CascadeChatViewController: View {
     }
 
     private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
+        isChatSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             chatDraftText = ""
             store.composerDraftText = ""
@@ -994,7 +1003,25 @@ public struct CascadeChatViewController: View {
                                 externalDraftText: $chatDraftText,
                                 presentsInlineSlashPopup: false,
                                 presentsInlineMentionPopup: false,
-                                isSendBlocked: isPendingDraftSendBlocked
+                                isSendBlocked: isPendingDraftSendBlocked,
+                                onRequestOpenMentions: { token in
+                                    isChatSlashPopupForced = false
+                                    let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: chatDraftText, token: token)
+                                    chatDraftText = updated
+                                    store.composerDraftText = updated
+                                    isChatMentionPopupDismissed = false
+                                },
+                                onRequestOpenActions: {
+                                    isChatMentionPopupDismissed = true
+                                    store.isSlashPopupDismissedManually = false
+                                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: chatDraftText) {
+                                        chatDraftText = prepared
+                                        store.composerDraftText = prepared
+                                        isChatSlashPopupForced = false
+                                    } else {
+                                        isChatSlashPopupForced = true
+                                    }
+                                }
                             )
                             .padding(.horizontal, 12)
                             .padding(.top, 4)
@@ -1017,6 +1044,7 @@ public struct CascadeChatViewController: View {
                             },
                             onDismiss: {
                                 store.isSlashPopupDismissedManually = true
+                                isChatSlashPopupForced = false
                             }
                         )
                         .padding(.horizontal, 14)
@@ -1033,6 +1061,21 @@ public struct CascadeChatViewController: View {
                             maxHeight: popupMaxHeight,
                             onSelectCandidate: { candidate in
                                 handleChatMentionSelection(candidate)
+                            },
+                            onSelectGoogleDrive: {
+                                if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                                    let base = MentionAutocompleteEngine.applySelection(toDraft: chatDraftText)
+                                    let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                                    chatDraftText = updated
+                                    store.composerDraftText = updated
+                                    isChatMentionPopupDismissed = false
+                                } else {
+                                    isChatMentionPopupDismissed = true
+                                    #if canImport(UIKit)
+                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    #endif
+                                    store.openGlobalCustomizations()
+                                }
                             },
                             onDismiss: {
                                 isChatMentionPopupDismissed = true
@@ -1058,6 +1101,7 @@ public struct CascadeChatViewController: View {
             }
             store.isSlashPopupDismissedManually = false
             isChatMentionPopupDismissed = false
+            isChatSlashPopupForced = false
         }
         .onChange(of: store.composerDraftText) { _, newValue in
             if chatDraftText != newValue {

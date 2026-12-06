@@ -35,6 +35,7 @@ ALL_XCUITESTS: list[str] = [
     "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
     "testDisplayOptionsPopoverDismissAndStoreSync",
     "testComposerSlashAndMentionEndToEndOnHomeAndChat",
+    "testLiveAddContextWebParityEndToEnd",
 ]
 
 ALL_UE_STATES: list[str] = [
@@ -605,7 +606,10 @@ def classify_file(path: str) -> dict[str, Any]:
     if norm == "apps/ios/App/Views/Composer/AddContextSheetView.swift":
         res = _empty_impact("ui-add-context", "Add Context sheet (UE08) changed")
         res["gate3_ios_build"] = True
-        res["xcuitests"] = ["testComposeFABStartCascadeAndStreamedReply"]
+        res["xcuitests"] = [
+            "testComposeFABStartCascadeAndStreamedReply",
+            "testLiveAddContextWebParityEndToEnd",
+        ]
         res["simulator_screens"] = ["UE08_ADD_CONTEXT"]
         res["esdd_stages"] = [1, 3, 4]
         res["esdd_tcs"] = ["TC-09"]
@@ -629,6 +633,7 @@ def classify_file(path: str) -> dict[str, Any]:
             "testComposeFABStartCascadeAndStreamedReply",
             "testAutomationsCreateWithPromptDraftFlow",
             "testComposerSlashAndMentionEndToEndOnHomeAndChat",
+            "testLiveAddContextWebParityEndToEnd",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]

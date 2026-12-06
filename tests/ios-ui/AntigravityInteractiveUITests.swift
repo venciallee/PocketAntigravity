@@ -3069,4 +3069,146 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    /// End-to-end simulator test verifying Antigravity-Web-aligned `+ Add Context` across
+    /// Cloud (hides Files/Folder/Drive), Local Desktop Files (live `SearchWorkspaceFiles`), Folder,
+    /// Mentions (`@` + Google Drive row), Actions (`/`), Browser (`/browser`), Drive (`Set up` ->
+    /// Global Customizations), and real `SendUserCascadeMessage` wire payload.
+    @MainActor
+    func testLiveAddContextWebParityEndToEnd() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let heroGreeting = app.descendants(matching: .any)["home-hero-greeting"].firstMatch
+        XCTAssertTrue(heroGreeting.waitForExistence(timeout: 12))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        // 0. EmbeddedDesktopMockServer defaults Home to the newest Cloud project (`cid-arch-research`):
+        //    verify Cloud Add Context shows Photos, Device Files, Mentions, Actions, Browser and HIDES Files/Folder/Drive.
+        let addContextButton = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(addContextButton.waitForExistence(timeout: 5))
+        addContextButton.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertFalse(app.buttons["ctx-menu-files"].exists, "Cloud Add Context must hide Desktop Files")
+        XCTAssertFalse(app.buttons["ctx-menu-folder"].exists, "Cloud Add Context must hide Desktop Folder")
+        XCTAssertFalse(app.buttons["ctx-menu-drive"].exists, "Cloud Add Context must hide Desktop Drive")
+        let closeAddContext = app.buttons["btn-close-add-context"].firstMatch
+        XCTAssertTrue(closeAddContext.waitForExistence(timeout: 4))
+        closeAddContext.tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-live-menu"].firstMatch, timeout: 4))
+
+        // Switch Home to local Desktop project `sample_app_ai` for full Remote Control Add Context parity
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        // 1. Open '+' Add Context live menu on Desktop and verify all Remote Control Web-parity items
+        addContextButton.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-files"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-drive"].exists)
+
+        // 2. Drill into Files -> live SearchWorkspaceFiles -> select manager.go -> Add to message
+        app.buttons["ctx-menu-files"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-workspace-picker"].waitForExistence(timeout: 5))
+        let fileRow = app.buttons["ctx-row-file:internal/tag/manager.go"].firstMatch
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles file row must appear in Files picker")
+        fileRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+        XCTAssertGreaterThanOrEqual(server.searchWorkspaceFilesCount(), 1)
+
+        // 3. Drill into Folder -> select internal/tag/ -> Add to message
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-folder"].tap()
+        let folderRow = app.buttons["ctx-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles directory row must appear in Folder picker")
+        folderRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+
+        // 4. Tap Mentions -> closes sheet & opens floating composer-mention-popup with Google Drive row -> select Conversation
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-mentions"].tap()
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 6), "Tapping Mentions must open live floating @ mention popup")
+        app.buttons["mention-filter-plugins"].firstMatch.tap()
+        XCTAssertTrue(
+            app.buttons["mention-row-google-drive"].waitForExistence(timeout: 4),
+            "Desktop @ mention popup must expose Google Drive integration row"
+        )
+        app.buttons["mention-filter-conversations"].firstMatch.tap()
+        let convRow = app.buttons["mention-row-conv:cid-arch-research"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 5), "Live @ mention popup must list real conversation candidates")
+        convRow.tap()
+        XCTAssertTrue(waitForNonExistence(mentionPopup, timeout: 4))
+
+        // 4b. Tap Actions -> closes sheet & opens floating composer-slash-popup -> select /plan
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-actions"].tap()
+        let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 6), "Tapping Actions must open live floating / slash command popup")
+        let planItem = app.buttons["composer-slash-item-plan"].firstMatch
+        XCTAssertTrue(planItem.waitForExistence(timeout: 4))
+        planItem.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4))
+
+        // 5. Tap Browser -> attaches removable /browser workflow pill
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-browser"].tap()
+        XCTAssertTrue(app.buttons["composer-workflow-chip"].waitForExistence(timeout: 5), "Tapping Browser must attach /browser workflow pill")
+
+        // 6. Send message -> assert real SendUserCascadeMessage RPC received /browser + /plan + file + folder + conversation mention
+        let sendButton = app.buttons["composer-btn-send"].firstMatch
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
+        sendButton.tap()
+
+        let sentVerified = waitUntilCondition(timeout: 8.0) {
+            server.sentMessageBodiesSnapshot().contains { body in
+                body.contains("/browser")
+                    && body.contains("/plan")
+                    && body.contains("internal/tag/manager.go")
+                    && body.contains("internal/tag/")
+                    && body.contains("cid-arch-research")
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+            }
+        }
+        XCTAssertTrue(
+            sentVerified,
+            "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation_mention, got: \(server.sentMessageBodiesSnapshot())"
+        )
+
+        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations
+        let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(chatAddContext.waitForExistence(timeout: 6))
+        chatAddContext.tap()
+        let driveRow = app.buttons["ctx-menu-drive"].firstMatch
+        XCTAssertTrue(driveRow.waitForExistence(timeout: 5))
+        driveRow.tap()
+        XCTAssertTrue(
+            waitForTextContaining("Customizations", in: app, timeout: 6) || waitForTextContaining("自定义", in: app, timeout: 6),
+            "Tapping Drive [Set up] must navigate to Global Customizations"
+        )
+    }
 }
