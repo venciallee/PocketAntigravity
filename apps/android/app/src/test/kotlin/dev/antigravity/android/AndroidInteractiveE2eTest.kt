@@ -5212,11 +5212,21 @@ class AndroidInteractiveE2eTest {
 
     @Test
     fun atc67_createProjectBrowseRemoteFoldersCreateSubfolderAndAutoFillName() {
-        val coordinator = AntigravityCoreCoordinator(
-            autoPreloadConversations = false,
-            enableForegroundHeartbeatLoop = false,
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val devHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "dev-box-1",
+            hostname = "Dev-Workstation",
+            version = "2.38.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/dev-box-1",
+            isOnline = true,
         )
-        dev.antigravity.shared.domain.EsddVerificationFixtures.configureCoordinatorForVerifyScene(coordinator, EsddVerifySceneCase.CREATE_PROJECT)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = devHost,
+            knownHosts = listOf(devHost),
+            statusText = "Connected",
+            isCloudOnline = true,
+        )
         coordinator.isVerificationMode = false
         kotlinx.coroutines.runBlocking {
             coordinator.connectionStore.syncRelayInstances(
@@ -5247,7 +5257,7 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
 
         // 1. Open remote folder picker from Desktop workspace card
-        composeRule.onNodeWithTag("btn-browse-folder").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn-browse-folder").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("remote-folder-picker-dialog").assertIsDisplayed()
 
