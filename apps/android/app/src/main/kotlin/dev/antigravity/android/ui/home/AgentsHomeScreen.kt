@@ -505,6 +505,8 @@ fun AgentsHomeScreen(
         }
         coordinator.chatStore.setComposerWorkflowCommand(null)
         if (coordinator.isVerificationMode) {
+            updateHomeDraft("")
+            coordinator.workspaceStore.clearComposerChips()
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
             effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
@@ -526,8 +528,6 @@ fun AgentsHomeScreen(
                     // Surfaced via chatStore.stepLoadErrorText
                 }
             }
-            updateHomeDraft("")
-            coordinator.workspaceStore.clearComposerChips()
             onOpenConversation("cas-rate-limiter")
             return
         }
@@ -562,6 +562,11 @@ fun AgentsHomeScreen(
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
+        updateHomeDraft("")
+        coordinator.workspaceStore.clearComposerChips()
+        // Navigate to the newly created draft BEFORE launching `sendMessage` so a fast `StartCascade`
+        // migration on the background thread cannot be overwritten back to `draftId` by `openConversation`.
+        onOpenConversation(draftId)
         effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.sendMessage(
@@ -586,9 +591,6 @@ fun AgentsHomeScreen(
                 // Surfaced via chatStore.stepLoadErrorText / Durable Outbox
             }
         }
-        updateHomeDraft("")
-        coordinator.workspaceStore.clearComposerChips()
-        onOpenConversation(draftId)
     }
 
     Box(
