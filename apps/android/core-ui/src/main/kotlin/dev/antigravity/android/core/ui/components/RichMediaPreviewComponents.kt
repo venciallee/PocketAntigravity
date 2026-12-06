@@ -1,5 +1,6 @@
 package dev.antigravity.android.core.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
@@ -182,6 +183,7 @@ object AndroidEmbedHtmlWrapper {
  * Sandboxed Android `WebView` for interactive HTML/SVG widgets and remote URL previews.
  * Disables local file/content URI access and routes top-level external links to the system browser.
  */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SandboxedHtmlWidgetWebView(
     htmlContent: String?,
@@ -477,6 +479,7 @@ fun MarkdownAgentEmbedCard(
     isStreamingIncomplete: Boolean,
     allowFullScreenButton: Boolean = true,
     expandedHeightMode: Boolean = false,
+    initialResolved: ResolvedEmbedResource? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -491,7 +494,7 @@ fun MarkdownAgentEmbedCard(
         ResolvedEmbedResource.normalizePath(src).trimEnd('/').substringAfterLast('/')
     }
 
-    var resolved by remember(src) { mutableStateOf<ResolvedEmbedResource?>(null) }
+    var resolved by remember(src, initialResolved) { mutableStateOf(initialResolved) }
     var isLoading by remember(src) { mutableStateOf(false) }
     var reloadNonce by remember(src) { mutableIntStateOf(0) }
     var showSourceCode by remember(src) { mutableStateOf(false) }
@@ -500,6 +503,7 @@ fun MarkdownAgentEmbedCard(
 
     LaunchedEffect(src, isStreamingIncomplete, reloadNonce) {
         if (isStreamingIncomplete || src.isBlank()) return@LaunchedEffect
+        if (reloadNonce == 0 && resolved != null) return@LaunchedEffect
         isLoading = true
         resolved = try {
             val lower = src.trim().lowercase()
@@ -978,6 +982,7 @@ fun RemoteArtifactPreviewDialog(
                         isStreamingIncomplete = false,
                         allowFullScreenButton = false,
                         expandedHeightMode = true,
+                        initialResolved = initialResolved,
                     )
                 }
             }

@@ -1527,8 +1527,8 @@ public object DirectOnePlatformCodec {
     }.toByteArray()
 
     public data class DecodedReadFileResponse(
-        val content: ByteArray,
-        val truncated: Boolean,
+        public val content: ByteArray,
+        public val truncated: Boolean,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true

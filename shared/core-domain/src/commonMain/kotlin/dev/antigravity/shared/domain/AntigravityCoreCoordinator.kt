@@ -6601,24 +6601,26 @@ public class AntigravityCoreCoordinator(
         for (steps in stepLists) {
             for (step in steps.asReversed()) {
                 val ca = step.codeAction
-                if (ca != null && !ca.fileContent.isNullOrEmpty() && matchesPath(ca.targetFileUri)) {
+                val caContent = ca?.fileContent
+                if (ca != null && !caContent.isNullOrEmpty() && matchesPath(ca.targetFileUri)) {
                     return ResolvedEmbedResource(
                         uri = rawUri,
                         normalizedPath = normalizedTarget,
                         mimeType = ResolvedEmbedResource.inferredMimeType(rawUri),
-                        textContent = ca.fileContent,
-                        binaryData = ca.fileContent.encodeToByteArray(),
+                        textContent = caContent,
+                        binaryData = caContent.encodeToByteArray(),
                         source = EmbedResourceSource.TRAJECTORY_STEP,
                     )
                 }
                 val vf = step.viewFile
-                if (vf != null && !vf.fileContent.isNullOrEmpty() && matchesPath(vf.fileUri)) {
+                val vfContent = vf?.fileContent
+                if (vf != null && !vfContent.isNullOrEmpty() && matchesPath(vf.fileUri)) {
                     return ResolvedEmbedResource(
                         uri = rawUri,
                         normalizedPath = normalizedTarget,
                         mimeType = ResolvedEmbedResource.inferredMimeType(rawUri),
-                        textContent = vf.fileContent,
-                        binaryData = vf.fileContent.encodeToByteArray(),
+                        textContent = vfContent,
+                        binaryData = vfContent.encodeToByteArray(),
                         source = EmbedResourceSource.TRAJECTORY_STEP,
                     )
                 }
