@@ -65,6 +65,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -146,31 +148,39 @@ fun TurnDiffReviewScreen(
         activeSummary?.title?.trim()?.takeIf { it.isNotEmpty() } ?: tr("Conversation changes", "当前对话变更")
     }
 
-    var isLoadingDiffs by remember { mutableStateOf(false) }
     var hostSupportsTurnDiff by remember { mutableStateOf(false) }
+    // `false` until the first load pass ends, so the first frame shows a skeleton, not "No changed files".
+    var hasFinishedInitialLoad by remember(activeCascadeId) { mutableStateOf(false) }
+
+    val loadDiffs: suspend () -> Unit = {
+        try {
+            coordinator.reviewStore.hydrateFromStepsIfEmpty(chatState.activeSteps)
+            val client = coordinator.connectionStore.activeClient()
+            hostSupportsTurnDiff = client?.capabilityProfile()?.supportState(HostCapability.TURN_DIFF) ==
+                CapabilitySupportState.SUPPORTED
+            coordinator.reviewStore.refreshTurnDiff(
+                client = client,
+                cascadeId = activeCascadeId,
+                fallbackSteps = chatState.activeSteps,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // refreshTurnDiff reports request failures via reviewState.turnDiffLoadFailure
+        } finally {
+            hasFinishedInitialLoad = true
+        }
+    }
 
     LaunchedEffect(activeCascadeId) {
         if (!isVerify && activeCascadeId.isNotBlank()) {
-            coordinator.reviewStore.hydrateFromStepsIfEmpty(chatState.activeSteps)
-            isLoadingDiffs = true
-            try {
-                val client = coordinator.connectionStore.activeClient()
-                hostSupportsTurnDiff = client?.capabilityProfile()?.supportState(HostCapability.TURN_DIFF) ==
-                    CapabilitySupportState.SUPPORTED
-                coordinator.reviewStore.refreshTurnDiff(
-                    client = client,
-                    cascadeId = activeCascadeId,
-                    fallbackSteps = chatState.activeSteps,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Surfaced transparently via reviewStore.lastCapabilityError when applicable
-            } finally {
-                isLoadingDiffs = false
-            }
+            loadDiffs()
         }
     }
+    val retryLoad: () -> Unit = { scope.launch { loadDiffs() } }
+    val isLoadingDiffs = !isVerify && activeCascadeId.isNotBlank() &&
+        (reviewState.isLoadingTurnDiff || !hasFinishedInitialLoad)
+    val loadFailure = reviewState.turnDiffLoadFailure?.takeIf { !isVerify && !reviewState.isLoadingTurnDiff }
 
     val diffs = remember(reviewState.diffs, chatState.activeSteps, isVerify) {
         if (reviewState.diffs.isNotEmpty() || isVerify) {
@@ -374,6 +384,14 @@ fun TurnDiffReviewScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            if (diffs.isNotEmpty()) {
+                if (isLoadingDiffs) {
+                    DiffSyncStrip()
+                } else if (loadFailure != null) {
+                    DiffRefreshFailedBanner(failure = loadFailure, onRetry = retryLoad)
+                }
+            }
+
             // Horizontal Changed-File Pill Strip
             if (diffs.isNotEmpty()) {
                 Row(
@@ -499,11 +517,37 @@ fun TurnDiffReviewScreen(
                 ) {
                     val hasInlineHunk = activeDiff.lines.firstOrNull()?.kind == DiffLine.Kind.HUNK_HEADER
                     if (!hasInlineHunk && activeDiff.hunkHeader.isNotBlank()) {
-                        DiffHunkSeparatorRow(activeDiff.hunkHeader)
+                        DiffHunkGapRow(
+                            header = activeDiff.hunkHeader,
+                            hiddenLineCount = FilePatchDiff.hiddenLineCountBeforeHunk(activeDiff.hunkHeader, previousHeader = null),
+                        )
+                    }
+                    val hiddenLineCounts = remember(activeDiff.lines) {
+                        FilePatchDiff.hiddenLineCountsByHunkLineId(activeDiff.lines)
                     }
 
                     val codeLines = activeDiff.lines.filter { it.kind != DiffLine.Kind.HUNK_HEADER }
-                    if (codeLines.isEmpty() && !isVerify) {
+                    if (codeLines.isEmpty() && !isVerify && reviewState.isLoadingTurnDiff) {
+                        Row(
+                            modifier = Modifier
+                                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp)
+                                .testTag("diff-file-lines-loading"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.inkMuted,
+                                strokeWidth = 1.5.dp,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = tr("Fetching line changes…", "正在获取逐行变更…"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = colors.inkMuted,
+                            )
+                        }
+                        DiffSkeletonRows(rowCount = 8, seed = 2)
+                    } else if (codeLines.isEmpty() && !isVerify) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -523,7 +567,7 @@ fun TurnDiffReviewScreen(
                     } else {
                         activeDiff.lines.forEach { line ->
                             if (line.kind == DiffLine.Kind.HUNK_HEADER) {
-                                DiffHunkSeparatorRow(line.text)
+                                DiffHunkGapRow(header = line.text, hiddenLineCount = hiddenLineCounts[line.id])
                             } else {
                                 val lineNum = line.displayLineNumber
                                 val isSelectedLine = lineNum != null && lineNum == selectedCommentLine
@@ -667,28 +711,19 @@ fun TurnDiffReviewScreen(
                     }
                 }
             } else if (isLoadingDiffs) {
-                Box(
+                DiffLoadingSkeleton(
+                    label = tr("Loading changed files…", "正在加载变更文件…"),
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.accentPeriwinkle,
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.5.dp,
-                        )
-                        Text(
-                            text = tr("Loading changed files…", "正在加载变更文件…"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
+                        .fillMaxWidth()
+                        .testTag("diff-loading-skeleton"),
+                )
+            } else if (loadFailure != null) {
+                DiffLoadFailureView(
+                    failure = loadFailure,
+                    onRetry = retryLoad,
+                    modifier = Modifier.weight(1f),
+                )
             } else {
                 Box(
                     modifier = Modifier
@@ -720,29 +755,6 @@ fun TurnDiffReviewScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DiffHunkSeparatorRow(text: String) {
-    val colors = LocalAntigravityColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surfaceObsidian)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
-            ),
-            color = colors.inkMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -781,24 +793,25 @@ private fun DiffCodeLineRow(
         buildSyntaxHighlightedDiffLine(line, colors)
     }
 
+    val selectionBarColor = colors.accentPeriwinkle
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = if (isSelected) 34.dp else 26.dp)
             .background(rowBg)
+            .drawBehind {
+                if (isSelected) {
+                    drawRect(color = selectionBarColor, size = Size(3.dp.toPx(), size.height))
+                }
+            }
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(if (isSelected) 34.dp else 26.dp)
-                .background(if (isSelected) colors.accentPeriwinkle else Color.Transparent),
-        )
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 9.dp, end = 12.dp, top = if (isSelected) 6.dp else 4.dp, bottom = if (isSelected) 6.dp else 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 12.dp, end = 12.dp, top = if (isSelected) 6.dp else 4.dp, bottom = if (isSelected) 6.dp else 4.dp),
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Text(
@@ -806,6 +819,7 @@ private fun DiffCodeLineRow(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = lineNumColor,
                 textAlign = TextAlign.End,
@@ -817,10 +831,12 @@ private fun DiffCodeLineRow(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = prefixColor,
                 modifier = Modifier.width(10.dp),
             )
+            // Long lines wrap instead of being cut off with an ellipsis.
             Text(
                 text = highlightedCode,
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -829,8 +845,6 @@ private fun DiffCodeLineRow(
                     lineHeight = 18.sp,
                 ),
                 color = colors.inkReading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }

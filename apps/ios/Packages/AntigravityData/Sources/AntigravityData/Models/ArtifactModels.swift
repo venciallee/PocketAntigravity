@@ -482,6 +482,40 @@ public struct DiffLine: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Why a live turn-diff load failed; diff screens render it inline so a failure never reads as
+/// "no changed files". Mirrors KMP `DiffLoadFailure`.
+public struct DiffLoadFailure: Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+        /// HTTP 401/403: the host rejected this session.
+        case auth
+        /// The host does not implement `GetTurnDiff`; retrying will not help.
+        case unsupported
+        case other
+    }
+
+    public var kind: Kind
+    public var detail: String
+
+    public init(kind: Kind, detail: String) {
+        self.kind = kind
+        self.detail = detail
+    }
+
+    public static func from(_ error: Error, unsupportedMessage: String) -> DiffLoadFailure {
+        let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case AntigravityRPCError.unauthorized = error {
+            return DiffLoadFailure(kind: .auth, detail: description.isEmpty ? "Unauthorized (401/403)" : description)
+        }
+        if case let AntigravityRPCError.httpError(code, _) = error, code == 401 || code == 403 {
+            return DiffLoadFailure(kind: .auth, detail: description.isEmpty ? "Unauthorized (401/403)" : description)
+        }
+        if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+            return DiffLoadFailure(kind: .unsupported, detail: unsupportedMessage)
+        }
+        return DiffLoadFailure(kind: .other, detail: description.isEmpty ? "Failed to load turn diff" : description)
+    }
+}
+
 public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(turnNumber):\(filePath)" }
     public var turnNumber: Int
@@ -730,6 +764,54 @@ public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
             norm.removeFirst()
         }
         return norm.lowercased()
+    }
+
+    /// Unchanged lines hidden before the hunk `header` ("N unchanged lines"), derived only from the
+    /// `@@ -a,b +c,d @@` ranges. `previousHeader` is the hunk right above it in the same file (`nil`
+    /// for the first hunk). Returns `nil` when a header cannot be parsed or the hunks are out of
+    /// order, so callers fall back to the raw header text. Mirrors KMP `FilePatchDiff`.
+    public static func hiddenLineCountBeforeHunk(_ header: String, previousHeader: String?) -> Int? {
+        guard let current = parseHunkNewRange(header) else { return nil }
+        let gap: Int
+        if let previousHeader {
+            guard let previous = parseHunkNewRange(previousHeader) else { return nil }
+            gap = current.firstLine - (previous.firstLine + previous.count)
+        } else {
+            gap = current.firstLine - 1
+        }
+        return gap >= 0 ? gap : nil
+    }
+
+    /// `hiddenLineCountBeforeHunk` for every hunk header in `lines`, keyed by `DiffLine.id`.
+    public static func hiddenLineCountsByHunkLineId(_ lines: [DiffLine]) -> [Int: Int] {
+        var result: [Int: Int] = [:]
+        var previousHeader: String? = nil
+        for line in lines where line.kind == .hunkHeader {
+            if let count = hiddenLineCountBeforeHunk(line.text, previousHeader: previousHeader) {
+                result[line.id] = count
+            }
+            previousHeader = line.text
+        }
+        return result
+    }
+
+    /// Parses the new-file side of `@@ -a[,b] +c[,d] @@`; a zero-length side sits after line `c`.
+    private static func parseHunkNewRange(_ header: String) -> (firstLine: Int, count: Int)? {
+        guard header.hasPrefix("@@ -") else { return nil }
+        let parts = header.dropFirst(3).split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 3, parts[0].hasPrefix("-"), parts[1].hasPrefix("+"), parts[2].hasPrefix("@@") else {
+            return nil
+        }
+        func range(_ token: Substring) -> (start: Int, count: Int)? {
+            let fields = token.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+            guard fields.count == 1 || fields.count == 2,
+                  let start = Int(fields[0]), start >= 0 else { return nil }
+            guard fields.count == 2 else { return (start, 1) }
+            guard let count = Int(fields[1]), count >= 0 else { return nil }
+            return (start, count)
+        }
+        guard range(parts[0]) != nil, let new = range(parts[1]) else { return nil }
+        return (new.count == 0 ? new.start + 1 : new.start, new.count)
     }
 
     private static func parseHunkStartLines(_ header: String) -> (Int, Int)? {
