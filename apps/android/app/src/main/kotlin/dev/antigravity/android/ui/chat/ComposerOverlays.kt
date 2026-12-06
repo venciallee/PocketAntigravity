@@ -780,6 +780,7 @@ fun MentionAutocompletePopup(
     isCloudSession: Boolean,
     isSearchingHostFiles: Boolean,
     hostSearchUnsupportedMessage: String?,
+    hostSearchErrorMessage: String? = null,
     activeBrowseFilter: MentionBrowseCategory?,
     onSelectBrowseFilter: (MentionBrowseCategory?) -> Unit,
     onSelectCandidate: (ContextCandidateItem) -> Unit,
@@ -915,7 +916,14 @@ fun MentionAutocompletePopup(
                 }
             }
 
-            if (!hostSearchUnsupportedMessage.isNullOrBlank() && !isCloudSession) {
+            val hostBannerMessage = hostSearchUnsupportedMessage?.takeIf { it.isNotBlank() }
+                ?: hostSearchErrorMessage?.takeIf { it.isNotBlank() }
+            val hostBannerTag = if (!hostSearchUnsupportedMessage.isNullOrBlank()) {
+                "mention-host-unsupported-banner"
+            } else {
+                "mention-host-error-banner"
+            }
+            if (!hostBannerMessage.isNullOrBlank() && !isCloudSession) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -923,7 +931,7 @@ fun MentionAutocompletePopup(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.statusWaiting.copy(alpha = 0.12f))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("mention-host-unsupported-banner"),
+                        .testTag(hostBannerTag),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -934,7 +942,7 @@ fun MentionAutocompletePopup(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = hostSearchUnsupportedMessage,
+                        text = hostBannerMessage,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = colors.inkReading,
                         maxLines = 2,

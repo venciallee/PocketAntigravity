@@ -403,6 +403,32 @@ final class MentionAutocompleteEngineTests: XCTestCase {
         )
         XCTAssertTrue(unsupportedCached.isHostUnsupported)
         XCTAssertEqual(box.currentHits(), hitsAfterFirst, "Negative-cached SearchWorkspaceFiles must skip redundant RPCs")
+
+        // 4. Home mention filtering with activeCascadeId: "" must NOT exclude store.activeCascadeId
+        let convSummary = CascadeSummary(
+            cascadeId: "cid-home-mentionable",
+            title: "Active Conv Mentionable From Home",
+            projectSlug: "app",
+            workspaceUri: "file:///Users/dev/app",
+            branchName: "main",
+            status: .done,
+            stepCount: 2
+        )
+        liveStore.summaries = [convSummary]
+        liveStore.activeCascadeId = convSummary.cascadeId
+        let chatFiltered = liveStore.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/app"
+        )
+        XCTAssertFalse(chatFiltered.contains(where: { $0.id == "conv:cid-home-mentionable" }), "Active chat must exclude itself from @ conversations")
+        let homeFiltered = liveStore.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/app",
+            activeCascadeId: ""
+        )
+        XCTAssertTrue(homeFiltered.contains(where: { $0.id == "conv:cid-home-mentionable" }), "Home new conversation must allow mentioning all conversations")
     }
 }
 

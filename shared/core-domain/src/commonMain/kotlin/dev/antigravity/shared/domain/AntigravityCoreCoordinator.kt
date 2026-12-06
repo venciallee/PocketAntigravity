@@ -408,12 +408,14 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient()
             ?: return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
-        return client.searchWorkspaceFiles(
-            query = query,
-            workspaceUri = cleanedWs.takeIf { it.isNotEmpty() },
-            limit = limit,
-            instanceUuidOverride = instanceUuidOverride,
-        )
+        return withContext(Dispatchers.Default) {
+            client.searchWorkspaceFiles(
+                query = query,
+                workspaceUri = cleanedWs.takeIf { it.isNotEmpty() },
+                limit = limit,
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        }
     }
 
     @Throws(Throwable::class)

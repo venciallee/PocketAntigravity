@@ -2176,8 +2176,10 @@ fun CascadeChatScreen(
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (_: Throwable) {
-                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                } catch (err: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                    )
                 }
                 isSearchingMentionHostFiles = false
             }
@@ -2224,6 +2226,7 @@ fun CascadeChatScreen(
                     isCloudSession = resolvedIsCloud,
                     isSearchingHostFiles = isSearchingMentionHostFiles,
                     hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                    hostSearchErrorMessage = mentionHostSearchResult.errorMessage,
                     activeBrowseFilter = mentionBrowseFilter,
                     onSelectBrowseFilter = { mentionBrowseFilter = it },
                     onSelectCandidate = { candidate ->

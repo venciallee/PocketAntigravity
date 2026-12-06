@@ -555,6 +555,7 @@ public struct AgentsHomeViewController: View {
                                 isCloudSession: isSelectedProjectCloud,
                                 workspaceUri: activeHomeMentionWorkspaceUri,
                                 instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                                activeCascadeIdOverride: "",
                                 language: lang,
                                 maxHeight: popupMaxHeight,
                                 onSelectCandidate: { candidate in

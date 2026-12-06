@@ -2344,6 +2344,32 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
+        // 0. EmbeddedDesktopMockServer's newest session is Cloud (`cid-arch-research`), so Home initially selects
+        //    the Cloud project: verify Home Cloud Guard hides Plugins and skips SearchWorkspaceFiles, then switch
+        //    Home to local Desktop project `sample_app_ai` for full Local `/` & `@` E2E verification.
+        let searchCountOnCloudHomeBefore = server.searchWorkspaceFilesCount()
+        composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        composerInput.typeText("@")
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 5), "Typing '@' on Cloud Home must open mention popup")
+        XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-conversations"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["mention-filter-plugins"].exists, "Cloud Home project must hide Plugins filter pill")
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountOnCloudHomeBefore,
+            "Cloud Home project must make zero SearchWorkspaceFiles calls"
+        )
+        clearComposerText(composerInput)
+
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -2463,7 +2489,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         ruleRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4), "Selecting rule must attach @rule:AGENTS.md chip")
 
+        // Attach Plugin via `@Git`, then tap chip to verify removal while immediately visible onscreen
+        composerInput.typeText("@Git")
+        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
+        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
+        pluginRow.tap()
+        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
+        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
+        pluginChip.tap()
+        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
+
         // Attach File via `@man`
+        composerInput.tap()
         composerInput.typeText("@man")
         XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Typing '@man' must return manager.go via SearchWorkspaceFiles")
         fileRow.tap()
@@ -2475,16 +2512,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(convRow.waitForExistence(timeout: 4))
         convRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
-
-        // Attach Plugin via `@Git`, then tap chip to verify removal
-        composerInput.typeText("@Git")
-        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
-        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
-        pluginRow.tap()
-        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
-        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
-        pluginChip.tap()
-        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
 
         // Complete prompt & send -> verify server received `/plan /grill-me audit auth` + all 3 typed mention items
         composerInput.typeText("audit auth")
@@ -2499,9 +2526,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
             server.sentMessageBodiesSnapshot().contains { body in
                 body.contains("/plan /grill-me audit auth")
                     && body.contains("manager.go")
-                    && body.contains("rule_mention")
-                    && body.contains("conversation_mention")
-                    && !body.contains("plugin_mention")
+                    && (body.contains("rule_mention") || body.contains("ruleMention"))
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+                    && !(body.contains("plugin_mention") || body.contains("pluginMention"))
             }
         }
         XCTAssertTrue(

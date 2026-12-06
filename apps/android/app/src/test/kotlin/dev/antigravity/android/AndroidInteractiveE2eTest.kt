@@ -36,6 +36,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -5708,6 +5709,7 @@ class AndroidInteractiveE2eTest {
         val searchHits = java.util.concurrent.atomic.AtomicInteger(0)
         val returnSearchUnimplemented = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
         val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
 
@@ -5859,8 +5861,10 @@ class AndroidInteractiveE2eTest {
                             out.write(responseHeaders)
                             out.write(bodyBytes)
                             out.flush()
-                        } catch (_: Throwable) {
-                            // Ignore transient close during teardown
+                        } catch (err: Throwable) {
+                            if (serverRunning.get()) {
+                                serverErrors.add("${err::class.simpleName}:${err.message}")
+                            }
                         }
                     }
                 }.apply {
@@ -5932,10 +5936,22 @@ class AndroidInteractiveE2eTest {
                 val rowCount = composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size
                 val ruleCount = composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().size
                 val bannerCount = composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().size
+                val errorBannerCount = composeRule.onAllNodesWithTag("mention-host-error-banner").fetchSemanticsNodes().size
+                val directProbe = kotlinx.coroutines.runBlocking {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = "",
+                        workspaceUri = "file:///Users/dev/ledger-svc",
+                        isCloudSession = false,
+                    )
+                }
+                val popupTree = runCatching {
+                    composeRule.onNodeWithTag("composer-mention-popup").printToString()
+                }.getOrElse { it.toString() }
                 throw AssertionError(
                     "Bare '@' mention search failed: searchHits=${searchHits.get()}, rowCount=$rowCount, " +
-                        "ruleCount=$ruleCount, bannerCount=$bannerCount, selectedProjectId=$selId, " +
-                        "isVerify=${coordinator.isVerificationMode}, projects=$projDiag",
+                        "ruleCount=$ruleCount, bannerCount=$bannerCount, errorBannerCount=$errorBannerCount, " +
+                        "selectedProjectId=$selId, isVerify=${coordinator.isVerificationMode}, projects=$projDiag, " +
+                        "serverErrors=$serverErrors, directProbe=$directProbe\npopupTree:\n$popupTree",
                     err,
                 )
             }
@@ -5955,6 +5971,20 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
+            // Attach Plugin (`PLUGIN_MENTION`) and remove its chip cleanly before adding remaining chips
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-plugin:plugin-github").performClick()
+            composeRule.waitForIdle()
+            assertEquals(2, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
+            composeRule.onNodeWithContentDescription("Remove @GitHub").performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
             // Combine `/plan ` + `@rate` -> selects FILE_MENTION chip and preserves `/plan `
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @rate")
             composeRule.mainClock.advanceTimeBy(250L)
@@ -5970,25 +6000,13 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
-            // Attach Conversation (`CONVERSATION_MENTION`) and Plugin (`PLUGIN_MENTION`), then remove Plugin chip
+            // Attach Conversation (`CONVERSATION_MENTION`)
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Auth")
             composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("mention-row-conv:cas-prev-local").performClick()
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
-            composeRule.mainClock.advanceTimeBy(250L)
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("mention-row-plugin:plugin-github").performClick()
-            composeRule.waitForIdle()
-            assertEquals(4, coordinator.workspaceStore.state.value.attachedComposerChips.size)
-
-            composeRule.onNodeWithContentDescription("Remove @GitHub").performScrollTo().performClick()
             composeRule.waitForIdle()
             assertEquals(3, coordinator.workspaceStore.state.value.attachedComposerChips.size)
 
