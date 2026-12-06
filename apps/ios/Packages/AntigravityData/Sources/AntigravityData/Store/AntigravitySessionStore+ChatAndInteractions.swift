@@ -326,13 +326,14 @@ extension AntigravitySessionStore {
             recordedModelId: selectedModelConfig.modelId
         )
         if (hasPairedBackend || isLiveBackendConnected) && !activeCascadeId.isEmpty {
+            let expiryInterval: TimeInterval = resolvedDeliveryStrategy.isSteer ? 300 : 90
             let pendingTurn = PendingOptimisticUserTurn(
                 id: UUID().uuidString,
                 baselineMaxStepIndex: baselineMaxStepIndex,
                 normalizedPrompt: Self.normalizeOptimisticPrompt(messageBody),
                 isBrandNewSession: isBrandNewOptimisticSession,
                 step: userStep,
-                expiresAt: now.addingTimeInterval(90)
+                expiresAt: now.addingTimeInterval(expiryInterval)
             )
             pendingOptimisticTurnsByCascadeId[activeCascadeId, default: []].append(pendingTurn)
         }
@@ -809,11 +810,12 @@ extension AntigravitySessionStore {
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
                         // When KMP engine is active, prefer incremental binary delta + native live stream
-                        // (`forceRefresh: false`) instead of discarding 0..N cached history.
+                        // (`forceRefresh: false`) instead of discarding 0..N cached history. Never force a
+                        // full refresh for a mid-turn Steer, which would drop the optimistic steered message.
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: engineRef == nil
+                            forceRefresh: engineRef == nil && !resolvedDeliveryStrategy.isSteer
                         )
                     }
                     if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
@@ -843,7 +845,11 @@ extension AntigravitySessionStore {
                         self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         // Turn already started streaming on backend despite unary HTTP timeout; keep polling steps
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: !resolvedDeliveryStrategy.isSteer
+                        )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
                         && Self.shouldQueueSendFailureInOutbox(
                             error,
@@ -2135,6 +2141,8 @@ extension AntigravitySessionStore {
     public func steerOrSendQueuedMessage(id: String) {
         guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         let next = queuedMessages.remove(at: idx)
+        let targetCid = next.cascadeId.isEmpty ? activeCascadeId : next.cascadeId
+        let stepsCountBefore = (stepsByCascadeId[targetCid] ?? []).count
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
@@ -2151,6 +2159,10 @@ extension AntigravitySessionStore {
             composerDraftText = preservedDraft
             composerAttachments = preservedAttachments
             composerWorkflowCommand = preservedWorkflow
+        }
+        let stepsCountAfter = (stepsByCascadeId[targetCid] ?? []).count
+        if stepsCountAfter <= stepsCountBefore && !queuedMessages.contains(where: { $0.id == next.id }) {
+            queuedMessages.insert(next, at: min(idx, queuedMessages.count))
         }
     }
 

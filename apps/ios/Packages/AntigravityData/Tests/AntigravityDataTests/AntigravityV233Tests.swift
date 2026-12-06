@@ -2188,6 +2188,138 @@ final class AntigravityV233Tests: XCTestCase {
     }
 
     @MainActor
+    func testSteerRepeatedPhraseSurvivesKmpLiveChatUpdatesAndBlocksPrematureRevert() async {
+        let store = AntigravitySessionStore(
+            activeHost: RemoteHostInstance(
+                instanceId: "host-steer-test",
+                hostname: "Dev MacBook",
+                channel: .directHost,
+                endpointURL: URL(string: "http://127.0.0.1:42424")!,
+                isOnline: true
+            ),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        let cid = "cas-ios-steer-live-persist"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Steer Persistence Test",
+                projectSlug: "demo-repo",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 2,
+                currentStepIndex: 2,
+                totalSteps: 2,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Running",
+                isPinned: false,
+                isArchived: false,
+                isUnread: false,
+                modelLabel: "Gemini 3.1 Pro",
+                lastMessagePreview: "好的"
+            )
+        ]
+        let existingStep0 = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            createdAt: Date().addingTimeInterval(-30),
+            userInput: "好的"
+        )
+        let runningTool = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .runCommand,
+            status: .inProgress,
+            createdAt: Date().addingTimeInterval(-5)
+        )
+        store.stepsByCascadeId[cid] = [existingStep0, runningTool]
+        store.activeCascadeId = cid
+
+        // 1. User sends a repeated short phrase ("好的") via mid-turn Steer
+        store.composerDraftText = "好的"
+        store.steerCurrentDraft()
+
+        let afterSteer = store.stepsByCascadeId[cid] ?? []
+        let optimisticSteer = afterSteer.last(where: { $0.type == .userInput })
+        XCTAssertEqual(optimisticSteer?.userInput, "好的")
+        XCTAssertEqual(optimisticSteer?.deliveryStrategy, .nextInvocation)
+        XCTAssertFalse(
+            store.isStepRevertible(optimisticSteer!, isCloudConversation: false),
+            "Unconfirmed optimistic step must NOT show Undo before server commits it"
+        )
+        XCTAssertTrue(
+            store.isStepRevertible(existingStep0, isCloudConversation: false),
+            "Previously confirmed server step remains revertible"
+        )
+
+        // 2. KMP live stream emits an intermediate tool step past baseline (index 2):
+        //    the optimistic repeated-phrase Steer MUST survive without vanishing!
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [
+                    existingStep0,
+                    CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 2, type: .runCommand, status: .inProgress)
+                ],
+                totalLength: 3,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: true
+            )
+        )
+        let afterLiveTick: [CascadeStep] = store.stepsByCascadeId[cid] ?? []
+        let okStepsDuringTool: [CascadeStep] = afterLiveTick.filter { step in
+            step.type == .userInput && step.userInput == "好的"
+        }
+        XCTAssertEqual(okStepsDuringTool.count, 2, "Repeated short phrase Steer must survive applyKmpLiveChatUpdate")
+        XCTAssertEqual(okStepsDuringTool[0].deliveryStrategy, MessageDeliveryStrategy.unspecified)
+        XCTAssertEqual(okStepsDuringTool[1].deliveryStrategy, MessageDeliveryStrategy.nextInvocation)
+        XCTAssertFalse(
+            store.isStepRevertible(okStepsDuringTool[1], isCloudConversation: false),
+            "Re-indexed optimistic Steer must remain non-revertible until server commits it"
+        )
+
+        // 3. Once the server materializes step 3 ("好的"), it deduplicates cleanly, preserves NEXT_INVOCATION,
+        //    and becomes revertible.
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [
+                    existingStep0,
+                    CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 2, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 3, type: .userInput, status: .done, userInput: "好的")
+                ],
+                totalLength: 4,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        let afterServerCommit: [CascadeStep] = store.stepsByCascadeId[cid] ?? []
+        let committedOkSteps: [CascadeStep] = afterServerCommit.filter { step in
+            step.type == .userInput && step.userInput == "好的"
+        }
+        XCTAssertEqual(committedOkSteps.count, 2)
+        XCTAssertEqual(committedOkSteps[0].deliveryStrategy, MessageDeliveryStrategy.unspecified)
+        XCTAssertEqual(committedOkSteps[1].deliveryStrategy, MessageDeliveryStrategy.nextInvocation)
+        XCTAssertTrue(
+            store.isStepRevertible(committedOkSteps[1], isCloudConversation: false),
+            "Server-committed Steer step becomes revertible on Desktop"
+        )
+    }
+
+    @MainActor
     func testPluginsRefreshSyncsWithConnectingStateRotatedHostFamilyAndRetryProbe() async throws {
         final class Recorder: @unchecked Sendable {
             private let lock = NSLock()

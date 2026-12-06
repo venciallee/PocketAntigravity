@@ -3612,23 +3612,39 @@ public class AntigravityCoreCoordinator(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
-        return sendMessage(
-            cascadeId = targetCid,
-            message = queued.text,
-            workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
-            attachments = queued.attachments,
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            agentPersona = agentPersona,
-            isCloud = resolvedCloud,
-            cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
-            permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
-            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
-            isOptimisticDraft = false,
-            deliveryStrategy = strategy,
-            preserveDraftInput = true,
-        )
+        return try {
+            sendMessage(
+                cascadeId = targetCid,
+                message = queued.text,
+                workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
+                attachments = queued.attachments,
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                agentPersona = agentPersona,
+                isCloud = resolvedCloud,
+                cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
+                permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
+                instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+                isOptimisticDraft = false,
+                deliveryStrategy = strategy,
+                preserveDraftInput = true,
+            )
+        } catch (c: CancellationException) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw c
+        } catch (e: Throwable) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw e
+        }
     }
 
     /**

@@ -462,6 +462,7 @@ public struct AgentsHomeViewController: View {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
+                .antigravityDismissKeyboardOnTap()
 
             // Main Home Canvas: Status/Error Banners + Centered Hero Greeting (`Main.png`).
             // Avoid wrapping the docked composer in a `GeometryReader` + fixed-frame `ZStack`
@@ -549,6 +550,7 @@ public struct AgentsHomeViewController: View {
                     Spacer(minLength: 8)
                 }
                 .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .antigravityDismissKeyboardOnTap(isEnabled: !isAutocompleteOpen)
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .clipped()

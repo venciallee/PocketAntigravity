@@ -479,6 +479,7 @@ public struct CascadeChatViewController: View {
 
         VStack(spacing: 0) {
             chatTopNavigationBar
+                .antigravityDismissKeyboardOnTap()
 
             if isActiveSessionCloud {
                 Rectangle()
@@ -608,7 +609,7 @@ public struct CascadeChatViewController: View {
                                                                         )
                                                                     }
                                                                 }
-                                                                if RevertPreviewResult.canRevertUserStep(
+                                                                if store.isStepRevertible(
                                                                     step,
                                                                     isCloudConversation: isActiveSessionCloud
                                                                 ) {
@@ -839,6 +840,9 @@ public struct CascadeChatViewController: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
+                .antigravityDismissKeyboardOnTap(
+                    isEnabled: !draftState.isAutocompletePopupVisible
+                )
                 .antigravityScrollToBottomOverlay(
                     isVisible: (isStaticESDDFixtureView || hasSettledInitialScroll)
                         && isContentOccludedBelowComposer
@@ -1078,7 +1082,7 @@ public struct CascadeChatViewController: View {
                     pendingRevertStep = nil
                 }
             )
-            .antigravityAdaptiveSheet(detents: [.medium, .large])
+            .antigravityAdaptiveSheet(detents: [.height(320), .medium])
         }
         .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
             TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)
@@ -2093,13 +2097,13 @@ private struct RevertConfirmationSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.statusError)
                 Text(lang.t("Confirm Undo", "确认回退"))
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
                 Spacer(minLength: 0)
             }
@@ -2107,19 +2111,19 @@ private struct RevertConfirmationSheetView: View {
             Text(
                 effectiveConversationOnly
                     ? lang.t(
-                        "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
-                        "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。"
+                        "Rewinds conversation only and keeps workspace files as-is.",
+                        "仅回退对话记录，保留当前工作区文件。"
                     )
                     : lang.t(
-                        "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
-                        "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
+                        "Removes this message and later steps, and restores it to the input box.",
+                        "移除此消息及后续步骤，并将原消息回填到输入框。"
                     )
             )
-            .font(.system(size: 14, weight: .regular))
+            .font(.system(size: 13.5, weight: .regular))
             .foregroundStyle(AntigravityTheme.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Toggle(
                     isOn: Binding(
                         get: { !effectiveConversationOnly },
@@ -2131,7 +2135,7 @@ private struct RevertConfirmationSheetView: View {
                     )
                 ) {
                     Text(lang.t("Revert file changes", "同时还原文件改动"))
-                        .font(.system(size: 14.5, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkReading)
                 }
                 .disabled(!supportsConversationOnly)
@@ -2149,13 +2153,13 @@ private struct RevertConfirmationSheetView: View {
                     .foregroundStyle(AntigravityTheme.inkMuted)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(AntigravityTheme.surfaceCard)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                     )
             )
@@ -2172,7 +2176,7 @@ private struct RevertConfirmationSheetView: View {
                     Text(lang.t("Cancel", "取消"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background(
                             Capsule()
                                 .fill(AntigravityTheme.surfaceCard)
@@ -2192,7 +2196,7 @@ private struct RevertConfirmationSheetView: View {
                     Text(lang.t("Revert", "回退"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background(Capsule().fill(AntigravityTheme.statusError))
                 }
                 .buttonStyle(AntigravityTactileButtonStyle())
@@ -2200,8 +2204,8 @@ private struct RevertConfirmationSheetView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 16)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
         .antigravitySheetContentBackground(isPresentedAsNativeSheet: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dialog-confirm-user-revert")
@@ -2226,22 +2230,26 @@ private struct RevertConfirmationSheetView: View {
             }
             .padding(.horizontal, 4)
         } else if let preview {
+            let hasPreviewError = !(preview.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             VStack(alignment: .leading, spacing: 8) {
-                if let errMsg = preview.errorMessage, !errMsg.isEmpty {
-                    Text(lang.t("Could not load file preview: \(errMsg)", "无法获取文件变更预览：\(errMsg)"))
+                if let errMsg = preview.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !errMsg.isEmpty {
+                    Text(errMsg)
                         .font(.system(size: 12.5, weight: .regular))
                         .foregroundStyle(AntigravityTheme.statusWaiting)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if preview.files.isEmpty {
-                    Text(
-                        lang.t(
-                            "This undo action will not make any workspace file changes.",
-                            "本次回退不会改动任何工作区文件。"
+                    if !hasPreviewError {
+                        Text(
+                            lang.t(
+                                "No workspace file changes to revert.",
+                                "本次回退不涉及工作区文件改动。"
+                            )
                         )
-                    )
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkMuted)
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
                 } else {
                     Text(
                         lang.t(
@@ -2334,6 +2342,9 @@ private final class ChatDraftUIState {
     var isMentionPopupDismissed: Bool = false
     /// Set by the composer "Actions" button when the draft cannot take a `/` trigger.
     var isSlashPopupForced: Bool = false
+    /// Published by `CascadeAutocompleteOverlay`; only flips when a popup opens or closes, so the
+    /// parent's tap-to-dismiss gate does not re-render the message list on every keystroke.
+    var isAutocompletePopupVisible: Bool = false
 
     init(draftText: String) {
         self.draftText = draftText
@@ -2467,6 +2478,7 @@ private struct CascadeAutocompleteOverlay: View {
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext(slashMatchesEmpty: chatSlashMatches.isEmpty)
         let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
+        let isPopupVisible = !chatSlashMatches.isEmpty || chatMentionContext != nil
         let popupMaxHeight = min(
             340,
             max(120, containerHeight - max(draftState.composerHeight, 104) - 24)
@@ -2524,6 +2536,11 @@ private struct CascadeAutocompleteOverlay: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
+        .onChange(of: isPopupVisible, initial: true) { _, visible in
+            if draftState.isAutocompletePopupVisible != visible {
+                draftState.isAutocompletePopupVisible = visible
+            }
+        }
     }
 }
 
