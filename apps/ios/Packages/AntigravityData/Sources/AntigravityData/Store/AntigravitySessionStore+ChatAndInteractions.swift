@@ -326,13 +326,14 @@ extension AntigravitySessionStore {
             recordedModelId: selectedModelConfig.modelId
         )
         if (hasPairedBackend || isLiveBackendConnected) && !activeCascadeId.isEmpty {
+            let expiryInterval: TimeInterval = resolvedDeliveryStrategy.isSteer ? 300 : 90
             let pendingTurn = PendingOptimisticUserTurn(
                 id: UUID().uuidString,
                 baselineMaxStepIndex: baselineMaxStepIndex,
                 normalizedPrompt: Self.normalizeOptimisticPrompt(messageBody),
                 isBrandNewSession: isBrandNewOptimisticSession,
                 step: userStep,
-                expiresAt: now.addingTimeInterval(90)
+                expiresAt: now.addingTimeInterval(expiryInterval)
             )
             pendingOptimisticTurnsByCascadeId[activeCascadeId, default: []].append(pendingTurn)
         }
@@ -527,7 +528,8 @@ extension AntigravitySessionStore {
 
             var targetCascadeId = cid
             if !skipUpgradeWait && targetCascadeId.hasPrefix("cas-"),
-               let upgraded = self?.activeCascadeId, !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
+               let upgraded = self?.migratedCascadeIdByDraftId[targetCascadeId],
+               !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
                 targetCascadeId = upgraded
             }
 
@@ -822,12 +824,13 @@ extension AntigravitySessionStore {
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
                         // When KMP engine is active, prefer incremental binary delta + native live stream
-                        // (`forceRefresh: false`) instead of discarding 0..N cached history.
+                        // (`forceRefresh: false`) instead of discarding 0..N cached history. Never force a
+                        // full refresh for a mid-turn Steer, which would drop the optimistic steered message.
                         // Never cancel an in-flight history load (sending while the conversation is loading).
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: engineRef == nil,
+                            forceRefresh: engineRef == nil && !resolvedDeliveryStrategy.isSteer,
                             cancelInFlight: false
                         )
                     }
@@ -861,7 +864,7 @@ extension AntigravitySessionStore {
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: true,
+                            forceRefresh: !resolvedDeliveryStrategy.isSteer,
                             cancelInFlight: false
                         )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
@@ -1004,6 +1007,9 @@ extension AntigravitySessionStore {
 
     internal func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
+        if oldId.hasPrefix("cas-") && !newId.hasPrefix("cas-") {
+            migratedCascadeIdByDraftId[oldId] = newId
+        }
         migratePendingPinOverride(from: oldId, to: newId)
         if let migratedPreset = conversationPermissionPresets.removeValue(forKey: oldId) {
             conversationPermissionPresets[newId] = migratedPreset
@@ -2076,6 +2082,8 @@ extension AntigravitySessionStore {
     public func steerOrSendQueuedMessage(id: String) {
         guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         let next = queuedMessages.remove(at: idx)
+        let targetCid = next.cascadeId.isEmpty ? activeCascadeId : next.cascadeId
+        let stepsCountBefore = (stepsByCascadeId[targetCid] ?? []).count
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
@@ -2092,6 +2100,10 @@ extension AntigravitySessionStore {
             composerDraftText = preservedDraft
             composerAttachments = preservedAttachments
             composerWorkflowCommand = preservedWorkflow
+        }
+        let stepsCountAfter = (stepsByCascadeId[targetCid] ?? []).count
+        if stepsCountAfter <= stepsCountBefore && !queuedMessages.contains(where: { $0.id == next.id }) {
+            queuedMessages.insert(next, at: min(idx, queuedMessages.count))
         }
     }
 

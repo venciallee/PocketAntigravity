@@ -1315,6 +1315,7 @@ extension AntigravitySessionStore {
                     merged.currentStepIndex = max(1, merged.stepCount)
                     merged.totalSteps = max(1, merged.stepCount)
                     merged.cloudProjectId = decoded.cloudProjectId ?? existing.cloudProjectId
+                    merged.localProjectId = merged.isCloud ? nil : (decoded.localProjectId ?? existing.localProjectId)
 
                     // Prevent a different peer window's stale IDLE snapshot from clobbering an active run at equal stepCount
                     let sameOrigin = (decoded.originInstanceUuid == nil)
@@ -1624,6 +1625,7 @@ extension AntigravitySessionStore {
     nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
         existing: [CascadeStep],
         incoming: [CascadeStep],
+        preserveUnmatchedRecentSteers: Bool = true,
         totalLengthHint: Int? = nil,
         isSnapshotComplete: Bool = true
     ) -> [CascadeStep] {
@@ -1661,31 +1663,55 @@ extension AntigravitySessionStore {
         }
         guard !steeredExisting.isEmpty else { return baseMerged }
 
-        let steeredTexts = Set(
-            steeredExisting.compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        let tagged: [CascadeStep] = baseMerged.map { step in
-            guard step.type == .userInput,
-                  step.deliveryStrategy == .unspecified,
-                  let text = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  steeredTexts.contains(text) else {
-                return step
+        // Match each steered message by occurrence count (`priorCount` of identical normalized user
+        // messages strictly before it) rather than a global text Set so repeated short phrases like
+        // "ok" / "continue" never collide with earlier turns and get dropped.
+        var mergedUserPositionsByNorm: [String: [Int]] = [:]
+        for (pos, step) in baseMerged.enumerated() where step.type == .userInput {
+            let norm = Self.normalizeOptimisticPrompt(step.userInput)
+            if !norm.isEmpty {
+                mergedUserPositionsByNorm[norm, default: []].append(pos)
             }
-            var copy = step
-            copy.deliveryStrategy = .nextInvocation
-            return copy
+        }
+        var positionsToTag = Set<Int>()
+        var unmatchedSteers: [CascadeStep] = []
+        for localSteer in steeredExisting {
+            let norm = Self.normalizeOptimisticPrompt(localSteer.userInput)
+            guard !norm.isEmpty else { continue }
+            let priorCount = existing.reduce(into: 0) { count, step in
+                if step.type == .userInput
+                    && step.stepIndex < localSteer.stepIndex
+                    && Self.normalizeOptimisticPrompt(step.userInput) == norm {
+                    count += 1
+                }
+            }
+            let matchesInMerged = mergedUserPositionsByNorm[norm] ?? []
+            if matchesInMerged.count > priorCount {
+                positionsToTag.insert(matchesInMerged[priorCount])
+            } else {
+                unmatchedSteers.append(localSteer)
+            }
         }
 
+        let tagged: [CascadeStep] = positionsToTag.isEmpty
+            ? baseMerged
+            : baseMerged.enumerated().map { pos, step in
+                guard positionsToTag.contains(pos), step.deliveryStrategy == .unspecified else {
+                    return step
+                }
+                var copy = step
+                copy.deliveryStrategy = .nextInvocation
+                return copy
+            }
+
+        guard preserveUnmatchedRecentSteers, !unmatchedSteers.isEmpty else { return tagged }
+
         let now = Date()
-        let taggedUserTexts = Set(
-            tagged
-                .filter { $0.type == .userInput }
-                .compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        let missingRecentSteers = steeredExisting.filter { localSteer in
-            let clean = (localSteer.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isActivelyStreaming = Self.hasActiveOrPendingSteps(tagged)
+        let maxKeepAge: TimeInterval = isActivelyStreaming ? 600.0 : 300.0
+        let missingRecentSteers = unmatchedSteers.filter { localSteer in
             let age = now.timeIntervalSince(localSteer.createdAt)
-            return !clean.isEmpty && !taggedUserTexts.contains(clean) && age >= 0 && age <= 90.0
+            return age >= 0 && age <= maxKeepAge
         }
         guard !missingRecentSteers.isEmpty else { return tagged }
         var tailIdx = (tagged.map(\.stepIndex).max() ?? -1) + 1
@@ -2155,9 +2181,15 @@ extension AntigravitySessionStore {
                 guard !Task.isCancelled, self.stepSyncGeneration == generation else { return }
                 if !rawPreloadedSteps.isEmpty {
                     let hadPendingOptimistic = self.hasPendingOptimisticUserTurn(for: cascadeId)
+                    let currentCached = self.stepsByCascadeId[cascadeId] ?? []
+                    let prefixMergedPreload = Self.mergeIncomingStepsPreservingCachedPrefix(
+                        existing: currentCached,
+                        incoming: rawPreloadedSteps,
+                        preserveUnmatchedRecentSteers: !hadPendingOptimistic
+                    )
                     let preloadedSteps = self.mergeRemoteStepsPreservingOptimisticTurn(
                         cascadeId: cascadeId,
-                        remoteSteps: rawPreloadedSteps
+                        remoteSteps: prefixMergedPreload
                     )
                     let prevCount = self.stepsByCascadeId[cascadeId]?.count ?? 0
                     if (self.stepsByCascadeId[cascadeId] ?? []) != preloadedSteps {
@@ -2350,7 +2382,8 @@ extension AntigravitySessionStore {
                         guard !remoteSteps.isEmpty else { return [] }
                         let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
                             existing: currentCached,
-                            incoming: remoteSteps
+                            incoming: remoteSteps,
+                            preserveUnmatchedRecentSteers: !hadPendingOptimistic
                         )
                         return self.mergeRemoteStepsPreservingOptimisticTurn(
                             cascadeId: cascadeId,
@@ -3189,9 +3222,15 @@ extension AntigravitySessionStore {
         }
 
         if !remoteSteps.isEmpty {
+            let currentCached = stepsByCascadeId[cascadeId] ?? []
+            let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
+                existing: currentCached,
+                incoming: remoteSteps,
+                preserveUnmatchedRecentSteers: !hasPendingOptimisticUserTurn(for: cascadeId)
+            )
             let mergedRemote = mergeRemoteStepsPreservingOptimisticTurn(
                 cascadeId: cascadeId,
-                remoteSteps: remoteSteps
+                remoteSteps: prefixMerged
             )
             locallyCreatedEmptyCascadeIds.remove(cascadeId)
             if (stepsByCascadeId[cascadeId] ?? []) != mergedRemote {

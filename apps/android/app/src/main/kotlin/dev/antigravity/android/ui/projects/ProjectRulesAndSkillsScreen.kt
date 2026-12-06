@@ -109,23 +109,36 @@ fun ProjectRulesAndSkillsScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val effectiveWorkspaceUri = if (isGlobalCustomizations) null else workspaceUri
+    val effectiveInstanceUuid = if (isGlobalCustomizations) null else originInstanceUuid
     val scopeKey = if (isGlobalCustomizations) "global" else "project:${workspaceUri ?: projectName}"
+    val connectivitySyncKey = connectionState.customizationsConnectivityKey(
+        scopeKey = scopeKey,
+        explicitInstanceUuid = effectiveInstanceUuid,
+    )
 
-    LaunchedEffect(scopeKey, coordinator.isVerificationMode) {
+    LaunchedEffect(connectivitySyncKey, coordinator.isVerificationMode) {
         if (!coordinator.isVerificationMode) {
-            runCatching {
+            try {
                 coordinator.refreshCustomizations(
                     workspaceUri = effectiveWorkspaceUri,
-                    instanceUuidOverride = if (isGlobalCustomizations) null else originInstanceUuid,
+                    instanceUuidOverride = effectiveInstanceUuid,
                     isCloudProject = if (isGlobalCustomizations) false else isCloudProject,
                 )
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // Error state is surfaced via settingsState.customizationsLoadPhase.
             }
         }
     }
 
     val activeHostLabel = settingsState.customizationsHostName?.takeIf { it.isNotBlank() }
-        ?: connectionState.activeHost?.hostname?.takeIf {
-            it.isNotBlank() && (connectionState.hasPairedBackend || connectionState.isConnected)
+        ?: if (loadPhase == CustomizationsLoadPhase.DISCONNECTED) {
+            null
+        } else {
+            connectionState.activeHost?.hostname?.takeIf {
+                it.isNotBlank() && (connectionState.hasPairedBackend || connectionState.isConnected)
+            }
         }
 
     val showLiveStateCard = !coordinator.isVerificationMode && when (loadPhase) {
@@ -158,12 +171,17 @@ fun ProjectRulesAndSkillsScreen(
 
     val triggerRefresh: () -> Unit = {
         scope.launch {
-            runCatching {
+            try {
                 coordinator.refreshCustomizations(
                     workspaceUri = effectiveWorkspaceUri,
-                    instanceUuidOverride = if (isGlobalCustomizations) null else originInstanceUuid,
+                    instanceUuidOverride = effectiveInstanceUuid,
                     isCloudProject = if (isGlobalCustomizations) false else isCloudProject,
+                    probeIfOffline = true,
                 )
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // Error state is surfaced via settingsState.customizationsLoadPhase.
             }
         }
     }

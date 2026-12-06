@@ -131,6 +131,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -138,6 +139,9 @@ import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.ComposerMorphingToolbar
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Public
+import dev.antigravity.android.ui.chat.AddContextSheetScreen
 import dev.antigravity.android.ui.chat.MentionAutocompletePopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
@@ -186,6 +190,7 @@ fun AgentsHomeScreen(
     onOpenPermissionsPreset: (Boolean) -> Unit = {},
     onOpenSlashMenu: () -> Unit = {},
     onOpenVoiceMode: () -> Unit = {},
+    onOpenCustomizations: () -> Unit = {},
     onOpenReSignIn: () -> Unit = {},
     onExitDemoMode: () -> Unit = {},
     composerDraftOverride: String? = null,
@@ -283,13 +288,23 @@ fun AgentsHomeScreen(
     LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
         if (isExplicitNoProjectSelected) {
             if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                coordinator.workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = hostScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return@LaunchedEffect
         }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
-            coordinator.workspaceStore.selectProject(targetProject.id)
+            coordinator.workspaceStore.selectProject(
+                projectId = targetProject.id,
+                hostScope = hostScope,
+                persist = false,
+                isFallback = true,
+            )
         }
     }
     val isConnectingToHost = !coordinator.isVerificationMode &&
@@ -398,17 +413,23 @@ fun AgentsHomeScreen(
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
     var isSlashPopupDismissed by remember { mutableStateOf(false) }
+    var isSlashPopupForced by remember { mutableStateOf(false) }
     var isMentionPopupDismissed by remember { mutableStateOf(false) }
+    var isAddContextOverlayOpen by remember { mutableStateOf(false) }
     var mentionBrowseFilter by remember { mutableStateOf<dev.antigravity.shared.model.MentionBrowseCategory?>(null) }
     var mentionHostSearchResult by remember { mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty) }
     var isSearchingMentionHostFiles by remember { mutableStateOf(false) }
     var homeComposerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
+    val isGoogleDriveEnabled = remember(settingsState.customizations.plugins) {
+        dev.antigravity.shared.model.MentionContextEngine.hasGoogleDrivePluginEnabled(settingsState.customizations.plugins)
+    }
 
     val homeSlashMatches = remember(
         draftText,
         composerDraftOverride,
         isSlashPopupDismissed,
+        isSlashPopupForced,
         isSelectedProjectCloud,
         settingsState.customizations,
         settingsState.hasLiveCustomizationsCatalog,
@@ -417,6 +438,12 @@ fun AgentsHomeScreen(
     ) {
         if (composerDraftOverride != null || isSlashPopupDismissed) {
             emptyList()
+        } else if (isSlashPopupForced) {
+            coordinator.filteredSlashCommands(
+                draft = "/",
+                isRemoteAgent = isSelectedProjectCloud,
+                isNewConversation = true,
+            )
         } else {
             coordinator.filteredSlashCommands(
                 draft = draftText,
@@ -455,13 +482,23 @@ fun AgentsHomeScreen(
         } else {
             coordinator.chatState.value.homeDraftInputText
         }
-        val text = latestDraft.trim()
+        val rawText = latestDraft.trim()
+        val workflowPrefix = chatState.composerWorkflowCommand?.trim().orEmpty()
         val attachments = workspaceState.attachedComposerChips
-        if (text.isEmpty() && attachments.isEmpty()) return
-        val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-        if (clientAction != null && handleHomeClientSlashAction(clientAction)) {
-            return
+        if (rawText.isEmpty() && attachments.isEmpty() && workflowPrefix.isEmpty()) return
+        val text = when {
+            workflowPrefix.isEmpty() -> rawText
+            rawText.isEmpty() -> workflowPrefix
+            rawText.startsWith(workflowPrefix, ignoreCase = true) -> rawText
+            else -> "$workflowPrefix $rawText"
         }
+        if (workflowPrefix.isEmpty()) {
+            val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+            if (clientAction != null && handleHomeClientSlashAction(clientAction)) {
+                return
+            }
+        }
+        coordinator.chatStore.setComposerWorkflowCommand(null)
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
             effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -565,6 +602,7 @@ fun AgentsHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1066,7 +1104,11 @@ fun AgentsHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .antigravityDismissKeyboardOnTap(
+                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                )
+                                .padding(horizontal = 32.dp)
+                                .testTag("home-hero-canvas"),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (showGreeting) {
@@ -1255,7 +1297,7 @@ fun AgentsHomeScreen(
                                         },
                                         onClick = {
                                             projectMenuExpanded = false
-                                            coordinator.workspaceStore.selectProject(
+                                            coordinator.selectProjectForCurrentScope(
                                                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
                                             )
                                         },
@@ -1360,7 +1402,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1425,7 +1467,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1537,6 +1579,54 @@ fun AgentsHomeScreen(
                                     )
                                 }
 
+                                val cleanHomeWorkflow = chatState.composerWorkflowCommand?.trim().orEmpty()
+                                if (cleanHomeWorkflow.isNotEmpty()) {
+                                    val workflowName = cleanHomeWorkflow.removePrefix("/")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Surface(
+                                            onClick = { coordinator.chatStore.setComposerWorkflowCommand(null) },
+                                            shape = CircleShape,
+                                            color = colors.surfaceElevated,
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            modifier = Modifier.testTag("composer-workflow-chip"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = when (workflowName.lowercase()) {
+                                                        "automation" -> Icons.Rounded.Schedule
+                                                        "browser" -> Icons.Rounded.Public
+                                                        else -> Icons.Rounded.AutoAwesome
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = workflowName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = colors.inkReading,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = tr("Remove workflow", "移除工作流"),
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 val placeholderCopy = tr(
                                     "Ask anything, @ to mention, / for actions",
                                     "随便问点什么，输入 @ 引用，/ 调用指令",
@@ -1560,6 +1650,7 @@ fun AgentsHomeScreen(
                                         voiceController.handleUserDraftChanged(updated)
                                         updateHomeDraft(updated)
                                         isSlashPopupDismissed = false
+                                        isSlashPopupForced = false
                                         isMentionPopupDismissed = false
                                     },
                                     modifier = Modifier
@@ -1594,7 +1685,9 @@ fun AgentsHomeScreen(
                                     },
                                 )
 
-                                val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
+                                val canSendHome = draftText.isNotBlank() ||
+                                    workspaceState.attachedComposerChips.isNotEmpty() ||
+                                    !chatState.composerWorkflowCommand.isNullOrBlank()
                                 val homeVoiceContextHint = remember(draftText, scopedSummaries) {
                                     buildList {
                                         draftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -1634,7 +1727,14 @@ fun AgentsHomeScreen(
                                         colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
                                     },
                                     sendContentDescription = tr("Send", "发送"),
-                                    onAddContext = onOpenAddContext,
+                                    onAddContext = {
+                                        keyboardController?.hide()
+                                        if (coordinator.isVerificationMode) {
+                                            onOpenAddContext()
+                                        } else {
+                                            isAddContextOverlayOpen = true
+                                        }
+                                    },
                                     onCancelVoice = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         voiceController.cancelRecordingAndRestoreDraft()
@@ -1828,11 +1928,15 @@ fun AgentsHomeScreen(
                         SlashCommandAutocompletePopup(
                             commands = homeSlashMatches,
                             onSelectCommand = { cmd ->
+                                isSlashPopupForced = false
                                 if (!handleHomeClientSlashAction(cmd)) {
                                     updateHomeDraft(SlashCommandItem.applySelection(cmd, draftText))
                                 }
                             },
-                            onDismiss = { isSlashPopupDismissed = true },
+                            onDismiss = {
+                                isSlashPopupDismissed = true
+                                isSlashPopupForced = false
+                            },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(
@@ -1861,6 +1965,23 @@ fun AgentsHomeScreen(
                                 coordinator.workspaceStore.addComposerChip(chip)
                                 updateHomeDraft(dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText))
                             },
+                            isGoogleDriveEnabled = isGoogleDriveEnabled,
+                            onSelectGoogleDrive = {
+                                if (isGoogleDriveEnabled) {
+                                    val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText)
+                                    updateHomeDraft(
+                                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                            base,
+                                            token = "@drive:",
+                                        ),
+                                    )
+                                    isMentionPopupDismissed = false
+                                } else {
+                                    isMentionPopupDismissed = true
+                                    keyboardController?.hide()
+                                    onOpenCustomizations()
+                                }
+                            },
                             onDismiss = { isMentionPopupDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1873,6 +1994,42 @@ fun AgentsHomeScreen(
                         )
                     }
             }
+        }
+
+        if (isAddContextOverlayOpen) {
+            AddContextSheetScreen(
+                coordinator = coordinator,
+                onDismiss = { isAddContextOverlayOpen = false },
+                showHomeBackdrop = false,
+                isCloudSessionOverride = isSelectedProjectCloud,
+                workspaceUriOverride = selectedProject?.workspaceUri.orEmpty(),
+                instanceUuidOverride = selectedProject?.originInstanceUuid,
+                onTriggerMentions = { token ->
+                    isSlashPopupForced = false
+                    updateHomeDraft(
+                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                            draftText,
+                            token = token,
+                        ),
+                    )
+                    isMentionPopupDismissed = false
+                },
+                onTriggerActions = {
+                    isMentionPopupDismissed = true
+                    isSlashPopupDismissed = false
+                    val prepared = dev.antigravity.shared.model.MentionContextEngine.prepareSlashTriggerDraft(draftText)
+                    if (prepared != null) {
+                        updateHomeDraft(prepared)
+                        isSlashPopupForced = false
+                    } else {
+                        isSlashPopupForced = true
+                    }
+                },
+                onActivateBrowserWorkflow = {
+                    coordinator.chatStore.setComposerWorkflowCommand("/browser")
+                },
+                onOpenDriveSetup = onOpenCustomizations,
+            )
         }
 
         if (isSearchOpen) {

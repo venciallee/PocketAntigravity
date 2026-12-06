@@ -88,6 +88,8 @@ public struct SideQuestionSheetView: View {
                         store.sideQuestionThread.messages.isEmpty ? nil : .bottom,
                         for: .initialOffset
                     )
+                    .scrollDismissesKeyboard(.interactively)
+                    .antigravityDismissKeyboardOnTap()
                     .antigravityTrackBottomOcclusion(
                         isOccluded: $isContentOccludedBelowComposer,
                         isUserScrolling: $isUserScrolling

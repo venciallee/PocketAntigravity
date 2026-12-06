@@ -4090,7 +4090,69 @@ class CoreDomainStoreTest {
                 matchingUserSteps.single().deliveryStrategy,
             )
 
-            // 4. Resilient enum decoding
+            // 4. Repeated short phrase Steer ("好的") survives intermediate live stream polls + tail-sliced tool steps
+            //    and stays marked as unconfirmed optimistic (blocking premature Undo) until server materializes it.
+            val repeatCid = "cas-steer-repeat-phrase"
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.IN_PROGRESS),
+                ),
+            )
+            val repeatOutcome = coordinator.steerMessage(
+                cascadeId = repeatCid,
+                message = "好的",
+                workspaceUri = "file:///Users/dev/demo-repo",
+            )
+            assertTrue(repeatOutcome.dispatchedLive)
+            val afterRepeatSteer = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val optimisticSteerStep = afterRepeatSteer.last { it.type == CortexStepType.USER_INPUT }
+            assertTrue(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, optimisticSteerStep.stepIndex),
+                "Unconfirmed optimistic Steer step must be marked pending so Undo cannot send out-of-bounds stepIndex",
+            )
+
+            // Intermediate poll with another active tool step at index 2 (past baseline 1) must NOT drop repeated "好的" Steer!
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 2, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.IN_PROGRESS),
+                ),
+            )
+            val duringToolSteps = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val okUserStepsDuringTool = duringToolSteps.filter { it.type == CortexStepType.USER_INPUT && it.userInput == "好的" }
+            assertEquals(2, okUserStepsDuringTool.size, "Repeated short phrase Steer must NOT disappear during intermediate tool progress")
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.UNSPECIFIED, okUserStepsDuringTool[0].deliveryStrategy)
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION, okUserStepsDuringTool[1].deliveryStrategy)
+            assertTrue(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, okUserStepsDuringTool[1].stepIndex),
+                "Re-indexed optimistic Steer must remain pending until server commits it",
+            )
+
+            // Once server commits step 3 with "好的", pending optimistic clears and ONLY step 3 gets NEXT_INVOCATION!
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 2, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 3, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                ),
+            )
+            val afterServerCommit = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val committedOkSteps = afterServerCommit.filter { it.type == CortexStepType.USER_INPUT && it.userInput == "好的" }
+            assertEquals(2, committedOkSteps.size, "Repeated phrase Steer must deduplicate cleanly once server commits")
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.UNSPECIFIED, committedOkSteps[0].deliveryStrategy)
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION, committedOkSteps[1].deliveryStrategy)
+            assertFalse(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, committedOkSteps[1].stepIndex),
+                "Server-confirmed step must no longer be marked pending optimistic",
+            )
+
+            // 5. Resilient enum decoding
             assertEquals(
                 dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
                 dev.antigravity.shared.model.MessageDeliveryStrategy.fromRawOrWire("send-immediately"),
@@ -8076,6 +8138,148 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun persistedProjectSelectionPerScopeRestoresAcrossRestartHostRotationAndDraftCreation() = runTest {
+        withContext(Dispatchers.Default) {
+            val sharedPrefs = InMemoryPreferencesStore()
+            val hostAV1 = RemoteHostInstance(
+                instanceId = "uuid-host-a-v1",
+                hostname = "MacBook-A",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/uuid-host-a-v1",
+                isOnline = true,
+            )
+            val alphaV1 = ProjectWorkspace(
+                id = "alpha-repo",
+                name = "alpha-repo",
+                pathDisplay = "~/code/alpha-repo",
+                workspaceUri = "file:///Users/dev/code/alpha-repo",
+                runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                hostName = "MacBook-A",
+                activeBranch = "main",
+                originInstanceUuid = hostAV1.instanceId,
+                localProjectId = "lp-alpha-1",
+            )
+            val betaV1 = ProjectWorkspace(
+                id = "beta-repo",
+                name = "beta-repo",
+                pathDisplay = "~/code/beta-repo",
+                workspaceUri = "file:///Users/dev/code/beta-repo",
+                runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                hostName = "MacBook-A",
+                activeBranch = "main",
+                originInstanceUuid = hostAV1.instanceId,
+                localProjectId = "lp-beta-1",
+            )
+            val cloudApp = ProjectWorkspace(
+                id = "cloud:demo/web-app",
+                name = "demo/web-app",
+                pathDisplay = "Cloud · demo/web-app",
+                workspaceUri = "cloud://demo/web-app",
+                runtime = ProjectRuntimeTarget.CLOUD,
+                hostName = "Antigravity Cloud",
+                activeBranch = "main",
+                cloudProjectId = "cloud-web-app-id",
+            )
+
+            // 1. User explicitly chooses beta-repo on Host A and cloud:demo/web-app on Cloud
+            val coord1 = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coord1.connectionStore.seedVerificationConnection(
+                activeHost = hostAV1,
+                knownHosts = listOf(hostAV1),
+                statusText = "Connected · MacBook-A",
+            )
+            val scopeAV1 = AgentsHostFilterScope.LocalHost(hostAV1.instanceId, hostAV1.hostname)
+            coord1.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = listOf(alphaV1, betaV1, cloudApp),
+                summaries = emptyList(),
+            )
+            coord1.selectHostScope(scopeAV1)
+            coord1.selectProjectForCurrentScope(betaV1.id)
+            assertEquals(betaV1.id, coord1.workspaceStore.state.value.selectedProjectId)
+            assertEquals(betaV1.id, coord1.workspaceStore.persistedProjectIdForScope(scopeAV1))
+
+            coord1.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
+            coord1.selectProjectForCurrentScope(cloudApp.id)
+            assertEquals(cloudApp.id, coord1.workspaceStore.persistedProjectIdForScope(AgentsHostFilterScope.AntigravityCloud))
+            coord1.close()
+
+            // 2. Cold restart: partial cache has only alpha-repo -> temporary fallback must NOT overwrite persisted beta-repo!
+            val coord2 = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val hostAV2 = hostAV1.copy(
+                instanceId = "uuid-host-a-v2",
+                endpointUrl = "https://antigravity.google.com/r/uuid-host-a-v2",
+            )
+            val alphaV2 = alphaV1.copy(originInstanceUuid = hostAV2.instanceId)
+            val betaV2 = betaV1.copy(originInstanceUuid = hostAV2.instanceId)
+            val scopeAV2 = AgentsHostFilterScope.LocalHost(hostAV2.instanceId, hostAV2.hostname)
+
+            coord2.connectionStore.seedVerificationConnection(
+                activeHost = hostAV2,
+                knownHosts = listOf(hostAV2),
+                statusText = "Connected · MacBook-A",
+            )
+            coord2.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = listOf(alphaV2),
+                summaries = emptyList(),
+            )
+            coord2.selectHostScope(scopeAV2)
+            assertEquals(alphaV2.id, coord2.workspaceStore.state.value.selectedProjectId)
+            assertTrue(
+                coord2.workspaceStore.isUsingFallbackProjectSelection(),
+                "Temporary fallback while persisted project is missing must be marked as fallback",
+            )
+            assertEquals(
+                betaV1.id,
+                coord2.workspaceStore.persistedProjectIdForScope(scopeAV2),
+                "Host UUID rotation with same hostname must still match persisted project without clobbering it",
+            )
+
+            // 3. Full live sync arrives with beta-repo -> fallback automatically upgrades back to persisted beta-repo!
+            coord2.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = listOf(alphaV2, betaV2, cloudApp),
+                summaries = emptyList(),
+            )
+            coord2.reconcileSelectedProjectForScope(scopeAV2)
+            assertEquals(betaV2.id, coord2.workspaceStore.state.value.selectedProjectId)
+            assertFalse(coord2.workspaceStore.isUsingFallbackProjectSelection())
+
+            // 4. Switching to Cloud restores persisted cloud:demo/web-app, and back to Host A restores beta-repo
+            coord2.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
+            assertEquals(cloudApp.id, coord2.workspaceStore.state.value.selectedProjectId)
+            coord2.selectHostScope(scopeAV2)
+            assertEquals(betaV2.id, coord2.workspaceStore.state.value.selectedProjectId)
+
+            // 5. createLocalDraftConversation(projectSlug = "") honors selectedProjectId (beta-repo, NOT alpha-repo)
+            val betaDraftId = coord2.createLocalDraftConversation(workspaceUri = "", projectSlug = "")
+            val betaDraft = coord2.syncState.value.summaries.first { it.cascadeId == betaDraftId }
+            assertEquals(betaV2.id, betaDraft.projectSlug)
+            assertEquals(betaV2.workspaceUri, betaDraft.workspaceUri)
+            assertEquals("lp-beta-1", betaDraft.localProjectId)
+
+            // 6. Explicit No Project selection causes blank createLocalDraftConversation to create standalone draft
+            coord2.selectProjectForCurrentScope(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+            val noProjDraftId = coord2.createLocalDraftConversation(workspaceUri = "", projectSlug = "")
+            val noProjDraft = coord2.syncState.value.summaries.first { it.cascadeId == noProjDraftId }
+            assertEquals(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, noProjDraft.projectSlug)
+            assertEquals("", noProjDraft.workspaceUri)
+            assertNull(noProjDraft.localProjectId)
+
+            coord2.close()
+        }
+    }
+
+    @Test
     fun testRefreshLatestStepsAndForegroundResumeShowSyncingLatestIndicatorEvenWhileCachedWorking() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "live-activity-resume-1"
@@ -8331,6 +8535,102 @@ class CoreDomainStoreTest {
             assertEquals("", coordinator4.chatState.value.homeDraftInputText)
             assertTrue(coordinator4.chatState.value.draftsByCascadeId.isEmpty())
             coordinator4.close()
+        }
+    }
+
+    @Test
+    fun testOptimisticConnectingHidesRawUuidEmitsResolvedHostnameAndHonorsPostConnectHydrationToggle() = runTest {
+        withContext(Dispatchers.Default) {
+            val rawUuid = "d25a1fd8-86d5-4478-b0aa-112233445566"
+            val validKey = "AI" + "zaSyCOORDPERF000000000000000000000000"
+            var userStatusCalls = 0
+            var observedHostnameDuringConnect: String? = null
+
+            lateinit var coordinator: AntigravityCoreCoordinator
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$rawUuid",["Studio-Mac","2.36.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val urlStr = request.url.toString()
+                        if (urlStr.contains("GetUserStatus")) {
+                            userStatusCalls += 1
+                        }
+                        if (urlStr.contains("GetAllCascadeTrajectories")) {
+                            // Capture ConnectionState while handshake is still in-flight after ListInstances
+                            observedHostnameDuringConnect = coordinator.connectionState.value.activeHost?.hostname
+                        }
+                        val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                enablePostConnectHydration = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. Optimistic initial pairing must sanitize raw UUID into a clean placeholder
+            coordinator.beginOptimisticConnectingSession(
+                hostName = rawUuid,
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrlString = "https://antigravity.google.com/r/$rawUuid",
+                instanceId = rawUuid,
+            )
+            assertEquals("Antigravity Desktop", coordinator.connectionState.value.activeHost?.hostname)
+            assertTrue(coordinator.connectionState.value.hasPairedBackend)
+            assertTrue(coordinator.connectionState.value.isConnecting)
+
+            // 2. Cancelling optimistic initial pairing rolls back hasPairedBackend cleanly
+            coordinator.cancelPendingConnectionAttempt()
+            assertFalse(coordinator.connectionState.value.hasPairedBackend)
+            assertFalse(coordinator.connectionState.value.isConnecting)
+
+            // 3. Re-entering optimistic pairing and connecting emits real hostname before ProxyCommand finishes,
+            //    and enablePostConnectHydration=false avoids duplicate GetUserStatus RPCs on iOS bridge.
+            coordinator.beginOptimisticConnectingSession(
+                hostName = rawUuid,
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrlString = "https://antigravity.google.com/r/$rawUuid",
+                instanceId = rawUuid,
+            )
+            val handshake = coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$rawUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            assertEquals("Studio-Mac", handshake.resolvedHostname)
+            assertEquals("Studio-Mac", observedHostnameDuringConnect, "ConnectionState must resolve real hostname right after ListInstances")
+            kotlinx.coroutines.delay(50L)
+            assertEquals(0, userStatusCalls, "enablePostConnectHydration=false must not duplicate post-connect metadata RPCs")
+            coordinator.close()
         }
     }
 

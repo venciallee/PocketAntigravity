@@ -26,13 +26,13 @@ public struct AgentsHomeViewController: View {
     public typealias HostFilterTarget = AgentsHostFilterScope
 
     private let initialShowGlobalSearch: Bool
-    @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String
     @State private var homeCanvasHeight: CGFloat = 480
     @State private var isHomeMentionPopupDismissed: Bool = false
+    @State private var isHomeSlashPopupForced: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -322,18 +322,21 @@ public struct AgentsHomeViewController: View {
     }
 
     private var isExplicitNoProjectSelected: Bool {
-        AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)
+        AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
     }
 
     private var resolvedSelectedProject: ProjectWorkspace? {
         if isExplicitNoProjectSelected {
             return nil
         }
-        if let match = selectableProjects.first(where: { $0.id == selectedProjectSlug }) {
-            return match
-        }
-        if let match = selectableProjects.first(where: { $0.name == selectedProjectSlug }) {
-            return match
+        let currentId = store.selectedProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentId.isEmpty {
+            if let match = selectableProjects.first(where: { $0.id == currentId }) {
+                return match
+            }
+            if let match = selectableProjects.first(where: { $0.name == currentId }) {
+                return match
+            }
         }
         if selectedHost == .antigravityCloud {
             return selectableProjects.first(where: { $0.runtime == .cloud }) ?? selectableProjects.first
@@ -365,12 +368,12 @@ public struct AgentsHomeViewController: View {
     }
 
     private func syncSelectedProjectWithLiveStore() {
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
-            || (store.selectedProjectId.isEmpty && AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)) {
+        if usesLiveStoreData {
+            store.reconcileSelectedProjectForCurrentHostScope()
+            return
+        }
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId) {
             let normalized = AntigravityCloudDetector.noProjectDisplayName
-            if selectedProjectSlug != normalized {
-                selectedProjectSlug = normalized
-            }
             if store.selectedProjectId != normalized {
                 store.selectedProjectId = normalized
             }
@@ -379,45 +382,25 @@ public struct AgentsHomeViewController: View {
             }
             return
         }
-        let scoped = selectableProjects
-        guard !scoped.isEmpty else {
-            selectedProjectSlug = ""
-            store.selectedWorkspaceUri = ""
-            return
-        }
-        if let current = scoped.first(where: { $0.id == selectedProjectSlug })
-            ?? scoped.first(where: { $0.name == selectedProjectSlug }) {
-            selectedProjectSlug = current.id
-            if store.selectedProjectId != current.id {
-                store.selectedProjectId = current.id
+        if let resolved = resolvedSelectedProject {
+            if store.selectedProjectId.isEmpty {
+                store.selectedProjectId = resolved.id
             }
-            if store.selectedWorkspaceUri != current.workspaceUri {
-                store.selectedWorkspaceUri = current.workspaceUri
-            }
-            return
-        }
-        let preferred: ProjectWorkspace? = {
-            if let storeMatch = scoped.first(where: { $0.id == store.selectedProjectId }) {
-                return storeMatch
-            }
-            if selectedHost == .antigravityCloud {
-                return scoped.first(where: { $0.runtime == .cloud }) ?? scoped.first
-            }
-            return scoped.first(where: { $0.runtime != .cloud }) ?? scoped.first
-        }()
-        if let preferred {
-            selectedProjectSlug = preferred.id
-            if store.selectedProjectId != preferred.id {
-                store.selectedProjectId = preferred.id
-            }
-            if store.selectedWorkspaceUri != preferred.workspaceUri {
-                store.selectedWorkspaceUri = preferred.workspaceUri
+            if store.selectedWorkspaceUri != resolved.workspaceUri {
+                store.selectedWorkspaceUri = resolved.workspaceUri
             }
         }
     }
 
     private var activeHomeSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if isHomeSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isSelectedProjectCloud,
+                isNewConversation: true
+            )
+        }
         return store.filteredSlashCommands(
             for: homeDraftText,
             isRemoteOverride: isSelectedProjectCloud,
@@ -432,6 +415,7 @@ public struct AgentsHomeViewController: View {
     }
 
     private func handleHomeSlashSelection(_ cmd: SlashCommandItem) {
+        isHomeSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             homeDraftText = ""
             dismissHomeKeyboard()
@@ -478,6 +462,7 @@ public struct AgentsHomeViewController: View {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
+                .antigravityDismissKeyboardOnTap()
 
             // Main Home Canvas: Status/Error Banners + Centered Hero Greeting (`Main.png`).
             // Avoid wrapping the docked composer in a `GeometryReader` + fixed-frame `ZStack`
@@ -565,6 +550,7 @@ public struct AgentsHomeViewController: View {
                     Spacer(minLength: 8)
                 }
                 .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .antigravityDismissKeyboardOnTap(isEnabled: !isAutocompleteOpen)
             }
             .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .clipped()
@@ -586,6 +572,7 @@ public struct AgentsHomeViewController: View {
                         },
                         onDismiss: {
                             store.isSlashPopupDismissedManually = true
+                            isHomeSlashPopupForced = false
                         }
                     )
                     .padding(.horizontal, 14)
@@ -603,6 +590,17 @@ public struct AgentsHomeViewController: View {
                         maxHeight: popupMaxHeight,
                         onSelectCandidate: { candidate in
                             handleHomeMentionSelection(candidate)
+                        },
+                        onSelectGoogleDrive: {
+                            if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                                let base = MentionAutocompleteEngine.applySelection(toDraft: homeDraftText)
+                                homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                                isHomeMentionPopupDismissed = false
+                            } else {
+                                isHomeMentionPopupDismissed = true
+                                dismissHomeKeyboard()
+                                store.openGlobalCustomizations()
+                            }
                         },
                         onDismiss: {
                             isHomeMentionPopupDismissed = true
@@ -648,6 +646,7 @@ public struct AgentsHomeViewController: View {
             }
             store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
+            isHomeSlashPopupForced = false
         }
         .onChange(of: store.homeDraftText) { _, newValue in
             if homeDraftText != newValue {
@@ -665,14 +664,14 @@ public struct AgentsHomeViewController: View {
         }
         .onChange(of: store.selectedProjectId) { _, newProjectId in
             if AntigravityCloudDetector.isExplicitNoProjectSelection(newProjectId) {
-                selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
                 if !store.selectedWorkspaceUri.isEmpty {
                     store.selectedWorkspaceUri = ""
                 }
             } else if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
-                selectedProjectSlug = matched.id
-            } else {
-                selectedProjectSlug = newProjectId
+                if store.selectedWorkspaceUri != matched.workspaceUri {
+                    store.selectedWorkspaceUri = matched.workspaceUri
+                }
+            } else if newProjectId.isEmpty {
                 syncSelectedProjectWithLiveStore()
             }
         }
@@ -997,9 +996,10 @@ public struct AgentsHomeViewController: View {
                     || (resolvedSelectedProject == nil && usesLiveStoreData && !store.isSwitchingHost && !store.isRefreshingSelectedHost)
                 Menu {
                     Button {
-                        selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedWorkspaceUri = ""
+                        store.selectHomeProject(
+                            AntigravityCloudDetector.noProjectDisplayName,
+                            workspaceUri: ""
+                        )
                     } label: {
                         if isNoProjectActive {
                             Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
@@ -1035,9 +1035,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Local", "本地")) {
                                 ForEach(localProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")
@@ -1052,9 +1050,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Cloud", "云端")) {
                                 ForEach(cloudProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")
@@ -1154,6 +1150,21 @@ public struct AgentsHomeViewController: View {
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
+                onRequestOpenMentions: { token in
+                    isHomeSlashPopupForced = false
+                    homeDraftText = MentionAutocompleteEngine.appendMentionTrigger(toDraft: homeDraftText, token: token)
+                    isHomeMentionPopupDismissed = false
+                },
+                onRequestOpenActions: {
+                    isHomeMentionPopupDismissed = true
+                    store.isSlashPopupDismissedManually = false
+                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: homeDraftText) {
+                        homeDraftText = prepared
+                        isHomeSlashPopupForced = false
+                    } else {
+                        isHomeSlashPopupForced = true
+                    }
+                },
                 onSubmitDraft: { promptText in
                     homeDraftText = ""
                     store.homeDraftText = ""
@@ -1165,12 +1176,21 @@ public struct AgentsHomeViewController: View {
                             ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
                     }()
                     let attachments = store.composerAttachments
-                    let cleanTitle = String(promptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                    let workflowPrefix = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let trimmedPrompt = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let combinedPrompt: String = {
+                        if workflowPrefix.isEmpty { return trimmedPrompt }
+                        if trimmedPrompt.isEmpty { return workflowPrefix }
+                        if trimmedPrompt.lowercased().hasPrefix(workflowPrefix.lowercased()) { return trimmedPrompt }
+                        return "\(workflowPrefix) \(trimmedPrompt)"
+                    }()
+                    store.composerWorkflowCommand = nil
+                    let cleanTitle = String(combinedPrompt.prefix(48))
                     let fallbackTitle = attachments.first?.label ?? lang.t("New Conversation", "新建对话")
                     _ = store.createConversationInProject(
                         slug,
                         title: cleanTitle.isEmpty ? fallbackTitle : cleanTitle,
-                        initialPrompt: promptText,
+                        initialPrompt: combinedPrompt,
                         initialAttachments: attachments,
                         isCloudOverride: isSelectedProjectCloud
                     )
