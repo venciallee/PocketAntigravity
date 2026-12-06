@@ -79,7 +79,21 @@ public data class ResolvedEmbedResource(
             normalizedPath.lowercase().endsWith(".svg")
 
     public val isImage: Boolean
-        get() = mimeType.lowercase().startsWith("image/")
+        get() = (mimeType.lowercase().startsWith("image/") && !isSvg) ||
+            normalizedPath.lowercase().let { p ->
+                p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") ||
+                    p.endsWith(".webp") || p.endsWith(".gif") || p.endsWith(".heic") ||
+                    p.endsWith(".bmp") || p.endsWith(".ico")
+            }
+
+    public val isVideo: Boolean
+        get() = mimeType.lowercase().startsWith("video/") ||
+            normalizedPath.lowercase().let { p ->
+                p.endsWith(".mp4") || p.endsWith(".mov") || p.endsWith(".webm") || p.endsWith(".m4v")
+            }
+
+    public val isPdf: Boolean
+        get() = mimeType.lowercase().contains("pdf") || normalizedPath.lowercase().endsWith(".pdf")
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -116,6 +130,16 @@ public data class ResolvedEmbedResource(
             return s
         }
 
+        public fun toFileUriIfLocalPath(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return trimmed
+            if (trimmed.contains("://")) {
+                return trimmed.substringBefore('#').substringBefore('?')
+            }
+            val cleaned = trimmed.substringBefore('#').substringBefore('?')
+            return if (cleaned.startsWith("/")) "file://$cleaned" else "file:///$cleaned"
+        }
+
         public fun inferredMimeType(rawPathOrUri: String): String {
             val lower = normalizePath(rawPathOrUri).lowercase()
             return when {
@@ -125,6 +149,17 @@ public data class ResolvedEmbedResource(
                 lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
                 lower.endsWith(".webp") -> "image/webp"
                 lower.endsWith(".gif") -> "image/gif"
+                lower.endsWith(".heic") -> "image/heic"
+                lower.endsWith(".bmp") -> "image/bmp"
+                lower.endsWith(".ico") -> "image/x-icon"
+                lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+                lower.endsWith(".mov") -> "video/quicktime"
+                lower.endsWith(".webm") -> "video/webm"
+                lower.endsWith(".pdf") -> "application/pdf"
+                lower.endsWith(".mp3") -> "audio/mpeg"
+                lower.endsWith(".wav") -> "audio/wav"
+                lower.endsWith(".m4a") -> "audio/mp4"
+                lower.endsWith(".ogg") -> "audio/ogg"
                 lower.endsWith(".md") || lower.endsWith(".markdown") -> "text/markdown"
                 lower.endsWith(".json") -> "application/json"
                 lower.endsWith(".css") -> "text/css"
@@ -143,6 +178,24 @@ public data class ResolvedEmbedResource(
                 lower.endsWith(".mmd") ||
                 lower.endsWith(".mermaid") ||
                 lower.endsWith(".json")
+        }
+
+        public fun isPreviewableArtifactPath(rawPathOrUri: String): Boolean {
+            val lower = normalizePath(rawPathOrUri).lowercase()
+            return isEmbeddableTextArtifactPath(rawPathOrUri) ||
+                lower.endsWith(".png") ||
+                lower.endsWith(".jpg") ||
+                lower.endsWith(".jpeg") ||
+                lower.endsWith(".webp") ||
+                lower.endsWith(".gif") ||
+                lower.endsWith(".heic") ||
+                lower.endsWith(".bmp") ||
+                lower.endsWith(".ico") ||
+                lower.endsWith(".mp4") ||
+                lower.endsWith(".mov") ||
+                lower.endsWith(".webm") ||
+                lower.endsWith(".m4v") ||
+                lower.endsWith(".pdf")
         }
 
         public fun decodeDataUri(rawUri: String): ResolvedEmbedResource? {

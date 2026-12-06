@@ -65,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -1005,7 +1006,26 @@ fun RichArtifactViewerSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
+    val embedResolver = dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver.current
     var showRawNotebook by remember { mutableStateOf(false) }
+    var resolvedResource by remember(artifact.artifactPath) {
+        mutableStateOf<dev.antigravity.shared.model.ResolvedEmbedResource?>(null)
+    }
+    var isLoadingResource by remember(artifact.artifactPath) { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(artifact.artifactPath, embedResolver) {
+        val needsRemote = artifact.content.isBlank() ||
+            artifact.kind == ArtifactKind.IMAGE_ASSET ||
+            artifact.kind == ArtifactKind.VIDEO_ASSET ||
+            artifact.kind == ArtifactKind.PDF_DOCUMENT
+        if (!needsRemote || embedResolver == null) return@LaunchedEffect
+        isLoadingResource = true
+        try {
+            resolvedResource = embedResolver(artifact.artifactPath)
+        } finally {
+            isLoadingResource = false
+        }
+    }
 
     Surface(
         modifier = modifier
@@ -1149,94 +1169,184 @@ fun RichArtifactViewerSheet(
                     }
 
                     ArtifactKind.PDF_DOCUMENT -> {
-                        AntigravitySurfaceCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(16.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val pdfBytes = resolvedResource?.binaryData ?: remember(artifact.content) {
+                            runCatching {
+                                if (artifact.content.isNotBlank()) android.util.Base64.decode(artifact.content, android.util.Base64.DEFAULT) else null
+                            }.getOrNull()
+                        }
+                        if (pdfBytes != null && pdfBytes.isNotEmpty()) {
+                            dev.antigravity.android.core.ui.components.SandboxedPdfPreviewView(
+                                pdfBytes = pdfBytes,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (isLoadingResource) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                        } else {
+                            AntigravitySurfaceCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(16.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PictureAsPdf,
-                                    contentDescription = tr("PDF Document", "PDF 文档"),
-                                    tint = colors.statusError,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                                Column {
-                                    Text(
-                                        text = artifact.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.inkReading,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureAsPdf,
+                                        contentDescription = tr("PDF Document", "PDF 文档"),
+                                        tint = colors.statusError,
+                                        modifier = Modifier.size(24.dp),
                                     )
-                                    Text(
-                                        text = artifact.summary.ifBlank { tr("PDF Document Preview", "PDF 文档预览") },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkSecondary,
-                                    )
+                                    Column {
+                                        Text(
+                                            text = artifact.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.inkReading,
+                                        )
+                                        Text(
+                                            text = artifact.summary.ifBlank { tr("PDF Document Preview", "PDF 文档预览") },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    ArtifactKind.IMAGE_ASSET, ArtifactKind.VIDEO_ASSET -> {
-                        AntigravitySurfaceCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(16.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = tr("Media Asset", "媒体资源"),
-                                    tint = colors.accentPeriwinkle,
-                                    modifier = Modifier.size(24.dp),
+                    ArtifactKind.IMAGE_ASSET -> {
+                        val imageBitmap = remember(resolvedResource?.binaryData, artifact.content) {
+                            resolvedResource?.binaryData?.let { bytes ->
+                                dev.antigravity.android.core.ui.components.AntigravityAndroidImageCache.decodeBytesSync(
+                                    cacheKey = "art-img:${artifact.artifactPath}:${bytes.size}",
+                                    bytes = bytes,
+                                    isThumbnail = false,
                                 )
-                                Column {
-                                    Text(
-                                        text = artifact.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.inkReading,
+                            } ?: dev.antigravity.android.core.ui.components.AntigravityAndroidImageCache.decodeBase64Sync(
+                                cacheKey = "art-img-b64:${artifact.artifactPath}:${artifact.content.length}",
+                                base64Data = artifact.content.takeIf { it.isNotBlank() },
+                                isThumbnail = false,
+                            )
+                        }
+                        if (imageBitmap != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = imageBitmap,
+                                contentDescription = artifact.title,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceCodeBlock),
+                            )
+                        } else if (isLoadingResource) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                        } else {
+                            AntigravitySurfaceCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(16.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Image,
+                                        contentDescription = tr("Image Asset", "图片资源"),
+                                        tint = colors.accentPeriwinkle,
+                                        modifier = Modifier.size(24.dp),
                                     )
-                                    Text(
-                                        text = artifact.summary.ifBlank { artifact.artifactPath },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkSecondary,
-                                    )
+                                    Column {
+                                        Text(
+                                            text = artifact.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.inkReading,
+                                        )
+                                        Text(
+                                            text = artifact.summary.ifBlank { artifact.artifactPath },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
                                 }
+                            }
+                        }
+                    }
+
+                    ArtifactKind.VIDEO_ASSET -> {
+                        val videoBytes = resolvedResource?.binaryData
+                        val remoteUrl = artifact.content.takeIf {
+                            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                        }
+                        if ((videoBytes != null && videoBytes.isNotEmpty()) || remoteUrl != null) {
+                            dev.antigravity.android.core.ui.components.SandboxedVideoPreviewPlayer(
+                                binaryData = videoBytes,
+                                remoteUrl = remoteUrl,
+                                fileNameHint = artifact.title.ifBlank { artifact.artifactPath },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(320.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            )
+                        } else if (isLoadingResource) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                        } else {
+                            AntigravitySurfaceCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(16.dp),
+                            ) {
+                                Text(
+                                    text = tr("Video preview unavailable: ${artifact.title}", "暂无法预览视频：${artifact.title}"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
                             }
                         }
                     }
 
                     ArtifactKind.GENERATIVE_UI_HTML, ArtifactKind.URL_BOOKMARK -> {
-                        AntigravitySurfaceCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(14.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        val effectiveContent = artifact.content.ifBlank { resolvedResource?.textContent.orEmpty() }
+                        val isRemoteUrl = effectiveContent.trim().startsWith("http://", ignoreCase = true) ||
+                            effectiveContent.trim().startsWith("https://", ignoreCase = true)
+                        val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+                        if (effectiveContent.isBlank() && isLoadingResource) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                        } else if (effectiveContent.isNotBlank()) {
+                            dev.antigravity.android.core.ui.components.SandboxedHtmlWidgetWebView(
+                                htmlContent = if (isRemoteUrl) null else dev.antigravity.android.core.ui.components.AndroidEmbedHtmlWrapper.wrapHtml(effectiveContent, isDark),
+                                remoteUrl = if (isRemoteUrl) effectiveContent.trim() else null,
+                                isDarkMode = isDark,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(480.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            )
+                        } else {
+                            AntigravitySurfaceCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(14.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Public,
-                                    contentDescription = tr("Interactive HTML", "交互式 HTML"),
-                                    tint = colors.accentPeriwinkle,
-                                    modifier = Modifier.size(20.dp),
-                                )
                                 Text(
-                                    text = tr("Interactive HTML / Bookmark Artifact", "交互式 HTML / 书签产物"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.inkReading,
+                                    text = tr("Interactive HTML preview unavailable.", "暂无法预览交互式 HTML。"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = artifact.content.take(1200),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.inkSecondary,
-                            )
                         }
                     }
 

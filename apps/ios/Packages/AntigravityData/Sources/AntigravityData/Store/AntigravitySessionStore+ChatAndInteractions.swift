@@ -301,6 +301,9 @@ extension AntigravitySessionStore {
         lastFailedSendByCascadeId.removeValue(forKey: activeCascadeId)
 
         let now = Date()
+        let optimisticMedia = composerAttachments.enumerated().compactMap { idx, chip in
+            StepMediaAttachment.fromComposerChip(chip, index: idx)
+        }
         let userStep = CascadeStep(
             cascadeId: activeCascadeId,
             stepIndex: nextIndex,
@@ -309,6 +312,7 @@ extension AntigravitySessionStore {
             createdAt: now,
             userInput: messageBody,
             attachedMentions: mentionLabels,
+            attachedMedia: optimisticMedia,
             isQueuedInOutbox: false,
             deliveryStrategy: resolvedDeliveryStrategy,
             recordedExecutionMode: selectedModelConfig.mode,

@@ -433,6 +433,144 @@ public struct ErrorMessagePresentation: Sendable, Equatable {
     }
 }
 
+public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public var mimeType: String
+    public var inlineBase64Data: String?
+    public var thumbnailBase64Data: String?
+    public var uri: String?
+
+    public init(
+        id: String,
+        label: String,
+        mimeType: String = "image/jpeg",
+        inlineBase64Data: String? = nil,
+        thumbnailBase64Data: String? = nil,
+        uri: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.mimeType = mimeType
+        self.inlineBase64Data = inlineBase64Data
+        self.thumbnailBase64Data = thumbnailBase64Data
+        self.uri = uri
+    }
+
+    public var isImage: Bool {
+        mimeType.lowercased().hasPrefix("image/")
+            || Self.hasImageExtension(label)
+            || Self.hasImageExtension(uri)
+    }
+
+    public var hasInlineVisualData: Bool {
+        !(inlineBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(thumbnailBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg",
+    ]
+
+    public static func hasImageExtension(_ pathOrName: String?) -> Bool {
+        guard let raw = pathOrName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return false
+        }
+        let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+        let withoutFragment = clean.split(separator: "#", maxSplits: 1).first.map(String.init) ?? clean
+        let ext = (withoutFragment as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && imageExtensions.contains(ext)
+    }
+
+    public static func fromComposerChip(_ chip: ComposerAttachmentChip, index: Int = 0) -> StepMediaAttachment? {
+        let isImageChip = chip.kind == .imageScreenshot
+            || (chip.mimeType?.lowercased().hasPrefix("image/") == true)
+            || hasImageExtension(chip.label)
+        let b64 = chip.inlineBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isImageChip && (b64?.isEmpty ?? true) {
+            return nil
+        }
+        let mime: String = {
+            if let explicit = chip.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            switch chip.kind {
+            case .imageScreenshot: return "image/jpeg"
+            case .pdfDocument: return "application/pdf"
+            case .audioRecording: return "audio/m4a"
+            case .videoClip: return "video/mp4"
+            default: return "application/octet-stream"
+            }
+        }()
+        let lowerUri = chip.targetUri.lowercased()
+        let safeUri: String? = (lowerUri.hasPrefix("http://")
+            || lowerUri.hasPrefix("https://")
+            || lowerUri.hasPrefix("file://")
+            || lowerUri.hasPrefix("data:")) ? chip.targetUri : nil
+        return StepMediaAttachment(
+            id: chip.id.isEmpty ? "media-\(index)-\(chip.label)" : chip.id,
+            label: chip.label.isEmpty ? "image-\(index + 1)" : chip.label,
+            mimeType: mime,
+            inlineBase64Data: (b64?.isEmpty == false) ? b64 : nil,
+            thumbnailBase64Data: nil,
+            uri: safeUri
+        )
+    }
+
+    public static func mergeAttachmentLists(
+        remote: [StepMediaAttachment],
+        local: [StepMediaAttachment]
+    ) -> [StepMediaAttachment] {
+        guard !local.isEmpty else { return remote }
+        guard !remote.isEmpty else { return local }
+        return remote.enumerated().map { idx, item in
+            if item.hasInlineVisualData { return item }
+            let matchedLocal = local.first(where: {
+                $0.hasInlineVisualData && $0.label.caseInsensitiveCompare(item.label) == .orderedSame
+            }) ?? (idx < local.count && local[idx].hasInlineVisualData ? local[idx] : nil)
+            guard let matchedLocal else { return item }
+            return StepMediaAttachment(
+                id: item.id,
+                label: item.label,
+                mimeType: item.mimeType.isEmpty ? matchedLocal.mimeType : item.mimeType,
+                inlineBase64Data: item.inlineBase64Data ?? matchedLocal.inlineBase64Data,
+                thumbnailBase64Data: item.thumbnailBase64Data ?? matchedLocal.thumbnailBase64Data,
+                uri: item.uri ?? matchedLocal.uri
+            )
+        }
+    }
+
+    public static func preserveLocalMediaAcrossSync(
+        previous: [CascadeStep],
+        incoming: [CascadeStep]
+    ) -> [CascadeStep] {
+        guard !previous.isEmpty && !incoming.isEmpty else { return incoming }
+        let prevMediaSteps = previous.filter {
+            $0.type == .userInput && $0.attachedMedia.contains(where: \.hasInlineVisualData)
+        }
+        guard !prevMediaSteps.isEmpty else { return incoming }
+        let prevByIndex = Dictionary(uniqueKeysWithValues: prevMediaSteps.map { ($0.stepIndex, $0) })
+        return incoming.map { step in
+            guard step.type == .userInput else { return step }
+            let alreadyComplete = !step.attachedMedia.isEmpty && step.attachedMedia.allSatisfy(\.hasInlineVisualData)
+            if alreadyComplete { return step }
+            let matchedLocal = prevByIndex[step.stepIndex] ?? prevMediaSteps.first(where: { local in
+                let localText = (local.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let remoteText = (step.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let textMatches = !localText.isEmpty && localText == remoteText
+                let mentionMatches = local.attachedMedia.contains { m in
+                    step.attachedMentions.contains { $0.caseInsensitiveCompare(m.label) == .orderedSame }
+                }
+                return textMatches || mentionMatches
+            })
+            guard let matchedLocal else { return step }
+            var enriched = step
+            enriched.attachedMedia = mergeAttachmentLists(remote: step.attachedMedia, local: matchedLocal.attachedMedia)
+            return enriched
+        }
+    }
+}
+
 /// Represents a single step in a Cascade trajectory (`gemini_coder.Step`).
 public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(cascadeId)-\(stepIndex)" }
@@ -443,6 +581,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: Date
     public var userInput: String?
     public var attachedMentions: [String]
+    public var attachedMedia: [StepMediaAttachment]
     public var isQueuedInOutbox: Bool
     public var deliveryStrategy: MessageDeliveryStrategy
     public var plannerResponse: PlannerResponsePayload?
@@ -473,6 +612,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         createdAt: Date = Date(),
         userInput: String? = nil,
         attachedMentions: [String] = [],
+        attachedMedia: [StepMediaAttachment] = [],
         isQueuedInOutbox: Bool = false,
         deliveryStrategy: MessageDeliveryStrategy = .unspecified,
         plannerResponse: PlannerResponsePayload? = nil,
@@ -500,6 +640,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.userInput = userInput
         self.attachedMentions = attachedMentions
+        self.attachedMedia = attachedMedia
         self.isQueuedInOutbox = isQueuedInOutbox
         self.deliveryStrategy = deliveryStrategy
         self.plannerResponse = plannerResponse
@@ -522,7 +663,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case cascadeId, stepIndex, type, status, createdAt, userInput, attachedMentions, isQueuedInOutbox, deliveryStrategy
+        case cascadeId, stepIndex, type, status, createdAt, userInput, attachedMentions, attachedMedia, isQueuedInOutbox, deliveryStrategy
         case plannerResponse, taskBoundary, runCommand, codeAction, viewFile, search, errorMessage, requestedInteraction
         case recordedExecutionMode, recordedModelId, subagent, dynamicWorkflow, swarmBoard, mcpToolCall
         case voiceSummary, rawTypeName, fallbackSummary
@@ -537,6 +678,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         self.userInput = try c.decodeIfPresent(String.self, forKey: .userInput)
         self.attachedMentions = try c.decodeIfPresent([String].self, forKey: .attachedMentions) ?? []
+        self.attachedMedia = try c.decodeIfPresent([StepMediaAttachment].self, forKey: .attachedMedia) ?? []
         self.isQueuedInOutbox = try c.decodeIfPresent(Bool.self, forKey: .isQueuedInOutbox) ?? false
         self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
         self.plannerResponse = try c.decodeIfPresent(PlannerResponsePayload.self, forKey: .plannerResponse)
@@ -745,7 +887,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         switch type {
         case .userInput:
             let hasText = !(userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            return hasText || !attachedMentions.isEmpty
+            return hasText || !attachedMentions.isEmpty || !attachedMedia.isEmpty
         case .plannerResponse, .notifyUser:
             let hasResponse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let hasThinking = !(plannerResponse?.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

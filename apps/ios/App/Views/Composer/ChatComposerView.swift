@@ -62,6 +62,7 @@ public struct ChatComposerView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
+    @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
     @State private var voiceManager = VoiceInputManager()
     @State private var isMentionPopupDismissed: Bool = false
     @State private var voiceEditHandoffHighlight: Bool = false
@@ -814,6 +815,23 @@ public struct ChatComposerView: View {
                 )
             }
         }
+        #if os(iOS)
+        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #else
+        .sheet(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #endif
     }
 
     private func openComposerSheet(_ sheet: ComposerModalSheet) {
@@ -913,15 +931,22 @@ public struct ChatComposerView: View {
            chip.kind == .imageScreenshot,
            let uiImage = Self.cachedThumbnailImage(for: chip) {
             ZStack(alignment: .topTrailing) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
+                Button {
+                    openComposerImagePreview(startingAt: chip)
+                } label: {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94, pressedOpacity: 0.90))
+                .accessibilityLabel(lang.t("Preview image \(label)", "预览图片 \(label)"))
+                .accessibilityIdentifier("composer-image-preview-\(label)")
 
                 Button {
                     attachedChipLabels.removeAll { $0 == label }
@@ -940,9 +965,11 @@ public struct ChatComposerView: View {
                 .buttonStyle(.plain)
                 .offset(x: 4, y: -4)
                 .accessibilityLabel(lang.t("Remove image \(label)", "移除图片 \(label)"))
+                .accessibilityIdentifier("composer-image-remove-\(label)")
             }
             .padding(.top, 4)
             .padding(.trailing, 4)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer-image-chip-\(label)")
         } else {
             textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
@@ -950,6 +977,18 @@ public struct ChatComposerView: View {
         #else
         textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
         #endif
+    }
+
+    private func openComposerImagePreview(startingAt tappedChip: ComposerAttachmentChip) {
+        let imageChips = store.composerAttachments.filter {
+            $0.kind == .imageScreenshot && !($0.inlineBase64Data ?? "").isEmpty
+        }
+        let items = imageChips.map(ImagePreviewItem.fromComposerChip)
+        guard !items.isEmpty else { return }
+        let startIndex = imageChips.firstIndex(where: { $0.id == tappedChip.id || $0.label == tappedChip.label }) ?? 0
+        AntigravityHaptics.selection()
+        dismissComposerKeyboard()
+        imagePreviewPresentation = ImagePreviewPresentation(items: items, initialIndex: startIndex)
     }
 
     private func textAttachmentChipButton(label: String, isMedia: Bool) -> some View {

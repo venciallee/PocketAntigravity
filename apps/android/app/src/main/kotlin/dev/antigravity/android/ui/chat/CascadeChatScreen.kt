@@ -149,9 +149,15 @@ import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverl
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.AntigravityWorkingIndicator
 import dev.antigravity.android.core.ui.components.DiffCounterBadge
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog
+import dev.antigravity.android.core.ui.components.ImagePreviewItem
+import dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver
 import dev.antigravity.android.core.ui.components.MarkdownContentView
+import dev.antigravity.android.core.ui.components.RemoteArtifactPreviewDialog
 import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.StepMediaThumbnailTile
 import dev.antigravity.android.core.ui.components.animateScrollToBottom
 import dev.antigravity.android.core.ui.components.rememberIsLazyListContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
@@ -1896,6 +1902,14 @@ fun CascadeChatScreen(
                         }
                 }
 
+                val embedResourceResolver = remember(coordinator, activeCascadeId) {
+                    val fn: suspend (String) -> dev.antigravity.shared.model.ResolvedEmbedResource? = { uri ->
+                        coordinator.resolveEmbedResource(uri = uri, cascadeId = activeCascadeId)
+                    }
+                    fn
+                }
+
+                CompositionLocalProvider(LocalEmbedResourceResolver provides embedResourceResolver) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -2077,6 +2091,7 @@ fun CascadeChatScreen(
                             )
                         }
                     }
+                }
                 }
 
                 AntigravityScrollToBottomOverlay(
@@ -2749,6 +2764,19 @@ private fun CascadeStepItemView(
             )
         }
 
+        // 6b. Generated Image Step
+        step.type == CortexStepType.GENERATE_IMAGE -> {
+            val prose = step.plannerResponse?.response
+            if (!prose.isNullOrBlank()) {
+                MarkdownContentView(
+                    markdown = prose,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("step-generate-image-${step.stepIndex}"),
+                )
+            }
+        }
+
         // 7. User Input Step (snug pill bubble + Remote Control metadata/action footer)
         step.type == CortexStepType.USER_INPUT -> {
             UserInputStepView(
@@ -2804,8 +2832,43 @@ private fun UserInputStepView(
     val scope = rememberCoroutineScope()
     var didCopy by remember(step.id) { mutableStateOf(false) }
 
+    val imageMedia = remember(step.attachedMedia) { step.attachedMedia.filter { it.isImage } }
+    val nonImageMedia = remember(step.attachedMedia) {
+        step.attachedMedia.filter { !it.isImage && !it.uri.isNullOrBlank() }
+    }
+    val handledMediaLabelsLower = remember(imageMedia, nonImageMedia) {
+        (imageMedia + nonImageMedia).map { it.label.lowercase() }.toSet()
+    }
+    val remainingMentions = remember(step.attachedMentions, handledMediaLabelsLower) {
+        step.attachedMentions.filterNot { it.lowercase() in handledMediaLabelsLower }
+    }
+    var previewMediaStartIndex by remember(step.id) { mutableStateOf<Int?>(null) }
+    var previewArtifactUri by remember(step.id) { mutableStateOf<String?>(null) }
+
+    previewArtifactUri?.let { uri ->
+        RemoteArtifactPreviewDialog(
+            uri = uri,
+            onDismiss = { previewArtifactUri = null },
+        )
+    }
+
+    previewMediaStartIndex?.let { startIdx ->
+        val previewItems = remember(imageMedia) { imageMedia.map(ImagePreviewItem::fromStepMedia) }
+        if (previewItems.isNotEmpty()) {
+            FullScreenImagePreviewDialog(
+                items = previewItems,
+                initialIndex = startIdx.coerceIn(0, previewItems.lastIndex),
+                onDismiss = { previewMediaStartIndex = null },
+            )
+        }
+    }
+
     val text = step.userInput?.takeIf { it.isNotBlank() }
-        ?: "Add a token-bucket limiter to POST /transfers. Per tenant, configurable."
+        ?: if (imageMedia.isEmpty() && step.attachedMentions.isEmpty()) {
+            "Add a token-bucket limiter to POST /transfers. Per tenant, configurable."
+        } else {
+            null
+        }
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -2828,21 +2891,74 @@ private fun UserInputStepView(
                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.5.sp,
-                        lineHeight = 22.sp,
-                    ),
-                    color = colors.inkReading,
-                )
+                if (imageMedia.isNotEmpty()) {
+                    if (imageMedia.size == 1) {
+                        StepMediaThumbnailTile(
+                            media = imageMedia.first(),
+                            width = 210.dp,
+                            height = 150.dp,
+                            cornerRadius = 14.dp,
+                            onClick = { previewMediaStartIndex = 0 },
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            imageMedia.forEachIndexed { idx, media ->
+                                StepMediaThumbnailTile(
+                                    media = media,
+                                    width = 88.dp,
+                                    height = 88.dp,
+                                    cornerRadius = 12.dp,
+                                    onClick = { previewMediaStartIndex = idx },
+                                )
+                            }
+                        }
+                    }
+                }
 
-                if (step.attachedMentions.isNotEmpty()) {
+                if (nonImageMedia.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        step.attachedMentions.forEach { chip ->
+                        nonImageMedia.forEach { media ->
+                            val targetUri = media.uri ?: return@forEach
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfacePopover,
+                                modifier = Modifier.clickable { previewArtifactUri = targetUri },
+                            ) {
+                                Text(
+                                    text = media.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = colors.accentPeriwinkle,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!text.isNullOrBlank()) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            lineHeight = 22.sp,
+                        ),
+                        color = colors.inkReading,
+                    )
+                }
+
+                if (remainingMentions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        remainingMentions.forEach { chip ->
                             Surface(
                                 shape = CircleShape,
                                 color = colors.surfacePopover,
@@ -2928,28 +3044,30 @@ private fun UserInputStepView(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Message", text))
-                            didCopy = true
-                            scope.launch {
-                                delay(1_500L)
-                                didCopy = false
+                if (!text.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Message", text))
+                                didCopy = true
+                                scope.launch {
+                                    delay(1_500L)
+                                    didCopy = false
+                                }
                             }
-                        }
-                        .testTag("btn-user-copy-${step.stepIndex}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = if (didCopy) tr("Copied", "已复制") else tr("Copy message", "复制消息"),
-                        tint = if (didCopy) colors.statusDone else colors.inkSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
+                            .testTag("btn-user-copy-${step.stepIndex}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (didCopy) tr("Copied", "已复制") else tr("Copy message", "复制消息"),
+                            tint = if (didCopy) colors.statusDone else colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
 
                 if (canRevert) {

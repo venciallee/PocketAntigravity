@@ -1505,6 +1505,78 @@ public object DirectOnePlatformCodec {
         writeStringField(4, requestId)
     }.toByteArray()
 
+    /**
+     * Encodes `ReadFileRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+     * - field 1 (`string`): `uri`
+     * - field 2 (`string`): `conversation_id`
+     * - field 3 (`bool`): `user_initiated`
+     * - field 4 (`int64`): `offset`
+     */
+    public fun encodeReadFileRequest(
+        uri: String,
+        conversationId: String = "",
+        userInitiated: Boolean = true,
+        offset: Long = 0L,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, uri)
+        writeStringField(2, conversationId)
+        writeBoolField(3, userInitiated)
+        if (offset > 0L) {
+            writeInt64Field(4, offset)
+        }
+    }.toByteArray()
+
+    public data class DecodedReadFileResponse(
+        val content: ByteArray,
+        val truncated: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is DecodedReadFileResponse) return false
+            return content.contentEquals(other.content) && truncated == other.truncated
+        }
+
+        override fun hashCode(): Int = 31 * content.contentHashCode() + truncated.hashCode()
+    }
+
+    /**
+     * Decodes `ReadFileResponse`:
+     * - field 1 (`bytes`): `content`
+     * - field 3 (`bool`): `truncated`
+     */
+    public fun decodeReadFileResponse(data: ByteArray): DecodedReadFileResponse {
+        val r = Reader(data)
+        val chunks = mutableListOf<ByteArray>()
+        var totalSize = 0
+        var truncated = false
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val bytes = r.readLengthDelimited()
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        chunks.add(bytes)
+                        totalSize += bytes.size
+                    }
+                }
+                field == 3 && wire == 0 -> truncated = (r.readVarint() ?: 0UL) != 0UL
+                else -> r.skipField(wire)
+            }
+        }
+        val merged = if (chunks.size == 1) {
+            chunks[0]
+        } else {
+            ByteArray(totalSize).also { out ->
+                var pos = 0
+                for (c in chunks) {
+                    c.copyInto(out, pos)
+                    pos += c.size
+                }
+            }
+        }
+        return DecodedReadFileResponse(content = merged, truncated = truncated)
+    }
+
     // MARK: - 5. Direct Cloud Streaming (`StreamAgentStateUpdates`) & OnePlatform `PbStreamParser`
 
     public fun encodeStreamAgentStateUpdatesRequest(

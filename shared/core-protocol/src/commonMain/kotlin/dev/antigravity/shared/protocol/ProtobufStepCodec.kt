@@ -27,6 +27,7 @@ import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.SearchPayload
+import dev.antigravity.shared.model.StepMediaAttachment
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
@@ -819,6 +820,7 @@ public object ProtobufStepCodec {
 
         var userInputText: String? = null
         var attachedMentions: List<String> = emptyList()
+        var attachedMedia: List<StepMediaAttachment> = emptyList()
         var recordedMode: CascadeExecutionMode? = null
         var recordedModelId: String? = null
 
@@ -862,19 +864,38 @@ public object ProtobufStepCodec {
                 }
                 (fieldNumber == 10 || fieldNumber == 23 || fieldNumber == 98) && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
+                        val actionSpecData = extractMessageField(nested, 1)
+                        val createFileData = actionSpecData?.let { extractMessageField(it, 2) }
+                        val createFilePathData = createFileData?.let { extractMessageField(it, 2) }
+                        val actionResultData = extractMessageField(nested, 2)
+                        val actionResultEditData = actionResultData?.let { extractMessageField(it, 1) }
+
                         val uri = nonEmpty(extractStringField(nested, 1))
+                            ?: createFilePathData?.let { nonEmpty(extractStringField(it, 1)) }
+                            ?: actionResultEditData?.let {
+                                nonEmpty(extractStringField(it, 8))
+                                    ?: nonEmpty(extractStringField(it, 1))
+                            }
                             ?: nonEmpty(extractNestedStringField(nested, 1, 1))
                             ?: "workspace/file"
-                        val desc = nonEmpty(extractStringField(nested, 4))
+                        val desc = nonEmpty(extractStringField(nested, 26))
+                            ?: nonEmpty(extractStringField(nested, 4))
                             ?: nonEmpty(extractStringField(nested, 2))
                             ?: "Modified file"
                         val lowerUri = uri.lowercase()
-                        val isArtifact = lowerUri.contains("/.gemini/") || lowerUri.contains("/brain/")
+                        val isArtifact = (extractVarintField(nested, 21) ?: 0UL) != 0UL ||
+                            lowerUri.contains("/.gemini/") ||
+                            lowerUri.contains("/brain/")
                         var capturedContent: String? = null
                         if (ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri) || isArtifact) {
+                            val repeatedLines = if (fieldNumber == 23) extractRepeatedStringField(nested, 2) else emptyList()
+                            val joinedWriteLines = repeatedLines.takeIf { it.isNotEmpty() }?.joinToString("\n")
                             val candidates = listOf(
+                                joinedWriteLines,
                                 extractStringField(nested, 2),
                                 extractStringField(nested, 3),
+                                createFileData?.let { extractStringField(it, 1) },
+                                extractStringField(nested, 8),
                                 extractNestedStringField(nested, 1, 2),
                                 extractNestedStringField(nested, 1, 3),
                                 extractNestedStringField(nested, 2, 2),
@@ -911,7 +932,22 @@ public object ProtobufStepCodec {
                 (fieldNumber == 14 || fieldNumber == 22 || fieldNumber == 58) && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
                         nonEmpty(extractStringField(nested, 1))?.let { uri ->
-                            viewFilePayload = ViewFilePayload(fileUri = uri)
+                            var capturedViewContent: String? = null
+                            if (fieldNumber == 14 && ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)) {
+                                val rawContent = nonEmpty(extractStringField(nested, 9))
+                                    ?: nonEmpty(extractStringField(nested, 4))
+                                if (rawContent != null && rawContent.encodeToByteArray().size <= 524_288) {
+                                    capturedViewContent = rawContent
+                                }
+                            }
+                            val startLine = (extractVarintField(nested, 2) ?: 1UL).toInt().coerceAtLeast(1)
+                            val endLine = (extractVarintField(nested, 3) ?: 120UL).toInt().coerceAtLeast(1)
+                            viewFilePayload = ViewFilePayload(
+                                fileUri = uri,
+                                startLine = startLine,
+                                endLine = endLine,
+                                fileContent = capturedViewContent,
+                            )
                             if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.VIEW_FILE
                         }
                     }
@@ -926,9 +962,10 @@ public object ProtobufStepCodec {
                 }
                 fieldNumber == 19 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        val parsed = decodeUserInput(nested)
+                        val parsed = decodeUserInput(nested, defaultIndex)
                         userInputText = parsed.text
                         attachedMentions = parsed.mentions
+                        attachedMedia = parsed.media
                         recordedMode = parsed.mode
                         recordedModelId = parsed.modelId
                         if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.USER_INPUT
@@ -1144,6 +1181,7 @@ public object ProtobufStepCodec {
             createdAtEpochMs = createdAtEpochMs,
             userInput = userInputText,
             attachedMentions = attachedMentions,
+            attachedMedia = attachedMedia,
             plannerResponse = plannerPayload,
             taskBoundary = taskBoundaryPayload,
             runCommand = runCommandPayload,
@@ -1166,16 +1204,18 @@ public object ProtobufStepCodec {
     private data class ParsedUserInput(
         val text: String?,
         val mentions: List<String>,
+        val media: List<StepMediaAttachment>,
         val mode: CascadeExecutionMode?,
         val modelId: String?,
     )
 
-    private fun decodeUserInput(data: ByteArray): ParsedUserInput {
+    private fun decodeUserInput(data: ByteArray, stepIndex: Int = 0): ParsedUserInput {
         val cursor = Cursor()
         var queryText: String? = null
         var userResponseText: String? = null
         val itemTexts = mutableListOf<String>()
         val mentions = mutableListOf<String>()
+        val mediaItems = mutableListOf<StepMediaAttachment>()
         var recordedMode: CascadeExecutionMode? = null
         var recordedModelId: String? = null
 
@@ -1220,17 +1260,256 @@ public object ProtobufStepCodec {
                             }
                         }
                     }
+                fieldNumber == 5 && wireType == 2 -> {
+                    val nested = readLengthDelimited(data, cursor)
+                    if (nested != null) {
+                        val decoded = tryDecodeProtoImageData(nested, stepIndex, mediaItems.size)
+                            ?: tryDecodeProtoMedia(nested, stepIndex, mediaItems.size)
+                        if (decoded != null) {
+                            mediaItems.add(decoded)
+                            if (decoded.label !in mentions) {
+                                mentions.add(decoded.label)
+                            }
+                        }
+                    }
+                }
                 (fieldNumber == 12 || fieldNumber == 13) && wireType == 2 ->
                     readLengthDelimited(data, cursor)?.let { cfgData ->
                         val (m, mid) = decodeCascadeConfig(cfgData)
                         if (m != null) recordedMode = m
                         if (mid != null) recordedModelId = mid
                     }
+                wireType == 2 -> {
+                    val nested = readLengthDelimited(data, cursor)
+                    if (nested != null) {
+                        val decodedMedia = tryDecodeProtoMedia(nested, stepIndex, mediaItems.size)
+                        if (decodedMedia != null) {
+                            mediaItems.add(decodedMedia)
+                            if (decodedMedia.label !in mentions) {
+                                mentions.add(decodedMedia.label)
+                            }
+                        }
+                    }
+                }
                 else -> skipField(wireType, data, cursor)
             }
         }
         val joinedItems = nonEmpty(itemTexts.joinToString("\n"))
-        return ParsedUserInput(userResponseText ?: joinedItems ?: queryText, mentions, recordedMode, recordedModelId)
+        return ParsedUserInput(userResponseText ?: joinedItems ?: queryText, mentions, mediaItems, recordedMode, recordedModelId)
+    }
+
+    private fun tryDecodeProtoImageData(
+        data: ByteArray,
+        stepIndex: Int,
+        mediaIndex: Int,
+    ): StepMediaAttachment? {
+        if (data.size < 6) return null
+        val cursor = Cursor()
+        var base64Data: String? = null
+        var mimeType: String? = null
+        var caption: String? = null
+        var uri: String? = null
+
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: return null
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            when {
+                fieldNumber == 1 && wireType == 2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    base64Data = nonEmpty(bytes.decodeToString())
+                }
+                fieldNumber == 2 && wireType == 2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    val s = bytes.decodeToString().trim()
+                    if (!isValidMediaMimeType(s)) return null
+                    mimeType = s
+                }
+                fieldNumber == 3 && wireType == 2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    caption = nonEmpty(bytes.decodeToString())
+                }
+                fieldNumber == 4 && wireType == 2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    uri = nonEmpty(bytes.decodeToString())
+                }
+                else -> {
+                    if (wireType > 5 || fieldNumber <= 0 || fieldNumber > 32) return null
+                    skipField(wireType, data, cursor)
+                }
+            }
+        }
+        val resolvedMime = mimeType ?: return null
+        if (base64Data == null && uri == null && caption == null) return null
+        val label = caption
+            ?: uri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "image-${mediaIndex + 1}"
+        return StepMediaAttachment(
+            id = "image-$stepIndex-$mediaIndex-$label",
+            label = label,
+            mimeType = resolvedMime,
+            inlineBase64Data = base64Data,
+            thumbnailBase64Data = null,
+            uri = uri,
+        )
+    }
+
+    private fun tryDecodeProtoMedia(
+        data: ByteArray,
+        stepIndex: Int,
+        mediaIndex: Int,
+    ): StepMediaAttachment? {
+        if (data.size < 6) return null
+        val cursor = Cursor()
+        var mimeType: String? = null
+        var inlineBytes: ByteArray? = null
+        var uri: String? = null
+        var legacyField3Uri: String? = null
+        var sourceUri: String? = null
+        var description: String? = null
+        var displayName: String? = null
+        var thumbnailBytes: ByteArray? = null
+
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: return null
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            when {
+                fieldNumber == 1 && wireType == 2 -> { // mime_type
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    val s = bytes.decodeToString().trim()
+                    if (!isValidMediaMimeType(s)) return null
+                    mimeType = s
+                }
+                fieldNumber == 2 && wireType == 2 -> { // inline_data
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    if (bytes.isNotEmpty()) inlineBytes = bytes
+                }
+                fieldNumber == 3 && wireType == 2 -> { // upstream Blobref message, or legacy plain URI
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    val candidate = nonEmpty(bytes.decodeToString())
+                    if (candidate != null && looksLikeMediaUriString(candidate)) {
+                        legacyField3Uri = candidate
+                    }
+                }
+                fieldNumber == 4 && wireType == 2 -> { // description
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    description = nonEmpty(bytes.decodeToString())
+                }
+                fieldNumber == 5 && wireType == 2 -> { // upstream Media.uri (string), or legacy image thumbnail bytes
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    if (bytes.isNotEmpty()) {
+                        if (looksLikeBinaryImageHeader(bytes)) {
+                            if (thumbnailBytes == null) thumbnailBytes = bytes
+                        } else {
+                            val candidate = nonEmpty(bytes.decodeToString())
+                            if (candidate != null && looksLikeMediaUriString(candidate)) {
+                                uri = candidate
+                            }
+                        }
+                    }
+                }
+                fieldNumber == 6 && wireType == 2 -> { // upstream Media.thumbnail (bytes)
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    if (bytes.isNotEmpty()) thumbnailBytes = bytes
+                }
+                fieldNumber == 9 && wireType == 2 -> { // upstream Media.display_name
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    displayName = nonEmpty(bytes.decodeToString())
+                }
+                fieldNumber == 25 && wireType == 2 -> { // upstream Media.source_uri
+                    val bytes = readLengthDelimited(data, cursor) ?: return null
+                    val candidate = nonEmpty(bytes.decodeToString())
+                    if (candidate != null && looksLikeMediaUriString(candidate)) {
+                        sourceUri = candidate
+                    }
+                }
+                else -> {
+                    if (wireType > 5 || fieldNumber <= 0 || fieldNumber > 40) return null
+                    skipField(wireType, data, cursor)
+                }
+            }
+        }
+        val resolvedUri = uri ?: sourceUri ?: legacyField3Uri
+        val resolvedMime = mimeType ?: return null
+        if (inlineBytes == null && thumbnailBytes == null && resolvedUri == null && description == null && displayName == null) return null
+        val label = displayName
+            ?: description
+            ?: resolvedUri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: if (resolvedMime.startsWith("image/", ignoreCase = true)) "image-${mediaIndex + 1}" else "media-${mediaIndex + 1}"
+        return StepMediaAttachment(
+            id = "media-$stepIndex-$mediaIndex-$label",
+            label = label,
+            mimeType = resolvedMime,
+            inlineBase64Data = inlineBytes?.let { encodeStandardBase64(it) },
+            thumbnailBase64Data = thumbnailBytes?.let { encodeStandardBase64(it) },
+            uri = resolvedUri,
+        )
+    }
+
+    private fun looksLikeBinaryImageHeader(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true // PNG
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true // JPEG
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true // GIF8
+        if (bytes.size >= 12 && b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+            (bytes[8].toInt() and 0xFF) == 0x57 &&
+            (bytes[9].toInt() and 0xFF) == 0x45 &&
+            (bytes[10].toInt() and 0xFF) == 0x42 &&
+            (bytes[11].toInt() and 0xFF) == 0x50
+        ) return true // WebP
+        if (b0 == 0x42 && b1 == 0x4D) return true // BMP
+        return false
+    }
+
+    private fun looksLikeMediaUriString(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2048) return false
+        if (trimmed.any { it.code < 32 }) return false
+        val lower = trimmed.lowercase()
+        return lower.startsWith("file://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("http://") ||
+            lower.startsWith("data:") ||
+            trimmed.startsWith("/") ||
+            trimmed.contains("/")
+    }
+
+    private fun isValidMediaMimeType(raw: String): Boolean {
+        val lower = raw.lowercase()
+        val slash = lower.indexOf('/')
+        if (slash <= 0 || slash >= lower.length - 1 || lower.length > 64) return false
+        val prefix = lower.substring(0, slash)
+        if (prefix != "image" && prefix != "audio" && prefix != "video" && prefix != "application") return false
+        for (ch in lower) {
+            val ok = (ch in 'a'..'z') || (ch in '0'..'9') || ch == '/' || ch == '-' || ch == '.' || ch == '+'
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun encodeStandardBase64(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+            sb.append(table[(b0 ushr 2) and 0x3F])
+            sb.append(table[((b0 and 0x03) shl 4) or ((b1 ushr 4) and 0x0F)])
+            sb.append(if (hasB1) table[((b1 and 0x0F) shl 2) or ((b2 ushr 6) and 0x03)] else '=')
+            sb.append(if (hasB2) table[b2 and 0x3F] else '=')
+            i += 3
+        }
+        return sb.toString()
     }
 
     private fun decodeCascadeConfig(data: ByteArray): Pair<CascadeExecutionMode?, String?> {

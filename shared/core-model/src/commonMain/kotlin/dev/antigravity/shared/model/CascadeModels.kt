@@ -293,6 +293,123 @@ public data class ErrorMessagePresentation(
 }
 
 @Serializable
+public data class StepMediaAttachment(
+    public val id: String,
+    public val label: String,
+    public val mimeType: String = "image/jpeg",
+    public val inlineBase64Data: String? = null,
+    public val thumbnailBase64Data: String? = null,
+    public val uri: String? = null,
+) {
+    public val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true) ||
+            hasImageExtension(label) ||
+            hasImageExtension(uri)
+
+    public val hasInlineVisualData: Boolean
+        get() = !inlineBase64Data.isNullOrBlank() || !thumbnailBase64Data.isNullOrBlank()
+
+    public companion object {
+        private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg")
+
+        public fun hasImageExtension(pathOrName: String?): Boolean {
+            if (pathOrName.isNullOrBlank()) return false
+            val clean = pathOrName.substringBefore('?').substringBefore('#').trim()
+            val dot = clean.lastIndexOf('.')
+            if (dot < 0 || dot >= clean.length - 1) return false
+            return clean.substring(dot + 1).lowercase() in IMAGE_EXTENSIONS
+        }
+
+        public fun fromComposerChip(chip: ComposerAttachmentChip, index: Int = 0): StepMediaAttachment? {
+            val isImageChip = chip.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT ||
+                chip.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                hasImageExtension(chip.label)
+            if (!isImageChip && chip.inlinePayload.isNullOrBlank()) return null
+            val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: when (chip.kind) {
+                ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT -> "image/jpeg"
+                ComposerAttachmentChip.Kind.PDF_DOCUMENT -> "application/pdf"
+                ComposerAttachmentChip.Kind.AUDIO_CLIP -> "audio/m4a"
+                ComposerAttachmentChip.Kind.VIDEO_CLIP -> "video/mp4"
+                else -> "application/octet-stream"
+            }
+            val safeUri = chip.targetUri?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true) ||
+                    it.startsWith("file://", ignoreCase = true) ||
+                    it.startsWith("data:", ignoreCase = true)
+            }
+            return StepMediaAttachment(
+                id = chip.id.ifBlank { "media-$index-${chip.label}" },
+                label = chip.label.ifBlank { "image-${index + 1}" },
+                mimeType = mime,
+                inlineBase64Data = chip.inlinePayload?.takeIf { it.isNotBlank() },
+                thumbnailBase64Data = null,
+                uri = safeUri,
+            )
+        }
+
+        /**
+         * Preserves inline image payloads from local/optimistic [USER_INPUT] steps when remote
+         * trajectory snapshots omit `inlineData` or `media` bytes on the confirmed server step.
+         */
+        public fun mergeAttachmentLists(
+            remote: List<StepMediaAttachment>,
+            local: List<StepMediaAttachment>,
+        ): List<StepMediaAttachment> {
+            if (local.isEmpty()) return remote
+            if (remote.isEmpty()) return local
+            return remote.mapIndexed { idx, r ->
+                if (r.hasInlineVisualData) return@mapIndexed r
+                val matchedLocal = local.firstOrNull { l ->
+                    l.hasInlineVisualData && l.label.equals(r.label, ignoreCase = true)
+                } ?: local.getOrNull(idx)?.takeIf { it.hasInlineVisualData }
+                if (matchedLocal != null) {
+                    r.copy(
+                        inlineBase64Data = r.inlineBase64Data ?: matchedLocal.inlineBase64Data,
+                        thumbnailBase64Data = r.thumbnailBase64Data ?: matchedLocal.thumbnailBase64Data,
+                        mimeType = r.mimeType.ifBlank { matchedLocal.mimeType },
+                    )
+                } else {
+                    r
+                }
+            }
+        }
+
+        public fun preserveLocalMediaAcrossSync(
+            previous: List<CascadeStep>,
+            incoming: List<CascadeStep>,
+        ): List<CascadeStep> {
+            if (previous.isEmpty() || incoming.isEmpty()) return incoming
+            val prevMediaSteps = previous.filter { step ->
+                step.type == CortexStepType.USER_INPUT && step.attachedMedia.any { it.hasInlineVisualData }
+            }
+            if (prevMediaSteps.isEmpty()) return incoming
+            val prevByIndex = prevMediaSteps.associateBy { it.stepIndex }
+            return incoming.map { step ->
+                if (step.type != CortexStepType.USER_INPUT) return@map step
+                val alreadyHasInline = step.attachedMedia.isNotEmpty() && step.attachedMedia.all { it.hasInlineVisualData }
+                if (alreadyHasInline) return@map step
+                val matchedLocal = prevByIndex[step.stepIndex]
+                    ?: prevMediaSteps.firstOrNull { local ->
+                        val localText = local.userInput?.trim().orEmpty()
+                        val remoteText = step.userInput?.trim().orEmpty()
+                        val textMatches = localText.isNotEmpty() && localText == remoteText
+                        val mentionMatches = local.attachedMedia.any { m ->
+                            step.attachedMentions.any { it.equals(m.label, ignoreCase = true) }
+                        }
+                        textMatches || mentionMatches
+                    }
+                if (matchedLocal != null) {
+                    step.copy(attachedMedia = mergeAttachmentLists(step.attachedMedia, matchedLocal.attachedMedia))
+                } else {
+                    step
+                }
+            }
+        }
+    }
+}
+
+@Serializable
 public data class CascadeStep(
     public val cascadeId: String,
     public val stepIndex: Int,
@@ -301,6 +418,7 @@ public data class CascadeStep(
     public val createdAtEpochMs: Long = 0L,
     public val userInput: String? = null,
     public val attachedMentions: List<String> = emptyList(),
+    public val attachedMedia: List<StepMediaAttachment> = emptyList(),
     public val isQueuedInOutbox: Boolean = false,
     public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
     public val plannerResponse: PlannerResponsePayload? = null,
@@ -389,7 +507,7 @@ public data class CascadeStep(
             }
             return when (type) {
                 CortexStepType.USER_INPUT ->
-                    !userInput.isNullOrBlank() || attachedMentions.isNotEmpty()
+                    !userInput.isNullOrBlank() || attachedMentions.isNotEmpty() || attachedMedia.isNotEmpty()
                 CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER ->
                     !plannerResponse?.response.isNullOrBlank() ||
                         !plannerResponse?.thinking.isNullOrBlank() ||

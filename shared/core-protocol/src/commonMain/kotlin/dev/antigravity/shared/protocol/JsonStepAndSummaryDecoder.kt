@@ -25,6 +25,7 @@ import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.SearchPayload
+import dev.antigravity.shared.model.StepMediaAttachment
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
@@ -703,6 +704,45 @@ public object JsonStepAndSummaryDecoder {
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             ?.toMutableList()
             ?: mutableListOf()
+        val attachedMedia = mutableListOf<StepMediaAttachment>()
+        fun appendDecodedMediaObject(mediaObj: JsonObject, idx: Int) {
+            val mime = nonEmpty(mediaObj.str("mimeType"))
+                ?: nonEmpty(mediaObj.str("mime_type"))
+                ?: "image/jpeg"
+            val inlineData = nonEmpty(mediaObj.str("inlineData"))
+                ?: nonEmpty(mediaObj.str("inline_data"))
+                ?: nonEmpty(mediaObj.str("inlineBase64Data"))
+                ?: nonEmpty(mediaObj.str("inline_base64_data"))
+            val thumbnailData = nonEmpty(mediaObj.str("thumbnail"))
+                ?: nonEmpty(mediaObj.str("thumbnailBase64Data"))
+                ?: nonEmpty(mediaObj.str("thumbnail_base64_data"))
+            val uri = nonEmpty(mediaObj.str("uri"))
+                ?: nonEmpty(mediaObj.str("fileUri"))
+                ?: nonEmpty(mediaObj.str("file_uri"))
+                ?: nonEmpty(mediaObj.str("url"))
+            val desc = nonEmpty(mediaObj.str("description"))
+                ?: nonEmpty(mediaObj.str("label"))
+                ?: uri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: if (mime.startsWith("image/", ignoreCase = true)) "image-${idx + 1}" else "media-${idx + 1}"
+            if (desc !in mentions) mentions.add(desc)
+            val id = nonEmpty(mediaObj.str("id")) ?: "media-$stepIndex-$idx-$desc"
+            if (attachedMedia.none { it.id == id || (it.label == desc && it.uri == uri && it.inlineBase64Data == inlineData) }) {
+                attachedMedia.add(
+                    StepMediaAttachment(
+                        id = id,
+                        label = desc,
+                        mimeType = mime,
+                        inlineBase64Data = inlineData,
+                        thumbnailBase64Data = thumbnailData,
+                        uri = uri,
+                    )
+                )
+            }
+        }
+        (obj.arr("attachedMedia") ?: obj.arr("attached_media"))?.forEachIndexed { idx, mediaEl ->
+            val mediaObj = mediaEl as? JsonObject ?: return@forEachIndexed
+            appendDecodedMediaObject(mediaObj, idx)
+        }
         var recordedMode: CascadeExecutionMode? = null
         var recordedModelId: String? = null
 
@@ -759,10 +799,7 @@ public object JsonStepAndSummaryDecoder {
             }
             uiObj.arr("media")?.forEachIndexed { idx, mediaEl ->
                 val mediaObj = mediaEl as? JsonObject ?: return@forEachIndexed
-                val desc = nonEmpty(mediaObj.str("description"))
-                    ?: nonEmpty(mediaObj.str("uri"))?.substringAfterLast('/')
-                    ?: if ((mediaObj.str("mimeType") ?: mediaObj.str("mime_type")).orEmpty().startsWith("image/")) "image-${idx + 1}" else "media-${idx + 1}"
-                if (desc !in mentions) mentions.add(desc)
+                appendDecodedMediaObject(mediaObj, idx)
             }
 
             val userCfg = uiObj.obj("userConfig") ?: uiObj.obj("user_config") ?: uiObj.obj("lastUserConfig") ?: uiObj.obj("last_user_config")
@@ -780,7 +817,7 @@ public object JsonStepAndSummaryDecoder {
                     recordedModelId = candModel
                 }
             }
-            if (stepType == CortexStepType.UNSPECIFIED && (userText != null || mentions.isNotEmpty())) {
+            if (stepType == CortexStepType.UNSPECIFIED && (userText != null || mentions.isNotEmpty() || attachedMedia.isNotEmpty())) {
                 stepType = CortexStepType.USER_INPUT
             }
         }
@@ -1314,6 +1351,7 @@ public object JsonStepAndSummaryDecoder {
             createdAtEpochMs = createdAtMs,
             userInput = userText,
             attachedMentions = mentions,
+            attachedMedia = attachedMedia,
             plannerResponse = plannerPayload,
             taskBoundary = taskBoundaryPayload,
             runCommand = runCmdPayload,

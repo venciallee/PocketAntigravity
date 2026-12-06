@@ -402,6 +402,16 @@ enum KmpModelConverters {
             createdAt: createdDate,
             userInput: kmp.userInput,
             attachedMentions: kmp.attachedMentions,
+            attachedMedia: kmp.attachedMedia.map { m in
+                AntigravityData.StepMediaAttachment(
+                    id: m.id,
+                    label: m.label,
+                    mimeType: m.mimeType,
+                    inlineBase64Data: m.inlineBase64Data,
+                    thumbnailBase64Data: m.thumbnailBase64Data,
+                    uri: m.uri
+                )
+            },
             isQueuedInOutbox: kmp.isQueuedInOutbox,
             deliveryStrategy: AntigravityData.MessageDeliveryStrategy.fromRawOrWire(kmp.deliveryStrategy.protoWireName),
             plannerResponse: planner,

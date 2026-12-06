@@ -1071,20 +1071,94 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
 
-        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and enables image-only send
+        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and tapping it opens full-screen preview
         coordinator.workspaceStore.addComposerChip(photoChip)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-image-preview-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+        // Closing preview preserves the attached composer image chip
+        composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
 
-        // Tap Send with empty text + image attachment -> navigates into chat & attaches photo-1.png
+        // Tap Send with empty text + image attachment -> navigates into chat, attaches photo-1.png with thumbnail & preview
         composeRule.onNodeWithTag("btn-home-send").performClick()
         composeRule.waitForIdle()
         assertTrue(
             coordinator.chatState.value.steps.any { step ->
-                step.type == CortexStepType.USER_INPUT && "photo-1.png" in step.attachedMentions
+                step.type == CortexStepType.USER_INPUT &&
+                    "photo-1.png" in step.attachedMentions &&
+                    step.attachedMedia.any { it.label == "photo-1.png" && !it.inlineBase64Data.isNullOrBlank() }
             },
         )
         assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
+
+        // Conversation user bubble renders image thumbnail and opens full-screen lightbox on tap
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24b_conversationAssistantMarkdownImageRendersThumbnailAndPreviewLightbox() {
+        val coordinator = AntigravityCoreCoordinator()
+        val cascadeId = "cas-md-img-preview"
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        coordinator.chatStore.setActiveCascade(cascadeId)
+        coordinator.chatStore.injectDebugSteps(
+            cascadeId = cascadeId,
+            steps = listOf(
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 0,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Rendered diagram:\n\n![System Diagram](data:image/png;base64,$samplePngBase64)",
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val imageThumbNode = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("testTag starts with markdown-image-thumb-") {
+                it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.TestTag) { null }
+                    ?.startsWith("markdown-image-thumb-") == true
+            },
+        )
+        assertTrue(imageThumbNode.fetchSemanticsNodes().isNotEmpty())
+        imageThumbNode[0].performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
     }
 
     @Test
