@@ -46,7 +46,9 @@ class AntigravityAgentsGlanceWidget : GlanceAppWidget() {
         val coordinator = runCatching { AppGraph.coordinator(context) }.getOrNull()
         val summaries = coordinator?.syncState?.value?.summaries.orEmpty()
         val reachableNonArchived = summaries.filter { summary ->
-            !summary.isArchived && (coordinator == null || coordinator.isVerificationMode || coordinator.isHostOnlineForSummary(summary))
+            !summary.isArchived &&
+                (coordinator == null || !coordinator.isUnsentLocalNewConversation(summary.cascadeId)) &&
+                (coordinator == null || coordinator.isVerificationMode || coordinator.isHostOnlineForSummary(summary))
         }
 
         val agentRows = if (reachableNonArchived.isNotEmpty()) {

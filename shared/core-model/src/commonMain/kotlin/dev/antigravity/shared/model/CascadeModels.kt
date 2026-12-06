@@ -241,8 +241,30 @@ public data class CodeActionPayload(
     public val diffPreviewLines: List<String> = emptyList(),
     public val fileContent: String? = null,
 ) {
+    public val hasResolvedFilePath: Boolean
+        get() = !isPlaceholderUri(targetFileUri)
+
     public val fileName: String
-        get() = lastPathComponent(targetFileUri)
+        get() = if (hasResolvedFilePath) lastPathComponent(targetFileUri) else ""
+
+    public val hasMeaningfulDescription: Boolean
+        get() = !isPlaceholderDescription(description)
+
+    public companion object {
+        public fun isPlaceholderUri(uri: String?): Boolean {
+            val trimmed = uri?.trim().orEmpty()
+            return trimmed.isEmpty() ||
+                trimmed.equals("workspace/file", ignoreCase = true) ||
+                trimmed.equals("file://workspace/file", ignoreCase = true)
+        }
+
+        public fun isPlaceholderDescription(description: String?): Boolean {
+            val trimmed = description?.trim().orEmpty()
+            return trimmed.isEmpty() ||
+                trimmed.equals("Modified file", ignoreCase = true) ||
+                trimmed.equals("Updated file", ignoreCase = true)
+        }
+    }
 }
 
 @Serializable
@@ -972,14 +994,10 @@ public sealed interface CascadeDisplayItem {
 
             fun flushBuffer() {
                 if (buffer.isEmpty()) return
-                if (buffer.size == 1 && buffer[0].type == CortexStepType.CODE_ACTION) {
-                    result.add(Single(buffer[0]))
-                } else {
-                    val firstIdx = buffer.first().stepIndex
-                    val lastIdx = buffer.last().stepIndex
-                    val cid = buffer.first().cascadeId
-                    result.add(EvidenceGroup(id = "$cid-group-$firstIdx-$lastIdx", steps = buffer.toList()))
-                }
+                val firstIdx = buffer.first().stepIndex
+                val lastIdx = buffer.last().stepIndex
+                val cid = buffer.first().cascadeId
+                result.add(EvidenceGroup(id = "$cid-group-$firstIdx-$lastIdx", steps = buffer.toList()))
                 buffer.clear()
             }
 

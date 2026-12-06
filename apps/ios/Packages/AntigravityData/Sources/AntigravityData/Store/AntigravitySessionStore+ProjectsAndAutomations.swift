@@ -273,6 +273,7 @@ extension AntigravitySessionStore {
         isCloudOverride: Bool? = nil
     ) -> String {
         discardPendingDraftConversation()
+        discardUnsentEmptyLocalDrafts()
         let hasInitialPayload = (initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             || !initialAttachments.isEmpty
         if !initialAttachments.isEmpty {
@@ -1815,6 +1816,44 @@ extension AntigravitySessionStore {
         composerDraftText = ""
         composerAttachments.removeAll()
         isSlashPopupDismissedManually = false
+    }
+
+    /// Removes unsent local draft conversations (`cas-*` / `cascade-new-*` / `locallyCreatedEmptyCascadeIds`)
+    /// that have no sent messages so abandoned blank drafts never linger in memory, drawers, or disk caches.
+    public func discardUnsentEmptyLocalDrafts(excluding keepCascadeId: String? = nil) {
+        var candidates = Set<String>()
+        for summary in summaries {
+            let cid = summary.cascadeId
+            guard cid != keepCascadeId,
+                  !Self.esddFixtureCascadeIds.contains(cid),
+                  isUnsentLocalNewConversation(cid) else { continue }
+            candidates.insert(cid)
+        }
+        for cid in locallyCreatedEmptyCascadeIds where cid != keepCascadeId {
+            guard !Self.esddFixtureCascadeIds.contains(cid),
+                  isUnsentLocalNewConversation(cid) else { continue }
+            candidates.insert(cid)
+        }
+        if !activeCascadeId.isEmpty,
+           activeCascadeId != keepCascadeId,
+           !Self.esddFixtureCascadeIds.contains(activeCascadeId),
+           isUnsentLocalNewConversation(activeCascadeId) {
+            candidates.insert(activeCascadeId)
+        }
+        guard !candidates.isEmpty else { return }
+        summaries.removeAll { candidates.contains($0.cascadeId) }
+        for cid in candidates {
+            stepsByCascadeId.removeValue(forKey: cid)
+            locallyCreatedEmptyCascadeIds.remove(cid)
+            recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
+            knownCloudCascadeIds.remove(cid)
+            clearPendingPinOverride(cascadeId: cid)
+            conversationPermissionPresets.removeValue(forKey: cid)
+            lastFailedSendByCascadeId.removeValue(forKey: cid)
+            if activeCascadeId == cid {
+                activeCascadeId = ""
+            }
+        }
     }
 
     /// Updates the target project for an unsent draft conversation (matching PC's `No Project ⌄` picker).

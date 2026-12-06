@@ -2344,7 +2344,8 @@ public struct RevertPreviewResult: Codable, Sendable, Equatable {
             guard step.type == .codeAction,
                   step.status == .done,
                   let ca = step.codeAction,
-                  !ca.isArtifactFile else {
+                  !ca.isArtifactFile,
+                  ca.hasResolvedFilePath else {
                 continue
             }
             let uri = ca.targetFileUri.trimmingCharacters(in: .whitespacesAndNewlines)

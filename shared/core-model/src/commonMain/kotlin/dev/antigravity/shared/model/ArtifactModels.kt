@@ -371,7 +371,7 @@ public data class FilePatchDiff(
                     continue
                 }
                 val ca = step.codeAction ?: continue
-                if (ca.isArtifactFile) continue
+                if (ca.isArtifactFile || !ca.hasResolvedFilePath) continue
 
                 val turn = currentTurn.coerceAtLeast(1)
                 val displayPath = cleanDisplayFilePath(ca.targetFileUri)

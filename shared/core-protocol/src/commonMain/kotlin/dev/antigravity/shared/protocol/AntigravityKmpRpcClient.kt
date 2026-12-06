@@ -4463,6 +4463,16 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    private fun needsCodeActionWireRepair(step: CascadeStep): Boolean {
+        if (step.type != CortexStepType.CODE_ACTION) return false
+        val ca = step.codeAction ?: return false
+        if (!ca.hasResolvedFilePath) return true
+        return ca.diffPreviewLines.isEmpty() &&
+            ca.fileContent.isNullOrEmpty() &&
+            ca.additions == 0 &&
+            ca.deletions == 0
+    }
+
     private fun hasStepsNeedingWireRepair(
         steps: List<CascadeStep>,
         allowNonCriticalRepair: Boolean,
@@ -4481,7 +4491,15 @@ public class AntigravityKmpRpcClient(
                     tailSpan <= 24 &&
                     step.type == CortexStepType.UNSPECIFIED &&
                     !step.rawTypeName.isNullOrBlank()
-            if (needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair) {
+            val needsCodeActionRepair =
+                allowNonCriticalRepair &&
+                    tailSpan <= 24 &&
+                    needsCodeActionWireRepair(step)
+            if (needsInteractionRepair ||
+                (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) ||
+                needsStepTypeRepair ||
+                needsCodeActionRepair
+            ) {
                 return true
             }
         }
@@ -4523,6 +4541,24 @@ public class AntigravityKmpRpcClient(
             !matched.errorMessage?.message.isNullOrBlank()
         ) {
             updated = matched
+        } else if (current.type == CortexStepType.CODE_ACTION) {
+            val matchedCa = matched.codeAction
+            if (matchedCa != null) {
+                val curCa = current.codeAction
+                val improvesPath = (curCa == null || !curCa.hasResolvedFilePath) && matchedCa.hasResolvedFilePath
+                val improvesDiff = (curCa?.diffPreviewLines.isNullOrEmpty() && matchedCa.diffPreviewLines.isNotEmpty()) ||
+                    (curCa?.fileContent.isNullOrEmpty() && !matchedCa.fileContent.isNullOrEmpty()) ||
+                    ((curCa?.additions ?: 0) == 0 && (curCa?.deletions ?: 0) == 0 && (matchedCa.additions > 0 || matchedCa.deletions > 0))
+                val improvesDesc = (curCa == null || !curCa.hasMeaningfulDescription) && matchedCa.hasMeaningfulDescription
+                if (improvesPath || improvesDiff || improvesDesc) {
+                    updated = matched
+                }
+            } else if (matched.type != CortexStepType.UNSPECIFIED &&
+                matched.type != CortexStepType.CODE_ACTION &&
+                current.codeAction?.hasResolvedFilePath != true
+            ) {
+                updated = matched
+            }
         }
 
         val recoveredInteraction = matched.requestedInteraction
@@ -4566,7 +4602,14 @@ public class AntigravityKmpRpcClient(
                     tailSpan <= 24 &&
                     step.type == CortexStepType.UNSPECIFIED &&
                     !step.rawTypeName.isNullOrBlank()
-            needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
+            val needsCodeActionRepair =
+                allowNonCriticalRepair &&
+                    tailSpan <= 24 &&
+                    needsCodeActionWireRepair(step)
+            needsInteractionRepair ||
+                (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) ||
+                needsStepTypeRepair ||
+                needsCodeActionRepair
         }
         val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
         val repaired = steps.toMutableList()
@@ -4699,6 +4742,73 @@ public class AntigravityKmpRpcClient(
         }
         applyLearnedWireStepTypesLocally(repaired, hostKey)
         return repaired
+    }
+
+    /**
+     * On-demand targeted JSON repair for a single step (for example when opening a historical
+     * Protobuf-decoded `CODE_ACTION` step in `SingleFileDiffSheet` whose diff lines or file URI
+     * were outside the automatic tail repair window).
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchSingleStepDetailJson(
+        cascadeId: String,
+        stepIndex: Int,
+        instanceUuidOverride: String? = null,
+        allowCrossHostFailover: Boolean = false,
+    ): CascadeStep? {
+        if (cascadeId.isBlank() || stepIndex < 0) return null
+        val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+        val cacheKey = "$hostKey|$cascadeId|$stepIndex"
+        stateMutex.withLock { repairedStepCache[cacheKey] }?.let { cached ->
+            if (!needsCodeActionWireRepair(cached)) return cached
+        }
+
+        val reqBody = buildJsonObject {
+            put("cascadeId", cascadeId)
+            put("stepOffset", stepIndex)
+            if (cascadeId.startsWith("v1/")) {
+                put("backend", "BACKEND_TYPE_REMOTE_AICODE")
+            }
+        }
+        val jsonResp = try {
+            callUnaryJson(
+                method = "GetCascadeTrajectorySteps",
+                body = reqBody,
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = allowCrossHostFailover,
+                perCallTimeoutMs = 4_000L,
+            )
+        } catch (e: AntigravityRpcError.Unauthorized) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+
+        val rawSteps = jsonResp["steps"] as? JsonArray ?: return null
+        var target: CascadeStep? = null
+        val decodedBatch = mutableListOf<CascadeStep>()
+        rawSteps.forEachIndexed { offset, item ->
+            JsonStepAndSummaryDecoder.decodeJsonStep(item, cascadeId, stepIndex + offset)?.let { dec ->
+                decodedBatch.add(dec)
+                if (dec.stepIndex == stepIndex) {
+                    target = dec
+                }
+            }
+        }
+        if (decodedBatch.isNotEmpty()) {
+            stateMutex.withLock {
+                for (step in decodedBatch.take(32)) {
+                    val key = "$hostKey|$cascadeId|${step.stepIndex}"
+                    if (repairedStepCache.size >= 512) {
+                        repairedStepCache.keys.firstOrNull()?.let { repairedStepCache.remove(it) }
+                    }
+                    repairedStepCache[key] = step
+                }
+            }
+        }
+        return target
     }
 
     private suspend fun applyLearnedWireStepTypesLocally(

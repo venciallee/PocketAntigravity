@@ -1322,7 +1322,7 @@ public final class AntigravitySessionStore {
             guard !Task.isCancelled else { return }
             await storeRef.saveProjectedSteps(steps, for: cascadeId)
             await MainActor.run {
-                self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+                _ = self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }
     }
