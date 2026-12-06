@@ -2850,22 +2850,28 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
 
         chatInput.typeText("cloud steer")
-        let midTurnSteerPill = app.descendants(matching: .any)["composer-btn-steer-now"].firstMatch
-        XCTAssertTrue(midTurnSteerPill.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display the inline mid-turn Steer pill")
         let countBeforeCloudQueue = server.sentMessageBodiesSnapshot().count
         XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
         sendButton.tap()
 
         let queuedStrip = app.descendants(matching: .any)["composer-queued-messages-strip"].firstMatch
-        XCTAssertTrue(queuedStrip.waitForExistence(timeout: 5), "Mid-turn Send with default WHEN_IDLE must enqueue follow-up into queued strip")
+        XCTAssertTrue(queuedStrip.waitForExistence(timeout: 5), "Mid-turn Send with default WHEN_IDLE must enqueue follow-up into dimmed queued bubble")
         XCTAssertEqual(
             server.sentMessageBodiesSnapshot().count,
             countBeforeCloudQueue,
             "Queued mid-turn follow-up must not dispatch SendUserCascadeMessage before Steer"
         )
-        let steerQueuedBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'btn-steer-queued-'")).firstMatch
-        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 4), "Queued strip must render btn-steer-queued button")
-        steerQueuedBtn.tap()
+        let queuedBubble = app.buttons["btn-queued-bubble"].firstMatch
+        XCTAssertTrue(queuedBubble.waitForExistence(timeout: 4), "Queued follow-up must render dimmed btn-queued-bubble")
+        queuedBubble.tap()
+        let sendNowMenuBtn = app.buttons["btn-queued-menu-send-now"].firstMatch
+        let sendNowFallbackBtn = app.buttons["Send now"].firstMatch
+        if sendNowMenuBtn.waitForExistence(timeout: 3) {
+            sendNowMenuBtn.tap()
+        } else {
+            XCTAssertTrue(sendNowFallbackBtn.waitForExistence(timeout: 3), "Queued bubble menu must expose Send now action")
+            sendNowFallbackBtn.tap()
+        }
 
         let cloudSteeredVerified = waitUntilCondition(timeout: 8.0) {
             let bodies = server.sentMessageBodiesSnapshot()

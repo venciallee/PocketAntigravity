@@ -660,12 +660,8 @@ fun CascadeChatScreen(
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
         orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
     }
-    var isQueueInlineExpanded by remember(activeCascadeId) { mutableStateOf(false) }
     var showQueuedMessagesSheet by remember(activeCascadeId) { mutableStateOf(false) }
     LaunchedEffect(activeQueuedMessages.size) {
-        if (activeQueuedMessages.size < 2 && isQueueInlineExpanded) {
-            isQueueInlineExpanded = false
-        }
         if (activeQueuedMessages.isEmpty() && showQueuedMessagesSheet) {
             showQueuedMessagesSheet = false
         }
@@ -1472,14 +1468,11 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Compact Queued Follow-Up Tray:
-                // Single breathable bar by default; 2+ items collapse into 1 summary bar with inline expand/collapse & native Bottom Sheet.
+                // Dimmed right-aligned queued message bubble (tap -> native M3 menu -> Bottom Sheet)
                 if (activeQueuedMessages.isNotEmpty()) {
                     QueuedMessagesTray(
                         items = activeQueuedMessages,
                         isStreaming = isCascadeStreaming,
-                        isExpanded = isQueueInlineExpanded,
-                        onToggleExpand = { isQueueInlineExpanded = !isQueueInlineExpanded },
                         onOpenSheet = {
                             keyboardController?.hide()
                             focusManager.clearFocus()
@@ -1488,6 +1481,9 @@ fun CascadeChatScreen(
                         onEditItem = { queued -> restoreQueuedToComposer(queued) },
                         onSteerItem = { queued -> steerOrSendQueued(queued) },
                         onRemoveItem = { queued -> coordinator.removeQueuedMessage(queued.id) },
+                        onClearAll = {
+                            activeQueuedMessages.forEach { coordinator.removeQueuedMessage(it.id) }
+                        },
                         modifier = Modifier
                             .padding(horizontal = 14.dp)
                             .padding(top = 8.dp, bottom = 2.dp),
@@ -6955,9 +6951,9 @@ private fun ChatComposerCard(
                                 isVoiceRecording || isVoiceFinishing ->
                                     tr("Listening…", "正在聆听…")
                                 isMidTurnStreaming && defaultMidTurnIsSteer ->
-                                    tr("Steer the agent or add a follow-up...", "输入引导指令或追问...")
+                                    tr("Steer the agent...", "输入引导指令...")
                                 isMidTurnStreaming ->
-                                    tr("Queue a follow-up or steer...", "输入排队追问或点击引导...")
+                                    tr("Queue a message...", "输入排队消息...")
                                 else ->
                                     tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作")
                             },
@@ -7154,64 +7150,6 @@ private fun ChatComposerCard(
                                 )
                             },
                         )
-                    },
-                    trailingBeforeSendContent = if (isMidTurnStreaming && canSendNow) {
-                        {
-                            val isAlternateQueue = defaultMidTurnIsSteer
-                            Surface(
-                                onClick = {
-                                    onSendWithStrategy(
-                                        if (isAlternateQueue) {
-                                            MessageDeliveryStrategy.WHEN_IDLE
-                                        } else {
-                                            MessageDeliveryStrategy.NEXT_INVOCATION
-                                        },
-                                    )
-                                },
-                                shape = CircleShape,
-                                color = if (isAlternateQueue) {
-                                    colors.surfacePopover
-                                } else {
-                                    colors.accentPeriwinkle.copy(alpha = 0.15f)
-                                },
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (isAlternateQueue) {
-                                        colors.cardBorder
-                                    } else {
-                                        colors.accentPeriwinkle.copy(alpha = 0.32f)
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .testTag(if (isAlternateQueue) "composer-btn-queue-now" else "composer-btn-steer-now"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isAlternateQueue) Icons.Rounded.Schedule else Icons.Rounded.Bolt,
-                                        contentDescription = null,
-                                        tint = if (isAlternateQueue) colors.inkSecondary else colors.accentPeriwinkle,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = if (isAlternateQueue) tr("Queue", "排队") else tr("Steer", "引导"),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = if (isAlternateQueue) colors.inkSecondary else colors.accentPeriwinkle,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        null
                     },
                     sendDropdownMenuContent = {
                         DropdownMenu(
