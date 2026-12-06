@@ -9760,6 +9760,75 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testFileBackedProjectionStorageAndSendMessageOffloadToWorkDispatcher() = runTest {
+        var ioDispatchCount = 0
+        val recordingIoDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: kotlinx.coroutines.Runnable) {
+                ioDispatchCount += 1
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val blobs = linkedMapOf<String, String>()
+        val blobStore = object : SyncFileBlobStore {
+            override fun readTextSync(name: String): String? = blobs[name]
+            override fun writeTextSync(name: String, content: String) {
+                blobs[name] = content
+            }
+            override fun deleteSync(name: String) {
+                blobs.remove(name)
+            }
+            override fun clearAllSync() {
+                blobs.clear()
+            }
+        }
+
+        val storage = FileBackedProjectionStorage(
+            blobStore = blobStore,
+            ioDispatcher = recordingIoDispatcher,
+        )
+        val step = CascadeStep(
+            cascadeId = "cas-offload-1",
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Hello off main thread",
+        )
+        storage.saveSteps("cas-offload-1", listOf(step))
+        assertTrue(ioDispatchCount >= 1, "saveSteps must dispatch onto ioDispatcher rather than caller thread")
+        val beforeLoad = ioDispatchCount
+        val loaded = storage.loadSteps("cas-offload-1")
+        assertEquals(1, loaded.size)
+        assertTrue(ioDispatchCount > beforeLoad, "loadSteps must dispatch onto ioDispatcher")
+
+        var workDispatchCount = 0
+        val recordingWorkDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: kotlinx.coroutines.Runnable) {
+                workDispatchCount += 1
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val chatStore = CascadeChatDomainStore(
+            projectionStorage = storage,
+            workDispatcher = recordingWorkDispatcher,
+        )
+        chatStore.isVerificationMode = true
+        val outcome = chatStore.sendMessage(
+            client = null,
+            cascadeId = "cas-offload-1",
+            message = "Follow-up prompt",
+            isVerificationMode = true,
+        )
+        assertEquals("cas-offload-1", outcome.resolvedCascadeId)
+        assertTrue(
+            workDispatchCount >= 1,
+            "sendMessage storage and dispatch path must hop onto workDispatcher off caller thread",
+        )
+        assertTrue(
+            chatStore.state.value.stepsByCascadeId["cas-offload-1"].orEmpty().any { it.userInput == "Follow-up prompt" },
+        )
+    }
+
+    @Test
     fun testIncrementalChildOnlyJetboxWaitingEmitsParentNotificationAndRoutesApproval() = runTest {
         withContext(Dispatchers.Default) {
             var capturedInteractionBody: String? = null

@@ -206,8 +206,8 @@ public final class AntigravitySessionStore {
             persistActiveConversationDraftIfNeeded(composerDraftText)
         }
     }
-    public internal(set) var draftsByCascadeId: [String: String] = [:]
-    internal var draftCascadeOrder: [String] = []
+    @ObservationIgnored public internal(set) var draftsByCascadeId: [String: String] = [:]
+    @ObservationIgnored internal var draftCascadeOrder: [String] = []
     @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
     @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
@@ -1216,9 +1216,16 @@ public final class AntigravitySessionStore {
         }
 
         let previousRetryingCids = Set(retryingOutboxByCascadeId.keys)
-        kmpPendingOutboxCount = snapshot.pendingOutboxCount
-        retryingOutboxByCascadeId = snapshot.retryingByCascadeId
-        pendingOutboxCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+        if kmpPendingOutboxCount != snapshot.pendingOutboxCount {
+            kmpPendingOutboxCount = snapshot.pendingOutboxCount
+        }
+        if retryingOutboxByCascadeId != snapshot.retryingByCascadeId {
+            retryingOutboxByCascadeId = snapshot.retryingByCascadeId
+        }
+        let nextPendingCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+        if pendingOutboxCount != nextPendingCount {
+            pendingOutboxCount = nextPendingCount
+        }
 
         // 2. Sync permanent failed-send records from KMP (including after 4x backoff exhaustion)
         let incomingFailedIds = Set(snapshot.failedSendsByCascadeId.keys)

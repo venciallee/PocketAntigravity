@@ -340,6 +340,31 @@ public struct UserPromptContextBubbleView: View {
                 "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
+        .background {
+            // Isolate fullScreenCover/image-preview modal host onto a dedicated sibling anchor
+            // so SwiftUI never stacks two presentation hosts on the same view (CLI-IOS-008).
+            #if os(iOS)
+            Color.clear
+                .frame(width: 0, height: 0)
+                .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #else
+            Color.clear
+                .frame(width: 0, height: 0)
+                .sheet(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #endif
+        }
         .sheet(
             isPresented: Binding(
                 get: { attachedArtifactURI != nil },
@@ -350,23 +375,6 @@ public struct UserPromptContextBubbleView: View {
                 RemoteArtifactPreviewSheet(uri: uri, store: store)
             }
         }
-        #if os(iOS)
-        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
-            FullScreenImagePreviewSheet(
-                items: presentation.items,
-                initialIndex: presentation.initialIndex,
-                store: store
-            )
-        }
-        #else
-        .sheet(item: $imagePreviewPresentation) { presentation in
-            FullScreenImagePreviewSheet(
-                items: presentation.items,
-                initialIndex: presentation.initialIndex,
-                store: store
-            )
-        }
-        #endif
     }
 
     @ViewBuilder
