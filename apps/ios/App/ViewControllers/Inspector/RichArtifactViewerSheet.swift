@@ -33,7 +33,7 @@ public struct RichArtifactViewerSheet: View {
 
     private var artifact: ArtifactSnapshot? {
         store.activeArtifacts.first(where: { $0.artifactPath == artifactPath })
-            ?? store.activeArtifacts.first
+            ?? store.conversationOverview.artifacts.first(where: { $0.artifactPath == artifactPath })
     }
 
     public var body: some View {
@@ -498,12 +498,41 @@ public struct RichArtifactViewerSheet: View {
     }
 
     private func markdownFallbackView(_ art: ArtifactSnapshot) -> some View {
-        ScrollView {
-            Text(art.content)
-                .font(.system(size: 14))
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+        let effectiveContent = art.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (resolvedResource?.textContent ?? "")
+            : art.content
+        return Group {
+            if effectiveContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isLoadingResource {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Loading artifact…", "正在加载产物内容…"))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if effectiveContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                    Text(lang.t("Content unavailable", "暂无法加载内容"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                    Text(FilePatchDiff.cleanDisplayFilePath(art.artifactPath))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    AntigravityMarkdownView(markdown: effectiveContent, variant: .assistant)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+            }
         }
     }
 }

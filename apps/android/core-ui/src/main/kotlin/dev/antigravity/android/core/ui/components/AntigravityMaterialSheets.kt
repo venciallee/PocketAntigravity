@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -46,18 +45,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * Material Design 3 Modal Bottom Sheet overlay container following M3 tonal surface hierarchy:
@@ -104,6 +102,10 @@ fun AntigravityMaterialSheetContainer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val dragFraction = (dragOffsetY.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.7f)
+                    alpha = 1f - dragFraction
+                }
                 .background(scrimColor)
                 .then(if (scrimTestTag != null) Modifier.testTag(scrimTestTag) else Modifier)
                 .clickable(
@@ -117,7 +119,7 @@ fun AntigravityMaterialSheetContainer(
             modifier = sheetModifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .offset { IntOffset(0, dragOffsetY.value.roundToInt()) },
+                .graphicsLayer { translationY = dragOffsetY.value },
             shape = BottomSheetDefaults.ExpandedShape,
             color = containerColor,
             tonalElevation = 1.dp,

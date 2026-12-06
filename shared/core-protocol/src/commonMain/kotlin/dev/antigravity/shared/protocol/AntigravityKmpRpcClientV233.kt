@@ -1071,9 +1071,10 @@ internal object V233RpcPayloadCodec {
             val requestFeedback = obj.bool("requestFeedback")
                 ?: metadata?.bool("requestFeedback")
                 ?: false
-            val userFacing = obj.bool("userFacing")
+            val rawUserFacing = obj.bool("userFacing")
                 ?: metadata?.bool("userFacing")
                 ?: true
+            val userFacing = rawUserFacing && !ArtifactSnapshot.isInternalOrUploadedPath(path)
             val version = obj.int("version")
                 ?: metadata?.int("version")
                 ?: 1
@@ -1102,24 +1103,7 @@ internal object V233RpcPayloadCodec {
             )
             return parsed to (if (parsed == ArtifactKind.UNKNOWN) rawKindStr else null)
         }
-        val lower = path.lowercase()
-        val ext = pathExtension(path).lowercase()
-        val category = ResolvedEmbedResource.fileCategory(path)
-        return when {
-            category == EmbedFileCategory.PDF -> ArtifactKind.PDF_DOCUMENT to null
-            lower.endsWith(".ipynb") -> ArtifactKind.JUPYTER_NOTEBOOK to null
-            category == EmbedFileCategory.IMAGE -> ArtifactKind.IMAGE_ASSET to null
-            category == EmbedFileCategory.VIDEO -> ArtifactKind.VIDEO_ASSET to null
-            category == EmbedFileCategory.HTML -> ArtifactKind.GENERATIVE_UI_HTML to null
-            lower.endsWith(".url.json") -> ArtifactKind.URL_BOOKMARK to null
-            lower.contains("walkthrough") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->
-                ArtifactKind.WALKTHROUGH to null
-            lower.contains("task") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->
-                ArtifactKind.TASK_LIST to null
-            ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt" ->
-                ArtifactKind.IMPLEMENTATION_PLAN to null
-            else -> ArtifactKind.UNKNOWN to ext.uppercase().takeIf { it.isNotEmpty() }
-        }
+        return ArtifactSnapshot.inferKindFromPath(path)
     }
 
     fun parseReadArtifactFileResponse(

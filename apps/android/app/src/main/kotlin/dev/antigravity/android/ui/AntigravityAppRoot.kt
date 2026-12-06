@@ -2,6 +2,7 @@ package dev.antigravity.android.ui
 
 import android.util.Log
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -252,6 +253,7 @@ fun AntigravityAppRoot(
     var previousRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var chatOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var settingsOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var rulesAndSkillsOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var activeChatOverlay by remember(initialVerifyScene, initialShowcaseScene) {
         mutableStateOf(
             if (initialShowcaseScene == AndroidShowcaseScene.CONVERSATION_OVERVIEW) {
@@ -265,6 +267,7 @@ fun AntigravityAppRoot(
     var chatSlashTriggerNonce by remember { mutableStateOf(0) }
     var chatForceSlashPopupNonce by remember { mutableStateOf(0) }
     var previewFileDiffTarget by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Pair<String, Int?>?>(null) }
+    var previewArtifactSnapshot by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<dev.antigravity.shared.model.ArtifactSnapshot?>(null) }
     var isDrawerOpen by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(startsWithSidebarOpen) }
     val drawerProgress = remember(initialVerifyScene, initialShowcaseScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
     var dragDrawerProgress by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Float?>(null) }
@@ -401,6 +404,7 @@ fun AntigravityAppRoot(
         dragDrawerProgress = null
         activeChatOverlay = ChatOverlaySheet.NONE
         previewFileDiffTarget = null
+        previewArtifactSnapshot = null
         val summary = coordinator.syncState.value.summaries.firstOrNull {
             it.cascadeId == targetCid ||
                 dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
@@ -667,7 +671,8 @@ fun AntigravityAppRoot(
             destination == AppRoute.AddContext ||
             destination is AppRoute.SlashMenu ||
             destination == AppRoute.ModelAndMode ||
-            destination is AppRoute.PermissionsPreset
+            destination is AppRoute.PermissionsPreset ||
+            destination is AppRoute.RulesAndSkills
         if (!preservesChatDraft) {
             coordinator.discardPendingDraftConversation()
             coordinator.discardUnsentEmptyLocalDrafts()
@@ -682,8 +687,30 @@ fun AntigravityAppRoot(
                 else -> Unit
             }
         }
+        if (destination is AppRoute.RulesAndSkills) {
+            rulesAndSkillsOriginRoute = when (currentRoute) {
+                AppRoute.NewConversationHome,
+                is AppRoute.CascadeChat,
+                AppRoute.StructuredQuestion,
+                -> currentRoute
+
+                else -> AppRoute.NewConversationHome
+            }
+        }
         if (destination == AppRoute.Settings) {
             settingsOriginRoute = when (currentRoute) {
+                AppRoute.NewConversationHome,
+                is AppRoute.Automations,
+                is AppRoute.AutomationDetail,
+                is AppRoute.CascadeChat,
+                AppRoute.StructuredQuestion,
+                -> currentRoute
+
+                else -> AppRoute.NewConversationHome
+            }
+        }
+        if (destination is AppRoute.RulesAndSkills) {
+            rulesAndSkillsOriginRoute = when (currentRoute) {
                 AppRoute.NewConversationHome,
                 is AppRoute.Automations,
                 is AppRoute.AutomationDetail,
@@ -697,6 +724,7 @@ fun AntigravityAppRoot(
         previousRoute = currentRoute
         activeChatOverlay = ChatOverlaySheet.NONE
         previewFileDiffTarget = null
+        previewArtifactSnapshot = null
         if (!keepDrawerOpen && (isDrawerOpen || drawerProgress.value > 0.001f)) {
             closeDrawer(immediate = true)
         }
@@ -759,12 +787,14 @@ fun AntigravityAppRoot(
         val didChangeCascade = cascadeId != chatState.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
+            coordinator.orchestrationStore.resetForConversation()
             if (!cascadeId.startsWith("cascade-new-")) {
                 coordinator.chatStore.setDraftInputText("")
                 coordinator.workspaceStore.clearComposerChips()
             }
         }
         previewFileDiffTarget = null
+        previewArtifactSnapshot = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
         if (coordinator.isVerificationMode && cascadeId == "cas-audit-log-admin") {
             navigateTo(AppRoute.StructuredQuestion)
@@ -779,6 +809,10 @@ fun AntigravityAppRoot(
         dismissKeyboard()
         if (isDrawerOpen) {
             closeDrawer()
+            return
+        }
+        if (previewArtifactSnapshot != null) {
+            previewArtifactSnapshot = null
             return
         }
         if (previewFileDiffTarget != null) {
@@ -812,7 +846,7 @@ fun AntigravityAppRoot(
 
             is AppRoute.AutomationEdit -> AppRoute.AutomationDetail(route.automationId)
 
-            is AppRoute.RulesAndSkills -> AppRoute.NewConversationHome
+            is AppRoute.RulesAndSkills -> rulesAndSkillsOriginRoute
 
             is AppRoute.CloudRelaySignIn -> AppRoute.Pairing
 
@@ -838,7 +872,8 @@ fun AntigravityAppRoot(
         enabled = isDrawerOpen ||
             (currentRoute != AppRoute.NewConversationHome && !(currentRoute == AppRoute.Pairing && !isPairedOrVerifyMode)) ||
             activeChatOverlay != ChatOverlaySheet.NONE ||
-            previewFileDiffTarget != null,
+            previewFileDiffTarget != null ||
+            previewArtifactSnapshot != null,
     ) { backEvents ->
         var startedImeScrub = false
         try {
@@ -1006,7 +1041,12 @@ fun AntigravityAppRoot(
                         }
                     },
             ) {
-                when (val route = currentRoute) {
+                AnimatedContent(
+                    targetState = currentRoute,
+                    transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
+                    label = "antigravityRouteTransition",
+                ) { route ->
+                    when (route) {
                     AppRoute.NewConversationHome -> {
                         AgentsHomeScreen(
                             coordinator = coordinator,
@@ -1268,9 +1308,11 @@ fun AntigravityAppRoot(
                                         coordinator = coordinator,
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         onOpenDiffReview = { navigateTo(AppRoute.TurnDiffReview) },
-                                        onOpenPlanReview = { navigateTo(AppRoute.PlanReview) },
                                         onOpenFileDiff = { path ->
                                             previewFileDiffTarget = path to null
+                                        },
+                                        onOpenArtifact = { artifact ->
+                                            previewArtifactSnapshot = artifact
                                         },
                                     )
                                 }
@@ -1307,6 +1349,13 @@ fun AntigravityAppRoot(
                                         previewFileDiffTarget = null
                                         navigateTo(AppRoute.TurnDiffReview)
                                     },
+                                )
+                            }
+
+                            previewArtifactSnapshot?.let { artifact ->
+                                dev.antigravity.android.ui.review.RichArtifactViewerSheet(
+                                    artifact = artifact,
+                                    onDismiss = { previewArtifactSnapshot = null },
                                 )
                             }
                         }
@@ -1519,6 +1568,7 @@ fun AntigravityAppRoot(
                             },
                         )
                     }
+                }
                 }
 
                 // Interactive Slide-Over Left Sidebar Drawer Overlay (`UE01B_SIDEBAR_DRAWER`)
