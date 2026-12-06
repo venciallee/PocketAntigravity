@@ -340,8 +340,31 @@ public struct CodeActionPayload: Codable, Sendable, Equatable {
         self.fileContent = fileContent
     }
 
+    public static func isPlaceholderUri(_ uri: String?) -> Bool {
+        let trimmed = uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("workspace/file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("file://workspace/file") == .orderedSame
+    }
+
+    public static func isPlaceholderDescription(_ description: String?) -> Bool {
+        let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("Modified file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("Updated file") == .orderedSame
+    }
+
+    public var hasResolvedFilePath: Bool {
+        !Self.isPlaceholderUri(targetFileUri)
+    }
+
+    public var hasMeaningfulDescription: Bool {
+        !Self.isPlaceholderDescription(description)
+    }
+
     public var fileName: String {
-        URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
+        guard hasResolvedFilePath else { return "" }
+        return URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
     }
 }
 
@@ -699,9 +722,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         switch type {
         case .checkpoint, .ephemeralMessage, .conversationHistory, .codeAcknowledgement, .knowledgeArtifacts:
             return true
-        case .unspecified:
+        case .unspecified, .generic:
             if Self.isInternalHousekeepingRawTypeName(rawTypeName) { return true }
             if Self.isInternalSystemMessageEnvelope(fallbackSummary) { return true }
+            if Self.isInternalUiControlToolSummary(fallbackSummary) { return true }
             return false
         default:
             return false
@@ -709,7 +733,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// `true` when this step represents a newer Desktop `CortexStepType` unknown to this app build
-    /// that carries user-visible metadata (`rawTypeName` or `fallbackSummary`) and should render a fallback card.
+    /// that carries user-visible metadata (`rawTypeName` or `fallbackSummary`).
     public var isUnrecognizedForwardStep: Bool {
         guard type == .unspecified, !isErrorMessageStep, !isInternalHousekeepingStep, !isGenericToolStep else { return false }
         let hasProse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -719,9 +743,18 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         return hasRawType || hasSummary
     }
 
+    /// Clean, human-readable one-line tool summary for `GENERIC` and unrecognized non-waiting
+    /// tool steps rendered inside the collapsed `Working` / `Worked for` evidence group.
+    /// Strips timestamp boilerplate and self-heals legacy cached raw parameter-key dumps
+    /// (e.g. `WaitMsBeforeAsync · 10000 · toolSummary`).
+    public var displayToolSummary: String? {
+        Self.sanitizeToolFallbackSummary(fallbackSummary)
+    }
+
     /// Returns true if this step carries user-visible chat, tool evidence, task progress, or approval UI.
-    /// Filters out internal Desktop housekeeping steps (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, `SYSTEM_MESSAGE`, empty tool-call wrappers),
-    /// while keeping unrecognized future Desktop step types visible via a fallback card instead of silently vanishing.
+    /// Filters out internal Desktop housekeeping steps (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, `SYSTEM_MESSAGE`,
+    /// `update_focus`, `update_steps`, empty tool-call wrappers) while collapsing non-waiting forward/generic
+    /// tool steps into the compact `Working` / `Worked for` evidence row.
     public var hasRenderableChatContent: Bool {
         if isWaitingForUser || requestedInteraction != nil || isErrorMessageStep {
             return true
@@ -733,7 +766,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             return true
         }
         if isGenericToolStep {
-            let hasSummary = !(fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasSummary = !(displayToolSummary ?? "").isEmpty
             return hasSummary
                 || search != nil
                 || runCommand != nil
@@ -776,7 +809,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             return hasResponse || hasRefs || viewFile != nil || search != nil || status == .inProgress
         case .unspecified:
             let hasResponse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            return hasResponse || isUnrecognizedForwardStep
+            if hasResponse { return true }
+            guard isUnrecognizedForwardStep else { return false }
+            let hasSummary = !(displayToolSummary ?? "").isEmpty
+            return hasSummary || status == .inProgress || status == .pending
         default:
             let hasResponse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return hasResponse
@@ -1259,6 +1295,8 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             || upper.contains("COMMAND_STATUS")
             || upper.contains("KNOWLEDGE_ARTIFACTS")
             || upper.contains("METADATA")
+            || upper.contains("UPDATE_FOCUS")
+            || upper.contains("UPDATE_STEPS")
     }
 
     public static func isInternalSystemMessageEnvelope(_ summary: String?) -> Bool {
@@ -1267,6 +1305,166 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         let lower = trimmed.lowercased()
         return lower.hasPrefix("[message]")
             && (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
+    }
+
+    /// Returns the 0-based array index of the earliest non-outbox step that is still in a
+    /// non-terminal state (`.inProgress`, `.pending`, `.waiting`, or `.blocked`), or `nil` if all
+    /// steps have settled. Incremental delta sync backtracks to this index so async/background
+    /// steps that finish after newer steps are appended never stay stuck at `.inProgress`.
+    public static func earliestNonTerminalStepIndex(in steps: [CascadeStep]) -> Int? {
+        steps.firstIndex(where: { step in
+            !step.isQueuedInOutbox && (
+                step.status == .inProgress
+                    || step.status == .pending
+                    || step.status == .waiting
+                    || step.status == .blocked
+            )
+        })
+    }
+
+    /// Returns `true` when the active trailing segment of the latest turn (non-housekeeping steps
+    /// after the last `.userInput` AND after the last completed assistant reply) still contains an
+    /// `.inProgress` or non-outbox `.pending` step. Superseded earlier/background steps before a
+    /// completed reply return `false` so they do not override an explicit server `IDLE` status.
+    public static func hasTrailingActiveStep(in steps: [CascadeStep]) -> Bool {
+        guard !steps.isEmpty else { return false }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
+                return steps[(lastUserIdx + 1)...]
+            }
+            return steps[...]
+        }()
+        let meaningfulTail = turnTail.filter { !$0.isInternalHousekeepingStep }
+        guard !meaningfulTail.isEmpty else { return false }
+        let activeSegment: ArraySlice<CascadeStep> = {
+            if let lastCompletedReplyIdx = meaningfulTail.lastIndex(where: { step in
+                (step.type == .plannerResponse || step.type == .notifyUser)
+                    && step.status == .done
+                    && !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) {
+                return meaningfulTail[(lastCompletedReplyIdx + 1)...]
+            }
+            return meaningfulTail[...]
+        }()
+        return activeSegment.contains(where: {
+            $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox)
+        })
+    }
+
+    /// Detects Antigravity UI-control tools (`update_focus`, `update_steps`) whose raw payloads
+    /// drive live status/checklist state in Antigravity Web and must never render as chat cards
+    /// or noise rows (including legacy disk-cached steps).
+    public static func isInternalUiControlToolSummary(_ summary: String?) -> Bool {
+        let trimmed = (summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if lower == "update_focus" || lower == "update_steps"
+            || lower.hasPrefix("update_focus · ") || lower.hasPrefix("update_steps · ") {
+            return true
+        }
+        if lower.hasPrefix("focus · ") { return true }
+        if lower.hasPrefix("steps · [") && (lower.contains("\"status\"") || lower.contains("\"title\"")) {
+            return true
+        }
+        if lower.hasPrefix("[{") && lower.contains("\"status\"") && lower.contains("\"title\"") {
+            return true
+        }
+        return false
+    }
+
+    private static let boilerplateToolArgKeys: Set<String> = [
+        "waitmsbeforeasync",
+        "toolsummary",
+        "bypasssandbox",
+        "isdaemon",
+        "notificationtimeoutseconds",
+        "commandline",
+        "cwd",
+        "startline",
+        "endline",
+        "byteoffset",
+        "overwrite",
+        "append",
+        "exacttiming",
+        "maxiterations",
+        "timercondition",
+        "durationseconds",
+        "path",
+        "content",
+        "target",
+        "replacement",
+        "edits",
+        "model",
+        "workspace",
+        "typename",
+        "taskid",
+        "recipient",
+        "conversationids",
+        "action"
+    ]
+
+    private static let commandArgKeys: Set<String> = [
+        "waitmsbeforeasync",
+        "commandline",
+        "bypasssandbox",
+        "isdaemon",
+        "notificationtimeoutseconds",
+        "toolsummary"
+    ]
+
+    private static let fileArgKeys: Set<String> = [
+        "path",
+        "startline",
+        "endline",
+        "byteoffset",
+        "overwrite",
+        "append",
+        "target",
+        "replacement",
+        "edits"
+    ]
+
+    public static func sanitizeToolFallbackSummary(_ rawSummary: String?) -> String? {
+        let trimmed = (rawSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var withoutTimestamp = trimmed
+        if let range = withoutTimestamp.range(of: " · Created At:") {
+            withoutTimestamp = String(withoutTimestamp[..<range.lowerBound])
+        }
+        if let range = withoutTimestamp.range(of: "\nCreated At:") {
+            withoutTimestamp = String(withoutTimestamp[..<range.lowerBound])
+        }
+        withoutTimestamp = withoutTimestamp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !withoutTimestamp.isEmpty else { return nil }
+        let lowerHead = withoutTimestamp.lowercased()
+        if lowerHead.hasPrefix("created at:")
+            && (lowerHead.contains("completed at:") || lowerHead.hasSuffix("ok")) {
+            return nil
+        }
+        let parts = withoutTimestamp
+            .components(separatedBy: " · ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if parts.count >= 2 {
+            let allBoilerplate = parts.allSatisfy { token in
+                let lt = token.lowercased()
+                return boilerplateToolArgKeys.contains(lt)
+                    || lt == "true"
+                    || lt == "false"
+                    || token.allSatisfy(\.isNumber)
+            }
+            if allBoilerplate {
+                let lowerParts = parts.map { $0.lowercased() }
+                if lowerParts.contains(where: { commandArgKeys.contains($0) }) {
+                    return "Ran command"
+                }
+                if lowerParts.contains(where: { fileArgKeys.contains($0) }) {
+                    return "File operation"
+                }
+                return nil
+            }
+        }
+        return withoutTimestamp
     }
 
     /// Returns the terminal status (`.error`, `.cancelled`, or `.done`) of the latest turn
@@ -1347,7 +1545,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
                  .browserSubagent, .readUrlContent, .generateImage, .generic:
                 return true
             default:
-                return step.isGenericToolStep
+                return step.isGenericToolStep || step.isUnrecognizedForwardStep
             }
         }
         return hasSubstantiveProgress ? "Continue" : userText
@@ -1369,20 +1567,38 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
         }
     }
 
+    /// Returns `true` when this display item is the trailing item in the chat timeline and is
+    /// already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+    /// so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+    public func isActivelyShowingInlineProgress(
+        isTrailingItem: Bool,
+        isSessionStreaming: Bool
+    ) -> Bool {
+        guard isTrailingItem && isSessionStreaming else { return false }
+        switch self {
+        case .evidenceGroup(_, let steps):
+            return steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+        case .single(let step):
+            guard step.type == .plannerResponse || step.type == .notifyUser,
+                  step.status == .inProgress || step.status == .pending else {
+                return false
+            }
+            let thinking = (step.plannerResponse?.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prose = (step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !thinking.isEmpty && prose.isEmpty
+        }
+    }
+
     public static func buildDisplayItems(from steps: [CascadeStep]) -> [CascadeDisplayItem] {
         var result: [CascadeDisplayItem] = []
         var buffer: [CascadeStep] = []
 
         func flushBuffer() {
             guard !buffer.isEmpty else { return }
-            if buffer.count == 1, let only = buffer.first, only.type == .codeAction {
-                result.append(.single(only))
-            } else {
-                let firstIdx = buffer.first?.stepIndex ?? 0
-                let lastIdx = buffer.last?.stepIndex ?? 0
-                let cid = buffer.first?.cascadeId ?? "cas"
-                result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
-            }
+            let firstIdx = buffer.first?.stepIndex ?? 0
+            let lastIdx = buffer.last?.stepIndex ?? 0
+            let cid = buffer.first?.cascadeId ?? "cas"
+            result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
             buffer.removeAll()
         }
 
@@ -1392,7 +1608,9 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
             if step.type == .taskBoundary {
                 flushBuffer()
                 result.append(.single(step))
-            } else if (step.type.isGroupableEvidenceStep || step.isGenericToolStep) && !step.isWaitingForUser && step.requestedInteraction == nil {
+            } else if (step.type.isGroupableEvidenceStep || step.isGenericToolStep || step.isUnrecognizedForwardStep)
+                && !step.isWaitingForUser
+                && step.requestedInteraction == nil {
                 buffer.append(step)
             } else {
                 flushBuffer()

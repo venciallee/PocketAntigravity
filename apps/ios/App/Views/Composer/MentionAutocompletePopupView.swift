@@ -17,6 +17,7 @@ public struct MentionAutocompletePopupView: View {
     public var isCloudSession: Bool
     public var isSearchingHostFiles: Bool
     public var hostSearchUnsupportedMessage: String?
+    public var hostSearchErrorMessage: String?
     public var activeBrowseFilter: MentionBrowseCategory?
     public var language: AppLanguage
     public var maxHeight: CGFloat
@@ -33,6 +34,7 @@ public struct MentionAutocompletePopupView: View {
         isCloudSession: Bool,
         isSearchingHostFiles: Bool,
         hostSearchUnsupportedMessage: String?,
+        hostSearchErrorMessage: String? = nil,
         activeBrowseFilter: MentionBrowseCategory?,
         language: AppLanguage,
         maxHeight: CGFloat = 300,
@@ -45,6 +47,7 @@ public struct MentionAutocompletePopupView: View {
         self.isCloudSession = isCloudSession
         self.isSearchingHostFiles = isSearchingHostFiles
         self.hostSearchUnsupportedMessage = hostSearchUnsupportedMessage
+        self.hostSearchErrorMessage = hostSearchErrorMessage
         self.activeBrowseFilter = activeBrowseFilter
         self.language = language
         self.maxHeight = maxHeight
@@ -77,11 +80,19 @@ public struct MentionAutocompletePopupView: View {
         candidates.filter { $0.category == .plugins }
     }
 
-    private var showsHostSearchUnsupportedBanner: Bool {
-        if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty, !isCloudSession {
-            return true
+    private var resolvedHostNoticeBanner: (message: String, accessibilityId: String)? {
+        guard !isCloudSession else { return nil }
+        if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty {
+            return (unsupported, "mention-host-unsupported-banner")
         }
-        return false
+        if let err = hostSearchErrorMessage, !err.isEmpty {
+            return (err, "mention-host-error-banner")
+        }
+        return nil
+    }
+
+    private var showsHostSearchUnsupportedBanner: Bool {
+        resolvedHostNoticeBanner != nil
     }
 
     private var estimatedChromeHeight: CGFloat {
@@ -187,12 +198,12 @@ public struct MentionAutocompletePopupView: View {
                     }
                 }
 
-                if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty, !isCloudSession {
+                if let notice = resolvedHostNoticeBanner {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.statusWaiting)
-                        Text(unsupported)
+                        Text(notice.message)
                             .font(.system(size: 11.5))
                             .foregroundStyle(AntigravityTheme.inkReading)
                             .lineLimit(2)
@@ -203,7 +214,7 @@ public struct MentionAutocompletePopupView: View {
                     .background(AntigravityTheme.statusWaiting.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
-                    .accessibilityIdentifier("mention-host-unsupported-banner")
+                    .accessibilityIdentifier(notice.accessibilityId)
                 }
 
                 Divider()
@@ -380,6 +391,7 @@ public struct ComposerMentionAutocompleteHostView: View {
     public var isCloudSession: Bool
     public var workspaceUri: String
     public var instanceUuidOverride: String?
+    public var activeCascadeIdOverride: String?
     public var language: AppLanguage
     public var maxHeight: CGFloat
     public var onSelectCandidate: (ContextCandidateItem) -> Void
@@ -395,6 +407,7 @@ public struct ComposerMentionAutocompleteHostView: View {
         isCloudSession: Bool,
         workspaceUri: String,
         instanceUuidOverride: String? = nil,
+        activeCascadeIdOverride: String? = nil,
         language: AppLanguage,
         maxHeight: CGFloat = 300,
         onSelectCandidate: @escaping (ContextCandidateItem) -> Void,
@@ -405,6 +418,7 @@ public struct ComposerMentionAutocompleteHostView: View {
         self.isCloudSession = isCloudSession
         self.workspaceUri = workspaceUri
         self.instanceUuidOverride = instanceUuidOverride
+        self.activeCascadeIdOverride = activeCascadeIdOverride
         self.language = language
         self.maxHeight = maxHeight
         self.onSelectCandidate = onSelectCandidate
@@ -421,7 +435,8 @@ public struct ComposerMentionAutocompleteHostView: View {
             isCloudSession: isCloudSession,
             workspaceUri: workspaceUri,
             hostSearchFiles: mentionHostSearchResult.files,
-            browseFilter: mentionContext.isBareTrigger ? mentionBrowseFilter : nil
+            browseFilter: mentionContext.isBareTrigger ? mentionBrowseFilter : nil,
+            activeCascadeId: activeCascadeIdOverride
         )
         MentionAutocompletePopupView(
             query: mentionContext.query,
@@ -429,6 +444,7 @@ public struct ComposerMentionAutocompleteHostView: View {
             isCloudSession: isCloudSession,
             isSearchingHostFiles: isSearchingMentionHostFiles,
             hostSearchUnsupportedMessage: mentionHostSearchResult.unsupportedMessage,
+            hostSearchErrorMessage: mentionHostSearchResult.errorMessage,
             activeBrowseFilter: mentionBrowseFilter,
             language: language,
             maxHeight: maxHeight,

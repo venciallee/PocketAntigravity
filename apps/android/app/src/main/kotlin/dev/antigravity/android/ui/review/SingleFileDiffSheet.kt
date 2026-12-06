@@ -62,6 +62,7 @@ import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.CodeActionPayload
 import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.FilePatchDiff
 import kotlinx.coroutines.delay
@@ -92,30 +93,56 @@ fun SingleFileDiffSheet(
     val chatState by coordinator.chatState.collectAsState()
     val reviewState by coordinator.reviewStore.state.collectAsState()
 
-    val displayPath = remember(filePath) { FilePatchDiff.cleanDisplayFilePath(filePath) }
-    val fileName = remember(displayPath) {
-        displayPath.substringAfterLast('/').ifBlank { displayPath }
-    }
-
     val matchedStep = remember(chatState.activeSteps, filePath, stepIndex) {
         if (stepIndex != null) {
             chatState.activeSteps.firstOrNull { it.stepIndex == stepIndex }
         } else {
             null
-        } ?: chatState.activeSteps.lastOrNull { step ->
-            step.codeAction?.let { FilePatchDiff.matchesFilePath(it.targetFileUri, filePath) } == true ||
-                step.viewFile?.let { FilePatchDiff.matchesFilePath(it.fileUri, filePath) } == true
+        } ?: if (CodeActionPayload.isPlaceholderUri(filePath)) {
+            null
+        } else {
+            chatState.activeSteps.lastOrNull { step ->
+                step.codeAction?.let { it.hasResolvedFilePath && FilePatchDiff.matchesFilePath(it.targetFileUri, filePath) } == true ||
+                    step.viewFile?.let { FilePatchDiff.matchesFilePath(it.fileUri, filePath) } == true
+            }
         }
     }
-    val matchedCodeAction = remember(matchedStep, chatState.activeSteps, filePath) {
-        matchedStep?.codeAction ?: chatState.activeSteps.asReversed()
-            .mapNotNull { it.codeAction }
-            .firstOrNull { FilePatchDiff.matchesFilePath(it.targetFileUri, filePath) }
+    val effectiveFilePath = remember(matchedStep, filePath) {
+        matchedStep?.codeAction?.takeIf { it.hasResolvedFilePath }?.targetFileUri
+            ?: matchedStep?.viewFile?.fileUri?.takeIf { !CodeActionPayload.isPlaceholderUri(it) }
+            ?: filePath
     }
-    val matchedViewFile = remember(matchedStep, chatState.activeSteps, filePath) {
-        matchedStep?.viewFile ?: chatState.activeSteps.asReversed()
-            .mapNotNull { it.viewFile }
-            .firstOrNull { FilePatchDiff.matchesFilePath(it.fileUri, filePath) }
+    val hasValidFilePath = remember(effectiveFilePath) {
+        !CodeActionPayload.isPlaceholderUri(effectiveFilePath)
+    }
+    val displayPath = remember(effectiveFilePath, hasValidFilePath) {
+        if (hasValidFilePath) FilePatchDiff.cleanDisplayFilePath(effectiveFilePath) else ""
+    }
+    val fallbackTitle = tr("File change", "文件变更")
+    val fileName = remember(displayPath, hasValidFilePath, fallbackTitle) {
+        if (hasValidFilePath) {
+            displayPath.substringAfterLast('/').ifBlank { displayPath }
+        } else {
+            fallbackTitle
+        }
+    }
+    val matchedCodeAction = remember(matchedStep, chatState.activeSteps, effectiveFilePath, hasValidFilePath) {
+        matchedStep?.codeAction ?: if (!hasValidFilePath) {
+            null
+        } else {
+            chatState.activeSteps.asReversed()
+                .mapNotNull { it.codeAction }
+                .firstOrNull { it.hasResolvedFilePath && FilePatchDiff.matchesFilePath(it.targetFileUri, effectiveFilePath) }
+        }
+    }
+    val matchedViewFile = remember(matchedStep, chatState.activeSteps, effectiveFilePath, hasValidFilePath) {
+        matchedStep?.viewFile ?: if (!hasValidFilePath) {
+            null
+        } else {
+            chatState.activeSteps.asReversed()
+                .mapNotNull { it.viewFile }
+                .firstOrNull { FilePatchDiff.matchesFilePath(it.fileUri, effectiveFilePath) }
+        }
     }
 
     val synthesizedDiffs = remember(chatState.activeSteps) {
@@ -128,8 +155,12 @@ fun SingleFileDiffSheet(
             synthesizedDiffs
         }
     }
-    val matchedPatch = remember(effectiveDiffs, filePath) {
-        effectiveDiffs.firstOrNull { FilePatchDiff.matchesFilePath(it.filePath, filePath) }
+    val matchedPatch = remember(effectiveDiffs, effectiveFilePath, hasValidFilePath) {
+        if (!hasValidFilePath) {
+            null
+        } else {
+            effectiveDiffs.firstOrNull { FilePatchDiff.matchesFilePath(it.filePath, effectiveFilePath) }
+        }
     }
 
     val stepParsedDiffLines = remember(matchedCodeAction) {
@@ -181,22 +212,30 @@ fun SingleFileDiffSheet(
         else -> SingleFileDisplayMode.DIFF
     }
 
-    LaunchedEffect(filePath, chatState.activeCascadeId) {
-        if (!coordinator.isVerificationMode &&
-            resolvedDiffLines.isEmpty() &&
-            reviewState.diffs.isEmpty() &&
-            chatState.activeCascadeId.isNotBlank()
-        ) {
-            isLoadingRemote = true
-            runCatching {
-                val client = coordinator.connectionStore.activeClient()
-                coordinator.reviewStore.refreshTurnDiff(
-                    client = client,
-                    cascadeId = chatState.activeCascadeId,
-                    fallbackSteps = chatState.activeSteps,
-                )
+    LaunchedEffect(filePath, stepIndex, chatState.activeCascadeId) {
+        if (!coordinator.isVerificationMode && chatState.activeCascadeId.isNotBlank()) {
+            if (stepIndex != null && (!hasValidFilePath || (resolvedDiffLines.isEmpty() && resolvedTextContent == null))) {
+                isLoadingRemote = true
+                runCatching {
+                    coordinator.repairStepDetailIfNeeded(
+                        stepIndex = stepIndex,
+                        cascadeId = chatState.activeCascadeId,
+                    )
+                }
+                isLoadingRemote = false
             }
-            isLoadingRemote = false
+            if (resolvedDiffLines.isEmpty() && reviewState.diffs.isEmpty()) {
+                isLoadingRemote = true
+                runCatching {
+                    val client = coordinator.connectionStore.activeClient()
+                    coordinator.reviewStore.refreshTurnDiff(
+                        client = client,
+                        cascadeId = chatState.activeCascadeId,
+                        fallbackSteps = chatState.activeSteps,
+                    )
+                }
+                isLoadingRemote = false
+            }
         }
     }
 
@@ -246,21 +285,25 @@ fun SingleFileDiffSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(
-                    onClick = { copyToClipboard(copyablePayload) },
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AntigravityDesignTokens.MinTouchTarget,
-                            minHeight = AntigravityDesignTokens.MinTouchTarget,
+                if (copyablePayload.isNotEmpty()) {
+                    IconButton(
+                        onClick = { copyToClipboard(copyablePayload) },
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = AntigravityDesignTokens.MinTouchTarget,
+                                minHeight = AntigravityDesignTokens.MinTouchTarget,
+                            )
+                            .testTag("btn-single-file-copy"),
+                    ) {
+                        Icon(
+                            imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = tr("Copy", "复制"),
+                            tint = if (didCopy) colors.statusDone else colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
                         )
-                        .testTag("btn-single-file-copy"),
-                ) {
-                    Icon(
-                        imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = tr("Copy", "复制"),
-                        tint = if (didCopy) colors.statusDone else colors.inkSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(AntigravityDesignTokens.MinTouchTarget))
                 }
 
                 Text(
@@ -297,14 +340,15 @@ fun SingleFileDiffSheet(
             }
 
             // Compact path + +/- + optional mode strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surfaceObsidian)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            if (hasValidFilePath || additionsCount > 0 || deletionsCount > 0 || canToggleDiffAndContent) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceObsidian)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 AntigravityFileIcon(
                     path = displayPath,
                     size = 18.dp,
@@ -366,9 +410,10 @@ fun SingleFileDiffSheet(
                         )
                     }
                 }
-            }
+                }
 
-            HorizontalDivider(color = colors.subtleDivider)
+                HorizontalDivider(color = colors.subtleDivider)
+            }
 
             // Main scrollable code / diff body
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -449,7 +494,7 @@ fun SingleFileDiffSheet(
                                 ),
                                 color = colors.inkReading,
                             )
-                            val desc = matchedCodeAction?.description.orEmpty()
+                            val desc = matchedCodeAction?.takeIf { it.hasMeaningfulDescription }?.description.orEmpty()
                             if (desc.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
@@ -469,22 +514,41 @@ fun SingleFileDiffSheet(
                                 color = colors.inkMuted,
                                 textAlign = TextAlign.Center,
                             )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Surface(
-                                onClick = { copyToClipboard(displayPath) },
-                                shape = RoundedCornerShape(100.dp),
-                                color = colors.surfacePill,
-                            ) {
-                                Text(
-                                    text = if (didCopy) {
-                                        tr("Copied path", "已复制路径")
-                                    } else {
-                                        tr("Copy file path", "复制文件路径")
+                            if (hasValidFilePath) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Surface(
+                                    onClick = { copyToClipboard(displayPath) },
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = colors.surfacePill,
+                                ) {
+                                    Text(
+                                        text = if (didCopy) {
+                                            tr("Copied path", "已复制路径")
+                                        } else {
+                                            tr("Copy file path", "复制文件路径")
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkReading,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    )
+                                }
+                            } else if (effectiveDiffs.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Surface(
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenFullReview()
                                     },
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.inkReading,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                )
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = colors.surfacePill,
+                                ) {
+                                    Text(
+                                        text = tr("Review changed files", "查看变更文件"),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkReading,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    )
+                                }
                             }
                         }
                     }

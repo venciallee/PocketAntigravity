@@ -1149,6 +1149,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             sidebarButton.waitForExistence(timeout: 6),
             "Returning from chat must show Agents Home with btn-sidebar"
         )
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home must collapse the software keyboard"
+        )
 
         let markdownTableTurnReply = """
         全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
@@ -1494,6 +1498,63 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
     }
 
+    /// Domain: Sidebar Drawer (`UE01B`) — Pinned section defaults expanded and collapses/expands via both chevron and header tap.
+    func testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-verify", "UE01B_SIDEBAR_DRAWER"]
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        app.launch()
+
+        let pinnedHeader = app.buttons["sidebar-section-pinned"]
+        let pinnedToggle = app.buttons["btn-toggle-pinned"]
+        let pinnedConvRow = app.buttons["drawer-conv-cas-release-checklist"]
+        let pinnedCollapsedBadge = app.descendants(matching: .any)["sidebar-pinned-collapsed-count"].firstMatch
+
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 8), "Pinned section header must exist in sidebar drawer")
+        XCTAssertTrue(pinnedToggle.waitForExistence(timeout: 4), "Pinned section must expose collapse/expand chevron toggle")
+        XCTAssertTrue(pinnedConvRow.waitForExistence(timeout: 4), "Pinned section must default to expanded")
+        XCTAssertFalse(pinnedCollapsedBadge.exists, "Collapsed count badge must be hidden while Pinned is expanded")
+
+        // Tap chevron toggle -> collapses Pinned section and shows count badge
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned collapse toggle must hide pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must display entry count badge"
+        )
+
+        // Tap chevron toggle again -> expands Pinned section back
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned collapse toggle a second time must expand pinned conversation rows back"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(pinnedCollapsedBadge, timeout: 4),
+            "Expanding Pinned section must hide the collapsed count badge"
+        )
+
+        // Tap Pinned section header directly -> also collapses and expands cleanly
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned section header directly must collapse pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must show count badge after tapping header"
+        )
+
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned section header a second time must expand pinned conversation rows back"
+        )
+    }
+
     /// Domain: Host Reachability / Offline Recovery + Settings (`UE15`) Copyright & Language.
     func testOfflineHostRecoveryAndSettingsAttribution() throws {
         let server = try EmbeddedDesktopMockServer()
@@ -1793,13 +1854,27 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
 
-        // Switching to local project `sample_app_ai` must switch Home composer to local runtime & expose Auto permission mode
+        // Switching to "No Project" must hide branch selector, then switching to local project `sample_app_ai` restores it & exposes Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let noProjectOption = app.buttons["No Project"].firstMatch
+        XCTAssertTrue(noProjectOption.waitForExistence(timeout: 5), "'No Project' must appear in Home project selector menu")
+        noProjectOption.tap()
+        let homeBranchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        XCTAssertTrue(
+            waitForNonExistence(homeBranchSelector, timeout: 4),
+            "Selecting 'No Project' must hide home-branch-selector"
+        )
+
         projectSelector.tap()
         let localProjectOption = app.buttons["sample_app_ai"].firstMatch
         XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
         localProjectOption.tap()
+        XCTAssertTrue(
+            homeBranchSelector.waitForExistence(timeout: 4),
+            "Selecting a named project must restore home-branch-selector"
+        )
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
         XCTAssertTrue(
@@ -2325,7 +2400,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
 
         func clearComposerText(_ input: XCUIElement) {
-            input.tap()
+            input.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
             let current = (input.value as? String) ?? ""
             let deleteCount = min(max(current.count + 4, 24), 96)
             let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
@@ -2344,9 +2419,48 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
+        // 0. EmbeddedDesktopMockServer's newest session is Cloud (`cid-arch-research`), so Home initially selects
+        //    the Cloud project: verify Home Cloud Guard hides Plugins and skips SearchWorkspaceFiles, then switch
+        //    Home to local Desktop project `sample_app_ai` for full Local `/` & `@` E2E verification.
+        let searchCountOnCloudHomeBefore = server.searchWorkspaceFilesCount()
+        composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        composerInput.typeText("@")
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 5), "Typing '@' on Cloud Home must open mention popup")
+        XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-conversations"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["mention-filter-plugins"].exists, "Cloud Home project must hide Plugins filter pill")
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountOnCloudHomeBefore,
+            "Cloud Home project must make zero SearchWorkspaceFiles calls"
+        )
+        clearComposerText(composerInput)
+
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let softwareKeyboard = app.keyboards.firstMatch
+        if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
+            XCTAssertLessThanOrEqual(
+                composerInput.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer text input must stay visible above the software keyboard"
+            )
+            XCTAssertLessThanOrEqual(
+                sendButton.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer toolbar must stay visible above the software keyboard"
+            )
+        }
         let branchMinYBeforeSlash = branchSelector.frame.minY
         composerInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")
@@ -2463,7 +2577,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         ruleRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4), "Selecting rule must attach @rule:AGENTS.md chip")
 
+        // Attach Plugin via `@Git`, then tap chip to verify removal while immediately visible onscreen
+        composerInput.typeText("@Git")
+        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
+        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
+        pluginRow.tap()
+        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
+        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
+        pluginChip.tap()
+        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
+
         // Attach File via `@man`
+        composerInput.tap()
         composerInput.typeText("@man")
         XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Typing '@man' must return manager.go via SearchWorkspaceFiles")
         fileRow.tap()
@@ -2475,16 +2600,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(convRow.waitForExistence(timeout: 4))
         convRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
-
-        // Attach Plugin via `@Git`, then tap chip to verify removal
-        composerInput.typeText("@Git")
-        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
-        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
-        pluginRow.tap()
-        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
-        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
-        pluginChip.tap()
-        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
 
         // Complete prompt & send -> verify server received `/plan /grill-me audit auth` + all 3 typed mention items
         composerInput.typeText("audit auth")
@@ -2499,9 +2614,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
             server.sentMessageBodiesSnapshot().contains { body in
                 body.contains("/plan /grill-me audit auth")
                     && body.contains("manager.go")
-                    && body.contains("rule_mention")
-                    && body.contains("conversation_mention")
-                    && !body.contains("plugin_mention")
+                    && (body.contains("rule_mention") || body.contains("ruleMention"))
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+                    && !(body.contains("plugin_mention") || body.contains("pluginMention"))
             }
         }
         XCTAssertTrue(
@@ -2567,6 +2682,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         backToHome.tap()
         let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
         XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home after composer typing must collapse the software keyboard"
+        )
         sidebarBtn.tap()
         let cloudConvRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
         XCTAssertTrue(cloudConvRow.waitForExistence(timeout: 6))
@@ -2594,6 +2713,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
+        clearComposerText(chatInput)
 
         // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
         server.setSearchWorkspaceFilesUnsupported(true)
@@ -2615,8 +2735,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Unsupported Desktop SearchWorkspaceFiles must display explicit mention-host-unsupported-banner"
         )
         XCTAssertTrue(
+            app.buttons["mention-filter-rules"].waitForExistence(timeout: 4),
+            "Bare '@' on unsupported host must preserve Rules browse filter pill (input=\(String(describing: chatInput.value)))"
+        )
+        XCTAssertTrue(
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
-            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported"
+            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
         attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
     }

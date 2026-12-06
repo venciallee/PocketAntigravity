@@ -9,7 +9,10 @@ extension AntigravitySessionStore {
     }
 
     public var selectedProject: ProjectWorkspace? {
-        projects.first(where: { $0.id == selectedProjectId }) ?? projects.first
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+            return nil
+        }
+        return projects.first(where: { $0.id == selectedProjectId }) ?? projects.first
     }
 
     public var availableWorktrees: [String] {
@@ -214,8 +217,27 @@ extension AntigravitySessionStore {
         locallyCreatedEmptyCascadeIds.contains(cascadeId)
     }
 
+    /// Matches client-side optimistic draft IDs (`cascade-new-*` or 12-char `cas-<8hex>`).
+    /// Never matches real server UUIDs or ESDD fixture IDs like `cas-rate-limiter`.
+    internal static func isOptimisticLocalDraftId(_ cascadeId: String) -> Bool {
+        if cascadeId.hasPrefix("cascade-new-") { return true }
+        guard cascadeId.count == 12, cascadeId.hasPrefix("cas-") else { return false }
+        let suffix = cascadeId.dropFirst(4)
+        return suffix.allSatisfy { $0.isHexDigit }
+    }
+
+    /// Returns `true` for a persisted summary that represents an unsent empty local draft
+    /// (zero steps and not actively running/pending).
+    internal static func isUnsentPersistedLocalDraft(_ summary: CascadeSummary) -> Bool {
+        guard isOptimisticLocalDraftId(summary.cascadeId) else { return false }
+        return summary.stepCount <= 0
+            && summary.status != .inProgress
+            && summary.status != .pending
+    }
+
     /// Returns `true` ONLY for an unsent brand-new conversation created on this device
-    /// (empty draft ID, optimistic `cas-*` ID, or tracked in `locallyCreatedEmptyCascadeIds` with no optimistic send in flight).
+    /// (empty draft ID, optimistic `cas-*`/`cascade-new-*` ID, or tracked in `locallyCreatedEmptyCascadeIds`
+    /// with no sent messages or optimistic send in flight).
     /// Unlike `isBrandNewEmptyCascade(_:)`, this never matches unhydrated historical server conversations
     /// whose `stepCount == 0` before `GetConversation` completes.
     public func isUnsentLocalNewConversation(_ cascadeId: String) -> Bool {
@@ -229,7 +251,12 @@ extension AntigravitySessionStore {
         guard (stepsByCascadeId[cascadeId] ?? []).isEmpty else {
             return false
         }
-        if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
+        if let summary = summaries.first(where: { $0.cascadeId == cascadeId }),
+           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending {
+            return false
+        }
+        if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
+            || cascadeId.hasPrefix("cascade-new-") {
             return true
         }
         return locallyCreatedEmptyCascadeIds.contains(cascadeId)
@@ -245,6 +272,7 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
         stepSyncGeneration &+= 1
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         stepLoadErrorText = nil
     }
 
@@ -360,8 +388,14 @@ extension AntigravitySessionStore {
     }
 
     /// Ensures `selectedProjectId` and `selectedWorkspaceUri` point to a repository belonging to
-    /// `selectedHostScope` so switching devices immediately updates the composer's selected repository.
+    /// `selectedHostScope` so switching devices immediately updates the composer's selected repository,
+    /// while preserving an explicit "No Project" selection across refreshes and host switches.
     public func reconcileSelectedProjectForCurrentHostScope() {
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+            return
+        }
         let scopedNonEmpty = projects.filter { projectMatchesHostScope($0) && !$0.isNoProject }
         if let current = scopedNonEmpty.first(where: { $0.id == selectedProjectId }) {
             if selectedWorkspaceUri != current.workspaceUri {
@@ -372,11 +406,6 @@ extension AntigravitySessionStore {
         if let preferred = scopedNonEmpty.first {
             selectedProjectId = preferred.id
             selectedWorkspaceUri = preferred.workspaceUri
-            return
-        }
-        if let fallbackScoped = projects.first(where: { projectMatchesHostScope($0) }) {
-            selectedProjectId = fallbackScoped.id
-            selectedWorkspaceUri = fallbackScoped.workspaceUri
             return
         }
         if hasPairedBackend || isLiveBackendConnected {
@@ -697,13 +726,7 @@ extension AntigravitySessionStore {
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
         }
-        let turnTail: ArraySlice<CascadeStep> = {
-            if let lastUserIdx = activeSteps.lastIndex(where: { $0.type == .userInput }) {
-                return activeSteps[(lastUserIdx + 1)...]
-            }
-            return activeSteps[...]
-        }()
-        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+        if CascadeStep.hasTrailingActiveStep(in: activeSteps) {
             return true
         }
         if let summary = activeSummary {
@@ -1758,10 +1781,16 @@ extension AntigravitySessionStore {
     }
 
     public func selectProject(_ projectSlug: String) {
-        selectedProjectId = projectSlug
-        if let project = projects.first(where: { $0.id == projectSlug || $0.name == projectSlug }) {
+        discardPendingDraftConversation()
+        discardUnsentEmptyLocalDrafts()
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(projectSlug) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+        } else if let project = projects.first(where: { !$0.isNoProject && ($0.id == projectSlug || $0.name == projectSlug) }) {
             selectedProjectId = project.id
             selectedWorkspaceUri = project.workspaceUri
+        } else {
+            selectedProjectId = projectSlug
         }
         selectedTab = .agents
         activeRoute = .tabRoot
@@ -1780,29 +1809,45 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func selectCascade(_ rawCascadeId: String) {
+    public func selectCascade(_ rawCascadeId: String, prioritizeLatestRefresh: Bool = false) {
         discardPendingDraftConversation()
         let matchedIdx = summaries.firstIndex(where: { $0.cascadeId == rawCascadeId })
             ?? summaries.firstIndex(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, rawCascadeId) })
         let cascadeId = matchedIdx.map { summaries[$0].cascadeId } ?? rawCascadeId
+        discardUnsentEmptyLocalDrafts(excluding: cascadeId)
+        let resolvedIdx = summaries.firstIndex(where: { $0.cascadeId == cascadeId })
         if cascadeId != rawCascadeId,
            let aliasSteps = stepsByCascadeId.removeValue(forKey: rawCascadeId),
            stepsByCascadeId[cascadeId] == nil {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
         let didChangeCascade = cascadeId != activeCascadeId
+        if didChangeCascade && !activeCascadeId.isEmpty {
+            flushPendingStepsPersistence(for: activeCascadeId)
+        }
         activeCascadeId = cascadeId
+        if (stepsByCascadeId[cascadeId] ?? []).isEmpty,
+           let peekedSteps = projectionStore.peekCachedSteps(cascadeId: cascadeId),
+           !peekedSteps.isEmpty {
+            stepsByCascadeId[cascadeId] = peekedSteps
+        }
         if didChangeCascade && !isVerificationMode {
             activeTurnDiffs = []
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
+            if !isUnsentLocalNewConversation(cascadeId) {
+                composerDraftText = ""
+                composerAttachments = []
+                isSlashPopupDismissedManually = false
+            }
         }
+        isSyncingLatestSteps = false
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
         var shouldSyncViewedAnnotation = false
         var originUuidForViewSync: String? = nil
-        if let idx = matchedIdx {
+        if let idx = resolvedIdx {
             shouldSyncViewedAnnotation = summaries[idx].isUnread
             originUuidForViewSync = summaries[idx].originInstanceUuid
             summaries[idx].isUnread = false
@@ -1853,7 +1898,24 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            if prioritizeLatestRefresh && !isVerificationMode {
+                let isCloudTarget = resolveEffectiveCloudRuntime(for: cascadeId, summary: selectedSummary)
+                let isConfirmedOfflineLocal = hasPairedBackend
+                    && isLiveBackendConnected
+                    && !isCloudTarget
+                    && !isSummaryHostOnline(selectedSummary)
+                if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
+                    isSyncingLatestSteps = true
+                }
+                syncStepsForCascade(
+                    cascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            }
         } else {
             cancelActiveStepSyncAndResetLoading()
         }
@@ -2231,7 +2293,8 @@ extension AntigravitySessionStore {
         isCloudSession: Bool,
         workspaceUri: String,
         hostSearchFiles: [WorkspaceFileSearchItem] = [],
-        browseFilter: MentionBrowseCategory? = nil
+        browseFilter: MentionBrowseCategory? = nil,
+        activeCascadeId activeCascadeIdOverride: String? = nil
     ) -> [ContextCandidateItem] {
         let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
         let liveRules = (isLive && !hasLiveCustomizationsCatalog) ? [] : customizations.rules
@@ -2252,10 +2315,10 @@ extension AntigravitySessionStore {
             workspaceIndexedFiles: indexedFiles,
             workspaceUri: workspaceUri,
             rules: liveRules,
-            conversations: summaries,
+            conversations: summaries.filter { !isUnsentLocalNewConversation($0.cascadeId) },
             plugins: livePlugins,
             fixtureCandidates: fixtures,
-            activeCascadeId: activeCascadeId,
+            activeCascadeId: activeCascadeIdOverride ?? activeCascadeId,
             browseFilter: browseFilter
         )
     }

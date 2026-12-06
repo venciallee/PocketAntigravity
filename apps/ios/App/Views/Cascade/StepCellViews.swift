@@ -953,11 +953,18 @@ public struct CascadeEvidenceGroupCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let groupId: String
     public let steps: [CascadeStep]
+    public let isTrailingItem: Bool
 
-    public init(store: AntigravitySessionStore, groupId: String, steps: [CascadeStep]) {
+    public init(
+        store: AntigravitySessionStore,
+        groupId: String,
+        steps: [CascadeStep],
+        isTrailingItem: Bool = true
+    ) {
         self.store = store
         self.groupId = groupId
         self.steps = steps
+        self.isTrailingItem = isTrailingItem
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -967,7 +974,9 @@ public struct CascadeEvidenceGroupCardView: View {
     }
 
     private var isActivelyRunning: Bool {
-        (!store.isVerificationMode || store.isLiveBackendConnected)
+        isTrailingItem
+            && store.isCascadeStreaming
+            && (!store.isVerificationMode || store.isLiveBackendConnected)
             && steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
     }
 
@@ -1028,10 +1037,17 @@ public struct CascadeEvidenceGroupCardView: View {
                                         path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
                                         size: 18
                                     )
-                                    Text(ca.fileName)
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkReading)
-                                        .lineLimit(1)
+                                    if ca.hasResolvedFilePath {
+                                        Text(ca.fileName)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.inkReading)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(lang.t("Edited file", "已编辑文件"))
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                                            .lineLimit(1)
+                                    }
                                     Spacer()
                                     if ca.additions > 0 || ca.deletions > 0 {
                                         HStack(spacing: 3) {
@@ -1136,7 +1152,7 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
-                        } else if let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                        } else if let summary = step.displayToolSummary, !summary.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1153,7 +1169,8 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             }
                             .frame(minHeight: 24)
-                        } else if step.isGenericToolStep && (step.status == .inProgress || step.status == .pending) {
+                        } else if (step.isGenericToolStep || step.isUnrecognizedForwardStep)
+                                    && (step.status == .inProgress || step.status == .pending) {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1182,6 +1199,7 @@ public struct CascadeStepCellView: View {
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
     public let isCloudConversation: Bool
+    public let isTrailingItem: Bool
     public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
@@ -1190,12 +1208,14 @@ public struct CascadeStepCellView: View {
         step: CascadeStep,
         isTargetHostOnline: Bool? = nil,
         isCloudConversation: Bool = false,
+        isTrailingItem: Bool = true,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
         self.isCloudConversation = isCloudConversation
+        self.isTrailingItem = isTrailingItem
         self.onRequestRevert = onRequestRevert
     }
 
@@ -1235,7 +1255,9 @@ public struct CascadeStepCellView: View {
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
-                let isStreamingThought = stepIsActive
+                let isStreamingThought = isTrailingItem
+                    && store.isCascadeStreaming
+                    && stepIsActive
                     && prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && shouldAnimateLive
 
@@ -1378,22 +1400,26 @@ public struct CascadeStepCellView: View {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             AntigravityFileIconView(
                                 path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
-                                size: 22
+                                size: 18
                             )
-                            VStack(alignment: .leading, spacing: 2) {
+                            if ca.hasResolvedFilePath {
+                                Text(lang.t("Edited", "已编辑"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
                                 Text(ca.fileName)
-                                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
                                     .lineLimit(1)
-                                Text(ca.description)
-                                    .font(.system(size: 12.5))
+                            } else {
+                                Text(lang.t("Edited file", "已编辑文件"))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(AntigravityTheme.inkSecondary)
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             if ca.additions > 0 || ca.deletions > 0 {
                                 HStack(spacing: 4) {
                                     if ca.additions > 0 {
@@ -1405,16 +1431,14 @@ public struct CascadeStepCellView: View {
                                             .foregroundStyle(AntigravityTheme.statusError)
                                     }
                                 }
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            } else if ca.isArtifactFile || ca.fileContent != nil {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
                         }
-                        .padding(12)
-                        .background(AntigravityTheme.surfaceCard)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1522,7 +1546,7 @@ public struct CascadeStepCellView: View {
 
             case .generic:
                 if !step.isWaitingForUser,
-                   let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let summary = step.displayToolSummary,
                    !summary.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "wrench.and.screwdriver")
@@ -1542,9 +1566,9 @@ public struct CascadeStepCellView: View {
             default:
                 if step.isErrorMessageStep {
                     ErrorMessageStepCardView(step: step, store: store)
-                } else if step.isGenericToolStep {
+                } else if step.isGenericToolStep || step.isUnrecognizedForwardStep {
                     if !step.isWaitingForUser,
-                       let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let summary = step.displayToolSummary,
                        !summary.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "wrench.and.screwdriver")
@@ -1564,13 +1588,6 @@ public struct CascadeStepCellView: View {
                     AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("step-prose-\(step.stepIndex)")
-                } else if step.isUnrecognizedForwardStep {
-                    UnknownStepFallbackCardView(
-                        stepIndex: step.stepIndex,
-                        rawTypeName: step.rawTypeName,
-                        fallbackSummary: step.fallbackSummary,
-                        status: step.status
-                    )
                 }
             }
 
@@ -1963,64 +1980,5 @@ private struct ErrorMessageStepCardView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
-    }
-}
-
-/// Forward-compatible fallback card rendered when a newer Antigravity Desktop emits a `CortexStepType`
-/// unrecognized by this iOS build, preserving visibility instead of silently dropping the step.
-private struct UnknownStepFallbackCardView: View {
-    let stepIndex: Int
-    let rawTypeName: String?
-    let fallbackSummary: String?
-    let status: CortexStepStatus
-    @Environment(\.appLanguage) private var lang
-
-    private var formattedTypeLabel: String {
-        let raw = (rawTypeName ?? "Unknown Step")
-            .replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "")
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? lang.t("Newer Desktop Step", "新版桌面端步骤") : raw.capitalized
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                Text(formattedTypeLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineLimit(1)
-                Spacer()
-                Text(status.localizedTitle(for: lang))
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(AntigravityTheme.surfaceBadge, in: Capsule())
-            }
-            if let summary = fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(4)
-            }
-            Text(lang.t(
-                "Synced from a newer Antigravity Desktop version · Update iOS app for full view",
-                "来自更新版本 Antigravity 桌面端的步骤 · 请更新 iOS 客户端以查看完整内容"
-            ))
-                .font(.system(size: 11))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .accessibilityIdentifier("card-unknown-forward-step-\(stepIndex)")
     }
 }

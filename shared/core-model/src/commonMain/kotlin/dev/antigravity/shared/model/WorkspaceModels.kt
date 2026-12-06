@@ -338,6 +338,16 @@ public object AntigravityCloudDetector {
             lower == "未选项目"
     }
 
+    /**
+     * Returns `true` when [rawSlug] represents an explicit standalone / "No Project" selection
+     * (e.g. `"Recents"`, `"No Project"`, `"outside-of-project"`, `"cloud:Recents"`), distinguishing
+     * it from an empty/unset selection (`""`) that should still auto-default to a scoped repository.
+     */
+    public fun isExplicitNoProjectSelection(rawSlug: String): Boolean {
+        val trimmed = rawSlug.trim()
+        return trimmed.isNotEmpty() && isNoProjectSlug(trimmed)
+    }
+
     public fun nonSentinelCloudProjectId(rawProjectId: String?): String? {
         val trimmed = rawProjectId?.trim().orEmpty()
         if (trimmed.isEmpty() || isNoProjectSlug(trimmed)) return null
@@ -626,6 +636,41 @@ public data class RemoteHostInstance(
     }
 
     public companion object {
+        /**
+         * Normalizes a raw Antigravity Desktop / host version string (e.g. `"v2.38.0-2"`,
+         * `"2.38.0"`, `"V2.38.0-dev"`) into a clean version number without leading `"v"`/`"V"`
+         * prefix (`"2.38.0-2"`, `"2.38.0-dev"`), returning `null` for blank or sentinel values.
+         */
+        public fun normalizeHostVersionNumber(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val lower = trimmed.lowercase()
+            if (lower == "unknown" || lower == "n/a" || lower == "none" || lower == "-") return null
+            val stripped = trimmed.trimStart { it == 'v' || it == 'V' }.trim()
+            return stripped.takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * Formats a host's Antigravity Desktop version for concise UI badges
+         * (e.g. `"Ver 2.38.0-2"` in English, `"版本 2.38.0-2"` in Simplified Chinese).
+         */
+        public fun formatHostVersionBadge(raw: String?, language: AppLanguage): String? {
+            val clean = normalizeHostVersionNumber(raw) ?: return null
+            return if (language.isChinese) "版本 $clean" else "Ver $clean"
+        }
+
+        /**
+         * Formats an explicit spoken accessibility description for a host's desktop version.
+         */
+        public fun formatHostVersionAccessibilityLabel(raw: String?, language: AppLanguage): String? {
+            val clean = normalizeHostVersionNumber(raw) ?: return null
+            return if (language.isChinese) {
+                "Antigravity 桌面端版本 $clean"
+            } else {
+                "Antigravity Desktop version $clean"
+            }
+        }
+
         public fun isAntigravityRelayHost(rawHost: String): Boolean {
             val host = rawHost.lowercase()
             if (host == "accounts.google.com" || host == "www.google.com" || host == "google.com") {

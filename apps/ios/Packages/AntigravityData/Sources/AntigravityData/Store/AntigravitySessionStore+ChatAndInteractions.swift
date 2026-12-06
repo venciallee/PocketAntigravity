@@ -93,14 +93,15 @@ extension AntigravitySessionStore {
         composerAttachments.removeAll { $0.id == chipId }
     }
 
+    @discardableResult
     public func sendCurrentDraft(
         bypassStreamingQueue: Bool = false,
         skipUpgradeWait: Bool = false,
         deliveryStrategyOverride: MessageDeliveryStrategy? = nil
-    ) {
+    ) -> Bool {
         let trimmed = composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let workflowPrefix = composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty || !composerAttachments.isEmpty || !workflowPrefix.isEmpty else { return }
+        guard !trimmed.isEmpty || !composerAttachments.isEmpty || !workflowPrefix.isEmpty else { return false }
 
         let combinedText: String = {
             if workflowPrefix.isEmpty {
@@ -119,7 +120,7 @@ extension AntigravitySessionStore {
             if let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
                 composerDraftText = ""
                 _ = executeImmediateSlashClientAction(clientCmd)
-                return
+                return true
             }
         }
 
@@ -136,7 +137,7 @@ extension AntigravitySessionStore {
                 composerWorkflowCommand = nil
                 composerDraftText = ""
                 composerAttachments.removeAll()
-                return
+                return true
             }
             resolvedDeliveryStrategy = .nextInvocation
         } else if !bypassStreamingQueue && isActivelyStreamingMidTurn && deliveryStrategyOverride == .whenIdle {
@@ -146,7 +147,7 @@ extension AntigravitySessionStore {
             composerAttachments.removeAll()
             isAutoScrollPinnedToBottom = true
             userScrollToBottomNonce &+= 1
-            return
+            return true
         } else if resolvedDeliveryStrategy == .whenIdle && bypassStreamingQueue {
             resolvedDeliveryStrategy = .unspecified
         }
@@ -157,11 +158,17 @@ extension AntigravitySessionStore {
         let mentionLabels = composerAttachments.map(\.label)
 
         // Materialize an unsent pending draft conversation (e.g. Automations "Create with Prompt") only on Send.
-        // If the target device is offline in paired live mode, block send cleanly without creating orphan sessions.
+        // If the target device is offline in paired live mode, block send cleanly without wiping user input or creating orphan sessions.
         var materializedDirectly = false
         if let draft = pendingDraftConversation, activeCascadeId.isEmpty {
             guard isPendingDraftTargetHostOnline else {
-                return
+                let targetHostLabel = draft.isCloud
+                    ? "Antigravity Cloud"
+                    : resolvedHostName(forInstanceUuid: draft.originInstanceUuid, fallback: draft.originHostName)
+                stepLoadErrorText = isDeviceNetworkReachable
+                    ? "\(targetHostLabel) is offline. Switch to an online device or wait for it to reconnect."
+                    : "No internet connection. Reconnect to send."
+                return false
             }
             materializedDirectly = true
             pendingDraftConversation = nil
@@ -472,6 +479,12 @@ extension AntigravitySessionStore {
         Task { [weak self] in
             await storeRef.enqueueOutbox(outboxEntry)
             await storeRef.saveProjectedSteps(currentSteps, for: cid)
+            if let self {
+                self.markStepsPersistedToDisk(currentSteps, for: cid)
+                if !isOptimisticCid, let sum = self.summaries.first(where: { $0.cascadeId == cid }) {
+                    self.scheduleDebouncedHostProjectionPersist(for: sum)
+                }
+            }
 
             guard shouldSendLive, (engineRef != nil || clientRef != nil) else {
                 await storeRef.removeOutboxEntry(id: outboxEntry.id)
@@ -846,6 +859,7 @@ extension AntigravitySessionStore {
                 }
             }
         }
+        return true
     }
 
     /// Retries the most recent failed live message send for `cascadeId` without duplicating its user bubble
@@ -932,7 +946,7 @@ extension AntigravitySessionStore {
         return "Failed to send message: \(trimmed)"
     }
 
-    private func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
+    internal func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
         migratePendingPinOverride(from: oldId, to: newId)
         if let migratedPreset = conversationPermissionPresets.removeValue(forKey: oldId) {
@@ -959,13 +973,28 @@ extension AntigravitySessionStore {
         if knownCloudCascadeIds.remove(oldId) != nil {
             knownCloudCascadeIds.insert(newId)
         }
-        let existing = stepsByCascadeId.removeValue(forKey: oldId) ?? fallbackSteps
-        if let existing {
-            stepsByCascadeId[newId] = existing.map { step in
-                var copy = step
-                copy.cascadeId = newId
-                return copy
-            }
+        liveStepPersistDebounceTasks.removeValue(forKey: oldId)?.cancel()
+        lastStepsPersistedAtByCascadeId.removeValue(forKey: oldId)
+        lastPersistedStepCountByCascadeId.removeValue(forKey: oldId)
+
+        let oldMigratedSteps = (stepsByCascadeId.removeValue(forKey: oldId) ?? fallbackSteps)?.map { step in
+            var copy = step
+            copy.cascadeId = newId
+            return copy
+        }
+        let finalMigratedSteps: [CascadeStep]?
+        if let existingNew = stepsByCascadeId[newId], !existingNew.isEmpty {
+            let merged = mergeRemoteStepsPreservingOptimisticTurn(
+                cascadeId: newId,
+                remoteSteps: existingNew
+            )
+            stepsByCascadeId[newId] = merged
+            finalMigratedSteps = merged
+        } else if let oldMigratedSteps {
+            stepsByCascadeId[newId] = oldMigratedSteps
+            finalMigratedSteps = oldMigratedSteps
+        } else {
+            finalMigratedSteps = nil
         }
         if let failed = lastFailedSendByCascadeId.removeValue(forKey: oldId) {
             lastFailedSendByCascadeId[newId] = FailedSendSnapshot(
@@ -980,16 +1009,55 @@ extension AntigravitySessionStore {
             queuedMessages[idx].cascadeId = newId
         }
         syncedConfigCascadeIds.insert(newId)
-        if let idx = summaries.firstIndex(where: { $0.cascadeId == oldId }) {
-            summaries[idx].cascadeId = newId
-            if summaries[idx].isCloud {
-                knownCloudCascadeIds.insert(newId)
+        var summaryToPersist: CascadeSummary? = nil
+        if let oldIdx = summaries.firstIndex(where: { $0.cascadeId == oldId }) {
+            if let existingNewIdx = summaries.firstIndex(where: {
+                $0.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, newId)
+            }), existingNewIdx != oldIdx {
+                let oldSummary = summaries[oldIdx]
+                if summaries[existingNewIdx].lastMessagePreview == nil {
+                    summaries[existingNewIdx].lastMessagePreview = oldSummary.lastMessagePreview
+                }
+                if oldSummary.isPinned && !summaries[existingNewIdx].hasAuthoritativeAnnotations {
+                    summaries[existingNewIdx].isPinned = true
+                }
+                if summaries[existingNewIdx].isCloud || oldSummary.isCloud {
+                    knownCloudCascadeIds.insert(summaries[existingNewIdx].cascadeId)
+                }
+                summaryToPersist = summaries[existingNewIdx]
+                summaries.remove(at: oldIdx)
+            } else {
+                summaries[oldIdx].cascadeId = newId
+                if summaries[oldIdx].isCloud {
+                    knownCloudCascadeIds.insert(newId)
+                }
+                summaryToPersist = summaries[oldIdx]
             }
+        } else if let existingNew = summaries.first(where: {
+            $0.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, newId)
+        }) {
+            summaryToPersist = existingNew
         }
         if activeCascadeId == oldId || activeCascadeId.isEmpty {
             activeCascadeId = newId
             if case .cascadeChat = activeRoute {
                 activeRoute = .cascadeChat(newId)
+            }
+        }
+        if !isVerificationMode {
+            let storeRef = projectionStore
+            let stepsSnapshot = finalMigratedSteps
+            if let stepsSnapshot, !stepsSnapshot.isEmpty {
+                markStepsPersistedToDisk(stepsSnapshot, for: newId)
+            }
+            Task {
+                if let stepsSnapshot, !stepsSnapshot.isEmpty {
+                    await storeRef.saveProjectedSteps(stepsSnapshot, for: newId)
+                }
+                await storeRef.removeProjectedSteps(for: oldId)
+            }
+            if let summaryToPersist {
+                scheduleDebouncedHostProjectionPersist(for: summaryToPersist)
             }
         }
     }
@@ -1053,6 +1121,7 @@ extension AntigravitySessionStore {
     internal func replayPendingOutboxInternal(promotePersistentFailureToRetry: Bool) async {
         let canReachAnyBackend = (isLiveBackendConnected && activeHost.isOnline)
             || (isCloudOnline && !isCloudReauthRequired)
+            || hasAnyOnlineLocalHost
         guard !isReplayingOutbox,
               !isVerificationMode,
               !isNetworkingSuspended,
@@ -1067,12 +1136,15 @@ extension AntigravitySessionStore {
 
         let cfg = selectedModelConfig
         if let engine = kmpEngine {
-            let replayedByKmp = await engine.replayPendingOutbox(
+            let kmpReplay = await engine.replayPendingOutboxWithMigrations(
                 modelId: cfg.modelId,
                 effort: cfg.effort,
                 mode: cfg.mode
             )
-            if replayedByKmp > 0 {
+            for (oldId, newId) in kmpReplay.migratedCascadeIds where !oldId.isEmpty && !newId.isEmpty && oldId != newId {
+                migrateCascadeSession(from: oldId, to: newId)
+            }
+            if kmpReplay.replayedCount > 0 {
                 lastBackendActivityAt = Date()
                 let refreshedExpiry = Date().addingTimeInterval(90)
                 for cid in Array(pendingOptimisticTurnsByCascadeId.keys) {
@@ -1108,6 +1180,7 @@ extension AntigravitySessionStore {
         for entry in pending {
             let stillReachable = (isLiveBackendConnected && activeHost.isOnline)
                 || (isCloudOnline && !isCloudReauthRequired)
+                || hasAnyOnlineLocalHost
             guard !isNetworkingSuspended, isDeviceNetworkReachable, stillReachable else { break }
             guard entry.kind == .userMessage,
                   let messageBody = entry.messageText?.trimmingCharacters(in: .whitespacesAndNewlines),

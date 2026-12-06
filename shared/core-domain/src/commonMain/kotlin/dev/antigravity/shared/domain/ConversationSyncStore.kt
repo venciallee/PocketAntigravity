@@ -133,14 +133,16 @@ public class ConversationSyncStore(
             }
         }
         val rawSummaries = shards.flatMap { shard ->
-            shard.summaries.map { summary ->
-                val healed = if (!shard.isCloud) {
-                    healCachedLocalShardSummary(summary, knownCloudProjectIds)
-                } else {
-                    summary
+            shard.summaries
+                .filterNot(::isUnsentEmptyLocalDraftSummary)
+                .map { summary ->
+                    val healed = if (!shard.isCloud) {
+                        healCachedLocalShardSummary(summary, knownCloudProjectIds)
+                    } else {
+                        summary
+                    }
+                    demoteTransientCachedStatus(healed)
                 }
-                demoteTransientCachedStatus(healed)
-            }
         }
             .distinctBy { it.cascadeId }
             .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
@@ -901,10 +903,7 @@ public class ConversationSyncStore(
                 it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
             }
         }
-        val hasInProgressStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
+        val hasInProgressStep = CascadeStep.hasTrailingActiveStep(steps)
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING
@@ -1074,10 +1073,36 @@ public class ConversationSyncStore(
             (prev - oldId) + (newId to existingOverride)
         }
         _state.update { prev ->
-            val next = prev.summaries.map { s ->
-                if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
-            }.distinctBy { it.cascadeId }
-            prev.copy(summaries = next)
+            val oldSummary = prev.summaries.firstOrNull { it.cascadeId == oldId }
+            val existingNew = prev.summaries.firstOrNull {
+                it.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, newId)
+            }
+            val next = if (oldSummary != null && existingNew != null) {
+                val mergedNew = mergeIncomingSummary(
+                    existing = oldSummary.copy(cascadeId = existingNew.cascadeId),
+                    incoming = existingNew,
+                )
+                prev.summaries.mapNotNull { s ->
+                    when {
+                        s.cascadeId == oldId -> null
+                        s.cascadeId == existingNew.cascadeId -> mergedNew
+                        else -> s
+                    }
+                }
+            } else {
+                prev.summaries.map { s ->
+                    if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
+                }.distinctBy { it.cascadeId }
+            }
+            val nextCached = if (oldId in prev.cachedStepCascadeIds) {
+                (prev.cachedStepCascadeIds - oldId) + newId
+            } else {
+                prev.cachedStepCascadeIds
+            }
+            prev.copy(
+                summaries = next,
+                cachedStepCascadeIds = nextCached,
+            )
         }
     }
 
@@ -1605,6 +1630,13 @@ public class ConversationSyncStore(
         }
     }
 
+    private fun isUnsentEmptyLocalDraftSummary(summary: CascadeSummary): Boolean {
+        if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
+        return summary.stepCount <= 0 &&
+            summary.status != CortexStepStatus.IN_PROGRESS &&
+            summary.status != CortexStepStatus.PENDING
+    }
+
     private suspend fun persistShards(
         host: RemoteHostInstance,
         summaries: List<CascadeSummary>,
@@ -1614,6 +1646,7 @@ public class ConversationSyncStore(
         val summariesByKey = mutableMapOf<String, MutableList<CascadeSummary>>()
         val projectsByKey = mutableMapOf<String, MutableList<ProjectWorkspace>>()
         for (s in summaries) {
+            if (isUnsentEmptyLocalDraftSummary(s)) continue
             val k = HostProjectionKey.compute(s.isCloud, s.originInstanceUuid, s.originHostName, host.instanceId, host.hostname)
             summariesByKey.getOrPut(k) { mutableListOf() }.add(s)
         }
@@ -1644,6 +1677,28 @@ public class ConversationSyncStore(
         if (shards.isNotEmpty()) {
             projectionStorage.saveHostShards(shards)
         }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistHostShardForSummary(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val key = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(key),
+        )
     }
 
     private fun computeRefreshedHostKeys(

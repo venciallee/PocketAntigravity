@@ -69,6 +69,7 @@ public data class CascadeChatState(
     public val stepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
     public val displayItemsByCascadeId: Map<String, List<CascadeDisplayItem>> = emptyMap(),
     public val isLoadingSteps: Boolean = false,
+    public val isSyncingLatestSteps: Boolean = false,
     public val stepLoadErrorText: String? = null,
     public val pendingOutboxCount: Int = 0,
     public val lastDispatchedInteraction: CascadeUserInteractionPayload? = null,
@@ -109,6 +110,7 @@ public data class SendMessageOutcome(
 
 public data class OutboxReplayResult(
     public val replayedCount: Int,
+    public val migratedCascadeIds: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -163,22 +165,53 @@ public class CascadeChatDomainStore(
         return _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
     }
 
-    public fun setActiveCascade(cascadeId: String, markLoadingIfEmpty: Boolean = false) {
+    public fun setActiveCascade(
+        cascadeId: String,
+        markLoadingIfEmpty: Boolean = false,
+        markSyncingLatest: Boolean = false,
+    ) {
         onActiveCascadeChanged?.invoke(cascadeId)
+        val peekedSteps = if (cascadeId.isNotBlank() && _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()) {
+            projectionStorage.peekCachedSteps(cascadeId)
+                ?.takeIf { it.isNotEmpty() }
+                ?.map { it.sanitizingLegacyCorruptedMcpStep() }
+        } else {
+            null
+        }
+        val peekedDisplayItems = peekedSteps?.let { CascadeDisplayItem.buildDisplayItems(it) }
         _state.update { prev ->
-            val hasCachedSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
+            val existingInState = prev.stepsByCascadeId[cascadeId]
+            val hydratedStepsMap = if (existingInState.isNullOrEmpty() && !peekedSteps.isNullOrEmpty()) {
+                prev.stepsByCascadeId + (cascadeId to peekedSteps)
+            } else {
+                prev.stepsByCascadeId
+            }
+            val hydratedDisplayMap = if (existingInState.isNullOrEmpty() && !peekedDisplayItems.isNullOrEmpty()) {
+                prev.displayItemsByCascadeId + (cascadeId to peekedDisplayItems)
+            } else {
+                prev.displayItemsByCascadeId
+            }
+            val hasCachedSteps = !hydratedStepsMap[cascadeId].isNullOrEmpty()
             val isDraft = isOptimisticLocalDraftId(cascadeId)
             val nextLoading = when {
                 hasCachedSteps || isDraft -> false
                 markLoadingIfEmpty && cascadeId.isNotBlank() -> true
                 else -> prev.activeCascadeId == cascadeId && prev.isLoadingSteps
             }
+            val nextSyncingLatest = when {
+                isDraft || cascadeId.isBlank() -> false
+                markSyncingLatest -> true
+                else -> prev.activeCascadeId == cascadeId && prev.isSyncingLatestSteps
+            }
             val keepFailedSendError = prev.activeCascadeId == cascadeId &&
                 prev.lastFailedSendByCascadeId.containsKey(cascadeId)
             val clearPendingDraft = cascadeId.isNotBlank() && prev.pendingDraftConversation != null
             prev.copy(
                 activeCascadeId = cascadeId,
+                stepsByCascadeId = hydratedStepsMap,
+                displayItemsByCascadeId = hydratedDisplayMap,
                 isLoadingSteps = nextLoading,
+                isSyncingLatestSteps = nextSyncingLatest,
                 stepLoadErrorText = if (keepFailedSendError) prev.stepLoadErrorText else null,
                 pendingDraftConversation = if (clearPendingDraft) null else prev.pendingDraftConversation,
                 composerWorkflowCommand = if (clearPendingDraft) null else prev.composerWorkflowCommand,
@@ -186,10 +219,32 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun setSyncingLatestSteps(cascadeId: String, isSyncing: Boolean) {
+        _state.update { prev ->
+            if (prev.activeCascadeId != cascadeId) {
+                prev
+            } else {
+                val isDraft = isOptimisticLocalDraftId(cascadeId)
+                val nextSyncing = isSyncing && !isDraft && cascadeId.isNotBlank()
+                if (prev.isSyncingLatestSteps == nextSyncing && (!nextSyncing || prev.stepLoadErrorText == null)) {
+                    prev
+                } else {
+                    prev.copy(
+                        isSyncingLatestSteps = nextSyncing,
+                        stepLoadErrorText = if (nextSyncing || isDraft) null else prev.stepLoadErrorText,
+                    )
+                }
+            }
+        }
+    }
+
     public fun clearLoadingState(cascadeId: String? = null) {
         _state.update { prev ->
             if (cascadeId == null || prev.activeCascadeId == cascadeId) {
-                prev.copy(isLoadingSteps = false)
+                prev.copy(
+                    isLoadingSteps = false,
+                    isSyncingLatestSteps = false,
+                )
             } else {
                 prev
             }
@@ -230,6 +285,7 @@ public class CascadeChatDomainStore(
                 structuredQuestions = questions,
                 activeQuestionStepIndex = clampedQuestionIdx,
                 isLoadingSteps = false,
+                isSyncingLatestSteps = false,
                 stepLoadErrorText = null,
             )
         }
@@ -257,6 +313,7 @@ public class CascadeChatDomainStore(
                 composerWorkflowCommand = normalizedWorkflow,
                 draftInputText = draftText ?: prev.draftInputText,
                 isLoadingSteps = false,
+                isSyncingLatestSteps = false,
                 stepLoadErrorText = null,
             )
         }
@@ -281,9 +338,27 @@ public class CascadeChatDomainStore(
                     composerWorkflowCommand = null,
                     draftInputText = "",
                     isLoadingSteps = false,
+                    isSyncingLatestSteps = false,
                     stepLoadErrorText = null,
                 )
             }
+        }
+    }
+
+    public fun removeLocalDraftState(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        pendingOptimisticTurnsByCascadeId.update { it - cascadeId }
+        activeSyncGenerationByCascadeId.update { it - cascadeId }
+        syncedMarkersByCascadeId.update { it - cascadeId }
+        _state.update { prev ->
+            val clearingActive = prev.activeCascadeId == cascadeId
+            prev.copy(
+                activeCascadeId = if (clearingActive) "" else prev.activeCascadeId,
+                stepsByCascadeId = prev.stepsByCascadeId - cascadeId,
+                lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - cascadeId,
+                isLoadingSteps = if (clearingActive) false else prev.isLoadingSteps,
+                stepLoadErrorText = if (clearingActive) null else prev.stepLoadErrorText,
+            )
         }
     }
 
@@ -595,7 +670,10 @@ public class CascadeChatDomainStore(
         return userIndices.mapIndexed { turnIdx, startPos ->
             val endPos = if (turnIdx + 1 < userIndices.size) userIndices[turnIdx + 1] - 1 else steps.lastIndex
             val slice = steps.subList(startPos, endPos + 1)
-            val changedFiles = slice.mapNotNull { it.codeAction?.targetFileUri }.distinct().size
+            val changedFiles = slice
+                .mapNotNull { it.codeAction?.takeIf { ca -> ca.hasResolvedFilePath }?.targetFileUri }
+                .distinct()
+                .size
             ConversationTurnSummary(
                 turnIndex = turnIdx + 1,
                 startStepIndex = steps[startPos].stepIndex,
@@ -836,11 +914,16 @@ public class CascadeChatDomainStore(
         _state.update {
             if (it.activeCascadeId == cascadeId) {
                 val nextLoading = if (keepLoadingWhileBackfillingOlder) it.isLoadingSteps else false
-                if (it.isLoadingSteps == nextLoading && it.stepLoadErrorText == null) {
+                val nextSyncingLatest = if (keepLoadingWhileBackfillingOlder) it.isSyncingLatestSteps else false
+                if (it.isLoadingSteps == nextLoading &&
+                    it.isSyncingLatestSteps == nextSyncingLatest &&
+                    it.stepLoadErrorText == null
+                ) {
                     it
                 } else {
                     it.copy(
                         isLoadingSteps = nextLoading,
+                        isSyncingLatestSteps = nextSyncingLatest,
                         stepLoadErrorText = null,
                     )
                 }
@@ -872,6 +955,7 @@ public class CascadeChatDomainStore(
         summaryStatus: CortexStepStatus? = null,
         summaryUpdatedAtEpochMs: Long = 0L,
         forceRefresh: Boolean = false,
+        showLatestSyncIndicator: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
         onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
@@ -945,6 +1029,7 @@ public class CascadeChatDomainStore(
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
                         it.copy(
                             isLoadingSteps = false,
+                            isSyncingLatestSteps = false,
                             stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
                         )
                     } else {
@@ -960,12 +1045,13 @@ public class CascadeChatDomainStore(
                 !isActiveSummary &&
                 !hasActiveOrPendingSteps(existingSteps) &&
                 !hasPendingOptimistic)
-        if (needsHistoryBackfillIndicator) {
+        if (needsHistoryBackfillIndicator || showLatestSyncIndicator) {
             _state.update {
                 if (it.activeCascadeId == cascadeId) {
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
                     it.copy(
-                        isLoadingSteps = true,
+                        isLoadingSteps = if (needsHistoryBackfillIndicator) true else it.isLoadingSteps,
+                        isSyncingLatestSteps = if (showLatestSyncIndicator) true else it.isSyncingLatestSteps,
                         stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
                     )
                 } else {
@@ -1032,14 +1118,19 @@ public class CascadeChatDomainStore(
             _state.update {
                 if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                     val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                    val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
+                    val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
+                    val stillWaitingForFirstVisibleStep = !hasRenderableNow &&
+                        (isActiveSummary || hasActiveOrPendingSteps(storedNow))
                     val fallbackError = when {
                         keepFailedSendError -> it.stepLoadErrorText
-                        mergedSteps.isEmpty() && knownStepCount > 0 && it.stepsByCascadeId[cascadeId].isNullOrEmpty() ->
+                        mergedSteps.isEmpty() && knownStepCount > 0 && storedNow.isEmpty() && !isActiveSummary ->
                             "Could not load trajectory steps. Tap retry to reload."
                         else -> null
                     }
                     it.copy(
-                        isLoadingSteps = false,
+                        isLoadingSteps = stillWaitingForFirstVisibleStep,
+                        isSyncingLatestSteps = false,
                         stepLoadErrorText = fallbackError,
                         lastFailedSendByCascadeId = if (remoteAdvanced) {
                             it.lastFailedSendByCascadeId - cascadeId
@@ -1056,7 +1147,10 @@ public class CascadeChatDomainStore(
             if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
-                        it.copy(isLoadingSteps = false)
+                        it.copy(
+                            isLoadingSteps = false,
+                            isSyncingLatestSteps = false,
+                        )
                     } else {
                         it
                     }
@@ -1077,6 +1171,7 @@ public class CascadeChatDomainStore(
                     }
                     it.copy(
                         isLoadingSteps = false,
+                        isSyncingLatestSteps = false,
                         stepLoadErrorText = nextErrorText,
                     )
                 } else {
@@ -1149,6 +1244,7 @@ public class CascadeChatDomainStore(
         knownStepCount: Int = 0,
         deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
         preserveDraftInput: Boolean = false,
+        onCascadeIdAllocated: ((oldId: String, newId: String) -> Unit)? = null,
         onInFlightSendReadyForStream: ((String) -> Unit)? = null,
     ): SendMessageOutcome {
         val trimmed = message.trim()
@@ -1280,7 +1376,8 @@ public class CascadeChatDomainStore(
                     didAllocateServerCascade = true
                 }
                 if (createdId.isNotEmpty() && createdId != targetCascadeId) {
-                    migrateLocalSteps(targetCascadeId, createdId)
+                    val previousId = targetCascadeId
+                    migrateLocalSteps(previousId, createdId)
                     targetCascadeId = createdId
                     projectionStorage.removeOutbox(currentOutboxEntry.id)
                     currentOutboxEntry = currentOutboxEntry.copy(
@@ -1288,6 +1385,7 @@ public class CascadeChatDomainStore(
                         isOptimisticDraft = false,
                     )
                     projectionStorage.enqueueOutbox(currentOutboxEntry)
+                    onCascadeIdAllocated?.invoke(previousId, createdId)
                 }
             }
 
@@ -1371,7 +1469,8 @@ public class CascadeChatDomainStore(
                             didAllocateServerCascade = true
                         }
                         if (freshId.isNotEmpty() && freshId != targetCascadeId) {
-                            migrateLocalSteps(targetCascadeId, freshId)
+                            val previousId = targetCascadeId
+                            migrateLocalSteps(previousId, freshId)
                             targetCascadeId = freshId
                             projectionStorage.removeOutbox(currentOutboxEntry.id)
                             currentOutboxEntry = currentOutboxEntry.copy(
@@ -1379,6 +1478,7 @@ public class CascadeChatDomainStore(
                                 isOptimisticDraft = false,
                             )
                             projectionStorage.enqueueOutbox(currentOutboxEntry)
+                            onCascadeIdAllocated?.invoke(previousId, freshId)
                         }
                         if (!directCloudAtomicSent) {
                             dispatchSend(targetCascadeId)
@@ -1852,6 +1952,16 @@ public class CascadeChatDomainStore(
         return tagged + preservedTail
     }
 
+    internal fun replaceRepairedStep(cascadeId: String, step: CascadeStep) {
+        val current = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        if (current.isEmpty()) return
+        val idx = current.indexOfFirst { it.stepIndex == step.stepIndex }
+        if (idx < 0) return
+        val updated = current.toMutableList()
+        updated[idx] = step
+        putSteps(cascadeId, updated)
+    }
+
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
         val sanitized = steps.map { it.sanitizingLegacyCorruptedMcpStep() }
         val displayItems = CascadeDisplayItem.buildDisplayItems(sanitized)
@@ -1877,12 +1987,18 @@ public class CascadeChatDomainStore(
                 (prev - oldId) + (newId to (prev[newId].orEmpty() + migratedTurns))
             }
         }
-        val existing = _state.value.stepsByCascadeId[oldId].orEmpty().map { it.copy(cascadeId = newId) }
-        val display = CascadeDisplayItem.buildDisplayItems(existing)
+        val oldMigrated = _state.value.stepsByCascadeId[oldId].orEmpty().map { it.copy(cascadeId = newId) }
+        val existingNew = _state.value.stepsByCascadeId[newId].orEmpty()
+        val finalSteps = if (existingNew.isNotEmpty()) {
+            mergeRemoteStepsPreservingOptimisticTurn(newId, existingNew)
+        } else {
+            oldMigrated
+        }
+        val display = CascadeDisplayItem.buildDisplayItems(finalSteps)
         _state.update { prev ->
             val nextSteps = prev.stepsByCascadeId.toMutableMap().apply {
                 remove(oldId)
-                put(newId, existing)
+                put(newId, finalSteps)
             }
             val nextDisplay = prev.displayItemsByCascadeId.toMutableMap().apply {
                 remove(oldId)
@@ -1898,7 +2014,12 @@ public class CascadeChatDomainStore(
                 lastFailedSendByCascadeId = nextFailed,
             )
         }
-        projectionStorage.saveSteps(newId, existing)
+        if (finalSteps.isNotEmpty()) {
+            projectionStorage.saveSteps(newId, finalSteps)
+        }
+        if (oldId.isNotBlank() && oldId != newId) {
+            projectionStorage.removeSteps(oldId)
+        }
     }
 
     private suspend fun markStepQueued(cascadeId: String, stepIndex: Int, queued: Boolean) {
