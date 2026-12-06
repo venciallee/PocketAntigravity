@@ -2555,56 +2555,36 @@ extension AntigravitySessionStore {
     }
 
     public func refreshConversationOverview() async {
+        guard !isVerificationMode else { return }
         let cid = activeCascadeId
-        let steps = activeSteps
+        if !cid.isEmpty {
+            await loadLiveArtifactsAndDiffs(for: cid)
+        }
+        let steps = cid.isEmpty ? activeSteps : (stepsByCascadeId[cid] ?? activeSteps)
+        let diffs = effectiveLiveTurnDiffs
+        let visibleArtifacts = ArtifactSnapshot.mergeUserVisible(remote: activeArtifacts, steps: steps)
+        activeArtifacts = visibleArtifacts
+        harvestEmbedResources(from: visibleArtifacts)
 
-        // Extract local fallback overview from live steps & diffs so Overview always works offline or live
-        var extractedSubagents: [SubagentPayload] = []
         var extractedPRs: [GitHubPullRequestInfo] = []
-        var extractedDocs: [String] = []
         var seenPrKeys: Set<String> = []
         for step in steps {
-            if let sub = step.subagent {
-                extractedSubagents.append(sub)
-            }
             if let resp = step.plannerResponse?.response {
                 for pr in AntigravityMarkdownParser.extractGitHubPRLinks(from: resp) where seenPrKeys.insert(pr.canonicalKey).inserted {
                     extractedPRs.append(resolvedPullRequest(pr))
                 }
             }
-            for ref in step.plannerResponse?.referencedFiles ?? [] {
-                if !extractedDocs.contains(ref) { extractedDocs.append(ref) }
-            }
-        }
-
-        if let client = rpcClient, !cid.isEmpty, (hasPairedBackend || isLiveBackendConnected) {
-            if let remote = try? await client.fetchConversationOverview(cascadeId: cid) {
-                var merged = remote
-                merged.artifacts = activeArtifacts
-                if merged.subagents.isEmpty { merged.subagents = extractedSubagents }
-                if merged.pullRequests.isEmpty {
-                    merged.pullRequests = extractedPRs
-                } else {
-                    merged.pullRequests = merged.pullRequests.map { resolvedPullRequest($0) }
-                }
-                if merged.modifiedFiles.isEmpty { merged.modifiedFiles = activeTurnDiffs.map(\.filePath) }
-                if merged.reviewAdditions == 0 { merged.reviewAdditions = activeTurnDiffs.reduce(0) { $0 + $1.additions } }
-                if merged.reviewDeletions == 0 { merged.reviewDeletions = activeTurnDiffs.reduce(0) { $0 + $1.deletions } }
-                conversationOverview = merged
-                resolveGitHubPullRequests(merged.pullRequests, forceRefresh: true)
-                return
-            }
         }
 
         conversationOverview = ConversationOverviewSnapshot(
-            reviewAdditions: activeTurnDiffs.reduce(0) { $0 + $1.additions },
-            reviewDeletions: activeTurnDiffs.reduce(0) { $0 + $1.deletions },
-            modifiedFiles: activeTurnDiffs.map(\.filePath),
-            subagents: extractedSubagents,
-            backgroundTasks: conversationOverview.backgroundTasks,
-            goals: conversationOverview.goals,
-            artifacts: activeArtifacts,
-            documentLinks: extractedDocs,
+            reviewAdditions: diffs.reduce(0) { $0 + max(0, $1.additions) },
+            reviewDeletions: diffs.reduce(0) { $0 + max(0, $1.deletions) },
+            modifiedFiles: diffs.map(\.filePath),
+            subagents: [],
+            backgroundTasks: [],
+            goals: [],
+            artifacts: visibleArtifacts,
+            documentLinks: [],
             pullRequests: extractedPRs
         )
         resolveGitHubPullRequests(extractedPRs, forceRefresh: true)

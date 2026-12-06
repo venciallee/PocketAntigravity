@@ -20,6 +20,7 @@ import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.CustomizationsCatalog
+import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -5828,17 +5829,34 @@ public class AntigravityCoreCoordinator(
     ): ConversationOverviewSnapshot {
         val activeSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
         val extractedFromSteps = extractPullRequestsFromSteps(activeSteps)
-        val snapshot = if (!isVerificationMode) {
-            val remote = orchestrationStore.refreshOverview(
-                client = connectionStore.activeClient(),
-                cascadeId = cascadeId,
-            )
-            orchestrationStore.mergeFallbackOverviewPullRequests(extractedFromSteps)
-            remote
-        } else {
-            orchestrationStore.state.value.overview
-        }
         if (!isVerificationMode) {
+            val client = connectionStore.activeClient()
+            reviewStore.hydrateFromStepsIfEmpty(activeSteps)
+            val artifacts = reviewStore.refreshArtifacts(
+                client = client,
+                cascadeId = cascadeId,
+                fallbackSteps = activeSteps,
+            )
+            val diffs = reviewStore.refreshTurnDiff(
+                client = client,
+                cascadeId = cascadeId,
+                fallbackSteps = activeSteps,
+            ).ifEmpty {
+                FilePatchDiff.synthesizeFromSteps(activeSteps)
+            }
+            val snapshot = ConversationOverviewSnapshot(
+                goals = emptyList(),
+                activeSubagents = emptyList(),
+                backgroundTasks = emptyList(),
+                linkedPullRequests = extractedFromSteps,
+                changedFilesCount = diffs.size,
+                totalAdditions = diffs.sumOf { it.additions.coerceAtLeast(0) },
+                totalDeletions = diffs.sumOf { it.deletions.coerceAtLeast(0) },
+                modifiedFiles = diffs.map { it.filePath },
+                artifacts = artifacts,
+                documentLinks = emptyList(),
+            )
+            orchestrationStore.updateLiveOverview(snapshot)
             val allPrs = collectUniquePullRequests(
                 orchestrationStore.state.value.overview.linkedPullRequests,
                 extractedFromSteps,
