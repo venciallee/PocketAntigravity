@@ -2074,6 +2074,9 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertFalse(audio.isVideo)
         let icon = ResolvedEmbedResource(uri: "/Users/dev/favicon.ico", mimeType: "text/plain", source: .remoteHost)
         XCTAssertTrue(icon.isImage)
+        let diagram = ResolvedEmbedResource(uri: "file:///Users/dev/flow.mermaid", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(diagram.isMermaid)
+        XCTAssertFalse(icon.isMermaid)
 
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/voice-note.mp3"), .audio)
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:audio/mpeg;base64,AAAA"), .audio)

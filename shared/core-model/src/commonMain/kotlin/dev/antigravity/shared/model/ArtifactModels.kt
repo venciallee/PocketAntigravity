@@ -151,6 +151,10 @@ public data class ResolvedEmbedResource(
     public val isPdf: Boolean
         get() = mimeType.lowercase().contains("pdf") || pathCategory == EmbedFileCategory.PDF
 
+    /** `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer. */
+    public val isMermaid: Boolean
+        get() = pathCategory == EmbedFileCategory.MERMAID
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ResolvedEmbedResource) return false

@@ -543,5 +543,8 @@ class CoreModelParityTest {
         assertFalse(audio.isVideo)
         val icon = ResolvedEmbedResource(uri = "/Users/dev/favicon.ico", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
         assertTrue(icon.isImage)
+        val diagram = ResolvedEmbedResource(uri = "file:///Users/dev/flow.mermaid", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(diagram.isMermaid)
+        assertFalse(icon.isMermaid)
     }
 }

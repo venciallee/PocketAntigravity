@@ -531,7 +531,8 @@ fun MarkdownAgentEmbedCard(
             res.source == EmbedResourceSource.DIRECT_NETWORK ||
             (res.isImage && res.binaryData != null) ||
             (res.isVideo && (res.binaryData != null || res.source == EmbedResourceSource.DIRECT_NETWORK)) ||
-            (res.isPdf && res.binaryData != null)
+            (res.isPdf && res.binaryData != null) ||
+            !res.textContent.isNullOrEmpty()
         )
 
     if (showFullScreen) {
@@ -802,6 +803,13 @@ fun MarkdownAgentEmbedCard(
                     )
                 }
 
+                res != null && !res.textContent.isNullOrEmpty() && res.isMermaid -> {
+                    MarkdownContentView(
+                        markdown = "```mermaid\n${res.textContent}\n```",
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+
                 res != null && !res.textContent.isNullOrEmpty() && kind == MarkdownEmbedKind.MARKDOWN -> {
                     MarkdownContentView(
                         markdown = res.textContent!!,
@@ -813,14 +821,14 @@ fun MarkdownAgentEmbedCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .heightIn(max = if (expandedHeightMode) 640.dp else 320.dp)
                             .background(colors.surfaceCodeBlock)
                             .verticalScroll(rememberScrollState())
                             .horizontalScroll(rememberScrollState())
                             .padding(12.dp),
                     ) {
                         Text(
-                            text = res.textContent.orEmpty().take(12_000),
+                            text = res.textContent.orEmpty().take(if (expandedHeightMode) 60_000 else 12_000),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.5.sp,

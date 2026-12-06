@@ -222,6 +222,9 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #else
                 unavailableEmbedFooter(reason: lang.t("PDF preview is available on iOS.", "PDF 预览仅在 iOS 上可用。"))
                 #endif
+            } else if let res = resolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
+                AntigravityMarkdownView(markdown: "```mermaid\n\(source)\n```", variant: .blockquote, store: store)
+                    .padding(12)
             } else if let res = resolved, let mdText = res.textContent, kind == .markdown {
                 AntigravityMarkdownView(markdown: mdText, variant: .blockquote, store: store)
                     .padding(12)
@@ -277,7 +280,8 @@ internal struct MarkdownAgentEmbedCardView: View {
                 EmbedFullScreenModalView(
                     title: displayTitle,
                     src: src,
-                    resolved: resolved
+                    resolved: resolved,
+                    store: store
                 )
             }
         }
@@ -290,6 +294,7 @@ internal struct MarkdownAgentEmbedCardView: View {
             || (res.isImage && res.binaryData != nil)
             || (res.isVideo && (res.binaryData != nil || res.source == .directNetwork))
             || (res.isPDF && res.binaryData != nil)
+            || (res.textContent?.isEmpty == false)
     }
 
     private func loadEmbedResource() async {
@@ -389,6 +394,7 @@ internal struct EmbedFullScreenModalView: View {
     let title: String
     let src: String
     let resolved: ResolvedEmbedResource?
+    var store: AntigravitySessionStore? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
@@ -452,6 +458,25 @@ internal struct EmbedFullScreenModalView: View {
                     #if canImport(PDFKit) && canImport(UIKit)
                     SandboxedPDFPreviewView(data: data)
                     #endif
+                } else if let res = resolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
+                    ScrollView {
+                        AntigravityMarkdownView(markdown: "```mermaid\n\(source)\n```", store: store)
+                            .padding(16)
+                    }
+                } else if let res = resolved, let text = res.textContent, !text.isEmpty,
+                          MarkdownEmbedKind.detect(from: src) == .markdown {
+                    ScrollView {
+                        AntigravityMarkdownView(markdown: text, store: store)
+                            .padding(16)
+                    }
+                } else if let res = resolved, let text = res.textContent, !text.isEmpty {
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(String(text.prefix(60_000)))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkLabel)
+                            .textSelection(.enabled)
+                            .padding(16)
+                    }
                 } else {
                     Text(src)
                         .font(.system(size: 13, design: .monospaced))

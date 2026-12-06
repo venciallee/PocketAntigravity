@@ -202,6 +202,11 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         mimeType.lowercased().contains("pdf") || pathCategory == .pdf
     }
 
+    /// `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer.
+    public var isMermaid: Bool {
+        pathCategory == .mermaid
+    }
+
     public static func normalizePath(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.lowercased().hasPrefix("file://") {
