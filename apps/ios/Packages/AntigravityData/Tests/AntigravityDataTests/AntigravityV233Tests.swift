@@ -2921,6 +2921,48 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[0].thumbnailBase64Data, "thumb1=")
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
     }
+
+    @MainActor
+    func testContextualNotificationPermissionCallbackFiresOnTaskDispatchNotLaunchOrSlashClientAction() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityV233ContextualNotif-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        var dispatchCount = 0
+        store.onUserTaskDispatched = {
+            dispatchCount += 1
+        }
+
+        // 1. Pairing alone (cold launch / restore) must NOT trigger contextual notification prompt.
+        store.hasPairedBackend = true
+        XCTAssertEqual(dispatchCount, 0)
+
+        // 2. Local-only client slash actions (e.g. /model) must NOT trigger notification prompt.
+        store.composerDraftText = "/model"
+        XCTAssertTrue(store.sendCurrentDraft())
+        XCTAssertEqual(dispatchCount, 0)
+
+        // 3. Sending a real user prompt in a paired session MUST trigger contextual notification prompt.
+        store.activeCascadeId = "cas-contextual-notif"
+        store.composerDraftText = "Run the unit test suite"
+        XCTAssertTrue(store.sendCurrentDraft())
+        XCTAssertEqual(dispatchCount, 1)
+
+        // 4. Enqueueing a follow-up prompt also emits task dispatch.
+        store.enqueueFollowUpMessage("Then summarize failures")
+        XCTAssertEqual(dispatchCount, 2)
+
+        // 5. Verification mode suppresses contextual notification prompts.
+        store.isVerificationMode = true
+        store.enqueueFollowUpMessage("Should be suppressed in verify mode")
+        XCTAssertEqual(dispatchCount, 2)
+    }
 }
 
 private final class PluginSyncMockURLProtocol: URLProtocol {

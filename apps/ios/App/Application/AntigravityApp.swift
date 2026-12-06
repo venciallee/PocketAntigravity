@@ -163,9 +163,6 @@ public struct AntigravityApp: App {
             activeStore.isAppInForeground = isForegroundAtLaunch
             LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
-            if activeStore.hasPairedBackend {
-                NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: activeStore.appearancePreferences)
-            }
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
         let env = ProcessInfo.processInfo.environment
@@ -553,11 +550,8 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
-            .onChange(of: store.hasPairedBackend) { _, isPaired in
+            .onChange(of: store.hasPairedBackend) { _, _ in
                 guard !isVerifyMode else { return }
-                if isPaired {
-                    NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: store.appearancePreferences)
-                }
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }

@@ -14,6 +14,7 @@ public final class NotificationCoordinator: NSObject {
     private var deliveredEventIds: Set<String> = []
     private weak var attachedStore: AntigravitySessionStore?
     private var categoriesRegistered: Bool = false
+    private var hasAttemptedContextualAuthorization: Bool = false
 
     private override init() {
         super.init()
@@ -27,6 +28,10 @@ public final class NotificationCoordinator: NSObject {
             if let store {
                 WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             }
+        }
+        store.onUserTaskDispatched = { [weak self, weak store] in
+            guard let self, let store else { return }
+            self.requestAuthorizationIfNeeded(preferences: store.appearancePreferences, force: false)
         }
         registerApprovalCategoryIfNeeded()
     }
@@ -64,12 +69,19 @@ public final class NotificationCoordinator: NSObject {
         #endif
     }
 
-    public func requestAuthorizationIfNeeded(preferences: AppAppearancePreferences) {
+    public func requestAuthorizationIfNeeded(
+        preferences: AppAppearancePreferences,
+        force: Bool = true
+    ) {
         guard preferences.notificationsEnabled else { return }
         let env = ProcessInfo.processInfo.environment
         if env["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] == "1"
             || env["XCTestConfigurationFilePath"] != nil {
             return
+        }
+        if !force {
+            guard !hasAttemptedContextualAuthorization else { return }
+            hasAttemptedContextualAuthorization = true
         }
         registerApprovalCategoryIfNeeded()
         #if canImport(UserNotifications) && os(iOS)

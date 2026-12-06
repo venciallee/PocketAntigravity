@@ -435,6 +435,16 @@ public final class AntigravitySessionStore {
     /// notification (works both in foreground and during iOS background grace-window polling
     /// without dropping sibling transitions in the same batch).
     public var onLocalNotificationEvent: (@MainActor (LocalNotificationEvent) -> Void)? = nil
+    /// Direct callback fired synchronously on `MainActor` when the user dispatches a message or
+    /// starts an agent task, allowing `NotificationCoordinator` to request notification permission
+    /// contextually instead of interrupting cold launch.
+    public var onUserTaskDispatched: (@MainActor () -> Void)? = nil
+
+    internal func notifyUserTaskDispatched() {
+        guard !isVerificationMode, !isInteractiveDemoMode else { return }
+        guard hasPairedBackend || isLiveBackendConnected else { return }
+        onUserTaskDispatched?()
+    }
     /// Tracks whether the iOS app scene is currently active in the foreground so alerts for the
     /// open chat are suppressed only while actively viewed on screen.
     public var isAppInForeground: Bool = true

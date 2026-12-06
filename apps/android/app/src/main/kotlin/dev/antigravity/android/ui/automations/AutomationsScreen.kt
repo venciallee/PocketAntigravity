@@ -607,6 +607,7 @@ fun AutomationsScreen(
                         onOpenDetail = { onOpenAutomationDetail(item.id) },
                         onRunNow = {
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                coordinator.notifyUserTaskDispatched()
                                 val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
                                 coordinator.workspaceStore.runAutomationNow(client = rpc, automationId = item.id)
                             }
@@ -1581,6 +1582,7 @@ fun AutomationDetailScreen(
                 Button(
                     onClick = {
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            coordinator.notifyUserTaskDispatched()
                             val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
                             coordinator.workspaceStore.runAutomationNow(client = rpc, automationId = automation.id)
                         }

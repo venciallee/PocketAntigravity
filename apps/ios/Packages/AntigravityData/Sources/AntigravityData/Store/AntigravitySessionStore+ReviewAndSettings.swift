@@ -254,6 +254,7 @@ extension AntigravitySessionStore {
 
     public func sendPlanCommentsToAgent() {
         guard !planComments.isEmpty else { return }
+        notifyUserTaskDispatched()
         for idx in planComments.indices {
             planComments[idx].statusLabel = "Sent"
         }

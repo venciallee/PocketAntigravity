@@ -2174,6 +2174,44 @@ class ExtendedDomainStoresTest {
         }
     }
 
+    @Test
+    fun coordinatorEmitsUserTaskDispatchEventsOnSendAndQueueNotOnInit() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        var dispatchCount = 0
+        val collectJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            coordinator.userTaskDispatchEvents.collect { dispatchCount += 1 }
+        }
+
+        // 1. Initialization / idle state must not trigger contextual notification prompt
+        assertEquals(0, dispatchCount)
+
+        // 2. Blank follow-up enqueue must not trigger prompt
+        coordinator.enqueueFollowUpMessage(cascadeId = "cas-1", text = "   ")
+        assertEquals(0, dispatchCount)
+
+        // 3. Real queued follow-up triggers contextual prompt
+        coordinator.enqueueFollowUpMessage(cascadeId = "cas-1", text = "Run integration checks")
+        assertEquals(1, dispatchCount)
+
+        // 4. Explicit sendMessage triggers contextual prompt
+        coordinator.sendMessage(
+            cascadeId = "cas-1",
+            message = "Inspect failing test",
+            workspaceUri = "file:///Users/dev/sample-svc",
+        )
+        assertEquals(2, dispatchCount)
+
+        // 5. Explicit notifyUserTaskDispatched (e.g. automation run / plan review submit) triggers prompt
+        coordinator.notifyUserTaskDispatched()
+        assertEquals(3, dispatchCount)
+
+        collectJob.cancel()
+        coordinator.close()
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }

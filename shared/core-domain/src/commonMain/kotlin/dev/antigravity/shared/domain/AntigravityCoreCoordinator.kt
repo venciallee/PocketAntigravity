@@ -207,6 +207,17 @@ public class AntigravityCoreCoordinator(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     public val notificationEvents: SharedFlow<ConversationNotificationEvent> = _notificationEvents.asSharedFlow()
+
+    private val _userTaskDispatchEvents = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    public val userTaskDispatchEvents: SharedFlow<Unit> = _userTaskDispatchEvents.asSharedFlow()
+
+    public fun notifyUserTaskDispatched() {
+        _userTaskDispatchEvents.tryEmit(Unit)
+    }
     private val isAppInForegroundState = MutableStateFlow(true)
     private val manuallyCancelledCascadeIds = MutableStateFlow<Set<String>>(emptySet())
     private val lastNotifiedSignatureByCascadeId = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -3306,6 +3317,9 @@ public class AntigravityCoreCoordinator(
             instanceUuidOverride = instanceUuidOverride,
             localProjectId = resolvedLocalProjectId,
         )
+        if (initialPrompt.isNotBlank()) {
+            notifyUserTaskDispatched()
+        }
         if (createdId.isNotBlank() && workspaceStore.state.value.displayOptions.autoPinOnMessage) {
             conversationSyncStore.setPinned(createdId, isPinned = true, recordOverride = true)
             if (!isVerificationMode && !createdId.startsWith("cas-") && !createdId.startsWith("cascade-new-")) {
@@ -3462,11 +3476,15 @@ public class AntigravityCoreCoordinator(
         attachments: List<ComposerAttachmentChip> = emptyList(),
     ): QueuedMessageItem? {
         val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
-        return orchestrationStore.enqueueFollowUp(
+        val enqueued = orchestrationStore.enqueueFollowUp(
             text = text,
             attachments = attachments,
             cascadeId = effectiveCid,
         )
+        if (enqueued != null) {
+            notifyUserTaskDispatched()
+        }
+        return enqueued
     }
 
     public fun updateQueuedMessage(id: String, newText: String) {
@@ -3499,6 +3517,9 @@ public class AntigravityCoreCoordinator(
     ): SendMessageOutcome {
         if (cascadeId.isNotBlank()) {
             clearNotificationStateForCascade(cascadeId)
+        }
+        if (message.isNotBlank() || attachments.isNotEmpty()) {
+            notifyUserTaskDispatched()
         }
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
         val optimisticWindowMs = if (effectiveIsCloud) 150_000L else 60_000L
