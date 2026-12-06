@@ -5283,15 +5283,17 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("search-input").assertIsDisplayed()
 
-        // 2. Typing filters conversations and shows Clear button
+        // 2. Typing filters conversations and shows Clear button (single match hides trailing divider)
         composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
         composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertDoesNotExist()
 
-        // 3. Clearing query restores recent conversations
+        // 3. Clearing query restores recent conversations and re-materializes the row divider
         composeRule.onNodeWithTag("btn-clear-search").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertIsDisplayed()
 
         // 4. Leading Back arrow dismisses the M3 search sheet cleanly
         composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()

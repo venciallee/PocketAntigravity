@@ -2755,10 +2755,12 @@ private struct GlobalConversationSearchSheet: View {
     private var matchingConversations: [CascadeSummary] {
         let q = trimmedQuery.lowercased()
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+        var seenIds = Set<String>()
         let base = store.summaries.filter {
             !$0.isArchived
                 && !store.isUnsentLocalNewConversation($0.cascadeId)
                 && (!isLive || store.summaryMatchesHostScope($0))
+                && seenIds.insert($0.id).inserted
         }
         guard !q.isEmpty else { return Array(base.prefix(12)) }
         return base.filter {
@@ -2769,6 +2771,7 @@ private struct GlobalConversationSearchSheet: View {
     }
 
     var body: some View {
+        let results = matchingConversations
         VStack(spacing: 0) {
             AntigravityLiquidGlassSearchField(
                 text: $query,
@@ -2788,7 +2791,7 @@ private struct GlobalConversationSearchSheet: View {
             .padding(.top, 20)
             .padding(.bottom, 12)
 
-            if matchingConversations.isEmpty {
+            if results.isEmpty {
                 VStack(spacing: 10) {
                     Spacer(minLength: 28)
                     Image(systemName: "magnifyingglass")
@@ -2812,7 +2815,7 @@ private struct GlobalConversationSearchSheet: View {
                         Text(
                             trimmedQuery.isEmpty
                                 ? lang.t("RECENT", "最近")
-                                : lang.t("RESULTS (\(matchingConversations.count))", "匹配结果（\(matchingConversations.count)）")
+                                : lang.t("RESULTS (\(results.count))", "匹配结果（\(results.count)）")
                         )
                         .font(.system(size: 11.5, weight: .semibold))
                         .tracking(0.6)
@@ -2820,13 +2823,8 @@ private struct GlobalConversationSearchSheet: View {
                         .padding(.horizontal, 6)
 
                         LazyVStack(spacing: 0) {
-                            ForEach(Array(matchingConversations.enumerated()), id: \.element.id) { index, summary in
-                                searchResultRow(summary)
-                                if index < matchingConversations.count - 1 {
-                                    Divider()
-                                        .overlay(AntigravityTheme.subtleDivider)
-                                        .padding(.leading, 40)
-                                }
+                            ForEach(Array(results.enumerated()), id: \.element.id) { index, summary in
+                                searchResultRow(summary, showsDivider: index < results.count - 1)
                             }
                         }
                         .antigravityGlassSheetCard(cornerRadius: 20)
@@ -2845,44 +2843,52 @@ private struct GlobalConversationSearchSheet: View {
         .accessibilityIdentifier("global-search-sheet")
     }
 
-    private func searchResultRow(_ summary: CascadeSummary) -> some View {
+    private func searchResultRow(_ summary: CascadeSummary, showsDivider: Bool) -> some View {
         let displayProject = AntigravityCloudDetector.displayProjectLabel(
             summary.projectSlug,
             fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         )
-        return Button {
-            onSelectConversation(summary.cascadeId)
-        } label: {
-            HStack(spacing: 12) {
-                searchStatusIndicator(for: summary)
-                    .frame(width: 16, height: 16)
+        return VStack(spacing: 0) {
+            Button {
+                onSelectConversation(summary.cascadeId)
+            } label: {
+                HStack(spacing: 12) {
+                    searchStatusIndicator(for: summary)
+                        .frame(width: 16, height: 16)
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(store.displayTitle(for: summary))
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                    Text("\(displayProject) · \(summary.statusSubtitle)")
-                        .font(.system(size: 13))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text(store.displayTitle(for: summary))
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(1)
+                        Text("\(displayProject) · \(summary.statusSubtitle)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
+                        .font(.system(size: 12.5).monospacedDigit())
+                        .foregroundStyle(AntigravityTheme.inkMuted)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 8)
-
-                Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
-                    .font(.system(size: 12.5).monospacedDigit())
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-                    .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 56)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(minHeight: 56)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onAppear {
-            store.requestPreloadForVisibleConversation(summary.cascadeId)
+            .buttonStyle(.plain)
+            .onAppear {
+                store.requestPreloadForVisibleConversation(summary.cascadeId)
+            }
+
+            if showsDivider {
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+                    .padding(.leading, 40)
+            }
         }
     }
 
