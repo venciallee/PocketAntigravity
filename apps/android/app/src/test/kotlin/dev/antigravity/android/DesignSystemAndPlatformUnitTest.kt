@@ -190,12 +190,17 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals("已完成", AndroidLiveUpdateBuilder.buildRenderSpec(doneZeroDiff, isChinese = true).shortCriticalText)
 
         // Build real Android notification without crashing on Robolectric API 35
+        // and verify it uses Pocket AGY's single-source monochrome status-bar icon.
         val notification = AndroidLiveUpdateBuilder.buildNotification(context, waiting)
         assertNotNull(notification)
+        assertEquals(
+            dev.antigravity.android.core.platform.R.drawable.ic_stat_brand,
+            notification.smallIcon?.resId,
+        )
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
-        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        // Stale snapshot stops timer/actions and shows calm task count + non-live hint (EN + ZH)
         val staleRunning = running.copy(
             startedAtEpochMs = 1_700_000_000_000L,
             lastUpdatedAtEpochMs = 1_700_000_000_000L,
@@ -206,18 +211,34 @@ class DesignSystemAndPlatformUnitTest {
             nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
         )
         assertTrue(staleSpecEn.isStale)
-        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertEquals("1 task", staleSpecEn.shortCriticalText)
+        assertEquals("Not live in background · Tap to check", staleSpecEn.subtitle)
         assertFalse(staleSpecEn.hasStopAction)
         assertFalse(staleSpecEn.requestPromotedOngoing)
 
+        val staleMultiEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true, runningTaskCount = 2, waitingTaskCount = 1),
+            isChinese = false,
+        )
+        assertEquals("3 tasks", staleMultiEn.shortCriticalText)
+
         val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
-            staleRunning.copy(isStale = true),
+            staleRunning.copy(isStale = true, runningTaskCount = 2),
             isChinese = true,
         )
         assertTrue(staleSpecZh.isStale)
-        assertEquals("未同步", staleSpecZh.shortCriticalText)
-        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
-        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+        assertEquals("2 任务", staleSpecZh.shortCriticalText)
+        assertEquals("后台未实时同步 · 点击查看最新进度", staleSpecZh.subtitle)
+        val staleNotificationZh = AndroidLiveUpdateBuilder.buildNotification(
+            context,
+            staleRunning.copy(isStale = true),
+            isChineseOverride = true,
+        )
+        assertNotNull(staleNotificationZh)
+        assertEquals(
+            "后台未实时同步 · 点击查看最新进度",
+            staleNotificationZh.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString(),
+        )
 
         // Active live sync interval stays strictly faster than idle full sync on both channels
         assertEquals(
@@ -877,5 +898,55 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals(1, sendInvokedCount)
         assertFalse(controller.isVoiceSessionUiActive)
         assertFalse(controller.isFinishingForSend)
+    }
+
+    @Test
+    fun voiceWaveformFeedScrollsContinuouslyAndPreservesBarsForCollapse() {
+        val feed = dev.antigravity.android.ui.chat.VoiceWaveformFeed(capacity = 12)
+        feed.resetForNewSession(isStarting = true)
+        assertEquals(1f, feed.currentStartingBlend(), 0.0001f)
+
+        // 1. Sub-slot scroll advances smoothly at 120Hz (~8.33ms frames) while crossfading out of starting shimmer
+        val baseNanos = 1_000_000_000L
+        feed.pushNormalizedRms(0.85f, nowNanos = baseNanos)
+        feed.advance(
+            frameTimeNanos = baseNanos,
+            isStarting = false,
+            isRecording = true,
+            isFlushing = false,
+            nowNanos = baseNanos,
+        )
+        feed.advance(
+            frameTimeNanos = baseNanos + 25_000_000L,
+            isStarting = false,
+            isRecording = true,
+            isFlushing = false,
+            nowNanos = baseNanos + 25_000_000L,
+        )
+        assertTrue(feed.currentScrollFraction(isRecording = true) in 0.40f..0.55f)
+        assertTrue(feed.currentLiveLevel() > 0.25f)
+        assertTrue(feed.currentStartingBlend() < 1f)
+
+        // 2. Crossing 55ms commits the smoothed live level into the rightmost ring slot
+        feed.advance(
+            frameTimeNanos = baseNanos + 60_000_000L,
+            isStarting = false,
+            isRecording = true,
+            isFlushing = false,
+            nowNanos = baseNanos + 60_000_000L,
+        )
+        val committedRightmost = feed.sampleAtLogicalIndex(11)
+        assertTrue("Expected committed bar > 0.35f, got $committedRightmost", committedRightmost > 0.35f)
+        assertTrue(feed.currentScrollFraction(isRecording = true) < 0.2f)
+
+        // 3. Freezing for collapse preserves active bar heights so exit spring collapses smoothly
+        feed.freezeForCollapse()
+        assertEquals(committedRightmost, feed.sampleAtLogicalIndex(11), 0.0001f)
+        assertEquals(0f, feed.currentScrollFraction(isRecording = false), 0.0001f)
+
+        // 4. Starting a new session resets all bars cleanly to baseline dots
+        feed.resetForNewSession(isStarting = true)
+        assertEquals(0f, feed.sampleAtLogicalIndex(11), 0.0001f)
+        assertEquals(0f, feed.currentLiveLevel(), 0.0001f)
     }
 }

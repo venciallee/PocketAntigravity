@@ -8,27 +8,31 @@ extension AntigravitySessionStore {
         for step in steps {
             if let ca = step.codeAction, let content = ca.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(ca.targetFileUri)
-                let res = ResolvedEmbedResource(
-                    uri: ca.targetFileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: ca.targetFileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
             if let vf = step.viewFile, let content = vf.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(vf.fileUri)
-                let res = ResolvedEmbedResource(
-                    uri: vf.fileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: vf.fileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
         }
     }
@@ -64,12 +68,21 @@ extension AntigravitySessionStore {
         }
         let targetBase = (norm as NSString).lastPathComponent.lowercased()
         guard !targetBase.isEmpty else { return nil }
-        // Match `/brain/<id>/<filename>` even if host home directory prefix differs (e.g. `/Users/...` vs `/home/...`)
+        let byBaseMatches = resolvedEmbedCache.values.filter {
+            ($0.normalizedPath as NSString).lastPathComponent.lowercased() == targetBase
+        }
+        // Match `/brain/<id>/<filename>` across host home directory prefixes, or unique basename / suffix match
         if norm.contains("/brain/") || norm.contains("/.gemini/") {
-            if let byBase = resolvedEmbedCache.values.first(where: {
-                ($0.normalizedPath as NSString).lastPathComponent.lowercased() == targetBase
-            }) {
-                return byBase
+            if let first = byBaseMatches.first {
+                return first
+            }
+        }
+        if byBaseMatches.count == 1 {
+            return byBaseMatches.first
+        }
+        if !norm.hasPrefix("/") {
+            if let suffixHit = byBaseMatches.first(where: { $0.normalizedPath.hasSuffix("/\(norm)") }) {
+                return suffixHit
             }
         }
         return nil
@@ -904,6 +917,16 @@ extension AntigravitySessionStore {
 
     // MARK: - Persistent Sidebar Collapse & Appearance Preferences
 
+    public static let pinnedSectionCollapseId: String = "__pinned__"
+
+    public var isPinnedSectionCollapsed: Bool {
+        isProjectCollapsed(Self.pinnedSectionCollapseId)
+    }
+
+    public func togglePinnedSectionCollapsedPersisted() {
+        toggleProjectCollapsedPersisted(Self.pinnedSectionCollapseId)
+    }
+
     public func isProjectCollapsed(_ projectId: String) -> Bool {
         appearancePreferences.collapsedProjectIds.contains(projectId)
     }
@@ -951,6 +974,9 @@ extension AntigravitySessionStore {
         if !isVerificationMode {
             preferencesStore.set(language.rawValue, forKey: Self.appLanguageDefaultsKey)
             saveAppearancePreferences()
+            Task.detached(priority: .utility) {
+                SharedAppGroupLanguageStore.save(language)
+            }
         }
     }
 
@@ -959,8 +985,12 @@ extension AntigravitySessionStore {
         preferencesStore.set(snapshot.appearanceMode.rawValue, forKey: Self.appearanceModeDefaultsKey)
         preferencesStore.set(snapshot.language.rawValue, forKey: Self.appLanguageDefaultsKey)
         let storeRef = projectionStore
+        let isVerify = isVerificationMode
         Task {
             await storeRef.saveAppearancePreferences(snapshot)
+            if !isVerify {
+                SharedAppGroupLanguageStore.save(snapshot.language)
+            }
         }
     }
 
@@ -990,6 +1020,12 @@ extension AntigravitySessionStore {
                 preferencesStore.set(localPermissionPreset.rawValue, forKey: Self.localPermissionDefaultsKey)
             }
             appearancePreferences = prefs
+            if !isVerificationMode {
+                let syncedLanguage = prefs.language
+                Task.detached(priority: .utility) {
+                    SharedAppGroupLanguageStore.save(syncedLanguage)
+                }
+            }
             for idx in projects.indices {
                 projects[idx].isExpandedInHome = !prefs.collapsedProjectIds.contains(projects[idx].id)
             }
@@ -1285,8 +1321,206 @@ extension AntigravitySessionStore {
         activeRoute = .rulesAndSkills
     }
 
+    private enum CustomizationsDesktopTarget {
+        case online(instanceUuid: String?, hostName: String)
+        case connecting(hostName: String?)
+        case offline(hostName: String?, message: String, canProbe: Bool)
+    }
+
+    private var isCustomizationsBackendConnecting: Bool {
+        if isConnectingToBackend {
+            return true
+        }
+        if case .connecting = connectionLifecyclePhase {
+            return true
+        }
+        return false
+    }
+
+    private func resolveCustomizationsDesktopTarget(
+        explicitInstanceUuid: String?
+    ) -> CustomizationsDesktopTarget {
+        let hasEngine = (kmpEngine?.supportsNativeCustomizations == true)
+        guard hasPairedBackend || isLiveBackendConnected else {
+            return .offline(
+                hostName: nil,
+                message: "Connect to Antigravity Desktop to view installed plugins.",
+                canProbe: false
+            )
+        }
+        guard isDeviceNetworkReachable else {
+            return .offline(
+                hostName: nil,
+                message: "No internet connection. Reconnect to view installed plugins.",
+                canProbe: false
+            )
+        }
+        if activeHost.channel == .cloudRelay && isCloudReauthRequired {
+            return .offline(
+                hostName: nil,
+                message: "Google sign-in expired. Sign in again to view installed plugins.",
+                canProbe: false
+            )
+        }
+        if !hasEngine && rpcClient == nil {
+            if isCustomizationsBackendConnecting {
+                let name = activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .connecting(hostName: name.isEmpty ? nil : name)
+            }
+            return .offline(
+                hostName: nil,
+                message: "Connect to Antigravity Desktop to view installed plugins.",
+                canProbe: hasPairedBackend
+            )
+        }
+
+        let fallbackHostName = activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if activeHost.channel != .cloudRelay {
+            if isLiveBackendConnected && activeHost.isOnline {
+                return .online(
+                    instanceUuid: explicitInstanceUuid,
+                    hostName: fallbackHostName.isEmpty ? activeHost.hostname : fallbackHostName
+                )
+            }
+            if isCustomizationsBackendConnecting {
+                return .connecting(hostName: fallbackHostName.isEmpty ? nil : fallbackHostName)
+            }
+            let display = fallbackHostName.isEmpty ? "Antigravity Desktop" : fallbackHostName
+            return .offline(
+                hostName: fallbackHostName.isEmpty ? nil : fallbackHostName,
+                message: "\(display) is currently offline. Bring Antigravity Desktop online to view installed plugins.",
+                canProbe: true
+            )
+        }
+
+        let allInstances = availableRelayInstances
+        let activeIsSyntheticCloud = activeHost.instanceId.hasPrefix("cloud-")
+
+        if let explicitId = explicitInstanceUuid {
+            let matchedById = allInstances.first(where: { $0.uuid == explicitId })
+            let knownName: String = {
+                if let name = matchedById?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+                if let hostName = hosts.first(where: { $0.instanceId == explicitId })?.hostname.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !hostName.isEmpty {
+                    return hostName
+                }
+                return fallbackHostName
+            }()
+            if let reachable = resolveReachableRelayInstance(instanceId: explicitId, hostname: knownName) {
+                return .online(
+                    instanceUuid: reachable.uuid,
+                    hostName: reachable.name.isEmpty ? knownName : reachable.name
+                )
+            }
+            if allInstances.isEmpty && isLocalHostOnline(instanceId: explicitId, hostname: knownName) {
+                return .online(instanceUuid: explicitId, hostName: knownName)
+            }
+            if isCustomizationsBackendConnecting {
+                return .connecting(hostName: knownName.isEmpty ? nil : knownName)
+            }
+            let display = knownName.isEmpty ? "Antigravity Desktop" : knownName
+            return .offline(
+                hostName: knownName.isEmpty ? nil : knownName,
+                message: "\(display) is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                canProbe: true
+            )
+        }
+
+        switch selectedHostScope {
+        case .localHost(let id, let name):
+            let matchedById = allInstances.first(where: { $0.uuid == id })
+            let displayName = (matchedById?.name.isEmpty == false) ? matchedById!.name : name
+            if let reachable = resolveReachableRelayInstance(instanceId: id, hostname: displayName) {
+                return .online(
+                    instanceUuid: reachable.uuid,
+                    hostName: reachable.name.isEmpty ? displayName : reachable.name
+                )
+            }
+            if allInstances.isEmpty && isLocalHostOnline(instanceId: id, hostname: displayName) && !activeIsSyntheticCloud {
+                return .online(instanceUuid: id, hostName: displayName)
+            }
+            if isCustomizationsBackendConnecting {
+                return .connecting(hostName: displayName)
+            }
+            return .offline(
+                hostName: displayName,
+                message: "\(displayName) is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                canProbe: true
+            )
+
+        case .allHosts, .antigravityCloud:
+            let preferredReachable = resolveReachableRelayInstance(
+                instanceId: activeIsSyntheticCloud ? nil : activeHost.instanceId,
+                hostname: activeIsSyntheticCloud ? nil : activeHost.hostname
+            ) ?? allInstances.first(where: \.status.isReachable)
+            if let preferredReachable {
+                return .online(
+                    instanceUuid: preferredReachable.uuid,
+                    hostName: preferredReachable.name.isEmpty ? fallbackHostName : preferredReachable.name
+                )
+            }
+            if hasAnyOnlineLocalHost && !activeIsSyntheticCloud {
+                let onlineHost: RemoteHostInstance? = {
+                    if activeHost.isOnline && activeHost.instanceId != "unpaired" && !activeHost.instanceId.hasPrefix("cloud-") {
+                        return activeHost
+                    }
+                    return hosts.first(where: {
+                        $0.isOnline && $0.instanceId != "unpaired"
+                            && $0.instanceId != "antigravity-cloud"
+                            && !$0.instanceId.hasPrefix("cloud-")
+                    })
+                }()
+                let resolvedId = onlineHost?.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName = onlineHost?.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .online(
+                    instanceUuid: (resolvedId?.isEmpty == false) ? resolvedId : nil,
+                    hostName: (resolvedName?.isEmpty == false) ? resolvedName! : fallbackHostName
+                )
+            }
+            if isCustomizationsBackendConnecting {
+                return .connecting(hostName: activeIsSyntheticCloud ? nil : (fallbackHostName.isEmpty ? nil : fallbackHostName))
+            }
+            return .offline(
+                hostName: nil,
+                message: "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins.",
+                canProbe: true
+            )
+        }
+    }
+
+    /// Compact signature representing the effective Desktop host reachability for `scope`.
+    /// Used by `CustomizationsSettingsView` so the Plugins page automatically reloads whenever
+    /// the target Desktop host finishes connecting, comes online, rotates UUID, or changes scope.
+    public func customizationsConnectivityKey(for scope: CustomizationsPresentationScope) -> String {
+        let scopeKey = scope.scopeKey
+        if case .project(_, _, let wsUri, _, let isCloud) = scope,
+           isCloud || (wsUri.map { AntigravityCloudDetector.isCloudWorkspaceURI($0) } ?? false) {
+            return "\(scopeKey)|cloud"
+        }
+        var explicitInstanceUuid: String? = nil
+        if case .project(_, _, _, let originUuid, _) = scope {
+            let cleaned = originUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cleaned.isEmpty {
+                explicitInstanceUuid = cleaned
+            }
+        }
+        let targetState: String
+        switch resolveCustomizationsDesktopTarget(explicitInstanceUuid: explicitInstanceUuid) {
+        case .online(let instanceUuid, let hostName):
+            targetState = "online:\(instanceUuid ?? hostName)"
+        case .connecting(let hostName):
+            targetState = "connecting:\(hostName ?? "")"
+        case .offline(let hostName, _, _):
+            targetState = "offline:\(hostName ?? "")"
+        }
+        return "\(scopeKey)|\(targetState)"
+    }
+
     public func refreshCustomizations(
-        scope: CustomizationsPresentationScope? = nil
+        scope: CustomizationsPresentationScope? = nil,
+        probeIfOffline: Bool = false
     ) async {
         let effectiveScope = scope ?? customizationsPresentationScope
         let scopeKey = effectiveScope.scopeKey
@@ -1308,19 +1542,7 @@ extension AntigravitySessionStore {
             return
         }
 
-        let hasEngine = (kmpEngine?.supportsNativeCustomizations == true)
-        guard hasPairedBackend || isLiveBackendConnected,
-              hasEngine || rpcClient != nil else {
-            customizations = .empty
-            customizationsLoadPhase = .disconnected
-            customizationsHostName = nil
-            customizationsScopeKey = scopeKey
-            customizationsErrorMessage = "Connect to Antigravity Desktop to view installed plugins."
-            isRefreshingCustomizations = false
-            return
-        }
-
-        var targetInstanceUuid: String?
+        var explicitInstanceUuid: String?
         var workspaceUris: [String] = []
         if case .project(_, _, let wsUri, let originUuid, _) = effectiveScope {
             if let cleanedUri = wsUri?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1330,70 +1552,55 @@ extension AntigravitySessionStore {
             }
             if let cleanedOrigin = originUuid?.trimmingCharacters(in: .whitespacesAndNewlines),
                !cleanedOrigin.isEmpty {
-                targetInstanceUuid = cleanedOrigin
+                explicitInstanceUuid = cleanedOrigin
             }
         }
 
-        var targetHostName: String = activeHost.hostname
-        if activeHost.channel == .cloudRelay {
-            let allInstances = availableRelayInstances
-            let reachable = allInstances.filter { $0.status.isReachable }
-            if let explicitId = targetInstanceUuid,
-               let matched = allInstances.first(where: { $0.uuid == explicitId }) {
-                targetHostName = matched.name.isEmpty ? targetHostName : matched.name
-                if !matched.status.isReachable {
-                    customizations = .empty
-                    customizationsLoadPhase = .disconnected
-                    customizationsHostName = targetHostName
-                    customizationsScopeKey = scopeKey
-                    customizationsErrorMessage = "\(targetHostName) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
-                    isRefreshingCustomizations = false
-                    return
-                }
-            } else if targetInstanceUuid == nil {
-                switch selectedHostScope {
-                case .localHost(let id, let name):
-                    if let matched = allInstances.first(where: { $0.uuid == id }) {
-                        targetHostName = matched.name.isEmpty ? name : matched.name
-                        if !matched.status.isReachable {
-                            customizations = .empty
-                            customizationsLoadPhase = .disconnected
-                            customizationsHostName = targetHostName
-                            customizationsScopeKey = scopeKey
-                            customizationsErrorMessage = "\(targetHostName) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
-                            isRefreshingCustomizations = false
-                            return
-                        }
-                        targetInstanceUuid = matched.uuid
-                    } else if isLiveBackendConnected && !activeHost.instanceId.hasPrefix("cloud-") {
-                        targetInstanceUuid = id
-                        targetHostName = name
-                    } else {
-                        customizations = .empty
-                        customizationsLoadPhase = .disconnected
-                        customizationsHostName = name
-                        customizationsScopeKey = scopeKey
-                        customizationsErrorMessage = "\(name) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
-                        isRefreshingCustomizations = false
-                        return
-                    }
-                case .allHosts, .antigravityCloud:
-                    let preferred = reachable.first(where: { $0.uuid == activeHost.instanceId })
-                        ?? reachable.first
-                    if let preferred {
-                        targetInstanceUuid = preferred.uuid
-                        targetHostName = preferred.name.isEmpty ? targetHostName : preferred.name
-                    } else if !isLiveBackendConnected || activeHost.instanceId.hasPrefix("cloud-") {
-                        customizations = .empty
-                        customizationsLoadPhase = .disconnected
-                        customizationsHostName = nil
-                        customizationsScopeKey = scopeKey
-                        customizationsErrorMessage = "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins."
-                        isRefreshingCustomizations = false
-                        return
-                    }
-                }
+        var target = resolveCustomizationsDesktopTarget(explicitInstanceUuid: explicitInstanceUuid)
+        if case .offline(let offlineHostName, _, let canProbe) = target,
+           canProbe,
+           probeIfOffline {
+            customizationsLoadPhase = .loading
+            customizationsErrorMessage = nil
+            if let offlineHostName, !offlineHostName.isEmpty {
+                customizationsHostName = offlineHostName
             }
+            customizationsScopeKey = scopeKey
+            isRefreshingCustomizations = true
+            await reconnectNow(userInitiated: true)
+            target = resolveCustomizationsDesktopTarget(explicitInstanceUuid: explicitInstanceUuid)
+        }
+
+        let targetInstanceUuid: String?
+        let targetHostName: String
+        switch target {
+        case .connecting(let pendingHostName):
+            let scopeOrHostChanged = customizationsScopeKey != scopeKey
+                || (pendingHostName != nil && customizationsHostName != pendingHostName)
+            if scopeOrHostChanged {
+                customizations = .empty
+            }
+            customizationsLoadPhase = .loading
+            customizationsErrorMessage = nil
+            if let pendingHostName, !pendingHostName.isEmpty {
+                customizationsHostName = pendingHostName
+            }
+            customizationsScopeKey = scopeKey
+            isRefreshingCustomizations = true
+            return
+
+        case .offline(let offlineHostName, let message, _):
+            customizations = .empty
+            customizationsLoadPhase = .disconnected
+            customizationsHostName = offlineHostName
+            customizationsScopeKey = scopeKey
+            customizationsErrorMessage = message
+            isRefreshingCustomizations = false
+            return
+
+        case .online(let resolvedUuid, let resolvedHostName):
+            targetInstanceUuid = resolvedUuid
+            targetHostName = resolvedHostName
         }
 
         let scopeOrHostChanged = customizationsScopeKey != scopeKey || customizationsHostName != targetHostName

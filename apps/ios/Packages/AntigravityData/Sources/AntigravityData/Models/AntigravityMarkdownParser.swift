@@ -46,41 +46,36 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     case htmlWidget
     case image
     case svg
+    case video
+    case audio
+    case pdf
+    case document
     case markdown
     case webURL
     case sidecar
     case generic
 
     public static func detect(from rawSrc: String) -> MarkdownEmbedKind {
-        let trimmed = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("sidecar://") {
-            return .sidecar
+        let lower = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isWebURL = lower.hasPrefix("https://") || lower.hasPrefix("http://")
+        if lower.hasPrefix("sidecar://") { return .sidecar }
+        if lower.hasPrefix("data:image/") { return .image }
+        if lower.hasPrefix("data:video/") { return .video }
+        if lower.hasPrefix("data:audio/") { return .audio }
+        if lower.hasPrefix("data:application/pdf") { return .pdf }
+        switch ResolvedEmbedResource.fileCategory(for: rawSrc) {
+        case .html: return .htmlWidget
+        case .svg: return .svg
+        case .image: return .image
+        case .video: return .video
+        case .audio: return .audio
+        case .pdf: return .pdf
+        case .markdown: return .markdown
+        // Remote Office links keep opening as web pages; host files get the document preview.
+        case .document: return isWebURL ? .webURL : .document
+        case .mermaid, .text, nil:
+            return isWebURL ? .webURL : .generic
         }
-        let pathNoFragment = lower.split(separator: "#", maxSplits: 1).first.map(String.init) ?? lower
-        let pathNoQuery = pathNoFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathNoFragment
-        if pathNoQuery.hasSuffix(".html") || pathNoQuery.hasSuffix(".htm") {
-            return .htmlWidget
-        }
-        if pathNoQuery.hasSuffix(".svg") {
-            return .svg
-        }
-        if pathNoQuery.hasSuffix(".png")
-            || pathNoQuery.hasSuffix(".jpg")
-            || pathNoQuery.hasSuffix(".jpeg")
-            || pathNoQuery.hasSuffix(".webp")
-            || pathNoQuery.hasSuffix(".gif")
-            || pathNoQuery.hasSuffix(".heic")
-            || lower.hasPrefix("data:image/") {
-            return .image
-        }
-        if pathNoQuery.hasSuffix(".md") || pathNoQuery.hasSuffix(".markdown") {
-            return .markdown
-        }
-        if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
-            return .webURL
-        }
-        return .generic
     }
 
     public var displayBadge: String {
@@ -88,6 +83,10 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .htmlWidget: return "Interactive Widget"
         case .image: return "Image"
         case .svg: return "SVG Graphic"
+        case .video: return "Video"
+        case .audio: return "Audio"
+        case .pdf: return "PDF Document"
+        case .document: return "Office Document"
         case .markdown: return "Document"
         case .webURL: return "Web Preview"
         case .sidecar: return "UI Extension"
@@ -100,6 +99,10 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .htmlWidget: return .embedHtmlWidget
         case .image: return .embedImage
         case .svg: return .embedSvg
+        case .video: return .embedVideo
+        case .audio: return .embedAudio
+        case .pdf: return .embedPdf
+        case .document: return .embedDocument
         case .markdown: return .embedMarkdown
         case .webURL: return .embedWebLink
         case .sidecar: return .embedSidecar

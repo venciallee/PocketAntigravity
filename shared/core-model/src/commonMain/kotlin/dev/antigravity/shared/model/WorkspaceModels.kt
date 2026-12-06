@@ -252,6 +252,255 @@ public object NewProjectTargetResolver {
     }
 }
 
+@Serializable
+public data class RemoteDirectoryEntry(
+    public val uri: String,
+    public val path: String,
+    public val name: String,
+    public val isDirectory: Boolean = true,
+) {
+    public val isHidden: Boolean
+        get() = name.startsWith(".")
+}
+
+@Serializable
+public data class RemotePathStat(
+    public val exists: Boolean,
+    public val isDirectory: Boolean,
+    public val normalizedUri: String,
+    public val path: String,
+)
+
+@Serializable
+public data class RemotePathBreadcrumb(
+    public val label: String,
+    public val path: String,
+)
+
+/**
+ * Pure cross-platform path & `file://` URI normalizer for remote desktop directory browsing
+ * (`GetLocalUserInfo` / `ReadDir` / `StatUri` / `CreateDirectory` / `CreateProject`).
+ * Mirrors Antigravity Browser's `InteractiveFolderPicker` URI rules across POSIX and Windows hosts.
+ */
+public object RemoteFolderPathUtils {
+    private val windowsDrivePattern = Regex("^[a-zA-Z]:")
+    private val uriWindowsDrivePattern = Regex("^/([a-zA-Z]):(.*)$")
+    private val uncPathPattern = Regex("^\\\\\\\\([^\\\\]+)(.*)$")
+
+    public fun pathToFileUri(rawPathOrUri: String): String {
+        val trimmed = rawPathOrUri.trim()
+        if (trimmed.isEmpty()) return "file:///"
+        if (trimmed.startsWith("file://", ignoreCase = true)) {
+            return trimmed
+        }
+        val uncMatch = uncPathPattern.matchEntire(trimmed)
+        if (uncMatch != null) {
+            val host = uncMatch.groupValues[1]
+            val rest = uncMatch.groupValues[2].replace('\\', '/').ifEmpty { "/" }
+            val normalizedRest = if (rest.startsWith("/")) rest else "/$rest"
+            return "file://$host${percentEncodePath(normalizedRest)}"
+        }
+        if (windowsDrivePattern.containsMatchIn(trimmed)) {
+            val slashes = trimmed.replace('\\', '/')
+            return "file:///${percentEncodePath(slashes)}"
+        }
+        val normalized = trimmed.replace('\\', '/')
+        val withLeadingSlash = if (normalized.startsWith("/")) normalized else "/$normalized"
+        val collapsed = collapseMultipleSlashes(withLeadingSlash)
+        return "file://${percentEncodePath(collapsed)}"
+    }
+
+    public fun fileUriToPath(rawUriOrPath: String): String {
+        val trimmed = rawUriOrPath.trim()
+        if (trimmed.isEmpty()) return "/"
+        if (!trimmed.startsWith("file://", ignoreCase = true)) {
+            return normalizeDisplayPath(trimmed)
+        }
+        val withoutScheme = trimmed.substring(7)
+        val firstSlash = withoutScheme.indexOf('/')
+        val authority = if (firstSlash > 0) withoutScheme.substring(0, firstSlash) else ""
+        val rawPath = if (firstSlash >= 0) withoutScheme.substring(firstSlash) else "/"
+        val decodedPath = percentDecodePath(rawPath).ifEmpty { "/" }
+        if (authority.isNotEmpty() && !authority.equals("localhost", ignoreCase = true)) {
+            val winRest = decodedPath.replace('/', '\\')
+            return "\\\\$authority$winRest"
+        }
+        val winMatch = uriWindowsDrivePattern.matchEntire(decodedPath)
+        if (winMatch != null) {
+            val drive = winMatch.groupValues[1].uppercase()
+            val tail = winMatch.groupValues[2].replace('/', '\\').ifEmpty { "\\" }
+            return "$drive:$tail"
+        }
+        return normalizeDisplayPath(decodedPath)
+    }
+
+    public fun normalizeDisplayPath(rawPath: String): String {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return "/"
+        if (trimmed.startsWith("\\\\")) {
+            val clean = trimmed.trimEnd('\\')
+            return if (clean.length <= 2) trimmed else clean
+        }
+        if (windowsDrivePattern.containsMatchIn(trimmed)) {
+            val win = trimmed.replace('/', '\\')
+            val rootPrefix = "${win[0].uppercaseChar()}:\\"
+            val rest = win.substring(2).trimStart('\\').trimEnd('\\')
+            return if (rest.isEmpty()) rootPrefix else "$rootPrefix$rest"
+        }
+        val collapsed = collapseMultipleSlashes(trimmed.replace('\\', '/'))
+        if (collapsed == "/") return "/"
+        val stripped = collapsed.trimEnd('/')
+        if (stripped.isEmpty()) return "/"
+        return if (stripped.startsWith("/") || stripped.startsWith("~")) stripped else "/$stripped"
+    }
+
+    public fun parentPath(rawPath: String): String? {
+        val path = normalizeDisplayPath(rawPath)
+        if (path == "/") return null
+        if (windowsDrivePattern.containsMatchIn(path)) {
+            val rootPrefix = "${path[0].uppercaseChar()}:\\"
+            if (path.equals(rootPrefix, ignoreCase = true)) return null
+            val idx = path.lastIndexOf('\\')
+            if (idx <= 2) return rootPrefix
+            return path.substring(0, idx)
+        }
+        if (path.startsWith("\\\\")) {
+            val idx = path.lastIndexOf('\\')
+            return if (idx <= 2) null else path.substring(0, idx)
+        }
+        val idx = path.lastIndexOf('/')
+        return when {
+            idx < 0 -> null
+            idx == 0 -> "/"
+            else -> path.substring(0, idx)
+        }
+    }
+
+    public fun basename(rawPathOrUri: String): String {
+        val path = fileUriToPath(rawPathOrUri)
+        if (path == "/") return "/"
+        if (windowsDrivePattern.containsMatchIn(path) && path.length <= 3) return path
+        val trimmed = path.trimEnd('/', '\\')
+        val idx = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+        return if (idx >= 0) trimmed.substring(idx + 1) else trimmed
+    }
+
+    public fun validateFolderName(rawName: String): String? {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) return "Folder name cannot be empty."
+        if (trimmed == "." || trimmed == "..") return "Folder name cannot be '.' or '..'."
+        if (trimmed.length > 255) return "Folder name is too long."
+        if (trimmed.any { it == '/' || it == '\\' || it.code < 32 || it.code == 127 }) {
+            return "Folder name contains invalid characters."
+        }
+        return null
+    }
+
+    public fun joinChildPath(parentRawPath: String, childName: String): String {
+        val parent = normalizeDisplayPath(parentRawPath)
+        val cleanChild = childName.trim()
+        if (cleanChild.isEmpty()) return parent
+        if (windowsDrivePattern.containsMatchIn(parent) || parent.startsWith("\\\\")) {
+            return if (parent.endsWith("\\")) "$parent$cleanChild" else "$parent\\$cleanChild"
+        }
+        return if (parent == "/") "/$cleanChild" else "$parent/$cleanChild"
+    }
+
+    public fun breadcrumbs(rawPath: String): List<RemotePathBreadcrumb> {
+        val path = normalizeDisplayPath(rawPath)
+        if (windowsDrivePattern.containsMatchIn(path)) {
+            val root = "${path[0].uppercaseChar()}:\\"
+            val parts = path.substring(3).split('\\').filter { it.isNotEmpty() }
+            val result = mutableListOf(RemotePathBreadcrumb(label = root, path = root))
+            var acc = root
+            for (part in parts) {
+                acc = if (acc.endsWith("\\")) "$acc$part" else "$acc\\$part"
+                result.add(RemotePathBreadcrumb(label = part, path = acc))
+            }
+            return result
+        }
+        val result = mutableListOf(RemotePathBreadcrumb(label = "/", path = "/"))
+        if (path == "/") return result
+        val parts = path.trimStart('/').split('/').filter { it.isNotEmpty() }
+        var acc = ""
+        for (part in parts) {
+            acc += "/$part"
+            result.add(RemotePathBreadcrumb(label = part, path = acc))
+        }
+        return result
+    }
+
+    private fun collapseMultipleSlashes(input: String): String {
+        val sb = StringBuilder(input.length)
+        var prevSlash = false
+        for (ch in input) {
+            if (ch == '/') {
+                if (!prevSlash) sb.append(ch)
+                prevSlash = true
+            } else {
+                sb.append(ch)
+                prevSlash = false
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun percentEncodePath(path: String): String {
+        val bytes = path.encodeToByteArray()
+        val sb = StringBuilder(bytes.size)
+        for (b in bytes) {
+            val u = b.toInt() and 0xFF
+            val isSafe = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '/'.code || u == '-'.code || u == '_'.code ||
+                u == '.'.code || u == '~'.code || u == ':'.code
+            if (isSafe) {
+                sb.append(u.toChar())
+            } else {
+                sb.append('%')
+                sb.append(HEX_CHARS[(u shr 4) and 0x0F])
+                sb.append(HEX_CHARS[u and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun percentDecodePath(path: String): String {
+        if (!path.contains('%')) return path
+        val out = ByteArray(path.encodeToByteArray().size)
+        var outIdx = 0
+        var i = 0
+        while (i < path.length) {
+            val ch = path[i]
+            if (ch == '%' && i + 2 < path.length) {
+                val hi = hexDigit(path[i + 1])
+                val lo = hexDigit(path[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    out[outIdx++] = ((hi shl 4) or lo).toByte()
+                    i += 3
+                    continue
+                }
+            }
+            val chBytes = ch.toString().encodeToByteArray()
+            if (outIdx + chBytes.size <= out.size) {
+                for (b in chBytes) out[outIdx++] = b
+            }
+            i += 1
+        }
+        return out.copyOf(outIdx).decodeToString()
+    }
+
+    private fun hexDigit(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'A'..'F' -> c - 'A' + 10
+        in 'a'..'f' -> c - 'a' + 10
+        else -> -1
+    }
+
+    private val HEX_CHARS: CharArray = "0123456789ABCDEF".toCharArray()
+}
+
 /**
  * Pure Kotlin Multiplatform detector & URI normalizer for Antigravity Cloud VM (`Jetski Remote Agents`),
  * GitHub Cloud Projects (`cloud://`, `vscode-vfs://`), and Remote-SSH / Tunnel / Devbox workspaces.
@@ -336,6 +585,16 @@ public object AntigravityCloudDetector {
             lower == "antigravity-cloud" ||
             lower == "无项目" ||
             lower == "未选项目"
+    }
+
+    /**
+     * Returns `true` when [rawSlug] represents an explicit standalone / "No Project" selection
+     * (e.g. `"Recents"`, `"No Project"`, `"outside-of-project"`, `"cloud:Recents"`), distinguishing
+     * it from an empty/unset selection (`""`) that should still auto-default to a scoped repository.
+     */
+    public fun isExplicitNoProjectSelection(rawSlug: String): Boolean {
+        val trimmed = rawSlug.trim()
+        return trimmed.isNotEmpty() && isNoProjectSlug(trimmed)
     }
 
     public fun nonSentinelCloudProjectId(rawProjectId: String?): String? {
@@ -626,6 +885,41 @@ public data class RemoteHostInstance(
     }
 
     public companion object {
+        /**
+         * Normalizes a raw Antigravity Desktop / host version string (e.g. `"v2.38.0-2"`,
+         * `"2.38.0"`, `"V2.38.0-dev"`) into a clean version number without leading `"v"`/`"V"`
+         * prefix (`"2.38.0-2"`, `"2.38.0-dev"`), returning `null` for blank or sentinel values.
+         */
+        public fun normalizeHostVersionNumber(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val lower = trimmed.lowercase()
+            if (lower == "unknown" || lower == "n/a" || lower == "none" || lower == "-") return null
+            val stripped = trimmed.trimStart { it == 'v' || it == 'V' }.trim()
+            return stripped.takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * Formats a host's Antigravity Desktop version for concise UI badges
+         * (e.g. `"Ver 2.38.0-2"` in English, `"版本 2.38.0-2"` in Simplified Chinese).
+         */
+        public fun formatHostVersionBadge(raw: String?, language: AppLanguage): String? {
+            val clean = normalizeHostVersionNumber(raw) ?: return null
+            return if (language.isChinese) "版本 $clean" else "Ver $clean"
+        }
+
+        /**
+         * Formats an explicit spoken accessibility description for a host's desktop version.
+         */
+        public fun formatHostVersionAccessibilityLabel(raw: String?, language: AppLanguage): String? {
+            val clean = normalizeHostVersionNumber(raw) ?: return null
+            return if (language.isChinese) {
+                "Antigravity 桌面端版本 $clean"
+            } else {
+                "Antigravity Desktop version $clean"
+            }
+        }
+
         public fun isAntigravityRelayHost(rawHost: String): Boolean {
             val host = rawHost.lowercase()
             if (host == "accounts.google.com" || host == "www.google.com" || host == "google.com") {

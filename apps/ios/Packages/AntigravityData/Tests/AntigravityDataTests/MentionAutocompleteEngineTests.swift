@@ -130,6 +130,48 @@ final class MentionAutocompleteEngineTests: XCTestCase {
         XCTAssertTrue(HostCapability.shouldNegativeCacheOnUnimplemented("SearchWorkspaceFiles"))
     }
 
+    func testAddContextTriggersAndGoogleDrivePluginDetection() {
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: ""), "@")
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: "Fix bug"), "Fix bug @")
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: "Fix bug "), "Fix bug @")
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: "Fix bug @"), "Fix bug @")
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: "", token: "@drive:"), "@drive:")
+        XCTAssertEqual(MentionAutocompleteEngine.appendMentionTrigger(toDraft: "Check", token: "@drive:"), "Check @drive:")
+
+        XCTAssertEqual(MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: ""), "/")
+        XCTAssertEqual(MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: "   "), "/")
+        XCTAssertEqual(MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: "/pl"), "/pl")
+        XCTAssertEqual(MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: "/plan "), "/plan /")
+        XCTAssertNil(MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: "Fix auth timeout"))
+
+        let disabledDrive = PluginCatalogItem(
+            id: "antigravity-plugins-official/plugin/gdrive",
+            name: "Google Drive",
+            provider: "Google",
+            description: "Search, upload, download, and share files.",
+            isInstalled: true,
+            isEnabled: false,
+            directoryName: "gdrive"
+        )
+        XCTAssertTrue(MentionAutocompleteEngine.isGoogleDrivePlugin(disabledDrive))
+        XCTAssertFalse(MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: [disabledDrive]))
+
+        var enabledDrive = disabledDrive
+        enabledDrive.isEnabled = true
+        XCTAssertTrue(MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: [enabledDrive]))
+
+        let unrelated = PluginCatalogItem(
+            id: "plugin-github",
+            name: "GitHub",
+            provider: "GitHub",
+            description: "PRs and Issues",
+            isInstalled: true,
+            isEnabled: true
+        )
+        XCTAssertFalse(MentionAutocompleteEngine.isGoogleDrivePlugin(unrelated))
+        XCTAssertFalse(MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: [unrelated]))
+    }
+
     func testMentionJsonAndProtobufRoundTripAndCloudOnePlatformEncoding() {
         // 1. JSON step decoder extracts file, mention (rule/conversation/plugin), and codeQuote chips
         let stepJson: JSONValue = .object([

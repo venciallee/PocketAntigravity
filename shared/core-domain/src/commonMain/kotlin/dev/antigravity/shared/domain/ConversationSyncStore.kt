@@ -923,10 +923,8 @@ public class ConversationSyncStore(
                 it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
             }
         }
-        val hasInProgressStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
+        val hasActiveTrailingStep = CascadeStep.hasActiveTrailingStep(steps)
+        val hasFreshActiveTrailingStep = CascadeStep.hasFreshActiveTrailingStep(steps, nowEpochMs = currentTimeMillis())
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING
@@ -938,17 +936,21 @@ public class ConversationSyncStore(
         }
 
         val endsWithPendingUserTurn = lastUserIdx >= 0 && terminalTurnStatus == null
+        val isAuthoritativeTerminalRunStatus = parsedRunStatus == CortexStepStatus.DONE ||
+            parsedRunStatus == CortexStepStatus.ERROR ||
+            parsedRunStatus == CortexStepStatus.CANCELLED
 
         val resolvedStatus = when {
             terminalTurnStatus == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
             terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
             waitingStep != null -> CortexStepStatus.WAITING
-            hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             withinOptimisticSendWindow && endsWithPendingUserTurn && parsedRunStatus == CortexStepStatus.DONE ->
                 CortexStepStatus.IN_PROGRESS
+            isAuthoritativeTerminalRunStatus -> parsedRunStatus
             parsedRunStatus != null -> parsedRunStatus
             terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
             withinOptimisticSendWindow && endsWithPendingUserTurn -> CortexStepStatus.IN_PROGRESS
+            hasActiveTrailingStep -> null // Resolved below using existing summary authority & staleness guard
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
@@ -967,7 +969,12 @@ public class ConversationSyncStore(
                     return@update prev
                 }
                 val effectiveCount = maxOf(steps.size, totalLengthHint ?: 0)
-                val nextStatus = resolvedStatus ?: CortexStepStatus.IN_PROGRESS
+                val nextStatus = resolvedStatus
+                    ?: if (hasFreshActiveTrailingStep || withinOptimisticSendWindow) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        CortexStepStatus.DONE
+                    }
                 isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
                 val resolvedCloud = isCloudHint || AntigravityCloudDetector.isCloudWorkspaceUri(defaultWorkspaceUri, cascadeId = cascadeId)
                 val synthTitle = derivedTitle?.takeIf { it.isNotBlank() } ?: CascadeSummaryTitleResolver.PLACEHOLDER_TITLE
@@ -999,8 +1006,19 @@ public class ConversationSyncStore(
             }
             val current = prev.summaries[idx]
             val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
+            val currentIsSettledIdle = current.status == CortexStepStatus.DONE ||
+                current.status == CortexStepStatus.UNSPECIFIED ||
+                current.status == CortexStepStatus.ERROR ||
+                current.status == CortexStepStatus.CANCELLED
             val nextStatus = when {
                 resolvedStatus != null -> resolvedStatus
+                hasActiveTrailingStep -> {
+                    if (!currentIsSettledIdle || withinOptimisticSendWindow || hasFreshActiveTrailingStep) {
+                        CortexStepStatus.IN_PROGRESS
+                    } else {
+                        current.status
+                    }
+                }
                 endsWithPendingUserTurn && (current.status == CortexStepStatus.IN_PROGRESS || current.status == CortexStepStatus.PENDING) ->
                     CortexStepStatus.IN_PROGRESS
                 else -> current.status
@@ -1110,10 +1128,36 @@ public class ConversationSyncStore(
             (prev - oldId) + (newId to existingOverride)
         }
         _state.update { prev ->
-            val next = prev.summaries.map { s ->
-                if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
-            }.distinctBy { it.cascadeId }
-            prev.copy(summaries = next)
+            val oldSummary = prev.summaries.firstOrNull { it.cascadeId == oldId }
+            val existingNew = prev.summaries.firstOrNull {
+                it.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, newId)
+            }
+            val next = if (oldSummary != null && existingNew != null) {
+                val mergedNew = mergeIncomingSummary(
+                    existing = oldSummary.copy(cascadeId = existingNew.cascadeId),
+                    incoming = existingNew,
+                )
+                prev.summaries.mapNotNull { s ->
+                    when {
+                        s.cascadeId == oldId -> null
+                        s.cascadeId == existingNew.cascadeId -> mergedNew
+                        else -> s
+                    }
+                }
+            } else {
+                prev.summaries.map { s ->
+                    if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
+                }.distinctBy { it.cascadeId }
+            }
+            val nextCached = if (oldId in prev.cachedStepCascadeIds) {
+                (prev.cachedStepCascadeIds - oldId) + newId
+            } else {
+                prev.cachedStepCascadeIds
+            }
+            prev.copy(
+                summaries = next,
+                cachedStepCascadeIds = nextCached,
+            )
         }
     }
 
@@ -1700,6 +1744,28 @@ public class ConversationSyncStore(
         if (shards.isNotEmpty()) {
             projectionStorage.saveHostShards(shards)
         }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistHostShardForSummary(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val key = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(key),
+        )
     }
 
     private fun computeRefreshedHostKeys(

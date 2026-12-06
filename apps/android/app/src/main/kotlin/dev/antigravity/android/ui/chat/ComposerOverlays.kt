@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -787,12 +789,26 @@ fun MentionAutocompletePopup(
     onSelectBrowseFilter: (MentionBrowseCategory?) -> Unit,
     onSelectCandidate: (ContextCandidateItem) -> Unit,
     onDismiss: () -> Unit,
+    isGoogleDriveEnabled: Boolean = false,
+    onSelectGoogleDrive: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     maxHeight: Dp = 296.dp,
 ) {
     val colors = LocalAntigravityColors.current
     val browseCategories = remember(isCloudSession) {
         MentionContextEngine.browseCategories(isCloudSession)
+    }
+    val showsGoogleDriveRow = remember(isCloudSession, onSelectGoogleDrive, query, activeBrowseFilter) {
+        if (isCloudSession || onSelectGoogleDrive == null) {
+            false
+        } else {
+            val q = query.trim().lowercase()
+            if (q.isNotEmpty()) {
+                "drive".startsWith(q) || "gdrive".startsWith(q) || "google drive".contains(q)
+            } else {
+                activeBrowseFilter == null || activeBrowseFilter == MentionBrowseCategory.PLUGINS
+            }
+        }
     }
     val recentFiles = remember(candidates) {
         candidates.filter {
@@ -955,7 +971,7 @@ fun MentionAutocompletePopup(
 
             HorizontalDivider(color = colors.subtleDivider)
 
-            if (candidates.isEmpty()) {
+            if (candidates.isEmpty() && !showsGoogleDriveRow) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1038,6 +1054,17 @@ fun MentionAutocompletePopup(
                             MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
                         }
                     }
+                    if (showsGoogleDriveRow && onSelectGoogleDrive != null) {
+                        item(key = "mention-sec-integrations") {
+                            MentionSectionHeader(tr("Integrations", "扩展集成"))
+                        }
+                        item(key = "mention-row-google-drive") {
+                            MentionGoogleDriveRow(
+                                isEnabled = isGoogleDriveEnabled,
+                                onClick = onSelectGoogleDrive,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1117,12 +1144,20 @@ private fun MentionCandidateRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.accentPeriwinkle,
-            modifier = Modifier.size(16.dp),
-        )
+        if (!item.isRecent && (item.category == ContextCandidateCategory.FILES || item.category == ContextCandidateCategory.FOLDER)) {
+            AntigravityFileIcon(
+                path = item.subtitle.ifBlank { item.title },
+                isDirectory = item.category == ContextCandidateCategory.FOLDER,
+                size = 20.dp,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accentPeriwinkle,
+                modifier = Modifier.size(16.dp),
+            )
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = item.title,
@@ -1144,6 +1179,67 @@ private fun MentionCandidateRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MentionGoogleDriveRow(
+    isEnabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("mention-row-google-drive"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CloudQueue,
+            contentDescription = null,
+            tint = if (isEnabled) colors.accentPeriwinkle else colors.inkMuted,
+            modifier = Modifier.size(16.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = tr("Google Drive", "Google Drive"),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = if (isEnabled) colors.inkReading else colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (isEnabled) {
+                    tr("Search files with @drive: or paste Drive links", "使用 @drive: 搜索文件或直接粘贴 Drive 链接")
+                } else {
+                    tr(
+                        "Install or enable the Google Drive plugin in Customizations to search with @drive:",
+                        "在自定义中安装并启用 Google Drive 插件后即可使用 @drive:",
+                    )
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = colors.inkMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!isEnabled) {
+            Text(
+                text = tr("Set up", "去配置"),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colors.accentPeriwinkle,
+            )
         }
     }
 }

@@ -160,7 +160,7 @@ private enum LiveActivityIntentDispatcher {
         }) ?? activeActivities.first else {
             return
         }
-        let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        let isZh = LiveActivityLocale.isChinese(preferredLanguageCode: target.content.state.preferredLanguageCode)
         let updatedState = target.content.state.applyingUserAction(
             action,
             isChinese: isZh,
@@ -283,17 +283,22 @@ private enum LiveActivityPalette {
     static let specTileBg = Color(red: 0xDD / 255.0, green: 0xE1 / 255.0, blue: 0xE7 / 255.0)
     static let lockWallpaper = Color(red: 0x20 / 255.0, green: 0x24 / 255.0, blue: 0x2E / 255.0)
     static let staleMuted = Color(red: 0x94 / 255.0, green: 0xA3 / 255.0, blue: 0xB8 / 255.0) // #94A3B8
+    static let staleBrandInk = Color(red: 0xCB / 255.0, green: 0xD5 / 255.0, blue: 0xE1 / 255.0) // #CBD5E1
 }
 
 // MARK: - WidgetKit ActivityConfiguration (`AntigravityLiveActivityWidget`)
 
 private enum LiveActivityLocale {
-    static var isChinese: Bool {
-        Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    static func isChinese(preferredLanguageCode: String? = nil) -> Bool {
+        SharedAppGroupLanguageStore.resolveIsChinese(explicitLanguageTag: preferredLanguageCode)
     }
 
-    static func t(_ en: String, _ zh: String) -> String {
-        isChinese ? zh : en
+    static var isChinese: Bool {
+        isChinese(preferredLanguageCode: nil)
+    }
+
+    static func t(_ en: String, _ zh: String, isChinese: Bool? = nil) -> String {
+        (isChinese ?? Self.isChinese) ? zh : en
     }
 }
 
@@ -313,7 +318,7 @@ public struct AntigravityLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(AntigravityTheme.inkReading)
             .widgetURL(URL(string: "pocketagy://cascade/\(focusCascadeId)"))
         } dynamicIsland: { context in
-            let isZh = LiveActivityLocale.isChinese
+            let isZh = LiveActivityLocale.isChinese(preferredLanguageCode: context.state.preferredLanguageCode)
             let isStale = context.isStale && context.state.phase != .completed
             let focusCascadeId = context.state.focusCascadeId ?? context.attributes.cascadeId
             let focusTitle = context.state.focusTitle ?? context.attributes.cascadeTitle
@@ -330,9 +335,10 @@ public struct AntigravityLiveActivityWidget: Widget {
                             Circle()
                                 .fill(LiveActivityPalette.staleMuted.opacity(0.18))
                                 .frame(width: 26, height: 26)
-                            Image(systemName: "pause.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(LiveActivityPalette.staleMuted)
+                            AntigravityBrandCoreGlyph(
+                                tint: LiveActivityPalette.staleBrandInk,
+                                size: 13
+                            )
                         }
                     } else if context.state.phase == .waitingApproval {
                         ZStack {
@@ -368,7 +374,11 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.82))
                                 .lineLimit(1)
-                            Text(LiveActivityLocale.t("Background sync paused", "后台同步已暂停"))
+                            Text(LiveActivityLocale.t(
+                                "Not live in bg · Agent continues",
+                                "后台未实时同步 · 远端任务不受影响",
+                                isChinese: isZh
+                            ))
                                 .font(.system(size: 11))
                                 .foregroundStyle(LiveActivityPalette.staleMuted)
                                 .lineLimit(1)
@@ -377,13 +387,14 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 if context.state.effectiveWaitingCount > 1 {
                                     return LiveActivityLocale.t(
                                         "\(context.state.effectiveWaitingCount) tasks need confirmation",
-                                        "\(context.state.effectiveWaitingCount) 项任务待你确认"
+                                        "\(context.state.effectiveWaitingCount) 项任务待你确认",
+                                        isChinese: isZh
                                     )
                                 }
                                 if context.state.pendingApprovalCommand != nil {
-                                    return LiveActivityLocale.t("Run this command?", "需要确认执行")
+                                    return LiveActivityLocale.t("Run this command?", "需要确认执行", isChinese: isZh)
                                 }
-                                return LiveActivityLocale.t("Needs your confirmation", "需要你确认")
+                                return LiveActivityLocale.t("Needs your confirmation", "需要你确认", isChinese: isZh)
                             }()
                             Text(waitingHeader)
                                 .font(.system(size: 13, weight: .semibold))
@@ -414,8 +425,12 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                 DynamicIslandExpandedRegion(.trailing) {
                     if isStale {
-                        Text(LiveActivityLocale.t("Paused", "未同步"))
+                        Text(
+                            context.state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
+                                ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
+                        )
                             .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
                             .foregroundStyle(LiveActivityPalette.staleMuted)
                             .multilineTextAlignment(.trailing)
                     } else if context.state.shouldShowLiveTimer(isStale: false), let startedAt = context.state.startedAt {
@@ -436,15 +451,16 @@ public struct AntigravityLiveActivityWidget: Widget {
                     if isStale {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(LiveActivityLocale.t(
-                                "Open Pocket AGY to sync the latest agent status.",
-                                "打开 Pocket AGY 刷新任务最新状态"
+                                "Open Pocket AGY to check latest status.",
+                                "打开 Pocket AGY 查看最新执行状态",
+                                isChinese: isZh
                             ))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(LiveActivityPalette.staleMuted)
                                 .lineLimit(1)
 
                             Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                                Text(LiveActivityLocale.t("Refresh Status", "打开刷新"))
+                                Text(LiveActivityLocale.t("Check Status", "查看最新状态", isChinese: isZh))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -470,7 +486,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         cascadeId: focusCascadeId,
                                         stepIndex: context.state.currentStepIndex
                                     )) {
-                                        Text(LiveActivityLocale.t("Deny", "拒绝"))
+                                        Text(LiveActivityLocale.t("Deny", "拒绝", isChinese: isZh))
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(.white)
                                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -486,7 +502,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         HStack(spacing: 5) {
                                             Image(systemName: "faceid")
                                                 .font(.system(size: 13, weight: .semibold))
-                                            Text(LiveActivityLocale.t("Allow", "确认"))
+                                            Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
                                                 .font(.system(size: 13, weight: .bold))
                                         }
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -505,7 +521,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     .lineLimit(2)
 
                                 Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                                    Text(LiveActivityLocale.t("Review & Confirm", "进入确认"))
+                                    Text(LiveActivityLocale.t("Review & Confirm", "进入确认", isChinese: isZh))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
                                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -561,7 +577,7 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                             if context.state.phase == .completed {
                                 Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                                    Text(LiveActivityLocale.t("Open Result", "查看结果"))
+                                    Text(LiveActivityLocale.t("Open Result", "查看结果", isChinese: isZh))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
                                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -571,7 +587,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                             } else {
                                 HStack(spacing: 8) {
                                     Button(intent: StopCascadeTurnIntent(cascadeId: focusCascadeId)) {
-                                        Text(LiveActivityLocale.t("Stop", "停止"))
+                                        Text(LiveActivityLocale.t("Stop", "停止", isChinese: isZh))
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(.white)
                                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -581,7 +597,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     .buttonStyle(.plain)
 
                                     Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                                        Text(LiveActivityLocale.t("Open", "进入"))
+                                        Text(LiveActivityLocale.t("Open", "进入", isChinese: isZh))
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
                                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -597,11 +613,12 @@ public struct AntigravityLiveActivityWidget: Widget {
                 if isStale {
                     ZStack {
                         Circle()
-                            .fill(LiveActivityPalette.staleMuted.opacity(0.2))
+                            .fill(LiveActivityPalette.staleMuted.opacity(0.18))
                             .frame(width: 18, height: 18)
-                        Image(systemName: "pause.fill")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(LiveActivityPalette.staleMuted)
+                        AntigravityBrandCoreGlyph(
+                            tint: LiveActivityPalette.staleBrandInk,
+                            size: 9.5
+                        )
                     }
                     .padding(.leading, 2)
                 } else {
@@ -637,8 +654,12 @@ public struct AntigravityLiveActivityWidget: Widget {
                 }
             } compactTrailing: {
                 if isStale {
-                    Text(context.state.effectiveCompactTrailingText(isChinese: isZh, isStale: true) ?? LiveActivityLocale.t("Paused", "未同步"))
-                        .font(.system(size: 11, weight: .semibold))
+                    Text(
+                        context.state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
+                            ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
+                    )
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(LiveActivityPalette.staleMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -646,7 +667,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                 } else {
                     switch context.state.phase {
                     case .waitingApproval:
-                        Text(context.state.compactTrailingText(isChinese: isZh) ?? LiveActivityLocale.t("Approve", "待确认"))
+                        Text(context.state.compactTrailingText(isChinese: isZh) ?? LiveActivityLocale.t("Approve", "待确认", isChinese: isZh))
                             .font(.system(size: 11.5, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(LiveActivityPalette.warmAmber)
@@ -677,7 +698,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 .minimumScaleFactor(0.75)
                                 .padding(.trailing, 2)
                         } else {
-                            Text(LiveActivityLocale.t("Running", "运行中"))
+                            Text(LiveActivityLocale.t("Running", "运行中", isChinese: isZh))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(LiveActivityPalette.periwinkle)
                                 .lineLimit(1)
@@ -711,11 +732,12 @@ public struct AntigravityLiveActivityWidget: Widget {
                 if isStale {
                     ZStack {
                         Circle()
-                            .fill(LiveActivityPalette.staleMuted.opacity(0.2))
+                            .fill(LiveActivityPalette.staleMuted.opacity(0.18))
                             .frame(width: 18, height: 18)
-                        Image(systemName: "pause.fill")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(LiveActivityPalette.staleMuted)
+                        AntigravityBrandCoreGlyph(
+                            tint: LiveActivityPalette.staleBrandInk,
+                            size: 9.5
+                        )
                     }
                     .padding(1)
                 } else {
@@ -818,7 +840,7 @@ public struct AntigravityLiveActivityView: View {
     }
 
     private var lockScreenBody: some View {
-        let isZh = LiveActivityLocale.isChinese
+        let isZh = LiveActivityLocale.isChinese(preferredLanguageCode: state.preferredLanguageCode)
         let focusTitle = state.focusTitle ?? attributes.cascadeTitle
         let focusCascadeId = state.focusCascadeId ?? attributes.cascadeId
         let detailSubtitle = state.lockScreenDetailSubtitle(
@@ -843,9 +865,9 @@ public struct AntigravityLiveActivityView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                AntigravityPromptGlyph(
+                AntigravityBrandMonochromeMark(
                     tint: effectiveStale ? LiveActivityPalette.staleMuted : AntigravityTheme.inkSecondary,
-                    size: 11
+                    size: 13
                 )
                 Text(state.portfolioSummaryLabel(isChinese: isZh) ?? "\(attributes.workspaceName) · \(attributes.hostName)")
                     .font(.system(size: 12, weight: .medium))
@@ -853,8 +875,12 @@ public struct AntigravityLiveActivityView: View {
                     .lineLimit(1)
                 Spacer()
                 if effectiveStale {
-                    Text(LiveActivityLocale.t("Paused", "未同步"))
+                    Text(
+                        state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
+                            ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
+                    )
                         .font(.system(size: 11.5, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(LiveActivityPalette.staleMuted)
                 } else if state.shouldShowLiveTimer(isStale: false), let startedAt = state.startedAt {
                     Text(startedAt, style: .timer)
@@ -894,7 +920,7 @@ public struct AntigravityLiveActivityView: View {
                             cascadeId: focusCascadeId,
                             stepIndex: state.currentStepIndex
                         )) {
-                            Text(LiveActivityLocale.t("Allow", "确认"))
+                            Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
                                 .padding(.horizontal, 14)
@@ -905,7 +931,7 @@ public struct AntigravityLiveActivityView: View {
                         .buttonStyle(.plain)
                     } else {
                         Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                            Text(LiveActivityLocale.t("Review", "确认"))
+                            Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
                                 .padding(.horizontal, 14)
@@ -923,21 +949,22 @@ public struct AntigravityLiveActivityView: View {
 
     /// Compact Apple Watch Smart Stack presentation mirrored via `.supplementalActivityFamilies([.small])`.
     private var watchSmartStackBody: some View {
-        let isZh = LiveActivityLocale.isChinese
+        let isZh = LiveActivityLocale.isChinese(preferredLanguageCode: state.preferredLanguageCode)
         let focusTitle = state.focusTitle ?? attributes.cascadeTitle
         let headerBadge: String = {
             if effectiveStale {
-                return LiveActivityLocale.t("Paused", "未同步")
+                return state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
+                    ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
             }
             if state.phase == .waitingApproval {
                 return state.effectiveWaitingCount > 1
-                    ? LiveActivityLocale.t("\(state.effectiveWaitingCount) Approve", "待确认 \(state.effectiveWaitingCount)")
-                    : LiveActivityLocale.t("Approve", "待确认")
+                    ? LiveActivityLocale.t("\(state.effectiveWaitingCount) Approve", "待确认 \(state.effectiveWaitingCount)", isChinese: isZh)
+                    : LiveActivityLocale.t("Approve", "待确认", isChinese: isZh)
             }
             if state.phase == .completed {
-                return LiveActivityLocale.t("Done", "已完成")
+                return LiveActivityLocale.t("Done", "已完成", isChinese: isZh)
             }
-            return state.portfolioSummaryLabel(isChinese: isZh) ?? LiveActivityLocale.t("Running", "运行中")
+            return state.portfolioSummaryLabel(isChinese: isZh) ?? LiveActivityLocale.t("Running", "运行中", isChinese: isZh)
         }()
 
         return VStack(alignment: .leading, spacing: 4) {
@@ -984,39 +1011,10 @@ public struct AntigravityLiveActivityView: View {
     }
 }
 
-// MARK: - Brand Prompt Glyph (`>_`) & Progress Ring Glyph
+// MARK: - Dynamic Island Progress Ring & Brand Mark (`AntigravityBrandMark` SSOT)
 
-/// Crisp vector `>_` prompt glyph matching PocketAntigravity's app icon.
-private struct AntigravityPromptGlyph: View {
-    let tint: Color
-    let size: CGFloat
-
-    var body: some View {
-        Path { path in
-            let w = size
-            let h = size
-            // `>` chevron
-            path.move(to: CGPoint(x: w * 0.14, y: h * 0.24))
-            path.addLine(to: CGPoint(x: w * 0.46, y: h * 0.50))
-            path.addLine(to: CGPoint(x: w * 0.14, y: h * 0.76))
-            // `_` prompt cursor
-            path.move(to: CGPoint(x: w * 0.54, y: h * 0.76))
-            path.addLine(to: CGPoint(x: w * 0.88, y: h * 0.76))
-        }
-        .stroke(
-            tint,
-            style: StrokeStyle(
-                lineWidth: max(1.25, size * 0.16),
-                lineCap: .round,
-                lineJoin: .round
-            )
-        )
-        .frame(width: size, height: size)
-    }
-}
-
-/// Brand badge for Dynamic Island: renders a real progress arc when `progress` is determinate,
-/// or a clean tinted `>_` brand badge when execution is open-ended (never fabricating a partial arc).
+/// Brand badge for Dynamic Island: renders a real determinate progress ring around the SSOT core glyph
+/// when `progress` is known, or the SSOT 324° open-arc monochrome brand mark when open-ended.
 private struct AntigravityProgressRingGlyph: View {
     let progress: Double?
     let tint: Color
@@ -1038,14 +1036,10 @@ private struct AntigravityProgressRingGlyph: View {
                     .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .padding(strokeInset)
+                AntigravityBrandCoreGlyph(tint: tint, size: size * 0.48)
             } else {
-                Circle()
-                    .fill(tint.opacity(0.18))
-                Circle()
-                    .stroke(tint.opacity(0.72), lineWidth: max(1.2, lineWidth * 0.78))
-                    .padding(strokeInset)
+                AntigravityBrandMonochromeMark(tint: tint, size: size)
             }
-            AntigravityPromptGlyph(tint: tint, size: size * 0.50)
         }
         .frame(width: size, height: size)
     }
@@ -1336,12 +1330,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
 
                 VStack(alignment: .leading, spacing: compactMode ? 6 : 9) {
                     HStack(spacing: 8) {
-                        ZStack {
-                            Circle()
-                                .fill(LiveActivityPalette.periwinkle.opacity(0.18))
-                                .frame(width: 24, height: 24)
-                            AntigravityPromptGlyph(tint: LiveActivityPalette.periwinkle, size: 11.5)
-                        }
+                        AntigravityBrandMonochromeMark(tint: LiveActivityPalette.periwinkle, size: 22)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Add rate limiter to /transfers")
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -1514,7 +1503,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
 
                 VStack(alignment: .leading, spacing: compactMode ? 6 : 8) {
                     HStack(spacing: 5) {
-                        AntigravityPromptGlyph(tint: Color.white.opacity(0.6), size: 10)
+                        AntigravityBrandMonochromeMark(tint: Color.white.opacity(0.68), size: 12)
                         Text("Agents · 2 running · 1 needs you")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.65))

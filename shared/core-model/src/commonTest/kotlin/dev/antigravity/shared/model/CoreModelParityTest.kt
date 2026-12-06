@@ -113,6 +113,15 @@ class CoreModelParityTest {
         )
         assertEquals("", AntigravityCloudDetector.normalizeWorkspaceUri("file:///home/antigravity", isCloud = true))
         assertTrue(AntigravityCloudDetector.isPlaygroundScratchUri("file:///Users/dev/.gemini/antigravity/playground/test"))
+
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("ledger-svc"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
     }
 
     @Test
@@ -264,11 +273,11 @@ class CoreModelParityTest {
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(
-            "Welcome back,\nVencial. Where\nshould we pick up?",
+            "Welcome back, Vencial.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting("Vencial Lee"),
         )
         assertEquals(
-            "Welcome back.\nWhere should\nwe pick up?",
+            "Welcome back.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting(null),
         )
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
@@ -317,6 +326,52 @@ class CoreModelParityTest {
         assertFalse(enNotice.contains("Google One"))
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
+    }
+
+    @Test
+    fun testCanonicalizeStepsAndZombieActiveTrailingStepProtection() {
+        val nowMs = 1_796_536_616_000L
+        val ninetyFourMinAgoMs = nowMs - 5_653_000L
+        val twoMinAgoMs = nowMs - 120_000L
+
+        // Out-of-order + duplicate stepIndex (newer missing timestamp preserves earlier valid timestamp)
+        val scrambled = listOf(
+            CascadeStep("cas-ord", 2, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, plannerResponse = PlannerResponsePayload("Final reply")),
+            CascadeStep("cas-ord", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix keyboard"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = ninetyFourMinAgoMs, fallbackSummary = "Old tool"),
+            CascadeStep("cas-ord", 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = 0L, fallbackSummary = "Old tool updated"),
+        )
+        val canonical = CascadeStep.canonicalizeSteps(scrambled)
+        assertEquals(listOf(0, 1, 2), canonical.map { it.stepIndex })
+        assertEquals("Old tool updated", canonical[1].fallbackSummary)
+        assertEquals(ninetyFourMinAgoMs, canonical[1].createdAtEpochMs)
+
+        // Buried mid-turn IN_PROGRESS step before a completed DONE reply must NOT block terminal DONE or appear active
+        assertFalse(CascadeStep.hasActiveTrailingStep(canonical))
+        assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(canonical))
+
+        // 94-minute-old zombie thinking step at the tail is detected as stale for idle summaries
+        val zombieTail = listOf(
+            CascadeStep("cas-z", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Start"),
+            CascadeStep(
+                "cas-z",
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = ninetyFourMinAgoMs,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Old thought"),
+            ),
+        )
+        assertTrue(CascadeStep.hasActiveTrailingStep(zombieTail))
+        assertFalse(CascadeStep.hasFreshActiveTrailingStep(zombieTail, nowEpochMs = nowMs))
+
+        // Chronology regression (>5m jump backward between major turns) is flagged as suspicious
+        val regressed = listOf(
+            CascadeStep("cas-r", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, userInput = "Recent turn"),
+            CascadeStep("cas-r", 1, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, plannerResponse = PlannerResponsePayload("Old reply from 94m ago")),
+        )
+        assertTrue(CascadeStep.hasSuspiciousStepOrdering(regressed))
+        assertFalse(CascadeStep.hasSuspiciousStepOrdering(canonical))
     }
 
     @Test
@@ -379,5 +434,174 @@ class CoreModelParityTest {
         assertEquals(1, revertPreviews.size)
         assertEquals("file:///Users/dev/app/Router.kt", revertPreviews[0].fileUri)
     }
-}
 
+    @Test
+    fun testEarliestNonTerminalStepAndSupersededActiveProgressHelpers() {
+        val cid = "cas-working-parity"
+        val user = CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Monitor CI")
+        val bgCmdRunning = CascadeStep(
+            cid,
+            1,
+            CortexStepType.RUN_COMMAND,
+            CortexStepStatus.IN_PROGRESS,
+            runCommand = RunCommandPayload("cmd-1", "gh run watch 101", cwd = "~", durationMs = 27_000),
+        )
+        val interimReply = CascadeStep(
+            cid,
+            2,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Waiting for CI run."),
+        )
+        val latestReply = CascadeStep(
+            cid,
+            3,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Still waiting for XCUITest."),
+        )
+        val queuedOutbox = CascadeStep(
+            cid,
+            4,
+            CortexStepType.USER_INPUT,
+            CortexStepStatus.PENDING,
+            userInput = "Queued offline",
+            isQueuedInOutbox = true,
+        )
+
+        val stepsWithSupersededBg = listOf(user, bgCmdRunning, interimReply, latestReply)
+        assertEquals(1, CascadeStep.earliestNonTerminalStepIndex(stepsWithSupersededBg))
+        assertFalse(
+            CascadeStep.hasTrailingActiveStep(stepsWithSupersededBg),
+            "Earlier IN_PROGRESS step superseded by a completed reply must not count as a trailing active step",
+        )
+        assertEquals(-1, CascadeStep.earliestNonTerminalStepIndex(listOf(user, interimReply, queuedOutbox)))
+
+        // Parallel tool batch at the tail (even when last tool finished before an earlier sibling) stays active
+        val parallelToolTail = listOf(
+            user,
+            interimReply,
+            CascadeStep(cid, 3, CortexStepType.SEARCH, CortexStepStatus.IN_PROGRESS, search = SearchPayload("q", ".", 0)),
+            CascadeStep(cid, 4, CortexStepType.VIEW_FILE, CortexStepStatus.DONE, viewFile = ViewFilePayload("file:///a.kt")),
+        )
+        assertTrue(CascadeStep.hasTrailingActiveStep(parallelToolTail))
+
+        // Display item inline progress suppression: only trailing active EvidenceGroup or thinking-only reply suppresses footer
+        val historicalGroup = CascadeDisplayItem.EvidenceGroup("g-old", listOf(bgCmdRunning))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = false))
+        assertTrue(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+
+        val streamingThoughtOnly = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                5,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Checking CI logs..."),
+            )
+        )
+        assertTrue(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+        assertFalse(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+
+        val emptyStreamingPlaceholder = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                6,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = ""),
+            )
+        )
+        assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+    }
+
+    @Test
+    fun testHostVersionBadgeNormalizationAndLocalization() {
+        assertEquals("2.38.0-2", RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"))
+        assertEquals("2.38.0", RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"))
+        assertEquals("2.38.0-dev", RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(null))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(""))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        assertEquals(
+            "Ver 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+        assertEquals(
+            "Ver 2.38.0-dev",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", AppLanguage.ENGLISH),
+        )
+        assertNull(RemoteHostInstance.formatHostVersionBadge("", AppLanguage.ENGLISH))
+        assertEquals(
+            "Antigravity Desktop version 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity 桌面端版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+    }
+
+    @Test
+    fun testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        assertEquals("héllo ✓", ResolvedEmbedResource.decodePreviewTextOrNull("héllo ✓".encodeToByteArray()))
+        assertEquals("", ResolvedEmbedResource.decodePreviewTextOrNull(ByteArray(0)))
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00)
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(zipHeader))
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(byteArrayOf(0xC3.toByte(), 0x28)))
+        val binaryDataUri = ResolvedEmbedResource.decodeDataUri("data:text/plain;base64,UEsDBBQABgAIAA==")
+        assertNotNull(binaryDataUri)
+        assertNull(binaryDataUri.textContent)
+    }
+
+    @Test
+    fun testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("file:///Users/dev/demo-agent/main.py"))
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("/Users/dev/sample-svc/build.log?line=4#L4"))
+        assertEquals(EmbedFileCategory.AUDIO, ResolvedEmbedResource.fileCategory("/Users/dev/voice-note.M4A"))
+        assertEquals(EmbedFileCategory.MERMAID, ResolvedEmbedResource.fileCategory("/Users/dev/flow.mmd"))
+        assertNull(ResolvedEmbedResource.fileCategory("data:text/plain;base64,aGk="))
+        assertNull(ResolvedEmbedResource.fileCategory("/Users/dev/Makefile"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for (secret in listOf("/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12")) {
+            assertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        assertEquals("text/csv", ResolvedEmbedResource.inferredMimeType("/Users/dev/report.csv"))
+        assertEquals("audio/mpeg", ResolvedEmbedResource.inferredMimeType("/Users/dev/voice-note.mp3"))
+        assertEquals("text/plain", ResolvedEmbedResource.inferredMimeType("/Users/dev/unknown.bin"))
+        assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/voice-note.mp3"))
+        assertEquals(4 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        val audio = ResolvedEmbedResource(uri = "file:///Users/dev/voice-note.wav", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(audio.isAudio)
+        assertFalse(audio.isVideo)
+        val icon = ResolvedEmbedResource(uri = "/Users/dev/favicon.ico", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(icon.isImage)
+        val diagram = ResolvedEmbedResource(uri = "file:///Users/dev/flow.mermaid", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(diagram.isMermaid)
+        assertFalse(icon.isMermaid)
+        for (doc in listOf("report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers")) {
+            assertEquals(EmbedFileCategory.DOCUMENT, ResolvedEmbedResource.fileCategory("/Users/dev/$doc"), doc)
+            assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/$doc"), doc)
+        }
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ResolvedEmbedResource.inferredMimeType("file:///Users/dev/report.docx"),
+        )
+        val doc = ResolvedEmbedResource(uri = "/Users/dev/report.docx", mimeType = "application/msword", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(doc.isDocument)
+        assertFalse(doc.isImage)
+    }
+}

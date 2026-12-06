@@ -471,5 +471,24 @@ final class VoiceLocaleResolverTests: XCTestCase {
         let step2 = VoiceWaveformNormalizer.appendSample(to: step1, sample: 0.25)
         XCTAssertEqual(step2[step2.count - 2], 0.72)
         XCTAssertEqual(step2.last, 0.25)
+
+        // Frame-rate-independent smoothing converges consistently across 120Hz sub-steps vs 55ms step
+        var level120Hz: Float = 0
+        for _ in 0..<7 {
+            level120Hz = VoiceWaveformNormalizer.smoothLevelForDelta(
+                previous: level120Hz,
+                incoming: 0.8,
+                deltaSeconds: VoiceWaveformNormalizer.stepIntervalSeconds / 7.0
+            )
+        }
+        let levelSingleStep = VoiceWaveformNormalizer.smoothLevelForDelta(
+            previous: 0,
+            incoming: 0.8,
+            deltaSeconds: VoiceWaveformNormalizer.stepIntervalSeconds
+        )
+        XCTAssertLessThan(abs(level120Hz - levelSingleStep), 0.01)
+        XCTAssertEqual(VoiceWaveformNormalizer.smoothLevelForDelta(previous: 0.5, incoming: 0.9, deltaSeconds: 0), 0.5)
+        XCTAssertEqual(VoiceWaveformNormalizer.smoothLevelForDelta(previous: 0.5, incoming: 0.9, deltaSeconds: .nan), 0.5)
+        XCTAssertEqual(VoiceWaveformNormalizer.smoothLevelForDelta(previous: 0.01, incoming: 0, deltaSeconds: 0.016), 0)
     }
 }

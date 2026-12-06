@@ -19,6 +19,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidSharePayloadParser
+import dev.antigravity.android.core.platform.AntigravityPerfTrace
 import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.ui.AndroidShowcaseScene
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -49,8 +50,12 @@ class MainActivity : FragmentActivity() {
     private var activeVerifyScene by mutableStateOf<EsddVerifySceneCase?>(null)
     private var activeShowcaseScene by mutableStateOf<AndroidShowcaseScene?>(null)
     private var darkThemeOverride by mutableStateOf<Boolean?>(null)
+    private var deepLinkCascadeId by mutableStateOf<String?>(null)
+    private var deepLinkNavigationNonce by mutableStateOf(0)
+    private var hasReportedFullyDrawn: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AntigravityPerfTrace.begin(AntigravityPerfTrace.SECTION_APP_LAUNCH_ACTIVITY)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
@@ -63,6 +68,8 @@ class MainActivity : FragmentActivity() {
                 initialVerifyScene = activeVerifyScene,
                 initialShowcaseScene = activeShowcaseScene,
                 darkThemeOverride = darkThemeOverride,
+                deepLinkCascadeId = deepLinkCascadeId,
+                deepLinkNavigationNonce = deepLinkNavigationNonce,
                 onResolvedDarkThemeChanged = { isDark ->
                     val barStyle = if (isDark) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -92,6 +99,13 @@ class MainActivity : FragmentActivity() {
                 },
             )
         }
+        window?.decorView?.post {
+            if (!hasReportedFullyDrawn) {
+                hasReportedFullyDrawn = true
+                runCatching { reportFullyDrawn() }
+            }
+        }
+        AntigravityPerfTrace.end()
     }
 
     private fun requestNotificationPermissionIfNeeded(forceFromUserToggle: Boolean) {
@@ -234,7 +248,11 @@ class MainActivity : FragmentActivity() {
                 }
             }.trim()
             if (formatted.isNotEmpty()) {
-                coordinator.chatStore.setDraftInputText(formatted)
+                if (coordinator.chatState.value.activeCascadeId.isBlank()) {
+                    coordinator.chatStore.setHomeDraftInputText(formatted)
+                } else {
+                    coordinator.chatStore.setDraftInputText(formatted)
+                }
             }
             return
         }
@@ -243,7 +261,17 @@ class MainActivity : FragmentActivity() {
         val extraCascadeId = incomingIntent?.getStringExtra(AndroidLiveUpdateBuilder.EXTRA_CASCADE_ID)
         if (!extraCascadeId.isNullOrBlank()) {
             AndroidNotificationDispatcher.clearAlertNotification(this, extraCascadeId)
-            coordinator.chatStore.setActiveCascade(extraCascadeId)
+            val conn = coordinator.connectionState.value
+            val shouldMarkRefreshing = !coordinator.isVerificationMode &&
+                (conn.hasPairedBackend || conn.isConnected) &&
+                conn.isDeviceNetworkReachable
+            coordinator.chatStore.setActiveCascade(
+                cascadeId = extraCascadeId,
+                markLoadingIfEmpty = shouldMarkRefreshing,
+                markSyncingLatest = shouldMarkRefreshing,
+            )
+            deepLinkCascadeId = extraCascadeId
+            deepLinkNavigationNonce += 1
             return
         }
 
@@ -256,7 +284,17 @@ class MainActivity : FragmentActivity() {
                 val cascadeId = dataUri.lastPathSegment.orEmpty()
                 if (cascadeId.isNotEmpty()) {
                     AndroidNotificationDispatcher.clearAlertNotification(this, cascadeId)
-                    coordinator.chatStore.setActiveCascade(cascadeId)
+                    val conn = coordinator.connectionState.value
+                    val shouldMarkRefreshing = !coordinator.isVerificationMode &&
+                        (conn.hasPairedBackend || conn.isConnected) &&
+                        conn.isDeviceNetworkReachable
+                    coordinator.chatStore.setActiveCascade(
+                        cascadeId = cascadeId,
+                        markLoadingIfEmpty = shouldMarkRefreshing,
+                        markSyncingLatest = shouldMarkRefreshing,
+                    )
+                    deepLinkCascadeId = cascadeId
+                    deepLinkNavigationNonce += 1
                 }
             } else if (RemoteHostInstance.isDirectLanPairingUri(dataUri.toString()) ||
                 RemoteHostInstance.parseRemoteControlTarget(dataUri.toString()) != null

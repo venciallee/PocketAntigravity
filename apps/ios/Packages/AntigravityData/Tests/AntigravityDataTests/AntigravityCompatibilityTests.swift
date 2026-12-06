@@ -4312,6 +4312,188 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testWireType132UiControlToolsHideAndGenericOrUnknownToolsCollapseCleanly() throws {
+        func pbMapEntry(_ key: String, _ value: String) -> Data {
+            var out = Data()
+            out.append(encodeStringField(1, string: key))
+            out.append(encodeStringField(2, string: value))
+            return out
+        }
+
+        let cid = "cas-wire-132-ios"
+
+        // 1. Binary Protobuf wire type 132: update_steps -> hidden housekeeping
+        var updateStepsPayload = Data()
+        updateStepsPayload.append(encodeLengthField(1, payload: pbMapEntry(
+            "steps",
+            #"[{"status":"done","title":"Add shared helpers"},{"status":"in_progress","title":"Run tests"}]"#
+        )))
+        updateStepsPayload.append(encodeStringField(2, string: "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK"))
+        var step0Bytes = Data()
+        step0Bytes.append(encodeVarintField(1, value: 132))
+        step0Bytes.append(encodeVarintField(4, value: 3))
+        step0Bytes.append(encodeLengthField(145, payload: updateStepsPayload))
+
+        // 2. Binary Protobuf wire type 132: update_focus -> hidden housekeeping
+        var updateFocusPayload = Data()
+        updateFocusPayload.append(encodeLengthField(1, payload: pbMapEntry(
+            "focus",
+            "Committing branch and opening PR for CI verification"
+        )))
+        updateFocusPayload.append(encodeStringField(2, string: "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK"))
+        var step1Bytes = Data()
+        step1Bytes.append(encodeVarintField(1, value: 132))
+        step1Bytes.append(encodeVarintField(4, value: 3))
+        step1Bytes.append(encodeLengthField(145, payload: updateFocusPayload))
+
+        // 3. Binary Protobuf wire type 132: run_command with WaitMsBeforeAsync + toolSummary + CommandLine
+        var runCmdPayload = Data()
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("WaitMsBeforeAsync", "10000")))
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("toolSummary", "Run Swift tests")))
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("CommandLine", "swift test")))
+        var step2Bytes = Data()
+        step2Bytes.append(encodeVarintField(1, value: 132))
+        step2Bytes.append(encodeVarintField(4, value: 3))
+        step2Bytes.append(encodeLengthField(145, payload: runCmdPayload))
+
+        // 4. Binary Protobuf wire type 132: summary-only generic tool with WaitMsBeforeAsync + toolSummary
+        var summaryOnlyPayload = Data()
+        summaryOnlyPayload.append(encodeLengthField(1, payload: pbMapEntry("WaitMsBeforeAsync", "10000")))
+        summaryOnlyPayload.append(encodeLengthField(1, payload: pbMapEntry("toolSummary", "Sync Xcode project")))
+        var step3Bytes = Data()
+        step3Bytes.append(encodeVarintField(1, value: 132))
+        step3Bytes.append(encodeVarintField(4, value: 3))
+        step3Bytes.append(encodeLengthField(145, payload: summaryOnlyPayload))
+
+        var respBytes = Data()
+        respBytes.append(encodeLengthField(1, payload: step0Bytes))
+        respBytes.append(encodeLengthField(1, payload: step1Bytes))
+        respBytes.append(encodeLengthField(1, payload: step2Bytes))
+        respBytes.append(encodeLengthField(1, payload: step3Bytes))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(respBytes, cascadeId: cid)
+        XCTAssertEqual(decoded.count, 4)
+
+        XCTAssertEqual(decoded[0].type, .ephemeralMessage)
+        XCTAssertTrue(decoded[0].isInternalHousekeepingStep)
+        XCTAssertFalse(decoded[0].hasRenderableChatContent)
+
+        XCTAssertEqual(decoded[1].type, .ephemeralMessage)
+        XCTAssertTrue(decoded[1].isInternalHousekeepingStep)
+        XCTAssertFalse(decoded[1].hasRenderableChatContent)
+
+        XCTAssertEqual(decoded[2].type, .runCommand)
+        XCTAssertNil(decoded[2].rawTypeName)
+        XCTAssertEqual(decoded[2].runCommand?.commandLine, "swift test")
+
+        XCTAssertEqual(decoded[3].type, .generic)
+        XCTAssertNil(decoded[3].rawTypeName)
+        XCTAssertEqual(decoded[3].displayToolSummary, "Sync Xcode project")
+        XCTAssertFalse(decoded[3].displayToolSummary?.contains("WaitMsBeforeAsync") == true)
+
+        // 5. JSON parity for update_focus, update_steps, and generic run_command
+        let jsonFocus: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("update_focus"),
+                "args": .object(["focus": .string("Verifying build")])
+            ])
+        ])
+        let decodedJsonFocus = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonFocus, cascadeId: cid, fallbackIndex: 10))
+        XCTAssertEqual(decodedJsonFocus.type, .ephemeralMessage)
+        XCTAssertFalse(decodedJsonFocus.hasRenderableChatContent)
+
+        let jsonSteps: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("update_steps"),
+                "args": .object(["steps": .string(#"[{"status":"done","title":"Build"}]"#)])
+            ])
+        ])
+        let decodedJsonSteps = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonSteps, cascadeId: cid, fallbackIndex: 11))
+        XCTAssertEqual(decodedJsonSteps.type, .ephemeralMessage)
+        XCTAssertFalse(decodedJsonSteps.hasRenderableChatContent)
+
+        let jsonCmd: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolCallId": .string("call_internal_999"),
+                "args": .object([
+                    "WaitMsBeforeAsync": .string("10000"),
+                    "toolSummary": .string("Check git status"),
+                    "CommandLine": .string("git status --short")
+                ])
+            ])
+        ])
+        let decodedJsonCmd = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonCmd, cascadeId: cid, fallbackIndex: 12))
+        XCTAssertEqual(decodedJsonCmd.type, .runCommand)
+        XCTAssertEqual(decodedJsonCmd.runCommand?.commandLine, "git status --short")
+
+        // 6. Legacy disk-cached STEP_TYPE_132 steps self-heal and collapse cleanly without standalone cards
+        let legacyCachedSteps = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 20,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: #"steps · [{"status":"done","title":"Unify iOS"}]"#
+        )
+        let legacyCachedFocus = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 21,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 Completed At: 2026-12-06T11:45:16+08:00 OK"
+        )
+        let legacyCachedParamNoise = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 22,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: "WaitMsBeforeAsync · 10000 · toolSummary"
+        )
+        let unknownFutureTool = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 23,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_FUTURE_AUDIT",
+            fallbackSummary: "Completed static audit"
+        )
+        let emptyOpaqueStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 24,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_199",
+            fallbackSummary: nil
+        )
+
+        XCTAssertTrue(legacyCachedSteps.isInternalHousekeepingStep)
+        XCTAssertFalse(legacyCachedSteps.hasRenderableChatContent)
+        XCTAssertTrue(legacyCachedFocus.isInternalHousekeepingStep)
+        XCTAssertFalse(legacyCachedFocus.hasRenderableChatContent)
+        XCTAssertEqual(legacyCachedParamNoise.displayToolSummary, "Ran command")
+        XCTAssertFalse(emptyOpaqueStep.hasRenderableChatContent)
+
+        let items = CascadeDisplayItem.buildDisplayItems(from: [
+            decoded[0], decoded[1], decoded[2], decoded[3],
+            legacyCachedSteps, legacyCachedFocus, legacyCachedParamNoise, unknownFutureTool, emptyOpaqueStep
+        ])
+        XCTAssertEqual(items.count, 1)
+        if case .evidenceGroup(_, let grouped) = items[0] {
+            XCTAssertEqual(grouped.count, 4)
+        } else {
+            XCTFail("All non-waiting tool & unrecognized steps must collapse into ONE evidenceGroup")
+        }
+    }
+
+    @MainActor
     func testDirectOnePlatformExtendedCloudOpsAndReconnectRaceGuard() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()
@@ -6774,6 +6956,301 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(lastCall?.0, "RevertToCascadeStep")
         XCTAssertEqual(lastCall?.1["stepIndex"]?.intValue, 1)
         XCTAssertEqual(lastCall?.1["conversationOnly"]?.boolValue, true)
+    }
+
+    func testLocalZeroStepCountFallsBackToGetCascadeTrajectoryAndStreamAndRefreshesEmptyMultiWindow() async throws {
+        final class LocalZeroProbeState: @unchecked Sendable {
+            private let lock = NSLock()
+            var returnFromGetTrajectory = true
+            var listCalls = 0
+            var targets: [String] = []
+            var methods: [String] = []
+
+            func recordMethod(_ m: String) {
+                lock.lock(); defer { lock.unlock() }
+                methods.append(m)
+            }
+            func setReturnFromGetTrajectory(_ v: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                returnFromGetTrajectory = v
+            }
+            func shouldReturnFromGetTrajectory() -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                return returnFromGetTrajectory
+            }
+            func nextListCall() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                listCalls += 1
+                return listCalls
+            }
+            func recordTarget(_ t: String) {
+                lock.lock(); defer { lock.unlock() }
+                targets.append(t)
+            }
+            func clearTargets() {
+                lock.lock(); defer { lock.unlock() }
+                targets.removeAll()
+            }
+            func snapshot() -> (methods: [String], listCalls: Int, targets: [String]) {
+                lock.lock(); defer { lock.unlock() }
+                return (methods, listCalls, targets)
+            }
+        }
+
+        let connectFrame: @Sendable (String, UInt8) -> Data = { json, flags in
+            let body = Data(json.utf8)
+            var out = Data([flags])
+            var len = UInt32(body.count).bigEndian
+            out.append(Data(bytes: &len, count: 4))
+            out.append(body)
+            return out
+        }
+
+        let makeResp: @Sendable (URLRequest, Int, String, Data) -> (HTTPURLResponse, Data) = { req, status, contentType, data in
+            let resp = HTTPURLResponse(
+                url: req.url ?? URL(string: "http://127.0.0.1")!,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: ["Content-Type": contentType]
+            )!
+            return (resp, data)
+        }
+
+        // 1. Direct local host with knownStepCount == 0 & empty 200 `{}` from GetCascadeTrajectorySteps
+        let state = LocalZeroProbeState()
+        let directSession = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let method = path.split(separator: "/").last.map(String.init) ?? ""
+            state.recordMethod(method)
+            switch method {
+            case "GetCascadeTrajectorySteps", "LoadTrajectory":
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            case "GetCascadeTrajectory":
+                if state.shouldReturnFromGetTrajectory() {
+                    let body = #"{"trajectory":{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift GetCascadeTrajectory"}]}}]}}"#
+                    return makeResp(req, 200, "application/json", Data(body.utf8))
+                }
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            case "StreamAgentStateUpdates":
+                var payload = Data()
+                payload.append(connectFrame(#"{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":0}}}}"#, 0x00))
+                payload.append(connectFrame(#"{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift StreamAgentStateUpdates"}]}}]}}}}"#, 0x00))
+                payload.append(connectFrame("{}", 0x02))
+                return makeResp(req, 200, "application/connect+json", payload)
+            default:
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            }
+        }
+        let directHost = RemoteHostInstance(
+            instanceId: "swift-local-zero",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42109")!,
+            isOnline: true
+        )
+        let directClient = AntigravityRPCClient(host: directHost, csrfToken: "csrf-test", urlSession: directSession)
+
+        let viaTraj = try await directClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-zero-1",
+            knownStepCount: 0,
+            isCloud: false
+        )
+        XCTAssertEqual(viaTraj.count, 1)
+        XCTAssertEqual(viaTraj.first?.userInput, "Swift GetCascadeTrajectory")
+
+        state.setReturnFromGetTrajectory(false)
+        let viaStream = try await directClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-zero-2",
+            knownStepCount: 0,
+            isCloud: false
+        )
+        XCTAssertEqual(viaStream.count, 1)
+        XCTAssertEqual(viaStream.first?.userInput, "Swift StreamAgentStateUpdates")
+
+        // 2. Multi-window Cloud Relay: empty 200 `{}` on Window A must NOT pin Window A and must refresh ListInstances to find Window B
+        let winA = "swift-win-a-empty"
+        let winB = "swift-win-b-owner"
+        let relaySession = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData: Data = {
+                if let b = req.httpBody { return b }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var out = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                return out
+            }()
+            if path.hasSuffix("/ListInstances") {
+                let n = state.nextListCall()
+                let json = n == 1
+                    ? #"[[["\#(winA)",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]]],5]"#
+                    : #"[[["\#(winA)",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]],["\#(winB)",["demo-mac-dark-ray","2.36.0",true],1,[1740000001,0]]],5]"#
+                return makeResp(req, 200, "application/json+protobuf", Data(json.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               let targetUuid = arr.first as? String,
+               let rpcPath = arr.dropFirst().first as? String {
+                let method = rpcPath.split(separator: "/").last.map(String.init) ?? ""
+                state.recordTarget("\(targetUuid):\(method)")
+                let inner: String
+                if targetUuid == winB && method == "GetCascadeTrajectorySteps" {
+                    inner = #"{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift Window B"}]}}]}"#
+                } else {
+                    inner = "{}"
+                }
+                let b64 = Data(inner.utf8).base64EncodedString()
+                return makeResp(req, 200, "application/json+protobuf", Data(#"["\#(b64)",[["content-type","application/json"]]]"#.utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                return makeResp(req, 200, "application/json+protobuf", Data("[]".utf8))
+            }
+            return makeResp(req, 200, "application/json", Data("{}".utf8))
+        }
+        let relayHost = RemoteHostInstance(
+            instanceId: winA,
+            hostname: "demo-mac-dark-ray",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(winA)")!,
+            isOnline: true
+        )
+        let relayClient = AntigravityRPCClient(
+            host: relayHost,
+            sessionCookie: "SAPISID=test-sapisid; __Secure-1PSID=test-sid",
+            relayApiKey: "test-relay-api-key",
+            urlSession: relaySession
+        )
+        _ = try await relayClient.listRelayInstances()
+        let multiWinSteps = try await relayClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-multi-win-1",
+            knownStepCount: 0,
+            isCloud: false,
+            instanceUuidOverride: winA
+        )
+        XCTAssertEqual(multiWinSteps.count, 1)
+        XCTAssertEqual(multiWinSteps.first?.userInput, "Swift Window B")
+        XCTAssertGreaterThanOrEqual(state.snapshot().listCalls, 2)
+
+        state.clearTargets()
+        let secondSteps = try await relayClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-multi-win-1",
+            knownStepCount: 1,
+            isCloud: false,
+            instanceUuidOverride: winA
+        )
+        XCTAssertEqual(secondSteps.count, 1)
+        XCTAssertTrue(state.snapshot().targets.first?.hasPrefix("\(winB):") == true, "Expected follow-up fetch pinned to \(winB), got \(state.snapshot().targets)")
+    }
+
+    @MainActor
+    func testSupersededHistoricalInProgressStepAndSingleWorkingIndicatorParity() {
+        let cid = "cas-working-indicator-parity"
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Monitor CI workflow"
+        )
+        let bgCmdRunning = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .runCommand,
+            status: .inProgress,
+            runCommand: RunCommandPayload(
+                commandId: "cmd-bg-1",
+                commandLine: "gh run watch 101",
+                cwd: "~",
+                durationMs: 27_000
+            )
+        )
+        let firstReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 2,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Triggered retry, waiting for CI.")
+        )
+        let latestReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 3,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Waiting for XCUITest.")
+        )
+        let steps = [userStep, bgCmdRunning, firstReply, latestReply]
+
+        // 1. earliestNonTerminalStepIndex finds the earlier IN_PROGRESS step so delta sync backtracks to it
+        XCTAssertEqual(CascadeStep.earliestNonTerminalStepIndex(in: steps), 1)
+        XCTAssertFalse(
+            CascadeStep.hasTrailingActiveStep(in: steps),
+            "Earlier IN_PROGRESS step superseded by completed assistant replies must not count as a trailing active step"
+        )
+
+        // 2. Explicit IDLE server status is never overridden back to .inProgress by a superseded earlier step
+        let idleReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .done,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(idleReconciled.status, .done)
+        XCTAssertFalse(idleReconciled.stillActive)
+
+        // 3. Explicit RUNNING server status (genuine background task wait) stays .inProgress
+        let activeReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(activeReconciled.status, .inProgress)
+        XCTAssertTrue(activeReconciled.stillActive)
+
+        // 4. Store isCascadeStreaming respects IDLE vs RUNNING cleanly without locking on superseded step
+        let host = RemoteHostInstance(
+            instanceId: "host-working-parity",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            createInitialRPCClient: false
+        )
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Monitor CI",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                status: .done,
+                stepCount: steps.count
+            )
+        ]
+        XCTAssertFalse(store.isCascadeStreaming)
+        store.summaries[0].status = .inProgress
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        // 5. Display item inline progress suppression: historical group never suppresses, trailing active group does
+        let items = CascadeDisplayItem.buildDisplayItems(from: steps)
+        XCTAssertEqual(items.count, 4)
+        XCTAssertFalse(items[1].isActivelyShowingInlineProgress(isTrailingItem: false, isSessionStreaming: true))
+        XCTAssertFalse(items[3].isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+
+        let trailingActiveGroup = CascadeDisplayItem.evidenceGroup(id: "tail-g", steps: [bgCmdRunning])
+        XCTAssertTrue(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+        XCTAssertFalse(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
     }
 }
 
