@@ -17,11 +17,14 @@
 
 3. **Delivery & Verification**:
    - **Pure Docs (`README.md`, `AGENTS.md`, `docs/**`, `.agents/skills/**`)**: Classified as `docs-meta` (`needs_macos=false`); skips macOS/Android build runners, while still passing the fast Ubuntu `doc-hygiene` CI gate.
+   - **PR Fast Lane & Adaptive Batch E2E**: Routine PRs run fast compile, unit/JVM-Compose, and static gates only (`swift test` + `xcodebuild` build-only on iOS; Debug/Lint/JVM tests on Android; KMP JVM tests on Linux) — do not attach `full-e2e` or run local full simulators on routine PRs; heavy cross-platform E2E is batched on `main` by `.github/workflows/batch-e2e.yml` based on unverified MR volume and age.
+   - **Optional Batch Branching**: When the user runs multiple related fixes concurrently and requests batching, integrate them into a shared `batch/*` branch first and open one consolidated PR to `main` to minimize rebase churn.
+   - **Pre-Release Hard Gate**: Before cutting any release (`release/**`, `v*` tag, or GitHub Release), run `python3 scripts/audit-release-e2e-gaps.py` against the previous release tag to confirm and add any missing E2E tests for new MRs, then ensure 100% full E2E (`batch-e2e.yml` / `--release`) is green on the release commit SHA before publishing.
    - **Code / Config Changes (Full Autonomous Loop)**: Unless the user asks for a draft/no-merge workflow, always complete the full pipeline:
      1. Fetch and branch off `origin/main` (never push directly to `main`).
-     2. Run local fast checks: `./scripts/verify.py` (or `--auto` / `--full`; `--release` for mandatory 100% full E2E on releases), plus `./gradlew :shared:core-model:jvmTest :shared:core-protocol:jvmTest :shared:core-markdown:jvmTest :shared:core-domain:jvmTest :shared:umbrella:jvmTest --no-daemon` when `shared/` changes and `./gradlew :apps:android:app:testDebugUnitTest :apps:android:app:lintDebug --no-daemon` when `apps/android/` changes.
+     2. Run local fast checks: `./scripts/verify.py`, plus `./gradlew :shared:core-model:jvmTest :shared:core-protocol:jvmTest :shared:core-markdown:jvmTest :shared:core-domain:jvmTest :shared:umbrella:jvmTest --no-daemon` when `shared/` changes and `./gradlew :apps:android:app:testDebugUnitTest :apps:android:app:lintDebug --no-daemon` when `apps/android/` changes.
      3. Commit, push, and open a PR targeting `main` (`gh pr create -R venciallee/PocketAntigravity`).
-     4. Watch scheduled CI workflows (`gh run watch -i 45`); auto-fix any CI failure or merge conflict with `origin/main` (re-verify `mergeable == "MERGEABLE"` both after opening and after CI passes).
+     4. Watch PR CI workflows (`gh run watch -i 45`); auto-fix any CI failure or merge conflict with `origin/main` (re-verify `mergeable == "MERGEABLE"` both after opening and after CI passes).
      5. Once all checks pass and the PR is conflict-free, squash-merge (`gh pr merge <pr> -R venciallee/PocketAntigravity --squash --delete-branch`), fast-forward local `main`, and report the PR link, `main` SHA, and CI run link.
 
 4. **Hard Guardrails (Compatibility, Runtime & Docs)**:
