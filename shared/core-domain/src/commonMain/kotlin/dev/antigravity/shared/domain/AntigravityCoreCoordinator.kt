@@ -1675,10 +1675,10 @@ public class AntigravityCoreCoordinator(
         liveChatStreamInstanceUuidOverride = instanceUuidOverride
         suspendedLiveChatTarget = null
         liveChatStreamJob = scope.launch {
+            var lastPersistedSteps: List<CascadeStep>? = null
             try {
                 preemptNonTargetPreloads(keepCascadeId = cascadeId)
                 var consecutiveStreamFailures = 0
-                var lastPersistedSteps: List<CascadeStep>? = null
                 var lastPersistedCount = chatStore.state.value.stepsByCascadeId[cascadeId]?.size ?: 0
                 var lastPersistMs = currentTimeMillis()
 
