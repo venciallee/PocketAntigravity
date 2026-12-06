@@ -2195,6 +2195,10 @@ extension AntigravitySessionStore {
             stepsByCascadeId[cascadeId] = peekedSteps
         }
         if didChangeCascade && !isVerificationMode {
+            activeArtifacts = []
+            selectedArtifactPath = ""
+            planComments = []
+            conversationOverview = ConversationOverviewSnapshot()
             activeTurnDiffs = []
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0

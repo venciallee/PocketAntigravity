@@ -995,7 +995,13 @@ public struct AntigravityRootContainerView: View {
             if navigationPath.last == .rulesAndSkills {
                 return
             }
-            navigationPath = [.rulesAndSkills]
+            if let existingIndex = navigationPath.lastIndex(of: .rulesAndSkills) {
+                navigationPath.removeSubrange((existingIndex + 1)...)
+            } else if navigationPath.contains(.cascadeChat) {
+                navigationPath.append(.rulesAndSkills)
+            } else {
+                navigationPath = [.rulesAndSkills]
+            }
         case .planReview:
             if navigationPath.last == .planReview {
                 return

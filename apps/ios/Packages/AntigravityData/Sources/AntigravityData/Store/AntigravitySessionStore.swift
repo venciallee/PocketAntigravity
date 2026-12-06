@@ -372,7 +372,7 @@ public final class AntigravitySessionStore {
     public var activeTurnGrants: Set<String> = ["ReadOnlyWorkspace", "verification/*"]
     public var activeArtifacts: [ArtifactSnapshot]
     public var selectedArtifactPath: String = "/brain/implementation_plan.md"
-    public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
+    @ObservationIgnored public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
     public var planChanges: [PlanProposedFileChange]
     public var planComments: [PlanInlineComment]
 
