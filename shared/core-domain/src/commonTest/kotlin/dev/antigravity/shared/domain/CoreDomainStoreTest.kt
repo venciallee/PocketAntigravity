@@ -7226,6 +7226,122 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testComposerDraftsPersistAcrossRestartsAndConversationSwitches() = runTest {
+        withContext(Dispatchers.Default) {
+            val prefs = InMemoryPreferencesStore()
+            val coordinator1 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+
+            // 1. Home draft & per-conversation drafts are isolated and persisted
+            coordinator1.chatStore.setHomeDraftInputText("Investigate checkout timeout ")
+            coordinator1.chatStore.setActiveCascade("cas-alpha")
+            coordinator1.chatStore.setDraftInputText("Add retry backoff for alpha")
+            coordinator1.chatStore.setActiveCascade("v1/6b2f9e0a-1234-5678")
+            assertEquals("", coordinator1.chatState.value.draftInputText)
+            coordinator1.chatStore.setDraftInputText("Audit cloud job")
+
+            // Switching back restores alpha's exact draft
+            coordinator1.chatStore.setActiveCascade("cas-alpha")
+            assertEquals("Add retry backoff for alpha", coordinator1.chatState.value.draftInputText)
+            coordinator1.close()
+
+            // 2. Cold restart with same KeyValuePreferencesStore restores Home + all conversation drafts
+            val coordinator2 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("Investigate checkout timeout ", coordinator2.chatState.value.homeDraftInputText)
+            coordinator2.chatStore.setActiveCascade("cas-alpha")
+            assertEquals("Add retry backoff for alpha", coordinator2.chatState.value.draftInputText)
+            // Bare UUID matches persisted `v1/<uuid>` Cloud draft
+            coordinator2.chatStore.setActiveCascade("6b2f9e0a-1234-5678")
+            assertEquals("Audit cloud job", coordinator2.chatState.value.draftInputText)
+
+            // 3. Sending a message clears that conversation's persisted draft (while preserveDraftInput=true keeps it)
+            coordinator2.chatStore.setActiveCascade("cas-alpha")
+            coordinator2.chatStore.sendMessage(
+                client = null,
+                cascadeId = "cas-alpha",
+                message = "Background queued send",
+                isDeviceNetworkReachable = false,
+                preserveDraftInput = true,
+            )
+            assertEquals("Add retry backoff for alpha", coordinator2.chatState.value.draftInputText)
+            coordinator2.chatStore.sendMessage(
+                client = null,
+                cascadeId = "cas-alpha",
+                message = "Add retry backoff for alpha",
+                isDeviceNetworkReachable = false,
+                preserveDraftInput = false,
+            )
+            assertEquals("", coordinator2.chatState.value.draftInputText)
+            assertEquals("", coordinator2.chatState.value.draftForCascade("cas-alpha"))
+
+            // 4. Deleting a conversation removes its persisted draft
+            coordinator2.deleteConversation("v1/6b2f9e0a-1234-5678")
+            assertEquals("", coordinator2.chatState.value.draftForCascade("6b2f9e0a-1234-5678"))
+
+            // 5. Verification / demo mode never mutates persisted live drafts
+            coordinator2.chatStore.setActiveCascade("cas-keep")
+            coordinator2.chatStore.setDraftInputText("Keep before demo")
+            coordinator2.enterInteractiveDemoMode()
+            coordinator2.chatStore.setHomeDraftInputText("Demo home draft")
+            coordinator2.chatStore.setDraftInputText("Demo chat draft")
+            coordinator2.close()
+
+            val coordinator3 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("Investigate checkout timeout ", coordinator3.chatState.value.homeDraftInputText)
+            coordinator3.chatStore.setActiveCascade("cas-keep")
+            assertEquals("Keep before demo", coordinator3.chatState.value.draftInputText)
+
+            // 6. LRU cap keeps latest 50 conversations and never evicts Home draft
+            for (i in 1..60) {
+                coordinator3.chatStore.setActiveCascade("cas-lru-$i")
+                coordinator3.chatStore.setDraftInputText("Draft #$i")
+            }
+            assertEquals(CascadeChatDomainStore.MAX_PERSISTED_CONVERSATION_DRAFTS, coordinator3.chatState.value.draftsByCascadeId.size)
+            assertEquals("", coordinator3.chatState.value.draftForCascade("cas-lru-1"))
+            assertEquals("Draft #60", coordinator3.chatState.value.draftForCascade("cas-lru-60"))
+            assertEquals("Investigate checkout timeout ", coordinator3.chatState.value.homeDraftInputText)
+
+            // 7. Sign-out / disconnect clears persisted drafts cleanly
+            coordinator3.disconnectAndClearCredentials()
+            assertEquals("", coordinator3.chatState.value.homeDraftInputText)
+            assertEquals("", coordinator3.chatState.value.draftInputText)
+            assertTrue(coordinator3.chatState.value.draftsByCascadeId.isEmpty())
+            assertNull(prefs.getString(CascadeChatDomainStore.KEY_COMPOSER_DRAFTS))
+            coordinator3.close()
+
+            // 8. Corrupt JSON payload degrades safely to empty without crashing
+            prefs.putString(CascadeChatDomainStore.KEY_COMPOSER_DRAFTS, "{corrupt-json")
+            val coordinator4 = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            assertEquals("", coordinator4.chatState.value.homeDraftInputText)
+            assertTrue(coordinator4.chatState.value.draftsByCascadeId.isEmpty())
+            coordinator4.close()
+        }
+    }
 }
 
 

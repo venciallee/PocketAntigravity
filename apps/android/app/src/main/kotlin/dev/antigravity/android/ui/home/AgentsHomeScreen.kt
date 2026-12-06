@@ -203,8 +203,16 @@ fun AgentsHomeScreen(
     var branchMenuExpanded by remember { mutableStateOf(false) }
     var isSearchOpen by rememberSaveable(initialSearchOpen) { mutableStateOf(initialSearchOpen) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var draftText by rememberSaveable(composerDraftOverride) {
+    var overrideDraftText by rememberSaveable(composerDraftOverride) {
         mutableStateOf(composerDraftOverride ?: "")
+    }
+    val draftText = if (composerDraftOverride != null) overrideDraftText else chatState.homeDraftInputText
+    fun updateHomeDraft(updated: String) {
+        if (composerDraftOverride != null) {
+            overrideDraftText = updated
+        } else {
+            coordinator.chatStore.setHomeDraftInputText(updated)
+        }
     }
     var selectedBranchLabel by rememberSaveable { mutableStateOf("Repo default") }
 
@@ -417,7 +425,7 @@ fun AgentsHomeScreen(
 
     fun handleHomeClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
-        draftText = ""
+        updateHomeDraft("")
         isSlashPopupDismissed = false
         when (cmd.command.lowercase()) {
             "/model" -> onOpenModelPicker()
@@ -431,7 +439,12 @@ fun AgentsHomeScreen(
 
     fun submitHomePrompt() {
         voiceController.stopRecording()
-        val text = draftText.trim()
+        val latestDraft = if (composerDraftOverride != null) {
+            overrideDraftText
+        } else {
+            coordinator.chatState.value.homeDraftInputText
+        }
+        val text = latestDraft.trim()
         val attachments = workspaceState.attachedComposerChips
         if (text.isEmpty() && attachments.isEmpty()) return
         val clientAction = SlashCommandItem.matchImmediateClientAction(text)
@@ -460,7 +473,7 @@ fun AgentsHomeScreen(
                     // Surfaced via chatStore.stepLoadErrorText
                 }
             }
-            draftText = ""
+            updateHomeDraft("")
             coordinator.workspaceStore.clearComposerChips()
             onOpenConversation("cas-rate-limiter")
             return
@@ -520,7 +533,7 @@ fun AgentsHomeScreen(
                 // Surfaced via chatStore.stepLoadErrorText / Durable Outbox
             }
         }
-        draftText = ""
+        updateHomeDraft("")
         coordinator.workspaceStore.clearComposerChips()
         onOpenConversation(draftId)
     }
@@ -1501,7 +1514,7 @@ fun AgentsHomeScreen(
                                     value = draftText,
                                     onValueChange = { updated ->
                                         voiceController.handleUserDraftChanged(updated)
-                                        draftText = updated
+                                        updateHomeDraft(updated)
                                         isSlashPopupDismissed = false
                                         isMentionPopupDismissed = false
                                     },
@@ -1585,7 +1598,7 @@ fun AgentsHomeScreen(
                                             appLanguage = lang,
                                             contextTextHint = homeVoiceContextHint,
                                         ) { updated ->
-                                            draftText = updated
+                                            updateHomeDraft(updated)
                                         }
                                     },
                                     onLongClickMic = { homeVoiceMenuExpanded = true },
@@ -1690,7 +1703,7 @@ fun AgentsHomeScreen(
                                                     appLanguage = lang,
                                                     existingDraft = draftText,
                                                     contextTextHint = homeVoiceContextHint,
-                                                    onDraftUpdated = { draftText = it },
+                                                    onDraftUpdated = { updateHomeDraft(it) },
                                                 )
                                             },
                                         )
@@ -1761,7 +1774,7 @@ fun AgentsHomeScreen(
                             commands = homeSlashMatches,
                             onSelectCommand = { cmd ->
                                 if (!handleHomeClientSlashAction(cmd)) {
-                                    draftText = SlashCommandItem.applySelection(cmd, draftText)
+                                    updateHomeDraft(SlashCommandItem.applySelection(cmd, draftText))
                                 }
                             },
                             onDismiss = { isSlashPopupDismissed = true },
@@ -1791,7 +1804,7 @@ fun AgentsHomeScreen(
                                     workspaceUri = selectedProject?.workspaceUri.orEmpty(),
                                 )
                                 coordinator.workspaceStore.addComposerChip(chip)
-                                draftText = dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText)
+                                updateHomeDraft(dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText))
                             },
                             onDismiss = { isMentionPopupDismissed = true },
                             modifier = Modifier

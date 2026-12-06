@@ -979,7 +979,10 @@ public struct CascadeChatViewController: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        .onChange(of: chatDraftText) { _, _ in
+        .onChange(of: chatDraftText) { _, newValue in
+            if !isStaticESDDFixtureView && store.composerDraftText != newValue {
+                store.composerDraftText = newValue
+            }
             store.isSlashPopupDismissedManually = false
             isChatMentionPopupDismissed = false
         }
@@ -1021,6 +1024,9 @@ public struct CascadeChatViewController: View {
             }
         }
         .task(id: store.activeCascadeId) {
+            if !isStaticESDDFixtureView && chatDraftText != store.composerDraftText {
+                chatDraftText = store.composerDraftText
+            }
             isTurnStopped = false
             isChatMentionPopupDismissed = false
             pendingRevertStep = nil

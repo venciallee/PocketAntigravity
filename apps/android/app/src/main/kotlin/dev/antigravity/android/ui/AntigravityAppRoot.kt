@@ -1131,6 +1131,7 @@ fun AntigravityAppRoot(
                             coordinator = coordinator,
                             onSelectCommand = { cmd ->
                                 coordinator.chatStore.setDraftInputText("$cmd ")
+                                coordinator.chatStore.setHomeDraftInputText("$cmd ")
                                 navigateTo(AppRoute.NewConversationHome)
                             },
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },

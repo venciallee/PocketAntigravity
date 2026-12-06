@@ -227,6 +227,7 @@ public class AntigravityCoreCoordinator(
 
     public val chatStore: CascadeChatDomainStore = CascadeChatDomainStore(
         projectionStorage = projectionStorage,
+        preferencesStore = preferencesStore,
         onCapabilityError = ::reportCapabilityError,
         onActiveCascadeChanged = { cid ->
             conversationSyncStore.setActiveViewedCascadeId(cid)
@@ -268,6 +269,7 @@ public class AntigravityCoreCoordinator(
      */
     public fun enterInteractiveDemoMode() {
         EsddVerificationFixtures.seedCoordinator(this, isDemoMode = true)
+        chatStore.setHomeDraftInputText("")
         chatStore.setDraftInputText("")
         workspaceStore.clearComposerChips()
     }
@@ -3545,6 +3547,7 @@ public class AntigravityCoreCoordinator(
                 instanceUuidOverride = resolvedInstanceUuid,
                 isOptimisticDraft = false,
                 localProjectId = resolvedLocalProjectId,
+                preserveDraftInput = true,
             )
         } finally {
             if (preservedDraft.isNotEmpty() && chatStore.state.value.draftInputText.isEmpty()) {
@@ -4623,6 +4626,7 @@ public class AntigravityCoreCoordinator(
         }
         val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
         conversationSyncStore.deleteConversation(cascadeId)
+        chatStore.removeDraftForCascade(cascadeId)
         if (isVerificationMode) return
         val client = awaitActiveClientIfConnecting() ?: return
         try {
@@ -4645,6 +4649,7 @@ public class AntigravityCoreCoordinator(
             it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
         conversationSyncStore.deleteConversation(cascadeId)
+        chatStore.removeDraftForCascade(cascadeId)
         val conn = connectionStore.state.value
         val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
         if (!isVerificationMode && existing != null && canDispatch) {
@@ -5367,7 +5372,7 @@ public class AntigravityCoreCoordinator(
         optimisticSendActiveUntilMsByCascadeId.value = emptyMap()
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
-        chatStore.clear()
+        chatStore.clear(clearPersistedDrafts = true)
         dismissCapabilityError()
         settingsStore.resetModelCatalogForSignOut()
         settingsStore.resetCustomizations()

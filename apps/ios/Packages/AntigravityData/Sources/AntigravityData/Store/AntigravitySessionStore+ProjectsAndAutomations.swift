@@ -408,7 +408,9 @@ extension AntigravitySessionStore {
         // appears immediately (never flashing an empty `Ready for Prompt` / `Host Offline` card with
         // a Stop button) and `StartCascade` + `SendUserCascadeMessage` execute exactly once.
         if hasInitialPayload {
-            composerDraftText = initialPrompt ?? ""
+            withSuppressedDraftPersistence {
+                composerDraftText = initialPrompt ?? ""
+            }
             composerAttachments = initialAttachments
             sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
             return optimisticId
