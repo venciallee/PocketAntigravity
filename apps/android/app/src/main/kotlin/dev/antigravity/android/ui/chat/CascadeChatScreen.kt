@@ -172,6 +172,7 @@ import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.StepMediaThumbnailTile
 import dev.antigravity.android.core.ui.components.animateScrollToBottom
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.components.rememberIsLazyListContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
@@ -198,9 +199,11 @@ import dev.antigravity.shared.model.McpToolCallPayload
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.PendingDraftConversation
+import dev.antigravity.shared.model.PersistSuggestionType
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.RevertCodeActionType
 import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SlashCommandExecutionKind
@@ -477,6 +480,72 @@ fun CascadeChatScreen(
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val isMidTurnStreaming = coordinator.isMidTurnStreamingForComposer(activeCascadeId)
+    val pendingWaitingStep = remember(chatState.activeSteps) {
+        chatState.activeSteps.lastOrNull { it.isWaitingForUser }
+    }
+
+    fun dispatchWaitingInteractionDecision(step: CascadeStep, decision: InteractionDecision) {
+        val effective = step.effectiveRequestedInteraction
+        if (effective?.isUnrecognizedWireMember == true && effective.rawMemberKey.isNullOrBlank()) {
+            return
+        }
+        if (coordinator.isVerificationMode) {
+            if (decision == InteractionDecision.AllowWithBiometric) {
+                onBiometricPrompt("Approve command execution") {
+                    coordinator.chatStore.resolveWaitingInteractionLocally(
+                        cascadeId = activeCascadeId,
+                        stepIndex = step.stepIndex,
+                        approved = true,
+                    )
+                }
+            } else {
+                coordinator.chatStore.resolveWaitingInteractionLocally(
+                    cascadeId = activeCascadeId,
+                    stepIndex = step.stepIndex,
+                    approved = decision != InteractionDecision.Reject,
+                )
+            }
+            return
+        }
+
+        coordinator.chatStore.clearStepLoadError()
+        coordinator.chatStore.resolveWaitingInteractionLocally(
+            cascadeId = activeCascadeId,
+            stepIndex = step.stepIndex,
+            approved = decision != InteractionDecision.Reject,
+        )
+        scope.launch {
+            var approvalFailed = false
+            try {
+                coordinator.resolveWaitingInteraction(
+                    cascadeId = activeCascadeId,
+                    stepIndex = step.stepIndex,
+                    decision = decision,
+                    workspaceUri = activeSummary?.workspaceUri,
+                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    stepOverride = step,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                approvalFailed = true
+                // CascadeChatDomainStore rolls back step status and sets stepLoadErrorText = "Approval failed: ..."
+            }
+            if (!approvalFailed) {
+                try {
+                    coordinator.syncSteps(
+                        cascadeId = activeCascadeId,
+                        forceRefresh = true,
+                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    onRetryLoadSteps()
+                }
+            }
+        }
+    }
     val defaultMidTurnStrategy = settingsState.appearance.queuedMessageDeliveryStrategy
     val defaultMidTurnIsSteer = defaultMidTurnStrategy.isSteer
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
@@ -724,7 +793,11 @@ fun CascadeChatScreen(
             .background(colors.canvasObsidian),
         containerColor = colors.canvasObsidian,
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1130,6 +1203,87 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
+                // Compact Waiting Approval Strip (live mode, mirrors iOS 1-tap Approve without modal sheet)
+                val waitingForStrip = if (!coordinator.isVerificationMode) pendingWaitingStep else null
+                if (waitingForStrip != null) {
+                    val stripInteraction = waitingForStrip.effectiveRequestedInteraction
+                    val isDesktopOnlyGate = stripInteraction?.isUnrecognizedWireMember == true &&
+                        stripInteraction.rawMemberKey.isNullOrBlank()
+                    val isQuestionGate = stripInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                        stripInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("chat-waiting-approval-strip"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceAmberTint,
+                        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.statusWaiting),
+                            )
+                            Text(
+                                text = tr(
+                                    "Approval needed · Step ${waitingForStrip.stepIndex + 1}",
+                                    "需要审批 · 第 ${waitingForStrip.stepIndex + 1} 步",
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.statusWaiting,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!isDesktopOnlyGate && !isQuestionGate) {
+                                Button(
+                                    onClick = {
+                                        dispatchWaitingInteractionDecision(
+                                            step = waitingForStrip,
+                                            decision = InteractionDecision.AllowOnce,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("btn-status-review-approval"),
+                                    shape = RoundedCornerShape(100.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.statusWaiting,
+                                        contentColor = colors.inkOnAmberCta,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = tr("Approve", "批准"),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Queued Follow-Up Messages Strip (1-tap Steer / Send, tap to restore & edit, or remove)
                 if (activeQueuedMessages.isNotEmpty()) {
                     Column(
@@ -1265,109 +1419,95 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Contextual Mid-Turn Steer vs Queue Bar (appears only while actively running with a draft)
+                // Compact Mid-Turn Steer vs Queue Strip (appears only while actively running with a draft)
                 val hasComposerContent = chatState.draftInputText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
                 if (isMidTurnStreaming && hasComposerContent) {
-                    Surface(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .padding(horizontal = 18.dp, vertical = 3.dp)
                             .testTag("composer-midturn-steer-bar"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceCard,
-                        border = BorderStroke(1.dp, colors.cardBorder),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentPeriwinkle),
+                            )
+                            Text(
+                                text = tr("Running", "运行中"),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Surface(
+                            onClick = { submitComposerDraft(MessageDeliveryStrategy.WHEN_IDLE) },
+                            shape = RoundedCornerShape(50),
+                            color = if (!defaultMidTurnIsSteer) colors.surfacePopover else Color.Transparent,
+                            border = BorderStroke(if (!defaultMidTurnIsSteer) 1.dp else 0.75.dp, colors.cardBorder),
+                            modifier = Modifier.testTag("composer-btn-queue-now"),
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accentPeriwinkle),
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
+                                    modifier = Modifier.size(11.5.dp),
                                 )
                                 Text(
-                                    text = tr("Agent running", "代理运行中"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = tr("Queue", "排队"),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
                                 )
                             }
+                        }
 
-                            Surface(
-                                onClick = { submitComposerDraft(MessageDeliveryStrategy.WHEN_IDLE) },
-                                shape = RoundedCornerShape(50),
-                                color = if (!defaultMidTurnIsSteer) colors.surfacePopover else colors.canvasObsidian,
-                                border = BorderStroke(1.dp, colors.cardBorder),
-                                modifier = Modifier.testTag("composer-btn-queue-now"),
+                        Surface(
+                            onClick = { submitComposerDraft(MessageDeliveryStrategy.NEXT_INVOCATION) },
+                            shape = RoundedCornerShape(50),
+                            color = if (defaultMidTurnIsSteer) {
+                                colors.accentPeriwinkle
+                            } else {
+                                colors.accentPeriwinkle.copy(alpha = 0.14f)
+                            },
+                            modifier = Modifier.testTag("composer-btn-steer-now"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Text(
-                                        text = tr("Queue", "排队"),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                onClick = { submitComposerDraft(MessageDeliveryStrategy.NEXT_INVOCATION) },
-                                shape = RoundedCornerShape(50),
-                                color = if (defaultMidTurnIsSteer) {
-                                    colors.accentPeriwinkle
-                                } else {
-                                    colors.accentPeriwinkle.copy(alpha = 0.16f)
-                                },
-                                border = if (defaultMidTurnIsSteer) {
-                                    null
-                                } else {
-                                    BorderStroke(0.75.dp, colors.accentPeriwinkle.copy(alpha = 0.35f))
-                                },
-                                modifier = Modifier.testTag("composer-btn-steer-now"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = null,
-                                        tint = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = tr("Steer", "引导"),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = tr("Steer", "引导"),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
+                                )
                             }
                         }
                     }
@@ -1468,6 +1608,15 @@ fun CascadeChatScreen(
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
+        val activeStepsSnapshot = chatState.activeSteps
+        val knownHistoryStepCount = activeSummary?.stepCount ?: 0
+        val isAwaitingHistoricalPrefix = activePendingDraft == null &&
+            !coordinator.isVerificationMode &&
+            (connectionState.hasPairedBackend || connectionState.isConnected) &&
+            knownHistoryStepCount > activeStepsSnapshot.size &&
+            (activeStepsSnapshot.isEmpty() ||
+                (activeStepsSnapshot.firstOrNull()?.stepIndex ?: 0) > 0 ||
+                activeStepsSnapshot.all { it.type == CortexStepType.USER_INPUT })
         val pullToRefreshPolicy = evaluateChatPullToRefreshPolicy(
             isVerificationMode = coordinator.isVerificationMode,
             hasPendingDraft = activePendingDraft != null,
@@ -1554,7 +1703,7 @@ fun CascadeChatScreen(
             isActivelyConnectingForChat ||
                 isShowingSyncingLatestPill ||
                 (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps || isCascadeStreaming)) ||
-                (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
+                (displayItems.isNotEmpty() && chatState.isLoadingSteps && (!isCascadeStreaming || isAwaitingHistoricalPrefix))
             )
         val activeFloatingPillTitle: String? = when {
             isPullRefreshing -> null
@@ -1611,6 +1760,48 @@ fun CascadeChatScreen(
                 chatState.activeSteps.isEmpty() &&
                 !hasFailedSend
 
+            val chatSlashMatches = remember(
+                chatState.draftInputText,
+                isSlashPopupDismissed,
+                isSlashPopupForced,
+                resolvedIsCloud,
+                isBrandNewEmpty,
+                settingsState.customizations,
+                settingsState.hasLiveCustomizationsCatalog,
+                connectionState.hasPairedBackend,
+                connectionState.isConnected,
+            ) {
+                if (isSlashPopupDismissed) {
+                    emptyList()
+                } else if (isSlashPopupForced) {
+                    coordinator.filteredSlashCommands(
+                        draft = "/",
+                        isRemoteAgent = resolvedIsCloud,
+                        isNewConversation = isBrandNewEmpty,
+                    )
+                } else {
+                    coordinator.filteredSlashCommands(
+                        draft = chatState.draftInputText,
+                        isRemoteAgent = resolvedIsCloud,
+                        isNewConversation = isBrandNewEmpty,
+                    )
+                }
+            }
+
+            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
+                if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
+                    null
+                } else {
+                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
+                }
+            }
+            val isChatAutocompleteOpen = chatSlashMatches.isNotEmpty() || chatMentionContext != null
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .antigravityDismissKeyboardOnTap(enabled = !isChatAutocompleteOpen),
+            ) {
             if (activePendingDraft != null && displayItems.isEmpty()) {
                 val isAutomationDraft = activePendingDraft.workflowCommand.equals("/automation", ignoreCase = true)
                 val hasAnotherOnlineLocalHost = pairedLocalHosts.any { host ->
@@ -2247,17 +2438,30 @@ fun CascadeChatScreen(
                         }
                 }
 
+                var previousRenderedCount by remember(activeCascadeId) { mutableIntStateOf(0) }
+                var previousFirstRenderedId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
+
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
+                    val currentCount = renderedItems.size
+                    val currentFirstId = renderedItems.firstOrNull()?.id
+                    val didBackfillHistoryPrepend = (currentCount - previousRenderedCount >= 3) &&
+                        previousFirstRenderedId != null &&
+                        currentFirstId != previousFirstRenderedId
+                    previousRenderedCount = currentCount
+                    previousFirstRenderedId = currentFirstId
+
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
-                        if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
+                        if (isInitialAnchor || didBackfillHistoryPrepend || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             snapListToBottom(
-                                maxPasses = if (isInitialAnchor) 6 else 3,
-                                requiredSettledFrames = if (isInitialAnchor) 2 else 1,
+                                maxPasses = if (isInitialAnchor || didBackfillHistoryPrepend) 6 else 3,
+                                requiredSettledFrames = if (isInitialAnchor || didBackfillHistoryPrepend) 2 else 1,
                             )
-                            anchoredCascadeId = activeCascadeId
+                            if (!isAwaitingHistoricalPrefix) {
+                                anchoredCascadeId = activeCascadeId
+                            }
                         }
-                        if (!hasSettledInitialScroll) {
+                        if (!hasSettledInitialScroll && !chatState.isLoadingSteps && !isAwaitingHistoricalPrefix) {
                             hasSettledInitialScroll = true
                         }
                     }
@@ -2291,13 +2495,29 @@ fun CascadeChatScreen(
                     }
                 }
 
-                LaunchedEffect(activeCascadeId, listState, hasSettledInitialScroll, hiddenPrefixCount) {
-                    if (!hasSettledInitialScroll || hiddenPrefixCount <= 0) return@LaunchedEffect
+                LaunchedEffect(
+                    activeCascadeId,
+                    listState,
+                    hasSettledInitialScroll,
+                    hiddenPrefixCount,
+                    chatState.isLoadingSteps,
+                    isAwaitingHistoricalPrefix,
+                ) {
+                    if (!hasSettledInitialScroll ||
+                        hiddenPrefixCount <= 0 ||
+                        chatState.isLoadingSteps ||
+                        isAwaitingHistoricalPrefix
+                    ) return@LaunchedEffect
                     snapshotFlow { listState.firstVisibleItemIndex }
                         .distinctUntilChanged()
                         .filter { it == 0 }
                         .collect {
-                            if (!isLoadingOlderMessages && !isPullRefreshing && (displayItems.size - visibleTailLimit) > 0) {
+                            if (!isLoadingOlderMessages &&
+                                !isPullRefreshing &&
+                                !isAutoScrollPinnedToBottom &&
+                                programmaticScrollDepth == 0 &&
+                                (displayItems.size - visibleTailLimit) > 0
+                            ) {
                                 olderMessagesLoadNonce += 1
                             }
                         }
@@ -2365,42 +2585,21 @@ fun CascadeChatScreen(
                                     isTrailingItem = isTrailingItem,
                                     isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                     onApproveCommand = {
-                                        onBiometricPrompt("Approve command execution") {
-                                            coordinator.chatStore.resolveWaitingInteractionLocally(
-                                                cascadeId = activeCascadeId,
-                                                stepIndex = step.stepIndex,
-                                                approved = true,
-                                            )
-                                            if (!coordinator.isVerificationMode) {
-                                                scope.launch {
-                                                    runCatching {
-                                                        coordinator.resolveWaitingInteraction(
-                                                            cascadeId = activeCascadeId,
-                                                            stepIndex = step.stepIndex,
-                                                            decision = InteractionDecision.AllowWithBiometric,
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                        val decision = if (coordinator.isVerificationMode) {
+                                            InteractionDecision.AllowWithBiometric
+                                        } else {
+                                            InteractionDecision.AllowOnce
                                         }
+                                        dispatchWaitingInteractionDecision(step = step, decision = decision)
                                     },
                                     onDenyCommand = {
-                                        coordinator.chatStore.resolveWaitingInteractionLocally(
-                                            cascadeId = activeCascadeId,
-                                            stepIndex = step.stepIndex,
-                                            approved = false,
-                                        )
-                                        if (!coordinator.isVerificationMode) {
-                                            scope.launch {
-                                                runCatching {
-                                                    coordinator.resolveWaitingInteraction(
-                                                        cascadeId = activeCascadeId,
-                                                        stepIndex = step.stepIndex,
-                                                        decision = InteractionDecision.Reject,
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        dispatchWaitingInteractionDecision(step = step, decision = InteractionDecision.Reject)
+                                    },
+                                    onResolveInteraction = { decision ->
+                                        dispatchWaitingInteractionDecision(step = step, decision = decision)
+                                    },
+                                    onRefreshStep = {
+                                        onRetryLoadSteps()
                                     },
                                     onStopSubagent = { subagentId ->
                                         scope.launch {
@@ -2480,6 +2679,7 @@ fun CascadeChatScreen(
                                         }
                                     },
                                     isCloudConversation = resolvedIsCloud,
+                                    isPendingOptimistic = chatState.isPendingOptimisticStep(activeCascadeId, step.stepIndex),
                                     onRevertToStep = { targetIndex ->
                                         pendingRevertStepIndex = targetIndex
                                     },
@@ -2523,6 +2723,7 @@ fun CascadeChatScreen(
                     testTag = "btn-scroll-to-bottom",
                 )
             }
+            }
 
             AnimatedVisibility(
                 visible = activeFloatingPillTitle != null,
@@ -2555,46 +2756,12 @@ fun CascadeChatScreen(
                 )
             }
 
-            val chatSlashMatches = remember(
-                chatState.draftInputText,
-                isSlashPopupDismissed,
-                isSlashPopupForced,
-                resolvedIsCloud,
-                isBrandNewEmpty,
-                settingsState.customizations,
-                settingsState.hasLiveCustomizationsCatalog,
-                connectionState.hasPairedBackend,
-                connectionState.isConnected,
-            ) {
-                if (isSlashPopupDismissed) {
-                    emptyList()
-                } else if (isSlashPopupForced) {
-                    coordinator.filteredSlashCommands(
-                        draft = "/",
-                        isRemoteAgent = resolvedIsCloud,
-                        isNewConversation = isBrandNewEmpty,
-                    )
-                } else {
-                    coordinator.filteredSlashCommands(
-                        draft = chatState.draftInputText,
-                        isRemoteAgent = resolvedIsCloud,
-                        isNewConversation = isBrandNewEmpty,
-                    )
-                }
-            }
-
             val effectiveMentionWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
                 ?: activePendingDraft?.workspaceUri?.takeIf { it.isNotBlank() }
                 ?: ""
             val effectiveMentionOriginUuid = activeSummary?.originInstanceUuid
                 ?: activePendingDraft?.originInstanceUuid
-            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
-                if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
-                    null
-                } else {
-                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
-                }
-            }
+
             LaunchedEffect(chatMentionContext?.query, effectiveMentionWorkspaceUri, resolvedIsCloud, effectiveMentionOriginUuid) {
                 val ctx = chatMentionContext
                 if (ctx == null || resolvedIsCloud) {
@@ -2760,13 +2927,13 @@ fun CascadeChatScreen(
                     Text(
                         text = if (effectiveConversationOnly) {
                             tr(
-                                "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
-                                "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。",
+                                "Rewinds conversation only and keeps workspace files as-is.",
+                                "仅回退对话记录，保留当前工作区文件。",
                             )
                         } else {
                             tr(
-                                "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
-                                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。",
+                                "Removes this message and later steps, and restores it to the input box.",
+                                "移除此消息及后续步骤，并将原消息回填到输入框。",
                             )
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -2835,24 +3002,27 @@ fun CascadeChatScreen(
                             }
                         } else {
                             val preview = revertPreview
-                            val errMsg = preview?.errorMessage
-                            if (!errMsg.isNullOrBlank()) {
+                            val errMsg = preview?.errorMessage?.trim().orEmpty()
+                            val hasPreviewError = errMsg.isNotEmpty()
+                            if (hasPreviewError) {
                                 Text(
-                                    text = tr("Could not load file preview: $errMsg", "无法获取文件变更预览：$errMsg"),
+                                    text = errMsg,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.statusWaiting,
                                 )
                             }
                             val files = preview?.files.orEmpty()
                             if (files.isEmpty()) {
-                                Text(
-                                    text = tr(
-                                        "This undo action will not make any workspace file changes.",
-                                        "本次回退不会改动任何工作区文件。",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted,
-                                )
+                                if (!hasPreviewError) {
+                                    Text(
+                                        text = tr(
+                                            "No workspace file changes to revert.",
+                                            "本次回退不涉及工作区文件改动。",
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                }
                             } else {
                                 Text(
                                     text = tr("Affected files (${files.size})", "受影响的文件（${files.size}）"),
@@ -3085,6 +3255,10 @@ private fun CascadeStepItemView(
     onOpenSwarmBoard: () -> Unit,
     onApproveCommand: () -> Unit,
     onDenyCommand: () -> Unit,
+    onResolveInteraction: (InteractionDecision) -> Unit = { decision ->
+        if (decision == InteractionDecision.Reject) onDenyCommand() else onApproveCommand()
+    },
+    onRefreshStep: () -> Unit = {},
     onStopSubagent: (String) -> Unit,
     isTerminalError: Boolean = true,
     canRetryError: Boolean = false,
@@ -3099,27 +3273,32 @@ private fun CascadeStepItemView(
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isCloudConversation: Boolean = false,
+    isPendingOptimistic: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
     isTrailingItem: Boolean = true,
     isSessionStreaming: Boolean = true,
 ) {
+    val effectiveInteraction = step.effectiveRequestedInteraction
     when {
-        // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
-        step.type == CortexStepType.RUN_COMMAND && step.runCommand != null -> {
+        // 1. Run Command Approval / Output Card (must take precedence over generic gate)
+        (step.type == CortexStepType.RUN_COMMAND &&
+            (step.runCommand != null || effectiveInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND)) -> {
             CommandApprovalCard(
                 step = step,
+                isVerificationMode = isVerificationMode,
                 onApprove = onApproveCommand,
                 onDeny = onDenyCommand,
             )
         }
 
-        // 2. Forward-Compatible Generic Fallback Interaction Gate
-        (step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null) ||
-            (step.isWaitingForUser && (step.isGenericToolStep || step.isUnrecognizedForwardStep)) -> {
+        // 2. Unified Inline Approval Gate (covers ALL waiting steps: PERMISSION incl. command/unsandboxed,
+        // FILE_PERMISSION, MCP, BROWSER/URL, WORKFLOW_SCRIPT, DEPLOY, and unrecognized future schemas)
+        step.isWaitingForUser && effectiveInteraction != null -> {
             GenericFallbackInteractionCard(
                 step = step,
-                onAllowOnce = onApproveCommand,
-                onDeny = onDenyCommand,
+                requested = effectiveInteraction,
+                onResolve = onResolveInteraction,
+                onRefresh = onRefreshStep,
             )
         }
 
@@ -3329,7 +3508,7 @@ private fun CascadeStepItemView(
                 isBackendOnline = isBackendOnline,
                 onFlushQueuedOutbox = onFlushQueuedOutbox,
                 showFooterActions = showFooterActions,
-                canRevert = canRevertUserStep(step = step, isCloudConversation = isCloudConversation),
+                canRevert = !isPendingOptimistic && canRevertUserStep(step = step, isCloudConversation = isCloudConversation),
                 onRevertToStep = { onRevertToStep(step.stepIndex) },
             )
         }
@@ -4446,15 +4625,19 @@ private fun TaskBoundaryProgressCard(taskBoundary: TaskBoundaryPayload) {
 @Composable
 private fun CommandApprovalCard(
     step: CascadeStep,
+    isVerificationMode: Boolean = false,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
-    val cmd = step.runCommand ?: return
-    val isWaiting = step.status == CortexStepStatus.WAITING
+    val cmd = step.runCommand
+    val isWaiting = step.isWaitingForUser
     val isApproved = step.status == CortexStepStatus.DONE
     val isDenied = step.status == CortexStepStatus.CANCELLED
-    val commandText = cmd.proposedCommandLine?.takeIf { it.isNotBlank() } ?: cmd.commandLine
+    val commandText = cmd?.proposedCommandLine?.takeIf { it.isNotBlank() }
+        ?: cmd?.commandLine?.takeIf { it.isNotBlank() }
+        ?: step.effectiveRequestedInteraction?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+        ?: tr("Confirm pending terminal command", "确认待执行的终端命令")
 
     val containerColor = if (isWaiting) colors.surfaceAmberTint else colors.surfaceCard
     val borderColor = when {
@@ -4567,8 +4750,12 @@ private fun CommandApprovalCard(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Fingerprint,
-                        contentDescription = tr("Biometric verification", "生物识别验证"),
+                        imageVector = if (isVerificationMode) Icons.Rounded.Fingerprint else Icons.Rounded.Check,
+                        contentDescription = if (isVerificationMode) {
+                            tr("Biometric verification", "生物识别验证")
+                        } else {
+                            null
+                        },
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -4586,33 +4773,264 @@ private fun CommandApprovalCard(
 }
 
 /**
- * Forward-compatible generic fallback card for unrecognized future upstream `RequestedInteraction`
- * members so newer Desktop approval gates are never dropped or silently blocked.
+ * Unified Antigravity-Browser-aligned inline approval card for all non-RunCommand waiting gates
+ * (`PERMISSION` including `command`/`unsandboxed`, `FILE_PERMISSION`, `MCP`, browser/URL actions,
+ * workflows, deployments, and forward-compatible unknown schemas).
  */
 @Composable
 private fun GenericFallbackInteractionCard(
     step: CascadeStep,
-    onAllowOnce: () -> Unit,
-    onDeny: () -> Unit,
+    requested: RequestedInteraction,
+    onResolve: (InteractionDecision) -> Unit,
+    onRefresh: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val interaction = step.requestedInteraction
-    val readableRawName = step.rawTypeName?.takeUnless { it.startsWith("STEP_TYPE_", ignoreCase = true) }
-    val title = formatForwardStepTitle(interaction?.rawMemberKey ?: readableRawName)
-    val summary = interaction?.rawSummary?.takeIf { it.isNotBlank() }
-        ?: step.displayToolSummary?.takeIf { it.isNotBlank() }
-        ?: tr(
-            "Upstream host requested approval for ${interaction?.rawMemberKey ?: "action"}.",
-            "上游主机请求批准操作：${interaction?.rawMemberKey ?: "未知操作"}。",
-        )
+    var scopeMenuExpanded by remember(step.stepIndex) { mutableStateOf(false) }
+
+    if (requested.isUnrecognizedWireMember && requested.rawMemberKey.isNullOrBlank()) {
+        AntigravitySurfaceCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card-generic-gate-${step.stepIndex}"),
+            containerColor = colors.surfaceAmberTint,
+            borderColor = colors.statusWaiting.copy(alpha = 0.40f),
+            cornerRadius = 18.dp,
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Computer,
+                    contentDescription = null,
+                    tint = colors.statusWaiting,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = tr("New Approval Type · Approve on Desktop", "新审批类型 · 请在桌面端处理"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.statusWaiting,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val rawSummary = requested.rawSummary?.trim().orEmpty()
+            if (rawSummary.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceCodeBlock,
+                ) {
+                    Text(
+                        text = rawSummary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.inkReading,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = tr(
+                    "This Antigravity Desktop host requested a newer interaction schema. Approve or deny it directly in Antigravity Desktop, then refresh.",
+                    "此 Antigravity 桌面端请求了较新版协议的审批类型。请直接在桌面端批准或拒绝后点击刷新。",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            FilledTonalButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                    .testTag("btn-generic-gate-refresh-${step.stepIndex}"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.inkReading,
+                ),
+            ) {
+                Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("Refresh Status", "刷新状态"), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        return
+    }
+
+    val permSpec = requested.permission
+    val permLowerAction = permSpec?.action?.lowercase().orEmpty()
+    val isCommandPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
+        (permLowerAction == "command" || permLowerAction == "unsandboxed")
+    val isUnsandboxedPerm = isCommandPerm && permLowerAction == "unsandboxed"
+
+    val cardIcon = when (requested.kind) {
+        RequestedInteraction.MemberKind.PERMISSION -> when {
+            isUnsandboxedPerm -> Icons.Rounded.Warning
+            isCommandPerm -> Icons.Rounded.Terminal
+            else -> Icons.Rounded.Shield
+        }
+        RequestedInteraction.MemberKind.FILE_PERMISSION -> Icons.Rounded.Description
+        RequestedInteraction.MemberKind.MCP -> Icons.Rounded.Build
+        RequestedInteraction.MemberKind.EXECUTE_URL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
+        RequestedInteraction.MemberKind.BROWSER_ACTION,
+        RequestedInteraction.MemberKind.EXECUTE_BROWSER_JAVASCRIPT,
+        RequestedInteraction.MemberKind.CAPTURE_BROWSER_SCREENSHOT,
+        RequestedInteraction.MemberKind.CLICK_BROWSER_PIXEL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP,
+        RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP,
+        RequestedInteraction.MemberKind.READ_URL_CONTENT -> Icons.Rounded.Language
+        RequestedInteraction.MemberKind.SEND_COMMAND_INPUT -> Icons.Rounded.Terminal
+        RequestedInteraction.MemberKind.RUN_EXTENSION_CODE -> Icons.Rounded.Extension
+        else -> Icons.Rounded.Shield
+    }
+
+    val title = when (requested.kind) {
+        RequestedInteraction.MemberKind.PERMISSION -> {
+            val desc = permSpec?.actionDescription?.trim().orEmpty()
+            when {
+                desc.isNotEmpty() -> desc
+                isUnsandboxedPerm -> tr("Run unsandboxed command?", "在沙箱外运行此命令？")
+                isCommandPerm -> tr("Run this command?", "运行此命令？")
+                else -> {
+                    val pluginSuffix = permSpec?.pluginName?.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+                    tr("Permission Request$pluginSuffix", "权限请求$pluginSuffix")
+                }
+            }
+        }
+        RequestedInteraction.MemberKind.FILE_PERMISSION -> {
+            if (requested.filePermission?.isDirectory == true) {
+                tr("Folder Access Approval", "文件夹访问审批")
+            } else {
+                tr("File Access Approval", "文件访问审批")
+            }
+        }
+        RequestedInteraction.MemberKind.MCP -> {
+            val server = requested.mcpServerName ?: step.mcpToolCall?.serverName ?: "MCP"
+            tr("MCP Tool Approval · $server", "MCP 工具审批 · $server")
+        }
+        RequestedInteraction.MemberKind.EXECUTE_URL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
+        RequestedInteraction.MemberKind.BROWSER_ACTION,
+        RequestedInteraction.MemberKind.EXECUTE_BROWSER_JAVASCRIPT,
+        RequestedInteraction.MemberKind.CAPTURE_BROWSER_SCREENSHOT,
+        RequestedInteraction.MemberKind.CLICK_BROWSER_PIXEL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP,
+        RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP -> {
+            val domain = requested.executeUrl?.domain?.takeIf { it.isNotBlank() } ?: tr("Browser", "浏览器")
+            tr("Browser Action · $domain", "浏览器操作 · $domain")
+        }
+        RequestedInteraction.MemberKind.READ_URL_CONTENT -> tr("Fetch External URL?", "读取外部网页？")
+        RequestedInteraction.MemberKind.DOWNLOAD_URL -> {
+            val file = requested.downloadUrl?.fileName?.takeIf { it.isNotBlank() } ?: "file"
+            tr("Browser Download · $file", "浏览器下载 · $file")
+        }
+        RequestedInteraction.MemberKind.BROWSER_UPLOAD -> tr("One-Time Upload Confirmation", "单次文件上传确认")
+        RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> tr("Approve Dynamic Workflow Script", "批准动态工作流脚本")
+        RequestedInteraction.MemberKind.SEND_COMMAND_INPUT -> tr("Send Terminal Input?", "发送终端输入？")
+        RequestedInteraction.MemberKind.DEPLOY -> tr("Confirm Deployment?", "确认部署？")
+        RequestedInteraction.MemberKind.RUN_EXTENSION_CODE -> tr("Run Extension Action?", "运行扩展操作？")
+        else -> {
+            val readableRawName = step.rawTypeName?.takeUnless { it.startsWith("STEP_TYPE_", ignoreCase = true) }
+            formatForwardStepTitle(step.requestedInteraction?.rawMemberKey ?: readableRawName ?: requested.rawMemberKey)
+        }
+    }
+
+    val detail = when (requested.kind) {
+        RequestedInteraction.MemberKind.PERMISSION -> {
+            val target = permSpec?.target?.trim().orEmpty()
+            val action = permSpec?.action?.trim().orEmpty()
+            when {
+                isCommandPerm && target.isNotEmpty() -> target
+                target.isNotEmpty() && target != "*" -> "$action: $target"
+                action.isNotEmpty() -> action
+                else -> requested.rawSummary.orEmpty()
+            }
+        }
+        RequestedInteraction.MemberKind.FILE_PERMISSION -> {
+            val rawPath = requested.filePermission?.absolutePathUri
+                ?: step.viewFile?.fileUri
+                ?: step.codeAction?.targetFileUri
+                ?: ""
+            rawPath.removePrefix("file://").ifBlank {
+                tr("Confirm access to workspace or external file", "确认访问工作区或外部文件")
+            }
+        }
+        RequestedInteraction.MemberKind.MCP -> {
+            val tool = requested.mcpToolName ?: step.mcpToolCall?.toolName ?: "tool"
+            tr("Invoke $tool", "调用 $tool")
+        }
+        RequestedInteraction.MemberKind.DOWNLOAD_URL -> {
+            val origin = requested.downloadUrl?.origin.orEmpty()
+            val dest = requested.downloadUrl?.destinationFolder ?: "~/Downloads"
+            tr("From $origin → $dest", "从 $origin → $dest")
+        }
+        RequestedInteraction.MemberKind.BROWSER_UPLOAD -> {
+            val files = requested.browserUpload?.fileNames?.joinToString(", ").orEmpty()
+            val origin = requested.browserUpload?.origin ?: "site"
+            tr("Upload $files to $origin", "上传 $files 至 $origin")
+        }
+        RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> {
+            requested.workflowScript?.title ?: tr("Python orchestrator script", "Python 编排脚本")
+        }
+        else -> {
+            requested.executeUrl?.url?.takeIf { it.isNotBlank() }
+                ?: step.requestedInteraction?.rawSummary?.takeIf { it.isNotBlank() }
+                ?: step.displayToolSummary?.takeIf { it.isNotBlank() }
+                ?: requested.rawSummary?.takeIf { it.isNotBlank() }
+                ?: tr(
+                    "Step ${step.stepIndex + 1} is waiting for your approval to continue.",
+                    "第 ${step.stepIndex + 1} 步正等待你的审批以继续。",
+                )
+        }
+    }
+
+    val secondaryNote: String? = when (requested.kind) {
+        RequestedInteraction.MemberKind.PERMISSION -> if (isUnsandboxedPerm) {
+            tr(
+                "Confirm the command is safe to run outside the sandbox with full network and disk access.",
+                "请确认该命令安全，它将在沙箱外运行并拥有完整的网络与磁盘访问权限。",
+            )
+        } else {
+            permSpec?.reason?.takeIf { it.isNotBlank() }
+        }
+        RequestedInteraction.MemberKind.FILE_PERMISSION -> requested.filePermission?.blockReason?.takeIf { it.isNotBlank() }
+        RequestedInteraction.MemberKind.MCP -> requested.rawSummary?.takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    val supportsScopedAllow = when (requested.kind) {
+        RequestedInteraction.MemberKind.PERMISSION ->
+            permSpec?.persistSuggestionType != PersistSuggestionType.BLOCKED
+        RequestedInteraction.MemberKind.FILE_PERMISSION,
+        RequestedInteraction.MemberKind.MCP,
+        RequestedInteraction.MemberKind.EXECUTE_URL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
+        RequestedInteraction.MemberKind.BROWSER_ACTION,
+        RequestedInteraction.MemberKind.EXECUTE_BROWSER_JAVASCRIPT,
+        RequestedInteraction.MemberKind.CAPTURE_BROWSER_SCREENSHOT,
+        RequestedInteraction.MemberKind.CLICK_BROWSER_PIXEL,
+        RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP,
+        RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP,
+        RequestedInteraction.MemberKind.DOWNLOAD_URL,
+        RequestedInteraction.MemberKind.READ_URL_CONTENT -> true
+        else -> false
+    }
 
     AntigravitySurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("card-generic-gate-${step.stepIndex}"),
-        borderColor = colors.statusWaiting.copy(alpha = 0.45f),
+        containerColor = colors.surfaceAmberTint,
+        borderColor = colors.statusWaiting.copy(alpha = 0.35f),
         cornerRadius = 18.dp,
-        contentPadding = PaddingValues(13.dp),
+        contentPadding = PaddingValues(14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4620,7 +5038,7 @@ private fun GenericFallbackInteractionCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Shield,
+                imageVector = cardIcon,
                 contentDescription = null,
                 tint = colors.statusWaiting,
                 modifier = Modifier.size(18.dp),
@@ -4629,71 +5047,145 @@ private fun GenericFallbackInteractionCard(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = colors.statusWaiting,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (!interaction?.rawMemberKey.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = colors.surfaceAmberTint,
-                ) {
-                    Text(
-                        text = interaction?.rawMemberKey.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.statusWaiting,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = summary,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-            color = colors.inkReading,
-        )
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surfaceCodeBlock,
+            border = BorderStroke(1.dp, colors.cardBorder),
+        ) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
+                ),
+                color = colors.inkReading,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+
+        if (!secondaryNote.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = secondaryNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             FilledTonalButton(
-                onClick = onDeny,
+                onClick = { onResolve(InteractionDecision.Reject) },
                 modifier = Modifier
-                    .weight(1f)
+                    .then(if (supportsScopedAllow) Modifier.widthIn(min = 88.dp) else Modifier.weight(1f))
                     .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
                     .testTag("btn-generic-gate-deny-${step.stepIndex}"),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = colors.surfaceElevated,
                     contentColor = colors.inkReading,
                 ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(tr("Deny", "拒绝"), style = MaterialTheme.typography.labelLarge)
             }
 
-            Button(
-                onClick = onAllowOnce,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                    .testTag("btn-generic-gate-allow-${step.stepIndex}"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.statusWaiting,
-                    contentColor = colors.inkOnAmberCta,
-                ),
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fingerprint,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(tr("Allow Once", "允许一次"), style = MaterialTheme.typography.labelLarge)
+                Button(
+                    onClick = { onResolve(InteractionDecision.AllowOnce) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                        .testTag("btn-generic-gate-allow-${step.stepIndex}"),
+                    shape = if (supportsScopedAllow) {
+                        RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 3.dp, bottomEnd = 3.dp)
+                    } else {
+                        RoundedCornerShape(12.dp)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.statusWaiting,
+                        contentColor = colors.inkOnAmberCta,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(tr("Allow", "允许"), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                }
+
+                if (supportsScopedAllow) {
+                    Box {
+                        Button(
+                            onClick = { scopeMenuExpanded = true },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AntigravityDesignTokens.MinTouchTarget,
+                                    minHeight = AntigravityDesignTokens.MinTouchTarget,
+                                )
+                                .testTag("btn-generic-gate-more-${step.stepIndex}"),
+                            shape = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 12.dp, bottomEnd = 12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.statusWaiting.copy(alpha = 0.92f),
+                                contentColor = colors.inkOnAmberCta,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = tr("More allow options", "更多允许选项"),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = scopeMenuExpanded,
+                            onDismissRequest = { scopeMenuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(tr("Allow in this chat", "本对话允许")) },
+                                onClick = {
+                                    scopeMenuExpanded = false
+                                    onResolve(InteractionDecision.AllowInConversation)
+                                },
+                                modifier = Modifier.testTag("menu-allow-in-chat-${step.stepIndex}"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("Always allow", "始终允许")) },
+                                onClick = {
+                                    scopeMenuExpanded = false
+                                    onResolve(InteractionDecision.AlwaysAllow)
+                                },
+                                modifier = Modifier.testTag("menu-always-allow-${step.stepIndex}"),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

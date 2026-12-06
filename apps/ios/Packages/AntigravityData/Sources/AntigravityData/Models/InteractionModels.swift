@@ -129,6 +129,8 @@ public struct PermissionInteractionSpec: Codable, Sendable, Equatable {
     public var reason: String?
     public var pluginName: String?
     public var toolIconName: String?
+    public var actionDescription: String?
+    public var shellName: String?
 
     public init(
         action: String,
@@ -137,7 +139,9 @@ public struct PermissionInteractionSpec: Codable, Sendable, Equatable {
         persistSuggestionType: PersistSuggestionType = .suggested,
         reason: String? = nil,
         pluginName: String? = nil,
-        toolIconName: String? = nil
+        toolIconName: String? = nil,
+        actionDescription: String? = nil,
+        shellName: String? = nil
     ) {
         self.action = action
         self.target = target
@@ -146,6 +150,8 @@ public struct PermissionInteractionSpec: Codable, Sendable, Equatable {
         self.reason = reason
         self.pluginName = pluginName
         self.toolIconName = toolIconName
+        self.actionDescription = actionDescription
+        self.shellName = shellName
     }
 }
 
@@ -368,6 +374,13 @@ public struct CascadeUserInteractionPayload: Codable, Sendable, Equatable {
     public var genericConfirm: Bool?
     public var approvalScope: String?
     public var rawMemberKey: String?
+    public var trajectoryId: String?
+
+    /// Authoritative `CascadeUserInteraction.trajectory_id` (falls back to `cascadeId`).
+    public var effectiveTrajectoryId: String {
+        let trimmed = trajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? cascadeId : trimmed
+    }
 
     public init(
         cascadeId: String,
@@ -380,7 +393,8 @@ public struct CascadeUserInteractionPayload: Codable, Sendable, Equatable {
         askQuestion: AskQuestionAnswer? = nil,
         genericConfirm: Bool? = nil,
         approvalScope: String? = nil,
-        rawMemberKey: String? = nil
+        rawMemberKey: String? = nil,
+        trajectoryId: String? = nil
     ) {
         self.cascadeId = cascadeId
         self.stepIndex = stepIndex
@@ -393,5 +407,6 @@ public struct CascadeUserInteractionPayload: Codable, Sendable, Equatable {
         self.genericConfirm = genericConfirm
         self.approvalScope = approvalScope
         self.rawMemberKey = rawMemberKey
+        self.trajectoryId = trajectoryId
     }
 }

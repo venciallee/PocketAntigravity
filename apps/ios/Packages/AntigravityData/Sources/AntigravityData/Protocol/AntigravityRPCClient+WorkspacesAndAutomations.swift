@@ -668,16 +668,19 @@ extension AntigravityRPCClient {
         let base = Self.extractLocalWorkspaceBasename(normUri)
         let nameKey = !base.isEmpty ? "\(hostKey)|\(base)" : nil
 
-        if let cached = cachedLocalProjectIdByHostAndUri[uriKey]
-            ?? (nameKey.flatMap { cachedLocalProjectIdByHostAndName[$0] }),
-           !cached.isEmpty {
-            return cached
+        let hasAuthoritativeIndex = lastLocalProjectFetchAtByHost[hostKey].map {
+            Date().timeIntervalSince($0) < 30.0
+        } ?? false
+        if hasAuthoritativeIndex,
+           let cachedExact = cachedLocalProjectIdByHostAndUri[uriKey],
+           !cachedExact.isEmpty {
+            return cachedExact
         }
 
         await ensureLocalProjectIndex(
             instanceUuidOverride: instanceUuidOverride,
             forceRefresh: false,
-            timeoutInterval: 3.5
+            timeoutInterval: 6.0
         )
         return cachedLocalProjectIdByHostAndUri[uriKey]
             ?? (nameKey.flatMap { cachedLocalProjectIdByHostAndName[$0] })
@@ -688,7 +691,7 @@ extension AntigravityRPCClient {
     internal func ensureLocalProjectIndex(
         instanceUuidOverride: String? = nil,
         forceRefresh: Bool = false,
-        timeoutInterval: TimeInterval = 5.0
+        timeoutInterval: TimeInterval = 6.0
     ) async {
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         if let profile = capabilityProfilesByHost[hostKey],
@@ -713,11 +716,15 @@ extension AntigravityRPCClient {
             body: [:],
             instanceUuidOverride: instanceUuidOverride,
             timeoutInterval: timeoutInterval
-        ),
+        ) else {
+            // Do not negative-cache transient timeouts or network failures for 30s;
+            // unsupported 501 hosts are already recorded in `capabilityProfilesByHost`.
+            return
+        }
         let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({
             !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0)
-        }),
-        !ids.isEmpty else {
+        }) ?? []
+        guard !ids.isEmpty else {
             lastLocalProjectFetchAtByHost[hostKey] = Date()
             return
         }
@@ -729,7 +736,7 @@ extension AntigravityRPCClient {
             let updatedAt: Date
         }
 
-        let targetIds = Array(ids.prefix(32))
+        let targetIds = Array(ids.prefix(64))
         let batchSize = 4
         var idx = 0
         var resolvedEntries: [ResolvedLocalProject] = []
@@ -772,12 +779,13 @@ extension AntigravityRPCClient {
             }
             resolvedEntries.append(contentsOf: resolvedBatch)
         }
-        let liveIdSet = Set(targetIds)
         var bestReadByUri: [String: ResolvedLocalProject] = [:]
+        var idsByNormUri: [String: Set<String>] = [:]
         for entry in resolvedEntries {
             cachedLocalProjectNameById[entry.id] = entry.name
             cachedLocalProjectIdByName[entry.name.lowercased()] = entry.id
             if let normUri = entry.normalizedFolderUri, !normUri.isEmpty {
+                idsByNormUri[normUri, default: []].insert(entry.id)
                 if let existing = bestReadByUri[normUri] {
                     if entry.updatedAt >= existing.updatedAt {
                         bestReadByUri[normUri] = entry
@@ -790,8 +798,9 @@ extension AntigravityRPCClient {
         for (normUri, entry) in bestReadByUri {
             let uriKey = "\(hostKey)|\(normUri)"
             let existingObservedId = cachedLocalProjectIdByHostAndUri[uriKey]
+            let matchingIdsForUri = idsByNormUri[normUri] ?? []
             let hasActiveObserved = existingObservedId != nil
-                && liveIdSet.contains(existingObservedId!)
+                && matchingIdsForUri.contains(existingObservedId!)
                 && observedLocalProjectUpdatedAtByHostAndUri[uriKey] != nil
             let chosenId = hasActiveObserved ? existingObservedId! : entry.id
             cachedLocalProjectIdByHostAndUri[uriKey] = chosenId
@@ -800,13 +809,13 @@ extension AntigravityRPCClient {
                 cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] = chosenId
             }
             let lowerName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !lowerName.isEmpty && cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] == nil {
+            if !lowerName.isEmpty && (cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] == nil || !hasActiveObserved) {
                 cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] = chosenId
             }
         }
-        let now = Date()
-        lastLocalProjectFetchAtByHost[hostKey] = now
         if !resolvedEntries.isEmpty {
+            let now = Date()
+            lastLocalProjectFetchAtByHost[hostKey] = now
             lastLocalProjectFetchAt = now
         }
     }

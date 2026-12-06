@@ -1593,7 +1593,10 @@ public actor AntigravityRPCClient {
                 workingBody["backendType"] = probedBackendType
             }
         }
-        let requestCascadeId = body["cascadeId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let directCascadeId = body["cascadeId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestCascadeId = directCascadeId.isEmpty
+            ? (body["interaction"]?.objectValue?["trajectoryId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : directCascadeId
 
         for attempt in 1...8 {
             let encodedPayload = workingBody.isEmpty ? Data("{}".utf8) : try JSONEncoder().encode(workingBody)
@@ -2246,14 +2249,14 @@ public actor AntigravityRPCClient {
             guard var interaction = body["interaction"]?.objectValue else {
                 return body
             }
-            if var rc = interaction["runCommand"]?.objectValue {
-                if rc["confirm"]?.boolValue == true && rc["faceIdVerified"]?.boolValue == false {
-                    throw AntigravityRPCError.unauthorized("Face ID verification required before approving command")
-                }
+            if var rc = interaction["runCommand"]?.objectValue, rc["faceIdVerified"] != nil {
                 rc.removeValue(forKey: "faceIdVerified")
                 interaction["runCommand"] = .object(rc)
+                var clean = body
+                clean["interaction"] = .object(interaction)
+                return clean
             }
-            return ["interaction": .object(interaction)]
+            return body
 
         default:
             return body

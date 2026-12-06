@@ -131,6 +131,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -287,13 +288,23 @@ fun AgentsHomeScreen(
     LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
         if (isExplicitNoProjectSelected) {
             if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                coordinator.workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = hostScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return@LaunchedEffect
         }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
-            coordinator.workspaceStore.selectProject(targetProject.id)
+            coordinator.workspaceStore.selectProject(
+                projectId = targetProject.id,
+                hostScope = hostScope,
+                persist = false,
+                isFallback = true,
+            )
         }
     }
     val isConnectingToHost = !coordinator.isVerificationMode &&
@@ -593,6 +604,7 @@ fun AgentsHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1094,7 +1106,11 @@ fun AgentsHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .antigravityDismissKeyboardOnTap(
+                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                )
+                                .padding(horizontal = 32.dp)
+                                .testTag("home-hero-canvas"),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (showGreeting) {
@@ -1283,7 +1299,7 @@ fun AgentsHomeScreen(
                                         },
                                         onClick = {
                                             projectMenuExpanded = false
-                                            coordinator.workspaceStore.selectProject(
+                                            coordinator.selectProjectForCurrentScope(
                                                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
                                             )
                                         },
@@ -1388,7 +1404,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1453,7 +1469,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -2444,68 +2460,105 @@ fun AgentsSidebarDrawerContent(
             color = colors.subtleDivider,
         )
 
-        // Scrollable Pinned & Projects list
+        // Scrollable Pinned & Projects list — memoized so drawer open/close state transitions
+        // never recompute project grouping on the settle-animation frame.
         val clipboardManager = LocalClipboardManager.current
         val groupBy = displayOptions.groupBy
-        val consumedIds = mutableSetOf<String>()
-        val namedProjects = allProjects.filterNot { project ->
-            project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
-        }
-        val rawGroups = namedProjects.map { project ->
-            val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
-            val projectItems = visibleSummaries.filter { s ->
-                if (s.cascadeId in consumedIds) return@filter false
-                val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
-                if (summaryIsCloud != projIsCloud) return@filter false
-                val sameHostForFallback = projIsCloud ||
-                    project.originInstanceUuid.isNullOrBlank() ||
-                    s.originInstanceUuid.isNullOrBlank() ||
-                    s.originInstanceUuid == project.originInstanceUuid
-                val matchesProject = s.projectSlug == project.id ||
-                    (s.projectSlug == project.name && sameHostForFallback)
-                matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
-            }
-            projectItems.forEach { consumedIds.add(it.cascadeId) }
-            project to projectItems
-        }
-        val populatedRuntimeNames = rawGroups
-            .filter { (_, items) -> items.isNotEmpty() }
-            .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
-            .toSet()
-        val dedupedGroups = rawGroups
-            .filterNot { (proj, items) ->
-                items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
-            }
-            .let { groups ->
-                if (displayOptions.sortProjectsOrder == "Alphabetical") {
-                    groups.sortedWith(
-                        compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
-                            { (proj, _) -> proj.name.lowercase() },
-                            { (proj, _) -> proj.id },
-                        ),
-                    )
-                } else {
-                    groups
+        val sections = remember(
+            allProjects,
+            visibleSummaries,
+            displayOptions,
+            workspaceState.pinnedProjectIds,
+            esddProjectAnchoredId,
+        ) {
+            if (groupBy == DisplayGroupBy.NONE) {
+                val flatItems = visibleSummaries.filter { s ->
+                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
                 }
+                SidebarDrawerSections(
+                    pinnedProjectGroups = emptyList(),
+                    unpinnedGroups = emptyList(),
+                    runtimeProjectSections = emptyList(),
+                    flatItems = flatItems,
+                    recentsItems = emptyList(),
+                )
+            } else {
+                val consumedIds = HashSet<String>(visibleSummaries.size)
+                val namedProjects = allProjects.filterNot { project ->
+                    project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
+                }
+                val rawGroups = namedProjects.map { project ->
+                    val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
+                    val projectItems = visibleSummaries.filter { s ->
+                        if (s.cascadeId in consumedIds) return@filter false
+                        val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
+                        if (summaryIsCloud != projIsCloud) return@filter false
+                        val sameHostForFallback = projIsCloud ||
+                            project.originInstanceUuid.isNullOrBlank() ||
+                            s.originInstanceUuid.isNullOrBlank() ||
+                            s.originInstanceUuid == project.originInstanceUuid
+                        val matchesProject = s.projectSlug == project.id ||
+                            (s.projectSlug == project.name && sameHostForFallback)
+                        matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+                    }
+                    projectItems.forEach { consumedIds.add(it.cascadeId) }
+                    project to projectItems
+                }
+                val populatedRuntimeNames = rawGroups
+                    .filter { (_, items) -> items.isNotEmpty() }
+                    .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
+                    .toSet()
+                val dedupedGroups = rawGroups
+                    .filterNot { (proj, items) ->
+                        items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
+                    }
+                    .let { groups ->
+                        if (displayOptions.sortProjectsOrder == "Alphabetical") {
+                            groups.sortedWith(
+                                compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
+                                    { (proj, _) -> proj.name.lowercase() },
+                                    { (proj, _) -> proj.id },
+                                ),
+                            )
+                        } else {
+                            groups
+                        }
+                    }
+                val pinnedProjectGroups = if (displayOptions.archivedOnly) {
+                    emptyList()
+                } else {
+                    dedupedGroups.filter { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+                }
+                val unpinnedGroups = if (displayOptions.archivedOnly) {
+                    dedupedGroups
+                } else {
+                    dedupedGroups.filterNot { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+                }
+                val runtimeProjectSections = if (groupBy == DisplayGroupBy.HOST) {
+                    val localProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
+                    val cloudProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
+                    buildList {
+                        if (localProjectGroups.isNotEmpty()) add(false to localProjectGroups)
+                        if (cloudProjectGroups.isNotEmpty()) add(true to cloudProjectGroups)
+                    }
+                } else {
+                    emptyList()
+                }
+                val recentsItems = visibleSummaries.filter { s ->
+                    s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+                }
+                SidebarDrawerSections(
+                    pinnedProjectGroups = pinnedProjectGroups,
+                    unpinnedGroups = unpinnedGroups,
+                    runtimeProjectSections = runtimeProjectSections,
+                    flatItems = emptyList(),
+                    recentsItems = recentsItems,
+                )
             }
-        val pinnedProjectGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
-            emptyList()
-        } else {
-            dedupedGroups.filter { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
         }
-        val unpinnedGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
-            dedupedGroups
-        } else {
-            dedupedGroups.filterNot { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
-        }
-
-        val recentsItems = if (groupBy == DisplayGroupBy.NONE) {
-            emptyList()
-        } else {
-            visibleSummaries.filter { s ->
-                s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
-            }
-        }
+        val pinnedProjectGroups = sections.pinnedProjectGroups
+        val unpinnedGroups = sections.unpinnedGroups
+        val recentsItems = sections.recentsItems
         val recentsGroupId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         val recentsTargetProjectId = if (hostScope is AgentsHostFilterScope.AntigravityCloud) {
             "cloud:$recentsGroupId"
@@ -2613,14 +2666,7 @@ fun AgentsSidebarDrawerContent(
             }
 
             DisplayGroupBy.HOST -> {
-                val localProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
-                val cloudProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
-                val runtimeProjectSections = buildList {
-                    if (localProjectGroups.isNotEmpty()) add(false to localProjectGroups)
-                    if (cloudProjectGroups.isNotEmpty()) add(true to cloudProjectGroups)
-                }
-
-                runtimeProjectSections.forEachIndexed { sectionIndex, (sectionIsCloud, sectionGroups) ->
+                sections.runtimeProjectSections.forEachIndexed { sectionIndex, (sectionIsCloud, sectionGroups) ->
                     drawerListEntries += DrawerListEntry.RuntimeSectionHeader(
                         isCloud = sectionIsCloud,
                         isFirstSection = sectionIndex == 0,
@@ -2638,10 +2684,7 @@ fun AgentsSidebarDrawerContent(
             }
 
             DisplayGroupBy.NONE -> {
-                val flatItems = visibleSummaries.filter { s ->
-                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
-                }
-                flatItems.forEach { summary ->
+                sections.flatItems.forEach { summary ->
                     drawerListEntries += DrawerListEntry.FlatConversation(summary)
                 }
             }
@@ -2941,6 +2984,14 @@ fun AgentsSidebarDrawerContent(
         )
     }
 }
+
+private data class SidebarDrawerSections(
+    val pinnedProjectGroups: List<Pair<ProjectWorkspace, List<CascadeSummary>>>,
+    val unpinnedGroups: List<Pair<ProjectWorkspace, List<CascadeSummary>>>,
+    val runtimeProjectSections: List<Pair<Boolean, List<Pair<ProjectWorkspace, List<CascadeSummary>>>>>,
+    val flatItems: List<CascadeSummary>,
+    val recentsItems: List<CascadeSummary>,
+)
 
 @Composable
 private fun DrawerNavItem(

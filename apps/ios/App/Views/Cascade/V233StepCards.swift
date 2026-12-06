@@ -321,16 +321,44 @@ public struct StepInlineApprovalCardView: View {
     private var descriptor: CardDescriptor {
         switch requested.kind {
         case .permission:
-            let action = requested.permission?.action ?? "action"
-            let target = requested.permission?.target ?? "*"
-            let plugin = requested.permission?.pluginName.map { " [\($0)]" } ?? ""
-            let allowScopes = (requested.permission?.persistSuggestionType != .blocked)
+            let spec = requested.permission
+            let action = spec?.action ?? "action"
+            let lowerAction = action.lowercased()
+            let target = spec?.target ?? "*"
+            let plugin = spec?.pluginName.map { " [\($0)]" } ?? ""
+            let allowScopes = (spec?.persistSuggestionType != .blocked)
+            if lowerAction == "command" || lowerAction == "unsandboxed" {
+                let isUnsandboxed = (lowerAction == "unsandboxed")
+                let defaultTitle = isUnsandboxed
+                    ? lang.t("Run unsandboxed command?", "在沙箱外运行此命令？")
+                    : lang.t("Run this command?", "运行此命令？")
+                let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? spec!.actionDescription!
+                    : defaultTitle
+                let cautionNote = isUnsandboxed
+                    ? lang.t(
+                        "Confirm the command is safe to run outside the sandbox with full network and disk access.",
+                        "请确认该命令安全，它将在沙箱外运行并拥有完整的网络与磁盘访问权限。"
+                    )
+                    : spec?.reason
+                return CardDescriptor(
+                    icon: isUnsandboxed ? "exclamationmark.triangle.fill" : "terminal",
+                    title: title,
+                    detail: target,
+                    secondaryNote: cautionNote,
+                    primaryLabel: lang.t("Allow", "允许"),
+                    supportsScopedAllow: allowScopes
+                )
+            }
+            let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? spec!.actionDescription!
+                : lang.t("Permission Request\(plugin)", "权限请求\(plugin)")
             return CardDescriptor(
                 icon: "exclamationmark.shield.fill",
-                title: lang.t("Permission Request\(plugin)", "权限请求\(plugin)"),
-                detail: "\(action)(\(target))",
-                secondaryNote: requested.permission?.reason,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
+                title: title,
+                detail: target == "*" ? action : "\(action): \(target)",
+                secondaryNote: spec?.reason,
+                primaryLabel: lang.t("Allow", "允许"),
                 supportsScopedAllow: allowScopes
             )
         case .filePermission:
@@ -634,51 +662,57 @@ public struct StepInlineApprovalCardView: View {
                         Text(lang.t("Deny", "拒绝"))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.inkReading)
-                            .padding(.horizontal, 16)
-                            .frame(maxWidth: info.supportsScopedAllow ? nil : CGFloat.infinity, minHeight: AntigravityTheme.minTouchTargetPt)
+                            .padding(.horizontal, 18)
+                            .frame(
+                                minWidth: 92,
+                                maxWidth: info.supportsScopedAllow ? 120 : .infinity,
+                                minHeight: AntigravityTheme.minTouchTargetPt
+                            )
                             .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("btn-step-deny-\(step.stepIndex)")
 
-                    Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
-                    } label: {
-                        Text(info.primaryLabel)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                            .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
-                            .background(AntigravityTheme.statusWaiting, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    HStack(spacing: 1) {
+                        Button {
+                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
+                        } label: {
+                            Text(info.primaryLabel)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                                .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
+                                .background(AntigravityTheme.statusWaiting)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
+
+                        if info.supportsScopedAllow {
+                            Menu {
+                                Button {
+                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation)
+                                } label: {
+                                    Label(lang.t("Allow in this chat", "本对话允许"), systemImage: "bubble.left.and.bubble.right")
+                                }
+                                Button {
+                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow)
+                                } label: {
+                                    Label(lang.t("Always allow", "始终允许"), systemImage: "checkmark.shield")
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                                    .background(AntigravityTheme.statusWaiting.opacity(0.92))
+                            }
+                            .accessibilityLabel(lang.t("More allow options", "更多允许选项"))
+                            .accessibilityIdentifier("btn-step-approve-more-\(step.stepIndex)")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
-                if info.supportsScopedAllow {
-                    HStack(spacing: 8) {
-                        Button {
-                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation)
-                        } label: {
-                            Text(lang.t("Allow in Chat", "本对话允许"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow)
-                        } label: {
-                            Text(lang.t("Always Allow", "始终允许"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .background(AntigravityTheme.accentPeriwinkle.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } else if step.type == .notifyUser && !store.activeArtifacts.isEmpty {
+                if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
                     Button {
                         store.currentRoute = .planReview
                     } label: {

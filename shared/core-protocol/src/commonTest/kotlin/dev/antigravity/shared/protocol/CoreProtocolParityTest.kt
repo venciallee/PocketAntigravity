@@ -23,11 +23,15 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.encodeUtf8
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -1217,6 +1221,185 @@ class CoreProtocolParityTest {
         assertEquals("Main.kt", cachedSingle?.codeAction?.fileName)
         assertEquals(1, jsonCalls)
         client.close()
+    }
+
+    @Test
+    fun testUpstream238ApprovalSyncWireFormatAndProtobufDecode() = runTest {
+        fun pbVarint(v: Long): ByteArray = ProtobufStepCodec.encodeVarint(v.toULong())
+        fun pbLd(field: Int, bytes: ByteArray): ByteArray =
+            pbVarint(((field shl 3) or 2).toLong()) + pbVarint(bytes.size.toLong()) + bytes
+        fun pbStr(field: Int, text: String): ByteArray = pbLd(field, text.encodeToByteArray())
+        fun pbVar(field: Int, value: Long): ByteArray =
+            pbVarint((field shl 3).toLong()) + pbVarint(value)
+
+        // 1. Upstream 2.38.0 binary PermissionInteractionSpec (1: PermissionResource{1:action, 2:target})
+        //    + CortexStepMetadata field 20 SourceTrajectoryStepInfo {1: trajectory_id, 2: step_index}
+        val resourceMsg = pbStr(1, "unsandboxed") + pbStr(2, "git status -sb")
+        val permSpec = pbLd(1, resourceMsg) +
+            pbStr(2, "git *") +
+            pbVar(3, 1) +
+            pbStr(4, "Needs git index lock access") +
+            pbStr(5, "Run unsandboxed command") +
+            pbStr(7, "zsh")
+        val srcInfo = pbStr(1, "traj-real-99") + pbVar(2, 42)
+        val permStep = pbVar(1, 21) + pbVar(4, 9) + pbLd(5, pbLd(20, srcInfo)) + pbLd(56, pbLd(21, permSpec))
+
+        // 2. Empty CascadeRunCommandInteractionSpec (field 3 = {}) reconciled with CortexStepRunCommand (field 28)
+        val rcPayload = pbStr(2, "/Users/dev/sample-svc") + pbStr(23, "gradle test") + pbStr(25, "gradle test")
+        val rcStep = pbVar(1, 21) + pbVar(4, 9) + pbLd(56, pbLd(3, ByteArray(0))) + pbLd(28, rcPayload)
+
+        val decoded = ProtobufStepCodec.decodeStepsResponse(pbLd(1, permStep) + pbLd(1, rcStep), cascadeId = "cas-238-kmp")
+        assertEquals(2, decoded.size)
+        assertEquals("traj-real-99", decoded[0].sourceTrajectoryId)
+        assertEquals(42, decoded[0].sourceStepIndex)
+        assertEquals("unsandboxed", decoded[0].requestedInteraction?.permission?.action)
+        assertEquals("git status -sb", decoded[0].requestedInteraction?.permission?.target)
+        assertEquals("Run unsandboxed command", decoded[0].requestedInteraction?.permission?.actionDescription)
+        assertEquals("zsh", decoded[0].requestedInteraction?.permission?.shellName)
+        assertEquals("gradle test", decoded[1].requestedInteraction?.runCommand?.proposedCommandLine)
+        assertNotEquals("/workspace", decoded[1].requestedInteraction?.runCommand?.proposedCommandLine)
+
+        // 3. InteractionBuilder resolves real trajectoryId + stepIndex + PERMISSION_SCOPE_GLOBAL
+        val permPayload = assertNotNull(
+            InteractionBuilder.buildPayload(
+                step = decoded[0],
+                decision = InteractionDecision.AlwaysAllow,
+                summaryTrajectoryId = "traj-sum-88",
+            ),
+        )
+        assertEquals("cas-238-kmp", permPayload.cascadeId)
+        assertEquals("traj-real-99", permPayload.effectiveTrajectoryId)
+        assertEquals(42, permPayload.stepIndex)
+        assertEquals("PERMISSION_SCOPE_GLOBAL", permPayload.permission?.scope)
+
+        val rcPayloadBuilt = assertNotNull(
+            InteractionBuilder.buildPayload(
+                step = decoded[1],
+                decision = InteractionDecision.AllowOnce,
+                summaryTrajectoryId = "traj-sum-88",
+            ),
+        )
+        assertEquals("traj-sum-88", rcPayloadBuilt.effectiveTrajectoryId)
+        assertEquals("gradle test", rcPayloadBuilt.runCommand?.submittedCommandLine)
+
+        // 4. handleCascadeUserInteraction sends top-level cascadeId, persistGrants (never turnGrants),
+        //    and omits faceIdVerified on Cloud Relay without throwing Unauthorized.
+        val capturedInner = mutableListOf<String>()
+        val mockEngine = MockEngine { req ->
+            val rawBody = (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
+            val arr = Json.parseToJsonElement(rawBody).jsonArray
+            val b64 = arr[2].jsonPrimitive.content
+            val inner = requireNotNull(b64.decodeBase64()).utf8()
+            capturedInner.add(inner)
+            respond(
+                content = """["e30=",[["content-type","application/json"]]]""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val relayHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "inst-kmp-approval",
+            hostname = "dev-mac",
+            endpointUrl = "https://antigravity.google.com",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = relayHost,
+            sessionCookie = "SAPISID=test; SID=test",
+            resolvedInstanceUuid = "inst-kmp-approval",
+            relayApiKey = "AIzaSyTESTKMPAPPROVALSYNC000000000000",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+        client.handleCascadeUserInteraction(permPayload)
+        client.handleCascadeUserInteraction(rcPayloadBuilt)
+
+        assertEquals(2, capturedInner.size)
+        val permWire = capturedInner[0]
+        assertTrue(permWire.contains("\"cascadeId\":\"cas-238-kmp\""), permWire)
+        assertTrue(permWire.contains("\"trajectoryId\":\"traj-real-99\""), permWire)
+        assertTrue(permWire.contains("\"stepIndex\":42"), permWire)
+        assertTrue(permWire.contains("\"persistGrants\""), permWire)
+        assertFalse(permWire.contains("\"turnGrants\""), permWire)
+        assertTrue(permWire.contains("PERMISSION_SCOPE_GLOBAL"), permWire)
+
+        val rcWire = capturedInner[1]
+        assertTrue(rcWire.contains("\"cascadeId\":\"cas-238-kmp\""), rcWire)
+        assertTrue(rcWire.contains("\"trajectoryId\":\"traj-sum-88\""), rcWire)
+        assertTrue(rcWire.contains("\"submittedCommandLine\":\"gradle test\""), rcWire)
+        assertFalse(rcWire.contains("faceIdVerified"), rcWire)
+        client.close()
+    }
+
+    @Test
+    fun testSummaryWaitingFlagsOverrideRunningStatusAndExtractPendingInteractionTitle() {
+        val runningButWaitingJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-wait-override-1",
+              "summary": "Merge release branch",
+              "status": "CASCADE_RUN_STATUS_RUNNING",
+              "waitingForUser": true,
+              "stepCount": 9,
+              "requestedInteraction": {
+                "runCommand": {
+                  "proposedCommandLine": "git push origin feature-branch",
+                  "cwd": "/Users/dev/sample-svc"
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val waitingSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-wait-override-1",
+                value = runningButWaitingJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingSummary.status)
+        assertEquals("git push origin feature-branch", waitingSummary.pendingInteractionTitle)
+
+        // waitingForUserInput flag also promotes RUNNING -> WAITING
+        val waitingInputJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-wait-override-2",
+              "summary": "Confirm schema migration",
+              "status": "CASCADE_RUN_STATUS_RUNNING",
+              "waitingForUserInput": true,
+              "pendingCommand": "sqlx migrate run",
+              "stepCount": 4
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val waitingInputSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-wait-override-2",
+                value = waitingInputJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingInputSummary.status)
+        assertEquals("sqlx migrate run", waitingInputSummary.pendingInteractionTitle)
+
+        // Terminal ERROR or CANCELLED must NOT be downgraded back to WAITING by stale flags
+        val errorWithStaleFlagJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-err-stale-3",
+              "summary": "Failed run",
+              "status": "CORTEX_STEP_STATUS_ERROR",
+              "waitingForUser": true,
+              "stepCount": 3
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val errSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-err-stale-3",
+                value = errorWithStaleFlagJson,
+            )
+        )
+        assertEquals(CortexStepStatus.ERROR, errSummary.status)
     }
 
     @Test

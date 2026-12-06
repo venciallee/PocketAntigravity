@@ -1,6 +1,7 @@
 package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
+import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.NewProjectOnlineHost
 import dev.antigravity.shared.model.NewProjectTargetResolution
 import dev.antigravity.shared.model.NewProjectTargetResolver
@@ -23,6 +24,7 @@ import dev.antigravity.shared.protocol.HostReachabilityProbeResult
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
+import dev.antigravity.shared.protocol.RelayResolutionResult
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import dev.antigravity.shared.protocol.TlsEngineConfig
 import dev.antigravity.shared.protocol.currentTimeMillis
@@ -97,6 +99,65 @@ public data class ConnectionState(
             !hasAnyOnlineLocalHost
 
     /**
+     * Resolves the currently reachable Cloud Relay instance backing `(instanceId, hostname)`,
+     * including Desktop restart / Cloud Relay UUID+suffix rotation (`sameHostFamily`) while
+     * preserving strict per-UUID isolation for separate devices sharing a plain display name.
+     */
+    public fun resolveReachableRelayInstance(
+        instanceId: String?,
+        hostname: String?,
+    ): RelayInstanceInfo? {
+        if (!isDeviceNetworkReachable) return null
+        if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn) return null
+        if (availableRelayInstances.isEmpty()) return null
+        val trimmedId = instanceId?.trim().orEmpty()
+        val trimmedName = hostname?.trim().orEmpty()
+
+        if (trimmedId.isNotEmpty()) {
+            val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
+            if (exact != null) {
+                if (exact.status.isReachable) return exact
+                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
+                // (e.g. `mbp01a2b3c-dark-ray` -> `mbp01a2b3c-bright-sky`):
+                // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
+                // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
+                // two separate devices sharing an identical plain display name keep strict per-UUID status.
+                val exactName = exact.name.trim()
+                if (exactName.isNotEmpty()) {
+                    availableRelayInstances.firstOrNull {
+                        it.uuid != exact.uuid && it.status.isReachable &&
+                            !it.name.trim().equals(exactName, ignoreCase = true) &&
+                            it.sameHostFamily(exactName)
+                    }?.let { return it }
+                }
+                if (trimmedName.isNotEmpty() && !trimmedName.equals(exactName, ignoreCase = true)) {
+                    availableRelayInstances.firstOrNull {
+                        it.uuid != exact.uuid && it.status.isReachable &&
+                            !it.name.trim().equals(trimmedName, ignoreCase = true) &&
+                            it.sameHostFamily(trimmedName)
+                    }?.let { return it }
+                }
+                return null
+            }
+        }
+        if (trimmedName.isNotEmpty()) {
+            availableRelayInstances.firstOrNull { it.name == trimmedName && it.status.isReachable }
+                ?.let { return it }
+            availableRelayInstances.firstOrNull { it.status.isReachable && it.sameHostFamily(trimmedName) }
+                ?.let { return it }
+        }
+        if (trimmedId.isNotEmpty() || trimmedName.isNotEmpty()) {
+            return null
+        }
+        val activeId = activeHost?.instanceId.orEmpty()
+        if (activeId.isNotEmpty()) {
+            availableRelayInstances.firstOrNull { it.uuid == activeId && it.status.isReachable }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /**
      * Authoritative per-host online evaluation aligned with iOS (`isLocalHostOnline`):
      * - Returns `false` immediately when the mobile device has no network connectivity.
      * - On Cloud Relay with a non-empty authoritative `availableRelayInstances` snapshot, resolves
@@ -113,51 +174,7 @@ public data class ConnectionState(
         val trimmedName = hostname?.trim().orEmpty()
 
         if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
-            if (trimmedId.isNotEmpty()) {
-                val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
-                if (exact != null) {
-                    if (exact.status.isReachable) return true
-                    // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
-                    // (e.g. `mbp01a2b3c-dark-ray` -> `mbp01a2b3c-bright-sky`):
-                    // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
-                    // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
-                    // two separate devices sharing an identical plain display name keep strict per-UUID status.
-                    val exactName = exact.name.trim()
-                    if (exactName.isNotEmpty() && availableRelayInstances.any {
-                            it.uuid != exact.uuid && it.status.isReachable &&
-                                !it.name.trim().equals(exactName, ignoreCase = true) &&
-                                it.sameHostFamily(exactName)
-                        }
-                    ) {
-                        return true
-                    }
-                    if (trimmedName.isNotEmpty() &&
-                        !trimmedName.equals(exactName, ignoreCase = true) &&
-                        availableRelayInstances.any {
-                            it.uuid != exact.uuid && it.status.isReachable &&
-                                !it.name.trim().equals(trimmedName, ignoreCase = true) &&
-                                it.sameHostFamily(trimmedName)
-                        }
-                    ) {
-                        return true
-                    }
-                    return false
-                }
-            }
-            if (trimmedName.isNotEmpty()) {
-                val nameMatches = availableRelayInstances.filter { it.name == trimmedName }
-                if (nameMatches.any { it.status.isReachable }) {
-                    return true
-                }
-                if (availableRelayInstances.any { it.status.isReachable && it.sameHostFamily(trimmedName) }) {
-                    return true
-                }
-            }
-            if (trimmedId.isNotEmpty() || trimmedName.isNotEmpty()) {
-                return false
-            }
-            val activeId = activeHost.instanceId
-            return availableRelayInstances.firstOrNull { it.uuid == activeId }?.status?.isReachable == true
+            return resolveReachableRelayInstance(trimmedId, trimmedName) != null
         }
 
         if (trimmedId.isNotEmpty()) {
@@ -172,6 +189,79 @@ public data class ConnectionState(
             }
         }
         return isConnected && (activeHost?.isOnline == true)
+    }
+
+    /**
+     * Computes a compact signature representing the effective Desktop host reachability for the
+     * Plugins / Customizations screen so UI observers automatically reload when the target host
+     * finishes connecting, comes online, rotates UUID, or switches scope — without churning on
+     * unrelated peer updates.
+     */
+    public fun customizationsConnectivityKey(
+        scopeKey: String,
+        explicitInstanceUuid: String? = null,
+    ): String {
+        val cleanedExplicit = explicitInstanceUuid?.trim().orEmpty()
+        val activeIsSyntheticCloud = activeHost?.instanceId?.startsWith("cloud-") == true
+        val targetSummary = when {
+            !hasPairedBackend -> "unpaired"
+            !isDeviceNetworkReachable -> "no-network"
+            activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn -> "reauth"
+            activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY -> {
+                if (cleanedExplicit.isNotEmpty()) {
+                    val reachable = resolveReachableRelayInstance(cleanedExplicit, null)
+                    if (reachable != null) {
+                        "online:${reachable.uuid}"
+                    } else if (availableRelayInstances.isEmpty() && isLocalHostOnline(cleanedExplicit, null)) {
+                        "online:$cleanedExplicit"
+                    } else if (isConnecting) {
+                        "connecting:$cleanedExplicit"
+                    } else {
+                        "offline:$cleanedExplicit"
+                    }
+                } else {
+                    when (val scope = selectedHostScope) {
+                        is AgentsHostFilterScope.LocalHost -> {
+                            val reachable = resolveReachableRelayInstance(scope.id, scope.name)
+                            if (reachable != null) {
+                                "online:${reachable.uuid}"
+                            } else if (availableRelayInstances.isEmpty() && isLocalHostOnline(scope.id, scope.name) && !activeIsSyntheticCloud) {
+                                "online:${scope.id}"
+                            } else if (isConnecting) {
+                                "connecting:${scope.id}"
+                            } else {
+                                "offline:${scope.id}"
+                            }
+                        }
+                        else -> {
+                            val preferred = resolveReachableRelayInstance(
+                                activeHost?.instanceId?.takeIf { !activeIsSyntheticCloud },
+                                activeHost?.hostname?.takeIf { !activeIsSyntheticCloud },
+                            ) ?: availableRelayInstances.firstOrNull { it.status.isReachable }
+                            if (preferred != null) {
+                                "online:${preferred.uuid}"
+                            } else if (hasAnyOnlineLocalHost && !activeIsSyntheticCloud) {
+                                "online:${activeHost?.instanceId.orEmpty()}"
+                            } else if (isConnecting) {
+                                "connecting:all"
+                            } else {
+                                "offline:all"
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (isConnected && activeHost?.isOnline == true) {
+                    "online:${activeHost.instanceId}"
+                } else if (isConnecting) {
+                    "connecting:${activeHost?.instanceId.orEmpty()}"
+                } else {
+                    "offline:${activeHost?.instanceId.orEmpty()}"
+                }
+            }
+        }
+        return "$scopeKey|$targetSummary"
     }
 
     /**
@@ -325,6 +415,7 @@ public class ConnectionDomainStore(
     private var isMonitoringNetwork: Boolean = false
     private var previousNetworkStatus: NetworkReachabilityStatus? = null
     private var connectGeneration: Long = 0L
+    private var isOptimisticInitialPairing: Boolean = false
     internal var handshakeHardTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS
     internal var onNetworkRecovered: (() -> Unit)? = null
 
@@ -489,6 +580,65 @@ public class ConnectionDomainStore(
         }
     }
 
+    /**
+     * Immediately transitions connection state into a non-blocking connecting shell (with a clean
+     * human-friendly placeholder instead of a raw UUID) so first-time QR pairing enters Home right
+     * away and updates to the authoritative hostname as soon as `ListInstances` completes (~1 RTT).
+     */
+    public fun beginOptimisticConnectingSession(
+        hostName: String,
+        channel: RemoteConnectionChannel,
+        endpointUrlString: String,
+        instanceId: String? = null,
+        isRestoringSaved: Boolean = false,
+    ) {
+        val trimmedUrl = endpointUrlString.trim()
+        val parsed = RemoteHostInstance.parseRemoteControlTarget(trimmedUrl)
+        val displayHost = friendlyPlaceholderHostName(hostName, channel)
+        val resolvedId = instanceId?.trim()?.takeIf { it.isNotEmpty() && it != "unpaired" }
+            ?: parsed?.instanceId?.takeIf { it.isNotEmpty() }
+            ?: if (channel == RemoteConnectionChannel.DIRECT_HOST) {
+                val hostPart = trimmedUrl.substringAfter("://").substringBefore('/').substringBefore(':')
+                "direct-${hostPart.ifEmpty { "mac" }}"
+            } else {
+                displayHost
+            }
+        val placeholderHost = RemoteHostInstance(
+            instanceId = resolvedId,
+            hostname = displayHost,
+            channel = channel,
+            endpointUrl = trimmedUrl.ifEmpty { SapisidHashGenerator.DEFAULT_ORIGIN },
+            isOnline = false,
+        )
+        val alreadyVerified = _state.value.hasPairedBackend && !isOptimisticInitialPairing
+        isOptimisticInitialPairing = !isRestoringSaved && !alreadyVerified
+        _state.update { prev ->
+            val updatedHosts = mergeHostList(
+                existing = prev.knownHosts.filterNot { it.instanceId == "unpaired" },
+                incoming = listOf(placeholderHost),
+            )
+            val nextActive = if (prev.activeHost == null ||
+                prev.activeHost.instanceId == "unpaired" ||
+                prev.activeHost.instanceId == placeholderHost.instanceId ||
+                !prev.hasPairedBackend
+            ) {
+                placeholderHost
+            } else {
+                prev.activeHost
+            }
+            prev.copy(
+                hasPairedBackend = true,
+                isConnected = false,
+                isConnecting = true,
+                errorText = null,
+                statusText = "Connecting · $displayHost...",
+                lifecyclePhase = ConnectionLifecyclePhase.Connecting,
+                activeHost = nextActive,
+                knownHosts = updatedHosts,
+            )
+        }
+    }
+
     @Throws(Throwable::class)
     public suspend fun connectDirectLan(
         endpointUrlString: String,
@@ -497,9 +647,20 @@ public class ConnectionDomainStore(
         hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
     ): BackendHandshakeResult {
+        val wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
         val trimmed = endpointUrlString.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-            _state.update { it.copy(errorText = "Invalid endpoint URL: $endpointUrlString", isConnecting = false) }
+            if (wasOptimisticInitial) {
+                isOptimisticInitialPairing = false
+            }
+            _state.update {
+                it.copy(
+                    hasPairedBackend = if (wasOptimisticInitial) false else it.hasPairedBackend,
+                    errorText = "Invalid endpoint URL: $endpointUrlString",
+                    isConnecting = false,
+                    lifecyclePhase = if (wasOptimisticInitial) ConnectionLifecyclePhase.Disconnected else it.lifecyclePhase,
+                )
+            }
             throw AntigravityRpcError.InvalidEndpoint(endpointUrlString)
         }
 
@@ -545,6 +706,7 @@ public class ConnectionDomainStore(
             )
             replaceClient(candidate)
             reconnectAttempt = 0
+            isOptimisticInitialPairing = false
             startNetworkMonitoring()
 
             val updatedHosts = mergeHostList(_state.value.knownHosts, listOf(verifiedHost))
@@ -580,7 +742,7 @@ public class ConnectionDomainStore(
         } catch (e: Throwable) {
             candidate.close()
             if (connectGeneration == generation) {
-                handleConnectFailure(hostInstance, e, isRestoringSavedSession)
+                handleConnectFailure(hostInstance, e, isRestoringSavedSession, wasOptimisticInitial)
             }
             throw e
         }
@@ -619,17 +781,30 @@ public class ConnectionDomainStore(
         strictTargetMatch: Boolean = false,
         skipLiveCookieRead: Boolean = false,
     ): BackendHandshakeResult {
+        val wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
         val trimmedInput = relayUrlString.trim()
         val parsed = RemoteHostInstance.parseRemoteControlTarget(
             trimmedInput.ifEmpty { SapisidHashGenerator.DEFAULT_ORIGIN }
         )
         val canonicalUrl = parsed?.canonicalRelayUrlString ?: trimmedInput
         if (!canonicalUrl.startsWith("http://", ignoreCase = true) && !canonicalUrl.startsWith("https://", ignoreCase = true)) {
-            _state.update { it.copy(errorText = "Invalid Remote Control link: $relayUrlString", isConnecting = false) }
+            if (wasOptimisticInitial) {
+                isOptimisticInitialPairing = false
+            }
+            _state.update {
+                it.copy(
+                    hasPairedBackend = if (wasOptimisticInitial) false else it.hasPairedBackend,
+                    errorText = "Invalid Remote Control link: $relayUrlString",
+                    isConnecting = false,
+                    lifecyclePhase = if (wasOptimisticInitial) ConnectionLifecyclePhase.Disconnected else it.lifecyclePhase,
+                )
+            }
             throw AntigravityRpcError.InvalidEndpoint(relayUrlString)
         }
         val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
-        val liveCookie = if (skipLiveCookieRead) {
+        val hasFreshExplicitAuthCookies = !isRestoringSavedSession &&
+            SapisidHashGenerator.hasRequiredGoogleAuthCookies(sessionCookie)
+        val liveCookie = if (skipLiveCookieRead || hasFreshExplicitAuthCookies) {
             ""
         } else {
             liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
@@ -676,12 +851,17 @@ public class ConnectionDomainStore(
                 0,
                 powerStateProvider.isLowPowerModeEnabled,
             )
+            if (wasOptimisticInitial) {
+                isOptimisticInitialPairing = false
+            }
             _state.update {
+                val keepPaired = it.hasPairedBackend && !wasOptimisticInitial
                 it.copy(
+                    hasPairedBackend = keepPaired,
                     isConnected = false,
                     isConnecting = false,
                     requiresCloudSignIn = true,
-                    lifecyclePhase = if (it.hasPairedBackend) {
+                    lifecyclePhase = if (keepPaired) {
                         ConnectionLifecyclePhase.OfflineBackoff(attempt = 0, nextRetrySeconds = backoffDelay)
                     } else {
                         ConnectionLifecyclePhase.Disconnected
@@ -695,9 +875,10 @@ public class ConnectionDomainStore(
 
         val effectiveAuth = authUser ?: silentRenewedAuthUser ?: parsed?.authUser
         val initialId = parsed?.instanceId?.takeIf { it.isNotEmpty() } ?: "auto"
+        val cleanInitialHostName = friendlyPlaceholderHostName(hostName, RemoteConnectionChannel.CLOUD_RELAY)
         val hostInstance = RemoteHostInstance(
             instanceId = resolvedInstanceUuid ?: initialId,
-            hostname = hostName,
+            hostname = cleanInitialHostName,
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             endpointUrl = canonicalUrl,
             isOnline = true,
@@ -708,7 +889,7 @@ public class ConnectionDomainStore(
             it.copy(
                 isConnecting = true,
                 errorText = null,
-                statusText = "Pairing with ${parsed?.instanceId?.ifEmpty { "Cloud Relay" } ?: "Cloud Relay"} via Google Cloud Relay...",
+                statusText = "Connecting · $cleanInitialHostName...",
                 lifecyclePhase = ConnectionLifecyclePhase.Connecting,
             )
         }
@@ -736,12 +917,53 @@ public class ConnectionDomainStore(
         }
 
         return try {
-            val handshake = awaitHandshakeWithHardTimeout(candidate, allowCrossHostFallback = !strictTargetMatch)
+            val handshake = awaitHandshakeWithHardTimeout(
+                candidate = candidate,
+                allowCrossHostFallback = !strictTargetMatch,
+                onRelayResolved = { resolution ->
+                    if (connectGeneration != generation) return@awaitHandshakeWithHardTimeout
+                    val resolvedName = resolution.selected.name.trim().ifBlank { cleanInitialHostName }
+                    val resolvedUuid = resolution.selected.uuid.trim().ifBlank { hostInstance.instanceId }
+                    val resolvedRelayUrl = "${originPrefix.trimEnd('/')}/r/$resolvedUuid"
+                    val resolvedHost = RemoteHostInstance(
+                        instanceId = resolvedUuid,
+                        hostname = resolvedName,
+                        version = resolution.selected.version,
+                        channel = RemoteConnectionChannel.CLOUD_RELAY,
+                        endpointUrl = resolvedRelayUrl,
+                        isOnline = resolution.selected.status.isReachable,
+                    )
+                    val resolvedPeers = resolution.allInstances.map { inst ->
+                        RemoteHostInstance(
+                            instanceId = inst.uuid,
+                            hostname = inst.name,
+                            version = inst.version,
+                            channel = RemoteConnectionChannel.CLOUD_RELAY,
+                            endpointUrl = "${originPrefix.trimEnd('/')}/r/${inst.uuid}",
+                            isOnline = inst.status.isReachable,
+                        )
+                    }
+                    _state.update { prev ->
+                        if (connectGeneration != generation) return@update prev
+                        prev.copy(
+                            activeHost = resolvedHost,
+                            knownHosts = mergeHostList(
+                                existing = prev.knownHosts.filterNot { it.instanceId == "unpaired" },
+                                incoming = listOf(resolvedHost) + resolvedPeers,
+                                markAbsentCloudRelayOffline = resolvedPeers.isNotEmpty(),
+                            ),
+                            availableRelayInstances = resolution.allInstances,
+                            activeAuthUser = resolution.matchedAuthUser.ifBlank { prev.activeAuthUser },
+                            statusText = "Syncing · $resolvedName...",
+                        )
+                    }
+                },
+            )
             if (connectGeneration != generation) {
                 candidate.close()
                 throw CancellationException("Connection superseded or cancelled")
             }
-            val finalHostName = handshake.resolvedHostname?.takeIf { it.isNotBlank() } ?: hostName
+            val finalHostName = handshake.resolvedHostname?.takeIf { it.isNotBlank() } ?: cleanInitialHostName
             val finalUuid = handshake.resolvedInstanceUuid?.takeIf { it.isNotBlank() } ?: hostInstance.instanceId
             val finalAuthUser = handshake.resolvedAuthUser ?: effectiveAuth ?: "0"
             if (candidate.hasObservedDirectCloudAccountUnavailable()) {
@@ -767,6 +989,7 @@ public class ConnectionDomainStore(
 
             replaceClient(candidate)
             reconnectAttempt = 0
+            isOptimisticInitialPairing = false
             startNetworkMonitoring()
 
             val relayHosts = handshake.availableRelayInstances.map { inst ->
@@ -842,7 +1065,7 @@ public class ConnectionDomainStore(
         } catch (e: Throwable) {
             val keepClientForDirectCloud = e !is CancellationException &&
                 e !is AntigravityRpcError.Unauthorized &&
-                (isRestoringSavedSession || _state.value.hasPairedBackend) &&
+                (isRestoringSavedSession || (_state.value.hasPairedBackend && !wasOptimisticInitial)) &&
                 connectGeneration == generation &&
                 activeClient() == null
             if (keepClientForDirectCloud) {
@@ -872,7 +1095,7 @@ public class ConnectionDomainStore(
                 candidate.close()
             }
             if (connectGeneration == generation) {
-                handleConnectFailure(hostInstance, e, isRestoringSavedSession)
+                handleConnectFailure(hostInstance, e, isRestoringSavedSession, wasOptimisticInitial)
             }
             throw e
         }
@@ -1721,13 +1944,19 @@ public class ConnectionDomainStore(
 
     public fun cancelPendingConnectionAttempt() {
         connectGeneration += 1
+        val rollbackOptimistic = isOptimisticInitialPairing && !_state.value.isConnected
+        if (rollbackOptimistic) {
+            isOptimisticInitialPairing = false
+        }
         _state.update { prev ->
             if (!prev.isConnecting && prev.lifecyclePhase !is ConnectionLifecyclePhase.Connecting) {
                 prev
             } else {
+                val keepPaired = prev.hasPairedBackend && !rollbackOptimistic
                 prev.copy(
+                    hasPairedBackend = keepPaired,
                     isConnecting = false,
-                    lifecyclePhase = if (prev.hasPairedBackend) {
+                    lifecyclePhase = if (keepPaired) {
                         ConnectionLifecyclePhase.OfflineBackoff(
                             attempt = reconnectAttempt,
                             nextRetrySeconds = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(
@@ -1738,7 +1967,7 @@ public class ConnectionDomainStore(
                     } else {
                         ConnectionLifecyclePhase.Disconnected
                     },
-                    statusText = if (prev.hasPairedBackend) {
+                    statusText = if (keepPaired) {
                         "Offline · ${prev.activeHost?.hostname ?: "Desktop"}"
                     } else {
                         "Connection cancelled"
@@ -1755,6 +1984,7 @@ public class ConnectionDomainStore(
         } ?: SapisidHashGenerator.DEFAULT_ORIGIN
         val prevAuthUser = _state.value.activeAuthUser
         connectGeneration += 1
+        isOptimisticInitialPairing = false
         stopNetworkMonitoring()
         replaceClient(null)
         reconnectAttempt = 0
@@ -1777,6 +2007,7 @@ public class ConnectionDomainStore(
     @Throws(Throwable::class)
     public suspend fun close() {
         connectGeneration += 1
+        isOptimisticInitialPairing = false
         stopNetworkMonitoring()
         replaceClient(null)
     }
@@ -1784,11 +2015,15 @@ public class ConnectionDomainStore(
     private suspend fun awaitHandshakeWithHardTimeout(
         candidate: AntigravityKmpRpcClient,
         allowCrossHostFallback: Boolean,
+        onRelayResolved: (suspend (RelayResolutionResult) -> Unit)? = null,
     ): BackendHandshakeResult {
         activeHandshakeClient = candidate
         val result = try {
             withTimeoutOrNull(handshakeHardTimeoutMs) {
-                candidate.verifyConnection(allowCrossHostFallback = allowCrossHostFallback)
+                candidate.verifyConnection(
+                    allowCrossHostFallback = allowCrossHostFallback,
+                    onRelayResolved = onRelayResolved,
+                )
             }
         } catch (e: CancellationException) {
             lastHandshakeDiagnostic = candidate.currentHandshakeDiagnostic()
@@ -1822,7 +2057,11 @@ public class ConnectionDomainStore(
         host: RemoteHostInstance,
         error: Throwable,
         isRestoringSavedSession: Boolean,
+        wasOptimisticInitial: Boolean = false,
     ) {
+        if (wasOptimisticInitial) {
+            isOptimisticInitialPairing = false
+        }
         val isAuthError = error is AntigravityRpcError.Unauthorized
         val errMsg = when (error) {
             is AntigravityRpcError.Unauthorized -> error.detail.ifBlank { "Authentication rejected (401/403). Please re-authenticate." }
@@ -1835,7 +2074,7 @@ public class ConnectionDomainStore(
         )
         reconnectAttempt += 1
         _state.update { prev ->
-            val keepPaired = isRestoringSavedSession || prev.hasPairedBackend
+            val keepPaired = isRestoringSavedSession || (prev.hasPairedBackend && !wasOptimisticInitial)
             val resolvedHost = if (keepPaired) {
                 val prevHost = prev.activeHost
                 val incomingIsPlaceholder = host.hostname.isBlank() ||
@@ -2050,6 +2289,33 @@ public class ConnectionDomainStore(
         internal const val KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
         internal const val DIRECT_CLOUD_UNAVAILABLE_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 22_000L
+
+        internal fun isRawUuidPlaceholder(raw: String?): Boolean {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return true
+            if (AntigravityCloudDetector.isStandardHyphenatedUuid(trimmed)) return true
+            val withoutV2 = if (trimmed.endsWith("-v2", ignoreCase = true)) {
+                trimmed.dropLast(3)
+            } else {
+                trimmed
+            }
+            return AntigravityCloudDetector.isStandardHyphenatedUuid(withoutV2)
+        }
+
+        internal fun friendlyPlaceholderHostName(
+            raw: String?,
+            channel: RemoteConnectionChannel,
+        ): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() ||
+                trimmed.equals("auto", ignoreCase = true) ||
+                trimmed.equals("unpaired", ignoreCase = true) ||
+                isRawUuidPlaceholder(trimmed)
+            ) {
+                return if (channel == RemoteConnectionChannel.CLOUD_RELAY) "Antigravity Desktop" else "Desktop"
+            }
+            return trimmed
+        }
 
         internal fun isBackendOfflineError(error: Throwable): Boolean {
             if (error is CancellationException) return false

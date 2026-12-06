@@ -6367,6 +6367,181 @@ class AdaptiveTrajectorySyncTest {
     }
 
     @Test
+    fun localProjectIdResolutionHealsPoisonedCacheRetriesTransientListFailureAndHonorsExplicitIdWithEmptyUri() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "mac-proj-heal-01"
+            val alphaProjId = "11111111-aaaa-4000-8000-000000000001"
+            val betaProjId = "22222222-bbbb-4000-8000-000000000002"
+            val validKey = "AI" + "zaSyHEALPROJ0000000000000000000000000"
+            val mutex = Mutex()
+            val startPayloads = mutableListOf<String>()
+            var listProjectsAttempts = 0
+            var failFirstListProjects = true
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook-A","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val rpcPath = (parsed[1] as JsonPrimitive).content
+                        val innerJson = CloudRelayJspbCodec.decodeBase64Flexible((parsed[2] as JsonPrimitive).content)?.decodeToString().orEmpty()
+                        when (rpcPath.substringAfterLast('/')) {
+                            "GetAllCascadeTrajectories" -> {
+                                // Simulate a stale/cross-project summary tagging alpha-repo URI with betaProjId
+                                respond(
+                                    content = encodeJspbProxyResponse(
+                                        """
+                                        {
+                                          "trajectorySummaries": {
+                                            "cas-poison-1": {
+                                              "summary": "Poisoned summary",
+                                              "stepCount": 2,
+                                              "status": "CASCADE_RUN_STATUS_IDLE",
+                                              "lastModifiedTime": "2026-04-12T10:00:00Z",
+                                              "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/workspace/alpha-repo"}],
+                                              "trajectoryMetadata": {"projectId": "$betaProjId"}
+                                            }
+                                          }
+                                        }
+                                        """.trimIndent(),
+                                    ),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "GetWorkspaceInfos" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/workspace/alpha-repo","displayName":"alpha-repo"},{"workspaceUri":"file:///Users/dev/workspace/beta-repo","displayName":"beta-repo"}]}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "ListProjects" -> {
+                                val shouldFail = mutex.withLock {
+                                    listProjectsAttempts += 1
+                                    failFirstListProjects && listProjectsAttempts == 1
+                                }
+                                if (shouldFail) {
+                                    respond(
+                                        content = """{"code":"unavailable","message":"transient timeout"}""",
+                                        status = HttpStatusCode.ServiceUnavailable,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{"projectIds":["$alphaProjId","$betaProjId"]}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            "ReadProject" -> {
+                                val reqObj = Json.parseToJsonElement(innerJson) as JsonObject
+                                val pid = (reqObj["id"] as JsonPrimitive).content
+                                val folderUri = if (pid == alphaProjId) {
+                                    "file:///Users/dev/workspace/alpha-repo"
+                                } else {
+                                    "file:///Users/dev/workspace/beta-repo"
+                                }
+                                val name = if (pid == alphaProjId) "alpha-repo" else "beta-repo"
+                                respond(
+                                    content = encodeJspbProxyResponse(
+                                        """{"project":{"id":"$pid","name":"$name","projectResources":{"resources":[{"gitFolder":{"folderUri":"$folderUri","gitBranch":"main"}}]}}}""",
+                                    ),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "StartCascade" -> {
+                                mutex.withLock { startPayloads.add(innerJson) }
+                                respond(
+                                    content = encodeJspbProxyResponse("""{"cascadeId":"cas-healed-ok"}"""),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "MacBook-A",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            // 1. Transient ListProjects 503 during initial StartCascade must NOT negative-cache for 30s;
+            //    the very next StartCascade retries ListProjects and resolves the exact alphaProjId.
+            client.startCascade(
+                workspaceUri = "file:///Users/dev/workspace/alpha-repo",
+                isCloud = false,
+                instanceUuidOverride = hostUuid,
+            )
+            assertEquals(1, mutex.withLock { listProjectsAttempts })
+            assertTrue(
+                mutex.withLock { startPayloads.last() }.contains(""""workspaceUris":["file:///Users/dev/workspace/alpha-repo"]"""),
+                "First call after transient ListProjects 503 falls back cleanly to workspaceUris",
+            )
+
+            // 2. Poison observed cache via GetAllCascadeTrajectories (alpha-repo URI tagged with betaProjId),
+            //    then startCascade must retry ListProjects + ReadProject, detect betaProjId belongs to beta-repo,
+            //    and heal alpha-repo -> alphaProjId!
+            client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                targetInstanceUuid = hostUuid,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = false,
+            )
+            client.startCascade(
+                workspaceUri = "file:///Users/dev/workspace/alpha-repo",
+                isCloud = false,
+                instanceUuidOverride = hostUuid,
+            )
+            assertEquals(2, mutex.withLock { listProjectsAttempts }, "Transient 503 must not write 30s negative cache")
+            val healedStart = mutex.withLock { startPayloads.last() }
+            assertTrue(
+                healedStart.contains(""""projectId":"$alphaProjId""""),
+                "Authoritative ReadProject URI mapping must heal cross-project poisoned observation, got: $healedStart",
+            )
+            assertFalse(healedStart.contains(betaProjId), "Must never route alpha-repo to betaProjId")
+
+            // 3. Explicit localProjectId with empty workspaceUri must still bind projectEnvConfig.projectId
+            client.startCascade(
+                workspaceUri = "",
+                isCloud = false,
+                localProjectId = alphaProjId,
+                instanceUuidOverride = hostUuid,
+            )
+            val explicitOnlyStart = mutex.withLock { startPayloads.last() }
+            assertTrue(
+                explicitOnlyStart.contains(""""projectId":"$alphaProjId""""),
+                "Explicit localProjectId must survive empty workspaceUri, got: $explicitOnlyStart",
+            )
+        }
+    }
+
+    @Test
     fun testLocalZeroStepCountFallsBackToGetCascadeTrajectoryAndStreamAgentStateUpdates() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cas-local-zero-known-1"

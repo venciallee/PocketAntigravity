@@ -234,7 +234,68 @@ def verify_companion_bridge_module():
     src = bridge_path.read_text(encoding="utf-8")
     for required in ("GetTurnDiff", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush", "GetCustomizationsCatalog", "SearchWorkspaceFiles"):
         assert_true(required in src, f"mac-companion-bridge.py missing handler {required}")
-    print("  ✓ mac-companion-bridge.py loads cleanly with all v2.33 VCS/Customizations handlers")
+
+    # Verify multi-window StartCascade backend routing (never blindly pinning to backends[0])
+    win_alpha = {"upstream_url": "http://127.0.0.1:41001", "ws_id": "file_Users_dev_workspace_alpha_repo", "is_hub": False}
+    win_beta = {"upstream_url": "http://127.0.0.1:41002", "ws_id": "file_Users_dev_workspace_beta_repo", "is_hub": False}
+    hub_backend = {"upstream_url": "http://127.0.0.1:41000", "ws_id": "", "is_hub": True}
+    backends = [win_alpha, win_beta, hub_backend]
+
+    chosen_by_proj = mod.select_backend_for_request(
+        backends=backends,
+        method="StartCascade",
+        req_obj={"projectEnvConfig": {"projectId": "proj-beta-uuid"}},
+        cascade_to_backend={},
+        workspace_to_backend={},
+        project_to_backend={"proj-beta-uuid": win_beta},
+        projects_by_id={},
+    )
+    assert_true(chosen_by_proj["upstream_url"] == win_beta["upstream_url"], f"Expected beta window via project_to_backend, got {chosen_by_proj}")
+
+    chosen_by_disk_proj = mod.select_backend_for_request(
+        backends=backends,
+        method="StartCascade",
+        req_obj={"projectEnvConfig": {"projectId": "proj-beta-disk"}},
+        cascade_to_backend={},
+        workspace_to_backend={"file:///users/dev/workspace/beta-repo": win_beta},
+        project_to_backend={},
+        projects_by_id={"proj-beta-disk": {"workspaceUri": "file:///Users/dev/workspace/beta-repo"}},
+    )
+    assert_true(chosen_by_disk_proj["upstream_url"] == win_beta["upstream_url"], f"Expected beta window via projects_by_id + workspace_to_backend, got {chosen_by_disk_proj}")
+
+    chosen_by_ws_id = mod.select_backend_for_request(
+        backends=backends,
+        method="StartCascade",
+        req_obj={"workspaceUris": ["file:///Users/dev/workspace/beta-repo"]},
+        cascade_to_backend={},
+        workspace_to_backend={},
+        project_to_backend={},
+        projects_by_id={},
+    )
+    assert_true(chosen_by_ws_id["upstream_url"] == win_beta["upstream_url"], f"Expected beta window via ws_id token match, got {chosen_by_ws_id}")
+
+    chosen_standalone = mod.select_backend_for_request(
+        backends=backends,
+        method="StartCascade",
+        req_obj={},
+        cascade_to_backend={},
+        workspace_to_backend={},
+        project_to_backend={},
+        projects_by_id={},
+    )
+    assert_true(chosen_standalone["upstream_url"] == hub_backend["upstream_url"], f"Expected hub backend for No Project StartCascade, got {chosen_standalone}")
+
+    chosen_followup = mod.select_backend_for_request(
+        backends=backends,
+        method="SendUserCascadeMessage",
+        req_obj={"cascadeId": "cas-pinned-beta"},
+        cascade_to_backend={"cas-pinned-beta": win_beta},
+        workspace_to_backend={},
+        project_to_backend={},
+        projects_by_id={},
+    )
+    assert_true(chosen_followup["upstream_url"] == win_beta["upstream_url"], f"Expected follow-up RPC pinned to cascade_to_backend, got {chosen_followup}")
+    print("  ✓ mac-companion-bridge.py loads cleanly with all v2.33 handlers & multi-window StartCascade routing")
 
 
 def verify_swift_contracts_and_isolation():
