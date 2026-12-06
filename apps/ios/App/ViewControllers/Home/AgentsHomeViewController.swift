@@ -1340,6 +1340,9 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var deleteTargetRow: DrawerConversationRow? = nil
     @State private var copiedFeedbackMessage: String? = nil
     @State private var copiedFeedbackTask: Task<Void, Never>? = nil
+    @State private var stickyTracker = DrawerStickyTracker()
+
+    private static let drawerScrollCoordinateSpace = "drawer-scroll"
 
     public init(
         store: AntigravitySessionStore,
@@ -1767,6 +1770,39 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
+            let sections = sidebarSections
+            let pinnedRows = pinnedConversations
+            let groupBy = store.displayOptions.groupBy
+            let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
+                ? []
+                : sections.projects.filter { store.isProjectPinned($0.id) }
+            let unpinnedProjects = (store.displayOptions.archivedOnly || groupBy == .none)
+                ? sections.projects
+                : sections.projects.filter { !store.isProjectPinned($0.id) }
+            let hasPinnedSection = !pinnedRows.isEmpty || !pinnedProjectGroups.isEmpty
+            let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
+            let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+            let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
+            let hasRecentsSection = groupBy != .none && !sections.recents.isEmpty
+
+            let validStickySections: Set<DrawerStickySectionKind> = {
+                var result: Set<DrawerStickySectionKind> = [.projects]
+                if hasPinnedSection { result.insert(.pinned) }
+                if hasRecentsSection && !isRecentsCollapsed { result.insert(.recents) }
+                return result
+            }()
+            let projectsById: [String: DrawerProjectGroup] = Dictionary(
+                uniqueKeysWithValues: (pinnedProjectGroups + unpinnedProjects).map { ($0.id, $0) }
+            )
+            let eligibleStickyProjectIds: Set<String> = Set(
+                (pinnedProjectGroups + unpinnedProjects)
+                    .filter { group in
+                        let collapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+                        return !collapsed && !group.conversations.isEmpty
+                    }
+                    .map(\.id)
+            )
+
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     // `+ New Conversation` Button
@@ -1832,202 +1868,117 @@ public struct AgentsSidebarDrawerPanelView: View {
                         }
                     }
 
-                    let sections = sidebarSections
-                    let groupBy = store.displayOptions.groupBy
-                    let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
-                        ? []
-                        : sections.projects.filter { store.isProjectPinned($0.id) }
-                    let unpinnedProjects = (store.displayOptions.archivedOnly || groupBy == .none)
-                        ? sections.projects
-                        : sections.projects.filter { !store.isProjectPinned($0.id) }
-
                     // Pinned Section (Individually Pinned Conversations + Pinned Projects)
-                    if !pinnedConversations.isEmpty || !pinnedProjectGroups.isEmpty {
-                        Text(lang.t("Pinned", "已置顶"))
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 16)
-                            .padding(.bottom, 4)
-                            .accessibilityIdentifier("sidebar-section-pinned")
+                    if hasPinnedSection {
+                        Color.clear.frame(height: 6)
 
-                        ForEach(pinnedConversations) { row in
-                            drawerConversationItem(row, indentLevel: 0)
-                                .onAppear {
-                                    store.requestPreloadForVisibleConversation(row.id)
+                        VStack(alignment: .leading, spacing: 2) {
+                            drawerPinnedSectionHeader(isSticky: false)
+                                .onGeometryChange(for: Double.self) { proxy in
+                                    Double(proxy.size.height)
+                                } action: { height in
+                                    stickyTracker.updateSectionHeaderHeight(.pinned, height: height)
                                 }
-                        }
 
-                        ForEach(pinnedProjectGroups) { group in
-                            drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
-                        }
-                    }
-
-                    // Projects / Conversations Section Header + Filter / New Project Actions
-                    HStack(spacing: 8) {
-                        Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-
-                        Spacer()
-
-                        Button {
-                            if let onOpenDisplayOptions {
-                                onOpenDisplayOptions()
-                            } else {
-                                store.presentedSheet = .displayOptions
-                            }
-                        } label: {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(lang.t("Display options", "显示选项"))
-                        .accessibilityIdentifier("btn-display-options")
-
-                        Button {
-                            if let onOpenNewProject {
-                                onOpenNewProject()
-                            } else {
-                                store.presentedSheet = .createProject
-                            }
-                        } label: {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(lang.t("New project", "新建项目"))
-                        .accessibilityIdentifier("btn-new-project")
-                    }
-                    .padding(.leading, 18)
-                    .padding(.trailing, 10)
-                    .padding(.top, 14)
-
-                    // Project Groups & Conversations honoring DisplayOptions.groupBy:
-                    // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
-                    // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
-                    // - `.none`: flat sorted conversation list without project or runtime grouping
-                    switch groupBy {
-                    case .project:
-                        ForEach(unpinnedProjects) { group in
-                            drawerProjectGroupSection(group, nestedUnderRuntime: false)
-                        }
-                    case .host:
-                        let localGroups = unpinnedProjects.filter { !$0.isCloud }
-                        let cloudGroups = unpinnedProjects.filter { $0.isCloud }
-
-                        if !localGroups.isEmpty {
-                            drawerRuntimeProjectSection(isCloud: false, groups: localGroups, topPadding: 6)
-                        }
-
-                        if !cloudGroups.isEmpty {
-                            drawerRuntimeProjectSection(
-                                isCloud: true,
-                                groups: cloudGroups,
-                                topPadding: localGroups.isEmpty ? 6 : 12
-                            )
-                        }
-                    case .none:
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(sections.flat) { row in
-                                drawerConversationItem(row, indentLevel: 0)
-                                    .onAppear {
-                                        store.requestPreloadForVisibleConversation(row.id)
+                            if !pinnedRows.isEmpty {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(pinnedRows) { row in
+                                        drawerConversationItem(row, indentLevel: 0)
+                                            .onAppear {
+                                                store.requestPreloadForVisibleConversation(row.id)
+                                            }
                                     }
+                                }
+                            }
+
+                            ForEach(pinnedProjectGroups) { group in
+                                drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
                             }
                         }
+                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                        } action: { bounds in
+                            stickyTracker.updateSectionBounds(.pinned, bounds: bounds)
+                        }
+                        .onDisappear {
+                            stickyTracker.removeSection(.pinned)
+                        }
+                    }
+
+                    // Projects / Conversations Section (Sticky Tier 1 + Nested Project Sticky Tier 2)
+                    Color.clear.frame(height: 6)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        drawerProjectsSectionHeader(groupBy: groupBy, isSticky: false)
+                            .onGeometryChange(for: Double.self) { proxy in
+                                Double(proxy.size.height)
+                            } action: { height in
+                                stickyTracker.updateSectionHeaderHeight(.projects, height: height)
+                            }
+
+                        // Project Groups & Conversations honoring DisplayOptions.groupBy:
+                        // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
+                        // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
+                        // - `.none`: flat sorted conversation list without project or runtime grouping
+                        switch groupBy {
+                        case .project:
+                            ForEach(unpinnedProjects) { group in
+                                drawerProjectGroupSection(group, nestedUnderRuntime: false)
+                            }
+                        case .host:
+                            let localGroups = unpinnedProjects.filter { !$0.isCloud }
+                            let cloudGroups = unpinnedProjects.filter { $0.isCloud }
+
+                            if !localGroups.isEmpty {
+                                drawerRuntimeProjectSection(isCloud: false, groups: localGroups, topPadding: 6)
+                            }
+
+                            if !cloudGroups.isEmpty {
+                                drawerRuntimeProjectSection(
+                                    isCloud: true,
+                                    groups: cloudGroups,
+                                    topPadding: localGroups.isEmpty ? 6 : 12
+                                )
+                            }
+                        case .none:
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(sections.flat) { row in
+                                    drawerConversationItem(row, indentLevel: 0)
+                                        .onAppear {
+                                            store.requestPreloadForVisibleConversation(row.id)
+                                        }
+                                }
+                            }
+                        }
+                    }
+                    .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                        let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                        return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                    } action: { bounds in
+                        stickyTracker.updateSectionBounds(.projects, bounds: bounds)
+                    }
+                    .onDisappear {
+                        stickyTracker.removeSection(.projects)
                     }
 
                     // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
-                    if groupBy != .none && !sections.recents.isEmpty {
-                        let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
-                        let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
-                        let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
+                    if hasRecentsSection {
+                        Color.clear.frame(height: 8)
+
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 2) {
-                                Button {
-                                    withAnimation(.snappy(duration: 0.2)) {
-                                        store.toggleProjectCollapsedPersisted(recentsGroupId)
-                                    }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Text(recentsDisplayName)
-                                            .font(.system(size: 13, weight: .regular))
-                                            .foregroundStyle(AntigravityTheme.textSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        if isRecentsCollapsed {
-                                            Text("\(sections.recents.count)")
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(AntigravityTheme.textMuted)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(AntigravityTheme.surfaceElevated)
-                                                )
-                                                .accessibilityIdentifier("project-collapsed-count-\(recentsGroupId)")
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("project-header-\(recentsGroupId)")
-                                .contextMenu {
-                                    Button {
-                                        if let onOpenConversation {
-                                            onOpenConversation("new-\(recentsTargetProjectId)")
-                                        } else {
-                                            store.isSidebarPresented = false
-                                            _ = store.createConversationInProject(recentsTargetProjectId)
-                                        }
-                                    } label: {
-                                        Label(lang.t("New Conversation", "新建对话"), systemImage: "plus.bubble")
-                                    }
-                                }
-
-                                Button {
-                                    withAnimation(.snappy(duration: 0.2)) {
-                                        store.toggleProjectCollapsedPersisted(recentsGroupId)
-                                    }
-                                } label: {
-                                    Image(systemName: isRecentsCollapsed ? "chevron.right" : "chevron.down")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.textMuted)
-                                        .frame(width: 32, height: 34)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(isRecentsCollapsed ? lang.t("Expand \(recentsDisplayName)", "展开 \(recentsDisplayName)") : lang.t("Collapse \(recentsDisplayName)", "收起 \(recentsDisplayName)"))
-                                .accessibilityIdentifier("btn-toggle-project-\(recentsGroupId)")
-
-                                Button {
-                                    if let onOpenConversation {
-                                        onOpenConversation("new-\(recentsTargetProjectId)")
-                                    } else {
-                                        store.isSidebarPresented = false
-                                        _ = store.createConversationInProject(recentsTargetProjectId)
-                                    }
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 15, weight: .regular))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .frame(width: 36, height: 34)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("btn-add-conv-\(recentsGroupId)")
+                            drawerRecentsSectionHeader(
+                                recentsGroupId: recentsGroupId,
+                                recentsDisplayName: recentsDisplayName,
+                                recentsCount: sections.recents.count,
+                                isRecentsCollapsed: isRecentsCollapsed,
+                                isSticky: false
+                            )
+                            .onGeometryChange(for: Double.self) { proxy in
+                                Double(proxy.size.height)
+                            } action: { height in
+                                stickyTracker.updateSectionHeaderHeight(.recents, height: height)
                             }
-                            .padding(.leading, 18)
-                            .padding(.trailing, 10)
-                            .padding(.top, 14)
 
                             if !isRecentsCollapsed {
                                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -2040,9 +1991,64 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 }
                             }
                         }
+                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                        } action: { bounds in
+                            stickyTracker.updateSectionBounds(.recents, bounds: bounds)
+                        }
+                        .onDisappear {
+                            stickyTracker.removeSection(.recents)
+                        }
                     }
                 }
                 .padding(.bottom, 16)
+            }
+            .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
+            .overlay(alignment: .top) {
+                DrawerStickyOverlayView(
+                    tracker: stickyTracker,
+                    validSections: validStickySections,
+                    eligibleProjectIds: eligibleStickyProjectIds,
+                    hairlineHeight: trailingHairlineWidth,
+                    tier1Content: { section in
+                        switch section {
+                        case .pinned:
+                            drawerPinnedSectionHeader(isSticky: true)
+                        case .projects:
+                            drawerProjectsSectionHeader(groupBy: groupBy, isSticky: true)
+                        case .recents:
+                            drawerRecentsSectionHeader(
+                                recentsGroupId: recentsGroupId,
+                                recentsDisplayName: recentsDisplayName,
+                                recentsCount: sections.recents.count,
+                                isRecentsCollapsed: isRecentsCollapsed,
+                                isSticky: true
+                            )
+                        }
+                    },
+                    tier2Content: { projectId, section in
+                        if let group = projectsById[projectId] {
+                            let isPinnedGroup = (section == .pinned)
+                            let isNested = !isPinnedGroup && groupBy == .host
+                            drawerProjectGroupHeaderRow(
+                                group,
+                                nestedUnderRuntime: isNested,
+                                isPinnedGroup: isPinnedGroup,
+                                isSticky: true
+                            )
+                            .overlay(alignment: .leading) {
+                                if isNested {
+                                    Rectangle()
+                                        .fill(AntigravityTheme.cardBorder)
+                                        .frame(width: 1)
+                                        .padding(.leading, 25.5)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                    }
+                )
             }
             .antigravitySoftVerticalScrollEdges()
 
@@ -2172,8 +2178,161 @@ public struct AgentsSidebarDrawerPanelView: View {
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
                 }
+            } else {
+                stickyTracker.reset()
             }
         }
+        .onChange(of: searchQuery) { _, _ in
+            stickyTracker.reset()
+        }
+    }
+
+    private func drawerPinnedSectionHeader(isSticky: Bool) -> some View {
+        HStack {
+            Text(lang.t("Pinned", "已置顶"))
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(AntigravityTheme.textSecondary)
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-pinned" : "sidebar-section-pinned")
+    }
+
+    private func drawerProjectsSectionHeader(groupBy: DisplayGroupBy, isSticky: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(AntigravityTheme.textSecondary)
+
+            Spacer()
+
+            Button {
+                if let onOpenDisplayOptions {
+                    onOpenDisplayOptions()
+                } else {
+                    store.presentedSheet = .displayOptions
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("Display options", "显示选项"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-display-options" : "btn-display-options")
+
+            Button {
+                if let onOpenNewProject {
+                    onOpenNewProject()
+                } else {
+                    store.presentedSheet = .createProject
+                }
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("New project", "新建项目"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-new-project" : "btn-new-project")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
+    }
+
+    private func drawerRecentsSectionHeader(
+        recentsGroupId: String,
+        recentsDisplayName: String,
+        recentsCount: Int,
+        isRecentsCollapsed: Bool,
+        isSticky: Bool
+    ) -> some View {
+        HStack(spacing: 2) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    store.toggleProjectCollapsedPersisted(recentsGroupId)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(recentsDisplayName)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isRecentsCollapsed {
+                        Text("\(recentsCount)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceElevated)
+                            )
+                            .accessibilityIdentifier(isSticky ? "sticky-project-collapsed-count-\(recentsGroupId)" : "project-collapsed-count-\(recentsGroupId)")
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-recents" : "project-header-\(recentsGroupId)")
+            .contextMenu {
+                Button {
+                    if let onOpenConversation {
+                        onOpenConversation("new-\(recentsTargetProjectId)")
+                    } else {
+                        store.isSidebarPresented = false
+                        _ = store.createConversationInProject(recentsTargetProjectId)
+                    }
+                } label: {
+                    Label(lang.t("New Conversation", "新建对话"), systemImage: "plus.bubble")
+                }
+            }
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    store.toggleProjectCollapsedPersisted(recentsGroupId)
+                }
+            } label: {
+                Image(systemName: isRecentsCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textMuted)
+                    .frame(width: 32, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isRecentsCollapsed ? lang.t("Expand \(recentsDisplayName)", "展开 \(recentsDisplayName)") : lang.t("Collapse \(recentsDisplayName)", "收起 \(recentsDisplayName)"))
+            .accessibilityIdentifier(isSticky ? "sticky-btn-toggle-project-\(recentsGroupId)" : "btn-toggle-project-\(recentsGroupId)")
+
+            Button {
+                if let onOpenConversation {
+                    onOpenConversation("new-\(recentsTargetProjectId)")
+                } else {
+                    store.isSidebarPresented = false
+                    _ = store.createConversationInProject(recentsTargetProjectId)
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 36, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(isSticky ? "sticky-btn-add-conv-\(recentsGroupId)" : "btn-add-conv-\(recentsGroupId)")
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
     }
 
     private func drawerRuntimeProjectSection(
@@ -2227,153 +2386,20 @@ public struct AgentsSidebarDrawerPanelView: View {
         isPinnedGroup: Bool = false
     ) -> some View {
         let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
-        let isProjectPinned = isPinnedGroup || store.isProjectPinned(group.id)
-        let leadingIconName: String = {
-            if nestedUnderRuntime {
-                return "folder"
-            }
-            return group.isCloud ? "cloud" : "laptopcomputer"
-        }()
-        let leadingIconTint: Color = group.isCloud
-            ? AntigravityTheme.accentPeriwinkle.opacity(0.88)
-            : AntigravityTheme.textSecondary
+        let isStickyEligible = !isCollapsed && !group.conversations.isEmpty
+        let parentSection: DrawerStickySectionKind = isPinnedGroup ? .pinned : .projects
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 2) {
-                Button {
-                    if !group.conversations.isEmpty {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            store.toggleProjectCollapsedPersisted(group.id)
-                        }
-                    } else if let onSelectProject {
-                        onSelectProject(group.id)
-                    } else {
-                        store.isSidebarPresented = false
-                        store.selectProject(group.id)
-                    }
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: leadingIconName)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(leadingIconTint)
-                            .frame(width: 20)
-                        Text(group.displayName)
-                            .font(.system(size: 15.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isPinnedGroup {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.88))
-                                .accessibilityIdentifier("project-pinned-badge-\(group.id)")
-                        }
-                        if isCollapsed && !group.conversations.isEmpty {
-                            Text("\(group.conversations.count)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textMuted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(AntigravityTheme.surfaceElevated)
-                                )
-                                .accessibilityIdentifier("project-collapsed-count-\(group.id)")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(group.isCloud ? "cloud" : "local")
-                .accessibilityIdentifier("project-header-\(group.id)")
-                .contextMenu {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            store.toggleProjectPinnedPersisted(group.id)
-                        }
-                    } label: {
-                        Label(
-                            isProjectPinned ? lang.t("Unpin Project", "取消置顶项目") : lang.t("Pin Project", "置顶项目"),
-                            systemImage: isProjectPinned ? "pin.slash" : "pin"
-                        )
-                    }
-
-                    Button {
-                        copyTextWithToast(group.displayName, label: lang.t("project name", "项目名称"))
-                    } label: {
-                        Label(lang.t("Copy Project Name", "复制项目名称"), systemImage: "doc.on.doc")
-                    }
-
-                    Divider()
-
-                    Button {
-                        if let onOpenConversation {
-                            onOpenConversation("new-\(group.id)")
-                        } else {
-                            store.isSidebarPresented = false
-                            _ = store.createConversationInProject(group.id)
-                        }
-                    } label: {
-                        Label(lang.t("New Conversation in Project", "在项目中新建会话"), systemImage: "plus.bubble")
-                    }
-
-                    Button {
-                        if let onOpenProjectCustomizations {
-                            onOpenProjectCustomizations(group.id)
-                        } else {
-                            store.isSidebarPresented = false
-                            store.openProjectCustomizations(projectId: group.id)
-                        }
-                    } label: {
-                        Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
-                    }
-
-                    if !group.isCloud {
-                        Button {
-                            store.revealProjectInFinder(group.id)
-                        } label: {
-                            Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
-                        }
-                    }
-                }
-
-                if !group.conversations.isEmpty {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            store.toggleProjectCollapsedPersisted(group.id)
-                        }
-                    } label: {
-                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.textMuted)
-                            .frame(width: 32, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isCollapsed ? lang.t("Expand \(group.displayName)", "展开 \(group.displayName)") : lang.t("Collapse \(group.displayName)", "收起 \(group.displayName)"))
-                    .accessibilityIdentifier("btn-toggle-project-\(group.id)")
-                }
-
-                Button {
-                    if let onOpenConversation {
-                        onOpenConversation("new-\(group.id)")
-                    } else {
-                        store.isSidebarPresented = false
-                        _ = store.createConversationInProject(group.id)
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("btn-add-conv-\(group.id)")
+            drawerProjectGroupHeaderRow(
+                group,
+                nestedUnderRuntime: nestedUnderRuntime,
+                isPinnedGroup: isPinnedGroup,
+                isSticky: false
+            )
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.size.height)
+            } action: { height in
+                stickyTracker.updateProjectHeaderHeight(id: group.id, height: height)
             }
-            .padding(.leading, nestedUnderRuntime ? 36 : 18)
-            .padding(.trailing, 10)
-            .padding(.top, 4)
 
             if !isCollapsed {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -2386,6 +2412,178 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
             }
         }
+        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+        } action: { bounds in
+            stickyTracker.updateProjectBounds(
+                id: group.id,
+                section: parentSection,
+                isStickyEligible: isStickyEligible,
+                bounds: bounds
+            )
+        }
+        .onChange(of: isStickyEligible) { _, eligible in
+            stickyTracker.updateProjectEligibility(id: group.id, isStickyEligible: eligible)
+        }
+        .onDisappear {
+            stickyTracker.removeProject(id: group.id)
+        }
+    }
+
+    private func drawerProjectGroupHeaderRow(
+        _ group: DrawerProjectGroup,
+        nestedUnderRuntime: Bool,
+        isPinnedGroup: Bool,
+        isSticky: Bool
+    ) -> some View {
+        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        let isProjectPinned = isPinnedGroup || store.isProjectPinned(group.id)
+        let leadingIconName: String = {
+            if nestedUnderRuntime {
+                return "folder"
+            }
+            return group.isCloud ? "cloud" : "laptopcomputer"
+        }()
+        let leadingIconTint: Color = group.isCloud
+            ? AntigravityTheme.accentPeriwinkle.opacity(0.88)
+            : AntigravityTheme.textSecondary
+        return HStack(spacing: 2) {
+            Button {
+                if !group.conversations.isEmpty {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.toggleProjectCollapsedPersisted(group.id)
+                    }
+                } else if let onSelectProject {
+                    onSelectProject(group.id)
+                } else {
+                    store.isSidebarPresented = false
+                    store.selectProject(group.id)
+                }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: leadingIconName)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(leadingIconTint)
+                        .frame(width: 20)
+                    Text(group.displayName)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isPinnedGroup {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.88))
+                            .accessibilityIdentifier(isSticky ? "sticky-project-pinned-badge-\(group.id)" : "project-pinned-badge-\(group.id)")
+                    }
+                    if isCollapsed && !group.conversations.isEmpty {
+                        Text("\(group.conversations.count)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceElevated)
+                            )
+                            .accessibilityIdentifier(isSticky ? "sticky-project-collapsed-count-\(group.id)" : "project-collapsed-count-\(group.id)")
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(group.isCloud ? "cloud" : "local")
+            .accessibilityIdentifier(isSticky ? "sticky-project-header-\(group.id)" : "project-header-\(group.id)")
+            .contextMenu {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.toggleProjectPinnedPersisted(group.id)
+                    }
+                } label: {
+                    Label(
+                        isProjectPinned ? lang.t("Unpin Project", "取消置顶项目") : lang.t("Pin Project", "置顶项目"),
+                        systemImage: isProjectPinned ? "pin.slash" : "pin"
+                    )
+                }
+
+                Button {
+                    copyTextWithToast(group.displayName, label: lang.t("project name", "项目名称"))
+                } label: {
+                    Label(lang.t("Copy Project Name", "复制项目名称"), systemImage: "doc.on.doc")
+                }
+
+                Divider()
+
+                Button {
+                    if let onOpenConversation {
+                        onOpenConversation("new-\(group.id)")
+                    } else {
+                        store.isSidebarPresented = false
+                        _ = store.createConversationInProject(group.id)
+                    }
+                } label: {
+                    Label(lang.t("New Conversation in Project", "在项目中新建会话"), systemImage: "plus.bubble")
+                }
+
+                Button {
+                    if let onOpenProjectCustomizations {
+                        onOpenProjectCustomizations(group.id)
+                    } else {
+                        store.isSidebarPresented = false
+                        store.openProjectCustomizations(projectId: group.id)
+                    }
+                } label: {
+                    Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
+                }
+
+                if !group.isCloud {
+                    Button {
+                        store.revealProjectInFinder(group.id)
+                    } label: {
+                        Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
+                    }
+                }
+            }
+
+            if !group.conversations.isEmpty {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.toggleProjectCollapsedPersisted(group.id)
+                    }
+                } label: {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                        .frame(width: 32, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isCollapsed ? lang.t("Expand \(group.displayName)", "展开 \(group.displayName)") : lang.t("Collapse \(group.displayName)", "收起 \(group.displayName)"))
+                .accessibilityIdentifier(isSticky ? "sticky-btn-toggle-project-\(group.id)" : "btn-toggle-project-\(group.id)")
+            }
+
+            Button {
+                if let onOpenConversation {
+                    onOpenConversation("new-\(group.id)")
+                } else {
+                    store.isSidebarPresented = false
+                    _ = store.createConversationInProject(group.id)
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(isSticky ? "sticky-btn-add-conv-\(group.id)" : "btn-add-conv-\(group.id)")
+        }
+        .padding(.leading, nestedUnderRuntime ? 36 : 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 2)
     }
 
     private func drawerPrimaryNavRow(
