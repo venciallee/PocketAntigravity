@@ -4779,28 +4779,37 @@ public class AntigravityKmpRpcClient(
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 0L && remote.createdAtEpochMs > 0L) {
             val deltaMs = kotlin.math.abs(cached.createdAtEpochMs - remote.createdAtEpochMs)
-            if (deltaMs <= 2_000L) return true
-            return false
+            return deltaMs <= 2_000L
         }
         return when (cached.type) {
             CortexStepType.USER_INPUT ->
-                cached.userInput == remote.userInput
+                !cached.userInput.isNullOrBlank() && cached.userInput == remote.userInput
             CortexStepType.VIEW_FILE, CortexStepType.LIST_DIRECTORY, CortexStepType.VIEW_CONTENT_CHUNK ->
-                cached.viewFile?.fileUri == remote.viewFile?.fileUri
+                !cached.viewFile?.fileUri.isNullOrBlank() && cached.viewFile?.fileUri == remote.viewFile?.fileUri
             CortexStepType.CODE_ACTION ->
-                cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+                !cached.codeAction?.targetFileUri.isNullOrBlank() && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
             CortexStepType.RUN_COMMAND ->
-                cached.runCommand?.commandLine == remote.runCommand?.commandLine
+                !cached.runCommand?.commandLine.isNullOrBlank() && cached.runCommand?.commandLine == remote.runCommand?.commandLine
             CortexStepType.SEARCH ->
-                cached.search?.query == remote.search?.query
+                !cached.search?.query.isNullOrBlank() && cached.search?.query == remote.search?.query
             CortexStepType.TASK_BOUNDARY ->
-                cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+                !cached.taskBoundary?.taskName.isNullOrBlank() && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
             CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER -> {
                 val cachedResp = cached.plannerResponse?.response.orEmpty()
                 val remoteResp = remote.plannerResponse?.response.orEmpty()
-                cachedResp.isEmpty() || remoteResp.startsWith(cachedResp.take(24))
+                if (cachedResp.isNotEmpty()) {
+                    remoteResp.startsWith(cachedResp.take(24))
+                } else {
+                    val cachedThinking = cached.plannerResponse?.thinking.orEmpty()
+                    val remoteThinking = remote.plannerResponse?.thinking.orEmpty()
+                    cachedThinking.isNotEmpty() && remoteThinking.startsWith(cachedThinking.take(24))
+                }
             }
-            else -> true
+            else -> {
+                val cachedSummary = cached.fallbackSummary?.trim().orEmpty()
+                val remoteSummary = remote.fallbackSummary?.trim().orEmpty()
+                cachedSummary.isNotEmpty() && cachedSummary == remoteSummary
+            }
         }
     }
 
@@ -4865,13 +4874,21 @@ public class AntigravityKmpRpcClient(
         if (!matchesAnchor) {
             return null
         }
+        val chronologyRegressed = deltaSteps.size >= 2 &&
+            deltaOffset > 0 &&
+            existingSteps[deltaOffset - 1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs + 60_000L < existingSteps[deltaOffset - 1].createdAtEpochMs
+        if (chronologyRegressed) {
+            return null
+        }
 
         val merged = ArrayList<CascadeStep>(deltaOffset + deltaSteps.size)
         for (i in 0 until deltaOffset) {
             merged.add(existingSteps[i])
         }
         merged.addAll(deltaSteps)
-        return merged
+        return CascadeStep.canonicalizeSteps(merged)
     }
 
     private data class SingleInstanceFetchOutcome(
@@ -7304,7 +7321,11 @@ public class AntigravityKmpRpcClient(
                         repairUnknownSteps = false,
                     )
                     if (tailSteps.isNotEmpty()) {
-                        val serverIgnoredOffset = tailOffset > 0 && tailSteps.size >= knownStepCount
+                        val serverIgnoredOffset = tailOffset > 0 && (
+                            tailSteps.size >= knownStepCount ||
+                                tailSteps.size > tailWindow + 4 ||
+                                (tailSteps.first().type == CortexStepType.USER_INPUT && tailSteps.size > tailWindow)
+                            )
                         if (serverIgnoredOffset) {
                             stateMutex.withLock {
                                 stepOffsetIgnoredHosts.add(hostKey)
@@ -7961,6 +7982,7 @@ public class AntigravityKmpRpcClient(
                         val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                             obj = frameObj,
                             cascadeId = cascadeId,
+                            requestedStartIndex = if (legacyBackendField == null) liveTailStartIndex else null,
                         )
                         if (decoded.totalLength != null) {
                             reportedTotalLength = decoded.totalLength
@@ -8166,6 +8188,7 @@ public class AntigravityKmpRpcClient(
                                     val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                                         obj = frameObj,
                                         cascadeId = cascadeId,
+                                        requestedStartIndex = if (!didRequestFullBackfill && !didRequestTailSlice) activeTailStartIndex else null,
                                     )
                                     if (decoded.hasMainTrajectoryUpdate) {
                                         sawMainTrajectory = true

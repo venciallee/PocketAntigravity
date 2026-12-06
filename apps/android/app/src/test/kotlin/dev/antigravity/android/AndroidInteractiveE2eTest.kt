@@ -5560,15 +5560,18 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val ninetyFourMinAgoMs = dev.antigravity.shared.protocol.currentTimeMillis() - 5_653_000L
         coordinator.chatStore.injectDebugSteps(
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
                     stepIndex = 199,
                     type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = ninetyFourMinAgoMs,
                     plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Starting tool verification.",
+                        response = "",
+                        thinking = "Stale historical thought from 94m ago",
                     ),
                 ),
                 CascadeStep(
@@ -5609,6 +5612,8 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Historical 94m-old zombie IN_PROGRESS thought step before trailing evidence must NEVER render stuck Thinking timer
+        composeRule.onNodeWithText("Thinking ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 

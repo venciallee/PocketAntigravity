@@ -1158,23 +1158,12 @@ public final class AntigravitySessionStore {
         if !incomingSteps.isEmpty {
             self.locallyCreatedEmptyCascadeIds.remove(cid)
             let existing = self.stepsByCascadeId[cid] ?? []
-            let rawMergedSteps: [CascadeStep]
-            if !existing.isEmpty,
-               let firstIncomingIdx = incomingSteps.first?.stepIndex,
-               firstIncomingIdx > 0,
-               (existing.first?.stepIndex ?? firstIncomingIdx) < firstIncomingIdx {
-                // Preserve earlier cached prefix when receiving a tail-first fast-paint slice
-                var byIdx: [Int: CascadeStep] = [:]
-                for step in existing where step.stepIndex < firstIncomingIdx {
-                    byIdx[step.stepIndex] = step
-                }
-                for step in incomingSteps {
-                    byIdx[step.stepIndex] = step
-                }
-                rawMergedSteps = byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
-            } else {
-                rawMergedSteps = incomingSteps
-            }
+            let rawMergedSteps = Self.mergeIncomingStepsPreservingCachedPrefix(
+                existing: existing,
+                incoming: incomingSteps,
+                totalLengthHint: update.totalLength,
+                isSnapshotComplete: update.isSnapshotComplete
+            )
             let mergedSteps = mergeRemoteStepsPreservingOptimisticTurn(
                 cascadeId: cid,
                 remoteSteps: rawMergedSteps
@@ -1290,7 +1279,8 @@ public final class AntigravitySessionStore {
             let reconciled = Self.reconcileSummaryStreamingStatus(
                 currentStatus: parsedRunStatus ?? self.summaries[sumIdx].status,
                 remoteSteps: currentSteps,
-                withinOptimisticSendWindow: withinOptimistic
+                withinOptimisticSendWindow: withinOptimistic,
+                explicitServerRunStatus: parsedRunStatus
             )
             if self.summaries[sumIdx].status != reconciled.status {
                 self.summaries[sumIdx].status = reconciled.status
@@ -1333,7 +1323,8 @@ public final class AntigravitySessionStore {
             let reconciled = Self.reconcileSummaryStreamingStatus(
                 currentStatus: parsedRunStatus ?? .done,
                 remoteSteps: currentSteps,
-                withinOptimisticSendWindow: withinOptimistic
+                withinOptimisticSendWindow: withinOptimistic,
+                explicitServerRunStatus: parsedRunStatus
             )
             let synthCloud = self.resolveEffectiveCloudRuntime(for: cid)
             let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: currentSteps)
@@ -1413,6 +1404,9 @@ public final class AntigravitySessionStore {
 
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
+        let canonical = CascadeStep.canonicalizeSteps(steps)
+        // Never overwrite disk cache with an incomplete tail-only partial slice.
+        guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
         let now = Date()
         let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
@@ -1428,17 +1422,17 @@ public final class AntigravitySessionStore {
             markStepsPersistedToDisk(steps, for: cascadeId, at: now)
             liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             Task {
-                await storeRef.saveProjectedSteps(steps, for: cascadeId)
+                await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             }
             return
         }
         liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
-            await storeRef.saveProjectedSteps(steps, for: cascadeId)
+            await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             await MainActor.run {
                 self?.markStepsPersistedToDisk(steps, for: cascadeId)
-                self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+                _ = self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }
     }

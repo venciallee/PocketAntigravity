@@ -428,19 +428,29 @@ public struct CascadeChatViewController: View {
         guard hiddenCount > 0 else { return }
 
         isLoadingOlderMessages = true
+        autoScrollSettleTask?.cancel()
+        autoScrollSettleTask = nil
+        isSettlingAutoScroll = false
+        store.isAutoScrollPinnedToBottom = false
         olderMessagesLoadTask?.cancel()
+
+        // Expand immediately without an artificial sleep so `anchorItemId` cannot go stale
+        // while the user is still flinging upward or live updates mutate the list.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            visibleTailLimit += 60
+        }
         olderMessagesLoadTask = Task { @MainActor in
-            if shouldAnimateLive {
-                try? await Task.sleep(for: .milliseconds(280))
-            }
-            guard !Task.isCancelled else { return }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                visibleTailLimit += 60
-            }
             if let anchorItemId {
-                DispatchQueue.main.async {
+                await Task.yield()
+                guard !Task.isCancelled else {
+                    isLoadingOlderMessages = false
+                    return
+                }
+                var snapTx = Transaction()
+                snapTx.disablesAnimations = true
+                withTransaction(snapTx) {
                     scrollProxy.scrollTo(anchorItemId, anchor: .top)
                 }
             }
@@ -601,14 +611,14 @@ public struct CascadeChatViewController: View {
                                                 }
                                             }
 
-                                            let lastRenderedItemId = renderedItems.last?.id
+                                            let trailingDisplayItemId = allDisplayItems.last?.id
                                             let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
-                                                isTrailingItem: true,
+                                                isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
                                                 isSessionStreaming: store.isCascadeStreaming
                                             ) ?? false
 
                                             ForEach(renderedItems) { item in
-                                                let isTrailingItem = item.id == lastRenderedItemId
+                                                let isTrailingItem = (item.id == trailingDisplayItemId)
                                                 Group {
                                                     switch item {
                                                     case .single(let step):
