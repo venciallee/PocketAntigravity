@@ -375,7 +375,7 @@ class CoreModelParityTest {
         assertEquals(1, diffs.size)
         assertEquals("dev/app/Router.kt", diffs[0].filePath)
 
-        val revertPreviews = buildRevertFilePreviews(listOf(thought1, singleEdit, placeholderEdit), targetStepIndex = 0)
+        val revertPreviews = deriveLocalRevertFilePreviews(listOf(thought1, singleEdit, placeholderEdit), targetStepIndex = 0)
         assertEquals(1, revertPreviews.size)
         assertEquals("file:///Users/dev/app/Router.kt", revertPreviews[0].fileUri)
     }

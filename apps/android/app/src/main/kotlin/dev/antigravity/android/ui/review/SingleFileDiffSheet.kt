@@ -117,11 +117,12 @@ fun SingleFileDiffSheet(
     val displayPath = remember(effectiveFilePath, hasValidFilePath) {
         if (hasValidFilePath) FilePatchDiff.cleanDisplayFilePath(effectiveFilePath) else ""
     }
-    val fileName = remember(displayPath, hasValidFilePath) {
+    val fallbackTitle = tr("File change", "文件变更")
+    val fileName = remember(displayPath, hasValidFilePath, fallbackTitle) {
         if (hasValidFilePath) {
             displayPath.substringAfterLast('/').ifBlank { displayPath }
         } else {
-            tr("File change", "文件变更")
+            fallbackTitle
         }
     }
     val matchedCodeAction = remember(matchedStep, chatState.activeSteps, effectiveFilePath, hasValidFilePath) {
