@@ -122,6 +122,7 @@ fun SettingsAndCustomizationsScreen(
     onScanNewQr: () -> Unit = onOpenPairing,
     onExitDemoMode: () -> Unit = onOpenPairing,
     onBack: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
@@ -234,6 +235,7 @@ fun SettingsAndCustomizationsScreen(
             isDemoMode = isDemoMode,
             showDisconnectAction = connectionState.hasPairedBackend || isDemoMode || coordinator.isVerificationMode,
             onBack = { showMoreSubpage = false },
+            onRequestNotificationPermission = onRequestNotificationPermission,
             onDisconnect = {
                 if (isDemoMode) {
                     onExitDemoMode()
@@ -1027,6 +1029,7 @@ private fun SettingsMoreSubpage(
     isDemoMode: Boolean = false,
     showDisconnectAction: Boolean = true,
     onBack: () -> Unit,
+    onRequestNotificationPermission: () -> Unit = {},
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1352,6 +1355,9 @@ private fun SettingsMoreSubpage(
             checked = appearance.notificationsEnabled,
             onCheckedChange = { enabled ->
                 coordinator.settingsStore.updateAppearance { it.copy(notificationsEnabled = enabled) }
+                if (enabled) {
+                    onRequestNotificationPermission()
+                }
             },
             testTag = "switch-notif-approval",
         )
@@ -1370,6 +1376,9 @@ private fun SettingsMoreSubpage(
             checked = appearance.liveUpdatesEnabled,
             onCheckedChange = { enabled ->
                 coordinator.settingsStore.updateAppearance { it.copy(liveUpdatesEnabled = enabled) }
+                if (enabled) {
+                    onRequestNotificationPermission()
+                }
             },
             testTag = "switch-notif-live-updates",
         )

@@ -9224,20 +9224,27 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        val effectiveLocalProjectId: String? = if (!isCloudRequest &&
-            workspaceUri.isNotEmpty() &&
-            !AntigravityCloudDetector.isGenericContainerUri(workspaceUri) &&
-            !AntigravityCloudDetector.isPlaygroundScratchUri(workspaceUri)
-        ) {
-            val explicitLocal = localProjectId?.trim()?.takeIf {
-                it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+        val explicitLocal = if (!isCloudRequest) {
+            localProjectId?.trim()?.takeIf {
+                it.isNotEmpty() &&
+                    !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true) &&
+                    !AntigravityCloudDetector.isNoProjectSlug(it)
             }
-            explicitLocal ?: resolveLocalProjectIdForWorkspace(
+        } else {
+            null
+        }
+        val isScratchOrContainerWorkspace = workspaceUri.isNotEmpty() && (
+            AntigravityCloudDetector.isGenericContainerUri(workspaceUri) ||
+                AntigravityCloudDetector.isPlaygroundScratchUri(workspaceUri)
+            )
+        val effectiveLocalProjectId: String? = when {
+            isCloudRequest || isScratchOrContainerWorkspace -> null
+            explicitLocal != null -> explicitLocal
+            workspaceUri.isNotEmpty() -> resolveLocalProjectIdForWorkspace(
                 workspaceUri = workspaceUri,
                 instanceUuidOverride = instanceUuidOverride,
             )
-        } else {
-            null
+            else -> null
         }
         val localProjEnvUnsupported = if (!isCloudRequest && effectiveLocalProjectId != null) {
             stateMutex.withLock {
@@ -11292,11 +11299,7 @@ public class AntigravityKmpRpcClient(
             throw c
         } catch (e: Throwable) {
             val localFallback = deriveLocalRevertFilePreviews(cachedSteps, stepIndex)
-            val errMsg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                null
-            } else {
-                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
-            }
+            val errMsg = formatRevertPreviewFallbackError(e, hasLocalFiles = localFallback.isNotEmpty())
             RevertPreviewResult(
                 files = localFallback,
                 errorMessage = errMsg,
@@ -11304,6 +11307,24 @@ public class AntigravityKmpRpcClient(
                 isDerivedLocally = true,
             )
         }
+    }
+
+    private fun formatRevertPreviewFallbackError(
+        error: Throwable,
+        hasLocalFiles: Boolean,
+    ): String? {
+        if (ProtocolCompatibilityEngine.isMethodUnimplementedError(error)) return null
+        val raw = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        val lower = raw.lowercase()
+        if (lower.contains("step_index out of bounds") || lower.contains("out of bounds")) {
+            return if (hasLocalFiles) null else "Preview unavailable while this turn is syncing."
+        }
+        val cleaned = raw
+            .replace(Regex("""\s*\(error ID:[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^HTTP\s+\d+:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^failed to get revert preview:\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return cleaned.ifEmpty { "Preview unavailable." }
     }
 
     /**
@@ -12584,16 +12605,17 @@ public class AntigravityKmpRpcClient(
         val base = extractLocalWorkspaceBasename(normUri)
         val nameKey = if (base.isNotEmpty()) "$hostKey|$base" else null
 
-        val cached = stateMutex.withLock {
-            cachedLocalProjectIdByHostAndUri[uriKey]
-                ?: nameKey?.let { cachedLocalProjectIdByHostAndName[it] }
+        val (cachedExact, hasAuthoritativeIndex) = stateMutex.withLock {
+            val lastFetch = lastLocalProjectFetchMsByHost[hostKey] ?: 0L
+            val fresh = lastFetch > 0L && (currentTimeMillis() - lastFetch) < 30_000L
+            cachedLocalProjectIdByHostAndUri[uriKey] to fresh
         }
-        if (!cached.isNullOrBlank()) return cached
+        if (!cachedExact.isNullOrBlank() && hasAuthoritativeIndex) return cachedExact
 
         ensureLocalProjectIndex(
             instanceUuidOverride = instanceUuidOverride,
             forceRefresh = false,
-            perCallTimeoutMs = 3_500L,
+            perCallTimeoutMs = 6_000L,
         )
         return stateMutex.withLock {
             cachedLocalProjectIdByHostAndUri[uriKey]
@@ -12604,7 +12626,7 @@ public class AntigravityKmpRpcClient(
     private suspend fun ensureLocalProjectIndex(
         instanceUuidOverride: String? = null,
         forceRefresh: Boolean = false,
-        perCallTimeoutMs: Long = 5_000L,
+        perCallTimeoutMs: Long = 6_000L,
     ) {
         val hostKey = hostCapabilityKey(instanceUuidOverride)
         val nowMs = currentTimeMillis()
@@ -12631,7 +12653,8 @@ public class AntigravityKmpRpcClient(
         }.getOrNull()
         val fetchedAtMs = currentTimeMillis()
         if (listResp == null) {
-            stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
+            // Do not negative-cache transient timeouts or network errors for 30s;
+            // unsupported 501 hosts are already cached in `capabilityProfilesByHost`.
             return
         }
         val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
@@ -12640,7 +12663,7 @@ public class AntigravityKmpRpcClient(
                     s.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(s)
                 }
             }
-            ?.take(32)
+            ?.take(64)
             .orEmpty()
         if (ids.isEmpty()) {
             stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
@@ -12687,14 +12710,15 @@ public class AntigravityKmpRpcClient(
             }
             resolvedEntries.addAll(batchResults)
         }
-        val liveIdSet = ids.toSet()
         stateMutex.withLock {
             val bestReadByUri = linkedMapOf<String, ResolvedLocalProject>()
+            val idsByNormUri = linkedMapOf<String, MutableSet<String>>()
             for (entry in resolvedEntries) {
                 cachedLocalProjectNameById[entry.id] = entry.name
                 cachedLocalProjectIdByName[entry.name.lowercase()] = entry.id
                 val normUri = entry.normalizedFolderUri
                 if (!normUri.isNullOrEmpty()) {
+                    idsByNormUri.getOrPut(normUri) { linkedSetOf() }.add(entry.id)
                     val existingBest = bestReadByUri[normUri]
                     if (existingBest == null || entry.updatedAtMs >= existingBest.updatedAtMs) {
                         bestReadByUri[normUri] = entry
@@ -12704,8 +12728,9 @@ public class AntigravityKmpRpcClient(
             for ((normUri, entry) in bestReadByUri) {
                 val uriKey = "$hostKey|$normUri"
                 val existingObservedId = cachedLocalProjectIdByHostAndUri[uriKey]
+                val matchingIdsForUri = idsByNormUri[normUri].orEmpty()
                 val hasActiveObserved = existingObservedId != null &&
-                    existingObservedId in liveIdSet &&
+                    existingObservedId in matchingIdsForUri &&
                     observedLocalProjectUpdatedMsByHostAndUri.containsKey(uriKey)
                 val chosenId = if (hasActiveObserved) existingObservedId!! else entry.id
                 cachedLocalProjectIdByHostAndUri[uriKey] = chosenId
@@ -12714,13 +12739,14 @@ public class AntigravityKmpRpcClient(
                     cachedLocalProjectIdByHostAndName["$hostKey|$base"] = chosenId
                 }
                 val lowerName = entry.name.trim().lowercase()
-                if (lowerName.isNotEmpty() && !cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$lowerName")) {
+                if (lowerName.isNotEmpty() && (!cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$lowerName") || !hasActiveObserved)) {
                     cachedLocalProjectIdByHostAndName["$hostKey|$lowerName"] = chosenId
                 }
             }
-            lastLocalProjectFetchMsByHost[hostKey] = currentTimeMillis()
             if (resolvedEntries.isNotEmpty()) {
-                lastLocalProjectFetchMs = currentTimeMillis()
+                val finishedAtMs = currentTimeMillis()
+                lastLocalProjectFetchMsByHost[hostKey] = finishedAtMs
+                lastLocalProjectFetchMs = finishedAtMs
             }
         }
     }

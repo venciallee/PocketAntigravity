@@ -131,6 +131,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -287,13 +288,23 @@ fun AgentsHomeScreen(
     LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
         if (isExplicitNoProjectSelected) {
             if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                coordinator.workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = hostScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return@LaunchedEffect
         }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
-            coordinator.workspaceStore.selectProject(targetProject.id)
+            coordinator.workspaceStore.selectProject(
+                projectId = targetProject.id,
+                hostScope = hostScope,
+                persist = false,
+                isFallback = true,
+            )
         }
     }
     val isConnectingToHost = !coordinator.isVerificationMode &&
@@ -591,6 +602,7 @@ fun AgentsHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1092,7 +1104,11 @@ fun AgentsHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .antigravityDismissKeyboardOnTap(
+                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                )
+                                .padding(horizontal = 32.dp)
+                                .testTag("home-hero-canvas"),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (showGreeting) {
@@ -1281,7 +1297,7 @@ fun AgentsHomeScreen(
                                         },
                                         onClick = {
                                             projectMenuExpanded = false
-                                            coordinator.workspaceStore.selectProject(
+                                            coordinator.selectProjectForCurrentScope(
                                                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
                                             )
                                         },
@@ -1386,7 +1402,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1451,7 +1467,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
