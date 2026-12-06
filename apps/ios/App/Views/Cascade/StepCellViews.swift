@@ -1886,9 +1886,40 @@ public struct CascadeStepCellView: View {
                 }
             }
 
-            // Guarantee EVERY waiting/blocked step renders its interactive approval or question entry point.
+            // Render interactive approval inline in static ESDD verification mode or for question gates;
+            // in live mode, the active approval prompt is docked cleanly above the composer (matching Antigravity Browser)
+            // while the step inside the transcript displays a calm status line with zero duplicate buttons.
             if let waitingReq = effectiveWaitingReq {
-                StepInlineApprovalCardView(store: store, step: step, requested: waitingReq)
+                let isDockedLiveApproval = shouldAnimateLive
+                    && store.pendingWaitingStep?.stepIndex == step.stepIndex
+                    && waitingReq.kind != .askQuestion
+                    && waitingReq.kind != .elicitation
+                if isDockedLiveApproval {
+                    let activityTitle: String = {
+                        if let desc = waitingReq.permission?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !desc.isEmpty {
+                            return desc
+                        }
+                        if let summary = step.displayToolSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !summary.isEmpty {
+                            return summary
+                        }
+                        return lang.t("Action pending approval", "等待操作审批")
+                    }()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(activityTitle)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(2)
+                        Text(lang.t("Waiting for user input.", "等待你的确认。"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityIdentifier("row-step-waiting-status-\(step.stepIndex)")
+                } else {
+                    StepInlineApprovalCardView(store: store, step: step, requested: waitingReq)
+                }
             }
         }
         .sheet(

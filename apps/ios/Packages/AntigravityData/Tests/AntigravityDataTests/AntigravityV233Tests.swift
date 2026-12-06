@@ -2921,6 +2921,132 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[0].thumbnailBase64Data, "thumb1=")
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
     }
+
+    // MARK: - Waiting Summary Decoding, Preload Hydration & Approval Display Formatting
+
+    @MainActor
+    func testWaitingStepsSummaryDecodingAndPreloadHydrationProtection() {
+        // 1. JSON summary decoder recognizes proto field 8 (`waitingSteps`) & `needsInput` even when primary runStatus is IDLE
+        let waitingStepsPayload: JSONValue = .object([
+            "cascadeId": .string("cas-sidecar-wait"),
+            "summary": .string("Daily water reminder"),
+            "status": .string("CASCADE_RUN_STATUS_IDLE"),
+            "stepCount": .int(6),
+            "waitingSteps": .array([
+                .object([
+                    "stepIndex": .int(5),
+                    "requestedInteraction": .object([
+                        "permission": .object([
+                            "action": .string("write_file"),
+                            "target": .string("/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json")
+                        ])
+                    ])
+                ])
+            ])
+        ])
+        let decoded = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-sidecar-wait",
+            value: waitingStepsPayload
+        )
+        XCTAssertEqual(decoded?.status, .waiting)
+        XCTAssertEqual(
+            decoded?.pendingInteractionTitle,
+            "write_file(/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json)"
+        )
+
+        // 2. ApprovalDisplayFormatter formats Antigravity-Browser-aligned question titles and clean `~/` paths
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.abbreviateHomePath("/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"),
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json"
+        )
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.permissionQuestionTitle(
+                action: "write_file",
+                fallbackDescription: "Writing sidecar.json",
+                language: .english
+            ),
+            "Allow write access to this path?"
+        )
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.formattedPermissionTarget(
+                action: "write_file",
+                target: "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"
+            ),
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json"
+        )
+
+        // 3. Background step hydration promotes `.waiting` on summary and protects it from stale IDLE Jetbox events
+        let store = AntigravitySessionStore.makeLiveStore()
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let idleSummary = CascadeSummary(
+            cascadeId: "cas-preload-wait",
+            title: "Daily water reminder",
+            projectSlug: "Recents",
+            workspaceUri: "",
+            status: .unspecified,
+            stepCount: 4,
+            updatedAt: baseDate,
+            isUnread: false,
+            hasResolvedTitle: true
+        )
+        store.summaries = [idleSummary]
+        let steps = [
+            CascadeStep(
+                cascadeId: "cas-preload-wait",
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "/automation remind me at 9pm"
+            ),
+            CascadeStep(
+                cascadeId: "cas-preload-wait",
+                stepIndex: 1,
+                type: .generic,
+                status: .waiting,
+                requestedInteraction: RequestedInteraction(
+                    kind: .permission,
+                    permission: PermissionInteractionSpec(
+                        action: "write_file",
+                        target: "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json",
+                        actionDescription: "Writing sidecar.json"
+                    )
+                )
+            )
+        ]
+        store.applyHydratedMetadataIfNeeded(cascadeId: "cas-preload-wait", steps: steps, persist: false)
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+        XCTAssertEqual(store.summaries.first?.pendingInteractionTitle, "Writing sidecar.json")
+        XCTAssertTrue(store.summaries.first?.isUnread == true)
+
+        // Stale IDLE push at same stepCount & timestamp must preserve `.waiting`
+        let staleJetboxEvent: [String: JSONValue] = [
+            "updates": .object([
+                "cas-preload-wait": .object([
+                    "summary": .string("Daily water reminder"),
+                    "status": .string("CASCADE_RUN_STATUS_IDLE"),
+                    "stepCount": .int(4),
+                    "lastModifiedTime": .string(ISO8601DateFormatter().string(from: baseDate))
+                ])
+            ])
+        ]
+        store.applyJetboxSummaryEvent(staleJetboxEvent)
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+
+        // Advancing stepCount clears `.waiting` cleanly
+        let advancedEvent: [String: JSONValue] = [
+            "updates": .object([
+                "cas-preload-wait": .object([
+                    "summary": .string("Daily water reminder"),
+                    "status": .string("CASCADE_RUN_STATUS_DONE"),
+                    "stepCount": .int(5),
+                    "lastModifiedTime": .string(ISO8601DateFormatter().string(from: baseDate.addingTimeInterval(10)))
+                ])
+            ])
+        ]
+        store.applyJetboxSummaryEvent(advancedEvent)
+        XCTAssertEqual(store.summaries.first?.status, .done)
+        XCTAssertNil(store.summaries.first?.pendingInteractionTitle)
+    }
 }
 
 private final class PluginSyncMockURLProtocol: URLProtocol {

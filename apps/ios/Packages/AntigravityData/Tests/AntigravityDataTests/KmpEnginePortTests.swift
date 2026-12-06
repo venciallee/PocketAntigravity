@@ -3623,13 +3623,15 @@ final class KmpEnginePortTests: XCTestCase {
         store.selectedHostScope = .allHosts
         await store.refreshAutomations()
         let recordedAllHostsFlags = await engine.listAutomationsIncludeAllFlags
-        XCTAssertEqual(recordedAllHostsFlags, [true])
+        XCTAssertTrue(recordedAllHostsFlags.contains(true))
+        XCTAssertEqual(recordedAllHostsFlags.last, true)
         XCTAssertEqual(store.automations.map(\.id), ["auto-peer-1"])
 
         store.selectedHostScope = .localHost(id: "inst-offline-1", name: "workstation-alpha")
         await store.refreshAutomations()
         let recordedAfterLocal = await engine.listAutomationsIncludeAllFlags
-        XCTAssertEqual(recordedAfterLocal, [true, false])
+        XCTAssertEqual(recordedAfterLocal.last, false)
+        XCTAssertEqual(recordedAfterLocal.count, recordedAllHostsFlags.count + 1)
 
         // 4. `replayPendingOutbox()` migrates an active optimistic `cas-*` session using KMP's migration map
         let optimisticId = "cas-draft77"

@@ -1024,17 +1024,17 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "New assistant reply from PC must automatically appear on iOS"
         )
 
-        // 2c. Inject outside-workspace `list_dir` permission gate -> verify BOTH inline approval card AND status strip Approve button appear, then tap Allow Once!
+        // 2c. Inject outside-workspace `list_dir` permission gate -> verify a single docked Antigravity-Browser-style
+        //     approval card appears above the composer (no duplicate status strip Approve button), then tap Submit!
         let waitingStepIdx = server.injectWaitingPermissionStep(cascadeId: "cid-sample-review")
-        let statusApproveButton = app.buttons["btn-status-review-approval"]
-        XCTAssertTrue(
-            statusApproveButton.waitForExistence(timeout: 12),
-            "Waiting permission step must surface an immediately tappable Approve pill in the status strip"
-        )
         let inlineApproveButton = app.buttons["btn-step-approve-\(waitingStepIdx)"]
         XCTAssertTrue(
-            inlineApproveButton.waitForExistence(timeout: 6),
-            "Waiting permission step must render its inline Allow Once button inside the chat stream"
+            inlineApproveButton.waitForExistence(timeout: 12),
+            "Waiting permission step must render its docked Submit approval button above the composer"
+        )
+        XCTAssertFalse(
+            app.buttons["btn-status-review-approval"].exists,
+            "Live approval must not render a duplicate Approve pill below the approval card"
         )
         inlineApproveButton.tap()
         XCTAssertTrue(
