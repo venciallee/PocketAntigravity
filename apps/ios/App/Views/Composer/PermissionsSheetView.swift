@@ -629,6 +629,8 @@ public struct SlashCommandMenuOverlayView: View {
                 Button {
                     if let onSelectCommand {
                         onSelectCommand(item.cmd)
+                    } else if store.activeRoute == .tabRoot {
+                        store.homeDraftText = "\(item.cmd) "
                     } else {
                         store.composerDraftText = "\(item.cmd) "
                     }
@@ -678,6 +680,8 @@ public struct SlashCommandMenuOverlayView: View {
                     Button {
                         if let onSelectCommand {
                             onSelectCommand(item.cmd)
+                        } else if store.activeRoute == .tabRoot {
+                            store.homeDraftText = "\(item.cmd) "
                         } else {
                             store.composerDraftText = "\(item.cmd) "
                         }

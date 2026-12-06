@@ -3366,6 +3366,134 @@ def create_bridge_server(
 
             req_obj = self._parse_json(raw_body)
 
+            if method == "GetLocalUserInfo":
+                home_dir = Path.home().resolve()
+                self._write_json(
+                    200,
+                    {
+                        "username": os.environ.get("USER") or home_dir.name,
+                        "homeDirUri": home_dir.as_uri(),
+                        "machineType": sys.platform,
+                    },
+                )
+                return
+
+            if method == "ReadDir":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else (raw_uri or str(Path.home()))
+                target_path = Path(target_path_str).expanduser()
+                if not target_path.exists():
+                    self._write_json(404, {"code": "not_found", "message": f"No such directory: {target_path}"})
+                    return
+                if not target_path.is_dir():
+                    self._write_json(400, {"code": "failed_precondition", "message": f"Not a directory: {target_path}"})
+                    return
+                entries = []
+                try:
+                    for child in sorted(target_path.iterdir(), key=lambda p: p.name.lower()):
+                        try:
+                            if child.is_dir():
+                                ftype = "FILE_TYPE_DIRECTORY"
+                            elif child.is_symlink():
+                                ftype = "FILE_TYPE_SYMLINK"
+                            else:
+                                ftype = "FILE_TYPE_FILE"
+                            entries.append({"uri": child.as_uri(), "fileType": ftype})
+                        except OSError:
+                            continue
+                except PermissionError:
+                    self._write_json(403, {"code": "permission_denied", "message": f"Permission denied: {target_path}"})
+                    return
+                self._write_json(200, {"entries": entries})
+                return
+
+            if method == "StatUri":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                if not target_path_str:
+                    self._write_json(400, {"code": "invalid_argument", "message": "Missing uri"})
+                    return
+                target_path = Path(target_path_str).expanduser()
+                if not target_path.exists():
+                    self._write_json(404, {"code": "not_found", "message": f"No such file or directory: {target_path}"})
+                    return
+                ftype = "FILE_TYPE_DIRECTORY" if target_path.is_dir() else "FILE_TYPE_FILE"
+                self._write_json(
+                    200,
+                    {
+                        "fileType": ftype,
+                        "normalizedUri": target_path.resolve().as_uri(),
+                    },
+                )
+                return
+
+            if method == "CreateDirectory":
+                raw_uri = str(req_obj.get("uri") or "").strip()
+                target_path_str = urllib.parse.unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                if not target_path_str:
+                    self._write_json(400, {"code": "invalid_argument", "message": "Missing uri"})
+                    return
+                target_path = Path(target_path_str).expanduser().resolve()
+                allowed_roots = [Path.home().resolve(), Path(state.workspace_root).resolve()]
+                if not any(target_path == r or r in target_path.parents for r in allowed_roots):
+                    self._write_json(
+                        403,
+                        {
+                            "code": "permission_denied",
+                            "message": "Directory creation is restricted to your home or workspace folder.",
+                        },
+                    )
+                    return
+                if target_path.exists() and not target_path.is_dir():
+                    self._write_json(409, {"code": "already_exists", "message": f"A file already exists at {target_path}"})
+                    return
+                try:
+                    target_path.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    self._write_json(500, {"code": "internal", "message": str(exc)})
+                    return
+                self._write_json(200, {})
+                return
+
+            if method == "CreateProject":
+                proj_obj = req_obj.get("project") if isinstance(req_obj.get("project"), dict) else {}
+                proj_id = str(proj_obj.get("id") or uuid.uuid4()).strip()
+                proj_name = str(proj_obj.get("name") or "new-project").strip()
+                resources = (
+                    proj_obj.get("projectResources", {}).get("resources", [])
+                    if isinstance(proj_obj.get("projectResources"), dict)
+                    else []
+                )
+                folder_uri = ""
+                for res_item in resources:
+                    if isinstance(res_item, dict):
+                        if res_item.get("folderUri"):
+                            folder_uri = str(res_item["folderUri"])
+                            break
+                        gf = res_item.get("gitFolder")
+                        if isinstance(gf, dict) and gf.get("folderUri"):
+                            folder_uri = str(gf["folderUri"])
+                            break
+                ws_uri = folder_uri or f"file://{Path(state.workspace_root).parent / proj_name}"
+                with state.lock:
+                    state.workspaces.append(
+                        {
+                            "workspaceUri": ws_uri,
+                            "workspaceFolderAbsoluteUri": ws_uri,
+                            "displayName": proj_name,
+                            "activeBranch": "main",
+                            "indexedFiles": [],
+                            "localProjectId": proj_id,
+                        }
+                    )
+                    state.projects_by_id[proj_id] = {
+                        "id": proj_id,
+                        "name": proj_name,
+                        "workspaceUri": ws_uri,
+                    }
+                self._write_json(200, {"project": {"id": proj_id, "name": proj_name}})
+                return
+
             if method == "GetWorkspaceInfos":
                 with state.lock:
                     self._write_json(200, {"workspaces": list(state.workspaces)})

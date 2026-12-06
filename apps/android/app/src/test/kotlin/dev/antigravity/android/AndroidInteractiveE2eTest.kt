@@ -5099,6 +5099,83 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc67_createProjectBrowseRemoteFoldersCreateSubfolderAndAutoFillName() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.applyEsddVerifyScene(EsddVerifySceneCase.CREATE_PROJECT)
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "dev-box-1",
+                        name = "Dev-Workstation",
+                        version = "2.38.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
+                latencyMs = 15,
+                succeededInstanceUuids = listOf("dev-box-1"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open remote folder picker from Desktop workspace card
+        composeRule.onNodeWithTag("btn-browse-folder").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("remote-folder-picker-dialog").assertIsDisplayed()
+
+        // 2. Starts at /Users/dev with non-hidden folders visible and hidden .config hidden by default
+        composeRule.onNodeWithTag("folder-row-workspace").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("folder-row-.config").fetchSemanticsNodes().size)
+
+        // 3. Drill into /Users/dev/workspace
+        composeRule.onNodeWithTag("folder-row-workspace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folder-row-ledger-svc").assertIsDisplayed()
+
+        // 4. Create a new subfolder inside /Users/dev/workspace and enter it automatically
+        composeRule.onNodeWithTag("btn-new-folder").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-new-folder-name").performTextInput("mobile-app")
+        composeRule.onNodeWithTag("btn-confirm-create-folder").performClick()
+        composeRule.waitForIdle()
+
+        // 5. Confirm selection -> populates folder path & auto-fills project name
+        composeRule.onNodeWithTag("btn-confirm-select-folder").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("remote-folder-picker-dialog").fetchSemanticsNodes().size)
+
+        // 6. Submit project -> creates desktop workspace bound to the picked folder
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull {
+            it.workspaceUri == "file:///Users/dev/workspace/mobile-app"
+        }
+        assertNotNull(created)
+        assertEquals("mobile-app", created?.name)
+        assertEquals("Dev-Workstation", created?.hostName)
+        assertEquals("dev-box-1", created?.originInstanceUuid)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
     fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
         val releaseServer = java.util.concurrent.CountDownLatch(1)
         val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
@@ -5560,15 +5637,18 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val ninetyFourMinAgoMs = dev.antigravity.shared.protocol.currentTimeMillis() - 5_653_000L
         coordinator.chatStore.injectDebugSteps(
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
                     stepIndex = 199,
                     type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = ninetyFourMinAgoMs,
                     plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Starting tool verification.",
+                        response = "",
+                        thinking = "Stale historical thought from 94m ago",
                     ),
                 ),
                 CascadeStep(
@@ -5609,6 +5689,8 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Historical 94m-old zombie IN_PROGRESS thought step before trailing evidence must NEVER render stuck Thinking timer
+        composeRule.onNodeWithText("Thinking ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
@@ -7002,6 +7084,87 @@ class AndroidInteractiveE2eTest {
             serverRunning.set(false)
             runCatching { server.close() }
             serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc77_composerDraftsPersistAcrossColdRestartOnHomeAndChat() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val liveHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "host-draft-e2e",
+            hostname = "Dev MacBook",
+            endpointUrl = "http://127.0.0.1:8787",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+            isOnline = true,
+            latencyMs = 10,
+        )
+        val convA = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-a",
+            title = "Draft Conversation A",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+        val convB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-b",
+            title = "Draft Conversation B",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+
+        fun buildLiveCoordinator(): AntigravityCoreCoordinator {
+            val coord = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coord.connectionStore.seedVerificationConnection(
+                activeHost = liveHost,
+                knownHosts = listOf(liveHost),
+                statusText = "Connected · Dev MacBook",
+            )
+            coord.conversationSyncStore.upsertSummary(convA)
+            coord.conversationSyncStore.upsertSummary(convB)
+            return coord
+        }
+
+        // Session 1: type a Home draft and a Chat draft in Conversation A
+        val firstSession = buildLiveCoordinator()
+        firstSession.chatStore.setHomeDraftInputText("Home draft before restart")
+        firstSession.chatStore.setActiveCascade("cas-draft-a")
+        firstSession.chatStore.setDraftInputText("Chat A draft before restart")
+        kotlinx.coroutines.runBlocking { firstSession.close() }
+
+        // Session 2 (cold restart with fresh coordinator & Compose tree): verify Home draft restores
+        val restartedSession = buildLiveCoordinator()
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = restartedSession,
+                )
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("Home draft before restart")
+
+            // Typing on Home updates persisted Home draft
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Updated home draft")
+            composeRule.waitForIdle()
+            assertEquals("Updated home draft", restartedSession.chatState.value.homeDraftInputText)
+
+            // Switching to Conversation A restores A's persisted draft; Conversation B stays isolated
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-b")
+            assertEquals("", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+        } finally {
+            kotlinx.coroutines.runBlocking { restartedSession.close() }
         }
     }
 }
