@@ -559,9 +559,21 @@ public struct CollapsibleThoughtRowView: View {
                     if isStreaming {
                         AntigravityRunningArcIndicatorView(isAnimated: true)
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let elapsed = Int(max(Double(durationSeconds), context.date.timeIntervalSince(startedAt ?? context.date)))
-                            let sec = max(1, elapsed)
-                            Text(lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…"))
+                            let rawElapsed: Int? = {
+                                if let startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+                                    let delta = Int(context.date.timeIntervalSince(startedAt))
+                                    // Guard against stale/historical timestamps producing absurd timers (e.g. 5653s).
+                                    if delta >= 0 && delta <= 1800 {
+                                        return max(durationSeconds, max(1, delta))
+                                    }
+                                    return durationSeconds > 1 ? durationSeconds : nil
+                                }
+                                return durationSeconds > 1 ? durationSeconds : nil
+                            }()
+                            let label = rawElapsed.map { sec in
+                                lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…")
+                            } ?? lang.t("Thinking…", "思考中…")
+                            Text(label)
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         }
@@ -1358,6 +1370,8 @@ public struct CascadeStepCellView: View {
 
             case .plannerResponse, .notifyUser:
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
+                    && store.isCascadeStreaming
+                    && isTrailingItem
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
                 let isStreamingThought = isTrailingItem

@@ -986,6 +986,131 @@ public data class CascadeStep(
         }
 
         /**
+         * Canonicalizes a trajectory step list by deduplicating by `stepIndex` (preserving valid
+         * timestamps when a newer update omits `createdAtEpochMs`) and sorting strictly ascending
+         * by `stepIndex`. Guarantees deterministic message order and prevents duplicate-key crashes
+         * or view reuse glitches in Compose/SwiftUI lists.
+         */
+        public fun canonicalizeSteps(steps: List<CascadeStep>): List<CascadeStep> {
+            if (steps.size <= 1) return steps
+            var alreadyCanonical = true
+            for (i in 1 until steps.size) {
+                if (steps[i].stepIndex <= steps[i - 1].stepIndex) {
+                    alreadyCanonical = false
+                    break
+                }
+            }
+            if (alreadyCanonical) return steps
+            val byIndex = LinkedHashMap<Int, CascadeStep>(steps.size)
+            for (step in steps) {
+                val prev = byIndex[step.stepIndex]
+                byIndex[step.stepIndex] = if (step.createdAtEpochMs <= 0L && prev != null && prev.createdAtEpochMs > 0L) {
+                    step.copy(createdAtEpochMs = prev.createdAtEpochMs)
+                } else {
+                    step
+                }
+            }
+            return byIndex.values.sortedBy { it.stepIndex }
+        }
+
+        /**
+         * Detects corrupted/mis-indexed cached trajectories (duplicate or non-ascending `stepIndex`,
+         * or a >5-minute backward timestamp jump between consecutive user/assistant turns) so the
+         * sync layer can automatically self-heal with a clean full fetch instead of trusting stale cache.
+         */
+        public fun hasSuspiciousStepOrdering(steps: List<CascadeStep>): Boolean {
+            if (steps.size <= 1) return false
+            for (i in 1 until steps.size) {
+                if (steps[i].stepIndex <= steps[i - 1].stepIndex) return true
+            }
+            var maxSeenTurnTs = 0L
+            for (step in steps) {
+                val ts = step.createdAtEpochMs
+                if (ts <= 1_000_000_000_000L) continue
+                val isMajorTurnStep = step.type == CortexStepType.USER_INPUT ||
+                    ((step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+                        !step.plannerResponse?.response.isNullOrBlank())
+                if (!isMajorTurnStep) continue
+                if (maxSeenTurnTs > 0L && ts + 300_000L < maxSeenTurnTs) {
+                    return true
+                }
+                if (ts > maxSeenTurnTs) {
+                    maxSeenTurnTs = ts
+                }
+            }
+            return false
+        }
+
+        /**
+         * Returns the genuinely active trailing step in the latest turn, if any.
+         *
+         * Historical mid-turn steps occasionally retain `IN_PROGRESS` / `PENDING` on Desktop even
+         * after subsequent tool calls or a completed assistant reply have landed. This helper inspects
+         * ONLY the trailing edge (the final meaningful step, or the trailing contiguous groupable
+         * evidence block when tools execute in parallel) so buried zombie steps never hijack UI state.
+         */
+        public fun activeTrailingStep(steps: List<CascadeStep>): CascadeStep? {
+            if (steps.isEmpty()) return null
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
+            val lastMeaningful = meaningfulTail.lastOrNull() ?: return null
+            if (lastMeaningful.isErrorMessageStep ||
+                lastMeaningful.status == CortexStepStatus.ERROR ||
+                lastMeaningful.status == CortexStepStatus.CANCELLED
+            ) {
+                return null
+            }
+            if ((lastMeaningful.type == CortexStepType.PLANNER_RESPONSE ||
+                    lastMeaningful.type == CortexStepType.NOTIFY_USER) &&
+                lastMeaningful.status == CortexStepStatus.DONE &&
+                !lastMeaningful.plannerResponse?.response.isNullOrBlank()
+            ) {
+                return null
+            }
+            fun isStepActive(step: CascadeStep): Boolean =
+                step.status == CortexStepStatus.IN_PROGRESS ||
+                    (step.status == CortexStepStatus.PENDING && !step.isQueuedInOutbox)
+
+            if (isStepActive(lastMeaningful)) {
+                return lastMeaningful
+            }
+            val isTrailingEvidence = (lastMeaningful.type.isGroupableEvidenceStep || lastMeaningful.isGenericToolStep) &&
+                !lastMeaningful.isWaitingForUser &&
+                lastMeaningful.requestedInteraction == null
+            if (!isTrailingEvidence) return null
+            for (idx in meaningfulTail.lastIndex - 1 downTo 0) {
+                val candidate = meaningfulTail[idx]
+                val sameEvidenceBlock = (candidate.type.isGroupableEvidenceStep || candidate.isGenericToolStep) &&
+                    !candidate.isWaitingForUser &&
+                    candidate.requestedInteraction == null
+                if (!sameEvidenceBlock) break
+                if (isStepActive(candidate)) return candidate
+            }
+            return null
+        }
+
+        public fun hasActiveTrailingStep(steps: List<CascadeStep>): Boolean =
+            activeTrailingStep(steps) != null
+
+        /**
+         * Returns `true` when [steps] has an active trailing step that is NOT obviously stale
+         * compared to [nowEpochMs] (default threshold 120s). Used when an authoritative server
+         * summary already reports `IDLE`/`DONE` so a 90-minute-old zombie step cannot flip an
+         * idle conversation back into `Running`.
+         */
+        public fun hasFreshActiveTrailingStep(
+            steps: List<CascadeStep>,
+            nowEpochMs: Long,
+            maxStaleAgeMs: Long = 120_000L,
+        ): Boolean {
+            val active = activeTrailingStep(steps) ?: return false
+            val ts = active.createdAtEpochMs
+            if (ts <= 1_000_000_000_000L) return true
+            return (nowEpochMs - ts) <= maxStaleAgeMs
+        }
+
+        /**
          * Returns the 0-based list index of the earliest non-outbox step that is still in a
          * non-terminal state (`IN_PROGRESS`, `PENDING`, `WAITING`, or `BLOCKED`), or `-1` if all
          * steps have settled. Incremental delta sync and tail-window stream subscriptions backtrack
@@ -1006,32 +1131,9 @@ public data class CascadeStep(
          * Returns `true` when the active trailing segment of the latest turn (non-housekeeping
          * steps after the last `USER_INPUT` AND after the last completed assistant reply) still
          * contains an `IN_PROGRESS` or non-outbox `PENDING` step.
-         *
-         * Background/daemon or stale earlier steps that were already superseded by a subsequent
-         * completed `PLANNER_RESPONSE` / `NOTIFY_USER` return `false`, so they do not override an
-         * explicit server `CASCADE_RUN_STATUS_IDLE` into a stuck running state.
          */
-        public fun hasTrailingActiveStep(steps: List<CascadeStep>): Boolean {
-            if (steps.isEmpty()) return false
-            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
-            if (meaningfulTail.isEmpty()) return false
-            val lastCompletedReplyIdx = meaningfulTail.indexOfLast { step ->
-                (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
-                    step.status == CortexStepStatus.DONE &&
-                    !step.plannerResponse?.response.isNullOrBlank()
-            }
-            val activeSegment = if (lastCompletedReplyIdx >= 0) {
-                meaningfulTail.subList(lastCompletedReplyIdx + 1, meaningfulTail.size)
-            } else {
-                meaningfulTail
-            }
-            return activeSegment.any {
-                it.status == CortexStepStatus.IN_PROGRESS ||
-                    (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-            }
-        }
+        public fun hasTrailingActiveStep(steps: List<CascadeStep>): Boolean =
+            hasActiveTrailingStep(steps)
 
         /**
          * Detects Antigravity UI-control tools (`update_focus`, `update_steps`) whose raw payloads
@@ -1147,8 +1249,9 @@ public data class CascadeStep(
         /**
          * Returns the terminal status (`.ERROR`, `.CANCELLED`, or `.DONE`) of the latest turn
          * (steps after the last `USER_INPUT`), ignoring trailing internal housekeeping steps.
-         * A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
-         * step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `IN_PROGRESS`.
+         * A trailing `ERROR_MESSAGE`, `CANCELLED`, or completed assistant reply terminates execution
+         * even if an earlier buried step (such as a `TASK_BOUNDARY`, thinking step, or pre-restart
+         * tool step) still carries `IN_PROGRESS`.
          */
         public fun latestTurnTerminalStatus(steps: List<CascadeStep>): CortexStepStatus? {
             if (steps.isEmpty()) return null
@@ -1163,9 +1266,7 @@ public data class CascadeStep(
                 return CortexStepStatus.CANCELLED
             }
             if (meaningfulTail.any {
-                    it.status == CortexStepStatus.IN_PROGRESS ||
-                        (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) ||
-                        it.status == CortexStepStatus.WAITING ||
+                    it.status == CortexStepStatus.WAITING ||
                         it.status == CortexStepStatus.BLOCKED
                 }
             ) {
@@ -1177,6 +1278,9 @@ public data class CascadeStep(
                 !lastMeaningful.plannerResponse?.response.isNullOrBlank()
             ) {
                 return CortexStepStatus.DONE
+            }
+            if (hasActiveTrailingStep(steps)) {
+                return null
             }
             return null
         }

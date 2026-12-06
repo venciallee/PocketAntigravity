@@ -590,6 +590,7 @@ public object JsonStepAndSummaryDecoder {
         obj: JsonObject,
         cascadeId: String,
         nowEpochMs: Long = currentTimeMillis(),
+        requestedStartIndex: Int? = null,
     ): AgentStateStepsUpdate {
         val updateObj = obj.obj("update")
             ?: obj.obj("agentStateUpdate")
@@ -630,14 +631,13 @@ public object JsonStepAndSummaryDecoder {
             .orEmpty()
 
         val pageBounds = stepsUpdate?.obj("pageBounds") ?: stepsUpdate?.obj("page_bounds")
-        val baseOffset = stepsUpdate?.int("offset")
+        val explicitBaseOffset = stepsUpdate?.int("offset")
             ?: stepsUpdate?.int("startIndex")
             ?: stepsUpdate?.int("start_index")
             ?: stepsUpdate?.int("stepOffset")
             ?: stepsUpdate?.int("step_offset")
             ?: pageBounds?.int("startIndex")
             ?: pageBounds?.int("start_index")
-            ?: 0
 
         val totalLength = stepsUpdate?.int("totalLength")
             ?: stepsUpdate?.int("total_length")
@@ -648,22 +648,37 @@ public object JsonStepAndSummaryDecoder {
             ?: updateObj.int("totalLength")
             ?: updateObj.int("total_length")
 
-        val decoded = ArrayList<CascadeStep>(rawSteps.size)
         val useExplicitIndices = indices.isNotEmpty() && indices.size == rawSteps.size
-        rawSteps.forEachIndexed { idx, stepEl ->
-            val targetIdx = if (useExplicitIndices) indices[idx] else (baseOffset + idx)
-            decodeJsonStep(
-                element = stepEl,
-                cascadeId = cascadeId,
-                fallbackIndex = targetIdx,
-                nowEpochMs = nowEpochMs,
-            )?.let { step ->
-                val normalized = if (useExplicitIndices && step.stepIndex != targetIdx) {
-                    step.copy(stepIndex = targetIdx)
-                } else {
-                    step
+        val resolvedBaseOffset: Int? = when {
+            useExplicitIndices -> 0
+            explicitBaseOffset != null -> explicitBaseOffset
+            requestedStartIndex != null && requestedStartIndex > 0 -> {
+                when {
+                    totalLength != null && rawSteps.size == totalLength -> 0
+                    totalLength == null || requestedStartIndex + rawSteps.size <= totalLength -> requestedStartIndex
+                    else -> null
                 }
-                decoded.add(normalized)
+            }
+            else -> 0
+        }
+
+        val decoded = ArrayList<CascadeStep>(rawSteps.size)
+        if (resolvedBaseOffset != null) {
+            rawSteps.forEachIndexed { idx, stepEl ->
+                val targetIdx = if (useExplicitIndices) indices[idx] else (resolvedBaseOffset + idx)
+                decodeJsonStep(
+                    element = stepEl,
+                    cascadeId = cascadeId,
+                    fallbackIndex = targetIdx,
+                    nowEpochMs = nowEpochMs,
+                )?.let { step ->
+                    val normalized = if (useExplicitIndices && step.stepIndex != targetIdx) {
+                        step.copy(stepIndex = targetIdx)
+                    } else {
+                        step
+                    }
+                    decoded.add(normalized)
+                }
             }
         }
 
