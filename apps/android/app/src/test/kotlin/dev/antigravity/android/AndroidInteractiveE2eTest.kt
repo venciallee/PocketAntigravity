@@ -853,6 +853,42 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc21e_homeMentionPopupFloatsAboveBranchSelectorAndHidesNeedsApprovalBanner() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+        val branchBoundsBefore = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+
+        // Typing "@" opens floating mention popup ABOVE home-composer-card (never pushing branch picker up)
+        // and hides the needs-approval banner so the two never overlap.
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
+        composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertDoesNotExist()
+
+        val branchBoundsAfter = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+        val mentionPopupBounds = composeRule.onNodeWithTag("composer-mention-popup").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Floating @ mention popup (bottom=${mentionPopupBounds.bottom}) must stay above branch selector (top=${branchBoundsAfter.top})",
+            mentionPopupBounds.bottom <= branchBoundsAfter.top + 4f,
+        )
+        assertTrue(
+            "Typing '@' must not push home-branch-picker upward (before=${branchBoundsBefore.top}, after=${branchBoundsAfter.top})",
+            kotlin.math.abs(branchBoundsAfter.top - branchBoundsBefore.top) <= 4f,
+        )
+
+        // Dismiss button closes popup and restores needs-approval banner cleanly
+        composeRule.onNodeWithTag("composer-mention-dismiss").performClick()
+        composeRule.onNodeWithTag("composer-mention-popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+    }
+
+    @Test
     fun atc22_rulesSkillsPluginToggleAndFlattenedSettingsLanguageAndMore() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

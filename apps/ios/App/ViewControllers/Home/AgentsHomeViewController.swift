@@ -32,6 +32,7 @@ public struct AgentsHomeViewController: View {
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String = ""
     @State private var homeComposerHeight: CGFloat = 152
+    @State private var isHomeMentionPopupDismissed: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -411,8 +412,34 @@ public struct AgentsHomeViewController: View {
         homeDraftText = SlashCommandItem.applySelection(cmd, toDraft: homeDraftText)
     }
 
+    private var activeHomeMentionWorkspaceUri: String {
+        if let ws = resolvedSelectedProject?.workspaceUri, !ws.isEmpty {
+            return ws
+        }
+        return store.selectedWorkspaceUri
+    }
+
+    private var activeHomeMentionContext: MentionMatchContext? {
+        guard !isHomeMentionPopupDismissed, activeHomeSlashCommands.isEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: homeDraftText)
+    }
+
+    private func handleHomeMentionSelection(_ candidate: ContextCandidateItem) {
+        let chip = MentionAutocompleteEngine.toAttachmentChip(
+            candidate: candidate,
+            workspaceUri: activeHomeMentionWorkspaceUri
+        )
+        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+            store.composerAttachments.append(chip)
+        }
+        homeDraftText = MentionAutocompleteEngine.applySelection(toDraft: homeDraftText)
+    }
+
     public var body: some View {
         let slashMatches = activeHomeSlashCommands
+        let mentionContext = activeHomeMentionContext
+        let isAutocompleteOpen = !slashMatches.isEmpty || mentionContext != nil
+        let popupAnimationKey = "\(slashMatches.map(\.id).joined(separator: ","))|\(mentionContext?.query ?? "")"
         VStack(spacing: 0) {
             topNavigationBar
                 .padding(.horizontal, 14)
@@ -424,8 +451,8 @@ public struct AgentsHomeViewController: View {
                     168
                 )
                 let popupMaxHeight = min(
-                    300,
-                    max(168, proxy.size.height - max(homeComposerHeight, 148) - 24)
+                    340,
+                    max(120, proxy.size.height - max(homeComposerHeight, 148) - 28)
                 )
 
                 ZStack(alignment: .bottom) {
@@ -506,7 +533,7 @@ public struct AgentsHomeViewController: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, bottomDockReserve)
 
-                    // Foreground Layer: Floating `/` Slash Popup (above composer) + Banner + Docked Composer
+                    // Foreground Layer: Floating `/` Slash or `@` Mention Popup (above composer) + Banner + Docked Composer
                     VStack(spacing: 10) {
                         if !slashMatches.isEmpty {
                             SlashCommandAutocompletePopupView(
@@ -521,9 +548,26 @@ public struct AgentsHomeViewController: View {
                                 }
                             )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if let mentionContext {
+                            ComposerMentionAutocompleteHostView(
+                                store: store,
+                                mentionContext: mentionContext,
+                                isCloudSession: isSelectedProjectCloud,
+                                workspaceUri: activeHomeMentionWorkspaceUri,
+                                instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                                language: lang,
+                                maxHeight: popupMaxHeight,
+                                onSelectCandidate: { candidate in
+                                    handleHomeMentionSelection(candidate)
+                                },
+                                onDismiss: {
+                                    isHomeMentionPopupDismissed = true
+                                }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
-                        if slashMatches.isEmpty, let waiting = waitingApprovalConversation {
+                        if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
                             needsApprovalBanner(waiting)
                         }
 
@@ -536,7 +580,7 @@ public struct AgentsHomeViewController: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
-                    .animation(.easeOut(duration: 0.16), value: slashMatches.map(\.id))
+                    .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
@@ -553,6 +597,9 @@ public struct AgentsHomeViewController: View {
                     activeHomeSheet = .globalSearch
                 }
             }
+        }
+        .onChange(of: homeDraftText) { _, _ in
+            isHomeMentionPopupDismissed = false
         }
         .onChange(of: store.selectedHostScope) { _, _ in
             syncSelectedProjectWithLiveStore()
@@ -1011,6 +1058,7 @@ public struct AgentsHomeViewController: View {
                 isRemoteSessionOverride: isSelectedProjectCloud,
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
+                presentsInlineMentionPopup: false,
                 onSubmitDraft: { promptText in
                     let slug = resolvedSelectedProject?.id
                         ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
