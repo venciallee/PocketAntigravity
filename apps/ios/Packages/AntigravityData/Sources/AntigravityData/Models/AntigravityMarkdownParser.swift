@@ -49,6 +49,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     case video
     case audio
     case pdf
+    case document
     case markdown
     case webURL
     case sidecar
@@ -56,6 +57,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
 
     public static func detect(from rawSrc: String) -> MarkdownEmbedKind {
         let lower = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isWebURL = lower.hasPrefix("https://") || lower.hasPrefix("http://")
         if lower.hasPrefix("sidecar://") { return .sidecar }
         if lower.hasPrefix("data:image/") { return .image }
         if lower.hasPrefix("data:video/") { return .video }
@@ -69,8 +71,10 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .audio: return .audio
         case .pdf: return .pdf
         case .markdown: return .markdown
+        // Remote Office links keep opening as web pages; host files get the document preview.
+        case .document: return isWebURL ? .webURL : .document
         case .mermaid, .text, nil:
-            return lower.hasPrefix("https://") || lower.hasPrefix("http://") ? .webURL : .generic
+            return isWebURL ? .webURL : .generic
         }
     }
 
@@ -82,6 +86,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .video: return "Video"
         case .audio: return "Audio"
         case .pdf: return "PDF Document"
+        case .document: return "Office Document"
         case .markdown: return "Document"
         case .webURL: return "Web Preview"
         case .sidecar: return "UI Extension"
@@ -97,6 +102,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .video: return .embedVideo
         case .audio: return .embedAudio
         case .pdf: return .embedPdf
+        case .document: return .embedDocument
         case .markdown: return .embedMarkdown
         case .webURL: return .embedWebLink
         case .sidecar: return .embedSidecar

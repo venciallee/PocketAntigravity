@@ -75,6 +75,7 @@ public enum class EmbedFileCategory {
     MARKDOWN,
     MERMAID,
     TEXT,
+    DOCUMENT,
 }
 
 private val EMBED_FILE_TYPES: Map<String, Pair<String, EmbedFileCategory>> = buildMap {
@@ -99,6 +100,20 @@ private val EMBED_FILE_TYPES: Map<String, Pair<String, EmbedFileCategory>> = bui
     add("audio/aac", EmbedFileCategory.AUDIO, "aac")
     add("audio/ogg", EmbedFileCategory.AUDIO, "ogg")
     add("application/pdf", EmbedFileCategory.PDF, "pdf")
+    // Office / iWork documents: previewed natively (iOS QuickLook) or handed to another app (Android).
+    // Keynote `.key` is deliberately absent: the extension is shared with private-key files.
+    add("application/vnd.openxmlformats-officedocument.wordprocessingml.document", EmbedFileCategory.DOCUMENT, "docx")
+    add("application/msword", EmbedFileCategory.DOCUMENT, "doc")
+    add("application/rtf", EmbedFileCategory.DOCUMENT, "rtf")
+    add("application/vnd.oasis.opendocument.text", EmbedFileCategory.DOCUMENT, "odt")
+    add("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", EmbedFileCategory.DOCUMENT, "xlsx")
+    add("application/vnd.ms-excel", EmbedFileCategory.DOCUMENT, "xls")
+    add("application/vnd.oasis.opendocument.spreadsheet", EmbedFileCategory.DOCUMENT, "ods")
+    add("application/vnd.openxmlformats-officedocument.presentationml.presentation", EmbedFileCategory.DOCUMENT, "pptx")
+    add("application/vnd.ms-powerpoint", EmbedFileCategory.DOCUMENT, "ppt")
+    add("application/vnd.oasis.opendocument.presentation", EmbedFileCategory.DOCUMENT, "odp")
+    add("application/vnd.apple.pages", EmbedFileCategory.DOCUMENT, "pages")
+    add("application/vnd.apple.numbers", EmbedFileCategory.DOCUMENT, "numbers")
     add("text/markdown", EmbedFileCategory.MARKDOWN, "md", "markdown")
     add("text/plain", EmbedFileCategory.MERMAID, "mmd", "mermaid")
     add("application/json", EmbedFileCategory.TEXT, "json")
@@ -150,6 +165,10 @@ public data class ResolvedEmbedResource(
 
     public val isPdf: Boolean
         get() = mimeType.lowercase().contains("pdf") || pathCategory == EmbedFileCategory.PDF
+
+    /** Office / iWork document (`.docx`, `.xlsx`, `.pptx`, `.pages`, ...). */
+    public val isDocument: Boolean
+        get() = pathCategory == EmbedFileCategory.DOCUMENT
 
     /** `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer. */
     public val isMermaid: Boolean
@@ -213,13 +232,14 @@ public data class ResolvedEmbedResource(
 
         public fun inferredMimeType(rawPathOrUri: String): String = fileType(rawPathOrUri)?.first ?: "text/plain"
 
-        /** Fetch ceiling: 16 MB for media and PDFs, 4 MB for text (mirrors the Companion Bridge limits). */
+        /** Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits). */
         public fun maxPreviewBytes(rawPathOrUri: String): Int = when (fileCategory(rawPathOrUri)) {
             EmbedFileCategory.SVG,
             EmbedFileCategory.IMAGE,
             EmbedFileCategory.VIDEO,
             EmbedFileCategory.AUDIO,
             EmbedFileCategory.PDF,
+            EmbedFileCategory.DOCUMENT,
             -> 16 * 1024 * 1024
             else -> 4 * 1024 * 1024
         }

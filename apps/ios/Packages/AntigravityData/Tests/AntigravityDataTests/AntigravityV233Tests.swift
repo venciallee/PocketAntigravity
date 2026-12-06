@@ -2077,6 +2077,17 @@ final class AntigravityV233Tests: XCTestCase {
         let diagram = ResolvedEmbedResource(uri: "file:///Users/dev/flow.mermaid", mimeType: "text/plain", source: .remoteHost)
         XCTAssertTrue(diagram.isMermaid)
         XCTAssertFalse(icon.isMermaid)
+        for doc in ["report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers"] {
+            XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/\(doc)"), .document, doc)
+            XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/\(doc)"), 16 * 1024 * 1024, doc)
+        }
+        XCTAssertEqual(
+            ResolvedEmbedResource.inferredMimeType(for: "file:///Users/dev/report.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        let doc = ResolvedEmbedResource(uri: "/Users/dev/report.docx", mimeType: "application/msword", source: .remoteHost)
+        XCTAssertTrue(doc.isDocument)
+        XCTAssertFalse(doc.isImage)
 
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/voice-note.mp3"), .audio)
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:audio/mpeg;base64,AAAA"), .audio)
@@ -2087,5 +2098,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/demo-agent/main.py"), .webURL)
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com"), .webURL)
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "sidecar://panel.png"), .sidecar)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/report.docx"), .document)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/report.docx"), .webURL)
     }
 }

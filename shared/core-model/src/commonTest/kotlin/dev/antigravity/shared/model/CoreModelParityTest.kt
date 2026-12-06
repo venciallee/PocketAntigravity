@@ -546,5 +546,16 @@ class CoreModelParityTest {
         val diagram = ResolvedEmbedResource(uri = "file:///Users/dev/flow.mermaid", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
         assertTrue(diagram.isMermaid)
         assertFalse(icon.isMermaid)
+        for (doc in listOf("report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers")) {
+            assertEquals(EmbedFileCategory.DOCUMENT, ResolvedEmbedResource.fileCategory("/Users/dev/$doc"), doc)
+            assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/$doc"), doc)
+        }
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ResolvedEmbedResource.inferredMimeType("file:///Users/dev/report.docx"),
+        )
+        val doc = ResolvedEmbedResource(uri = "/Users/dev/report.docx", mimeType = "application/msword", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(doc.isDocument)
+        assertFalse(doc.isImage)
     }
 }

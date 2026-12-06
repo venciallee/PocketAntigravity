@@ -1112,12 +1112,33 @@ ARTIFACT_MIME_TYPES.update(
         ).split()
     }
 )
+# Office / iWork documents (iOS QuickLook, Android "Open with"). Keynote `.key` is deliberately absent:
+# the extension is shared with private-key files.
+DOCUMENT_ARTIFACT_MIME_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".pages": "application/vnd.apple.pages",
+    ".numbers": "application/vnd.apple.numbers",
+}
+ARTIFACT_MIME_TYPES.update(DOCUMENT_ARTIFACT_MIME_TYPES)
 TEXT_ARTIFACT_MIME_TYPES = {"image/svg+xml", "application/json", "application/xml", "application/javascript"}
 
 
 def _is_media_artifact_mime(mime: str) -> bool:
-    """Binary previews (images, video, audio, PDF) get the larger 16 MB ceiling."""
-    return mime.startswith(("image/", "video/", "audio/")) or mime == "application/pdf"
+    """Binary previews (images, video, audio, PDF, Office documents) get the larger 16 MB ceiling."""
+    return (
+        mime.startswith(("image/", "video/", "audio/"))
+        or mime == "application/pdf"
+        or mime in DOCUMENT_ARTIFACT_MIME_TYPES.values()
+    )
 
 
 FORBIDDEN_ARTIFACT_BASENAMES = {
@@ -1131,7 +1152,7 @@ FORBIDDEN_ARTIFACT_BASENAMES = {
 }
 
 MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling for text artifacts
-MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, video, and audio
+MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, video, audio, and documents
 READ_FILE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MB per chunk for upstream-compatible offset paging
 
 

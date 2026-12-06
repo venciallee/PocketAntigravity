@@ -254,5 +254,7 @@ class AntigravityMarkdownParserTest {
         assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com/demo-agent/main.py"))
         assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com"))
         assertEquals(MarkdownEmbedKind.SIDECAR, MarkdownEmbedKind.detect("sidecar://panel.png"))
+        assertEquals(MarkdownEmbedKind.DOCUMENT, MarkdownEmbedKind.detect("file:///Users/dev/report.docx"))
+        assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com/report.docx"))
     }
 }

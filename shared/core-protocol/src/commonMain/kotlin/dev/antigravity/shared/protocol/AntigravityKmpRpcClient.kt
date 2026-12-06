@@ -10488,7 +10488,9 @@ public class AntigravityKmpRpcClient(
             lower.contains("svg") ||
             lower.contains("json") ||
             lower.contains("javascript") ||
-            lower.contains("xml")
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            lower.endsWith("/xml") ||
+            lower.endsWith("+xml")
     }
 
     private fun buildResolvedEmbedResource(

@@ -43,6 +43,7 @@ public enum class MarkdownEmbedKind(
     VIDEO("Video", SemanticIcon.EMBED_VIDEO),
     AUDIO("Audio", SemanticIcon.EMBED_AUDIO),
     PDF("PDF Document", SemanticIcon.EMBED_PDF),
+    DOCUMENT("Office Document", SemanticIcon.EMBED_DOCUMENT),
     MARKDOWN("Document", SemanticIcon.EMBED_MARKDOWN),
     WEB_URL("Web Preview", SemanticIcon.EMBED_WEB_LINK),
     SIDECAR("UI Extension", SemanticIcon.EMBED_SIDECAR),
@@ -66,12 +67,17 @@ public enum class MarkdownEmbedKind(
                 EmbedFileCategory.AUDIO -> AUDIO
                 EmbedFileCategory.PDF -> PDF
                 EmbedFileCategory.MARKDOWN -> MARKDOWN
+                // Remote Office links keep opening as web pages; host files get the document preview.
+                EmbedFileCategory.DOCUMENT -> if (isWebUrl(lower)) WEB_URL else DOCUMENT
                 EmbedFileCategory.MERMAID,
                 EmbedFileCategory.TEXT,
                 null,
-                -> if (lower.startsWith("https://") || lower.startsWith("http://")) WEB_URL else GENERIC
+                -> if (isWebUrl(lower)) WEB_URL else GENERIC
             }
         }
+
+        private fun isWebUrl(lowerSrc: String): Boolean =
+            lowerSrc.startsWith("https://") || lowerSrc.startsWith("http://")
     }
 }
 

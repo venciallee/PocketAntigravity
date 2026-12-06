@@ -18,6 +18,7 @@ public extension SemanticIcon {
         case .embedVideo: return "play.rectangle.fill"
         case .embedAudio: return "waveform"
         case .embedPdf: return "doc.text.fill"
+        case .embedDocument: return "doc.fill"
         case .embedMarkdown: return "doc.richtext"
         case .embedWebLink: return "globe"
         case .embedSidecar: return "puzzlepiece.extension"

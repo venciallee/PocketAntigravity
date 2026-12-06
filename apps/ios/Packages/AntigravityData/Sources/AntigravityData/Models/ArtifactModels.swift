@@ -98,6 +98,7 @@ public enum EmbedFileCategory: String, Sendable, Equatable {
     case markdown
     case mermaid
     case text
+    case document
 }
 
 private struct EmbedFileType: Sendable {
@@ -130,6 +131,20 @@ private let embedFileTypes: [String: EmbedFileType] = {
     add("audio/aac", .audio, "aac")
     add("audio/ogg", .audio, "ogg")
     add("application/pdf", .pdf, "pdf")
+    // Office / iWork documents: previewed natively (iOS QuickLook) or handed to another app (Android).
+    // Keynote `.key` is deliberately absent: the extension is shared with private-key files.
+    add("application/vnd.openxmlformats-officedocument.wordprocessingml.document", .document, "docx")
+    add("application/msword", .document, "doc")
+    add("application/rtf", .document, "rtf")
+    add("application/vnd.oasis.opendocument.text", .document, "odt")
+    add("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", .document, "xlsx")
+    add("application/vnd.ms-excel", .document, "xls")
+    add("application/vnd.oasis.opendocument.spreadsheet", .document, "ods")
+    add("application/vnd.openxmlformats-officedocument.presentationml.presentation", .document, "pptx")
+    add("application/vnd.ms-powerpoint", .document, "ppt")
+    add("application/vnd.oasis.opendocument.presentation", .document, "odp")
+    add("application/vnd.apple.pages", .document, "pages")
+    add("application/vnd.apple.numbers", .document, "numbers")
     add("text/markdown", .markdown, "md", "markdown")
     add("text/plain", .mermaid, "mmd", "mermaid")
     add("application/json", .text, "json")
@@ -202,6 +217,11 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         mimeType.lowercased().contains("pdf") || pathCategory == .pdf
     }
 
+    /// Office / iWork document (`.docx`, `.xlsx`, `.pptx`, `.pages`, ...).
+    public var isDocument: Bool {
+        pathCategory == .document
+    }
+
     /// `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer.
     public var isMermaid: Bool {
         pathCategory == .mermaid
@@ -256,10 +276,10 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         fileType(for: rawPathOrURI)?.mimeType ?? "text/plain"
     }
 
-    /// Fetch ceiling: 16 MB for media and PDFs, 4 MB for text (mirrors the Companion Bridge limits).
+    /// Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits).
     public static func maxPreviewBytes(for rawPathOrURI: String) -> Int {
         switch fileCategory(for: rawPathOrURI) {
-        case .svg, .image, .video, .audio, .pdf:
+        case .svg, .image, .video, .audio, .pdf, .document:
             return 16 * 1024 * 1024
         default:
             return 4 * 1024 * 1024

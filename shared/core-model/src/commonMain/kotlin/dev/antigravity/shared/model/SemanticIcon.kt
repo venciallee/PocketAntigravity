@@ -25,6 +25,7 @@ public enum class SemanticIcon {
     EMBED_VIDEO,
     EMBED_AUDIO,
     EMBED_PDF,
+    EMBED_DOCUMENT,
     EMBED_MARKDOWN,
     EMBED_WEB_LINK,
     EMBED_SIDECAR,

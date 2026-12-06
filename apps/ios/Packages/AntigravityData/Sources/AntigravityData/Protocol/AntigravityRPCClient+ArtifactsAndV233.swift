@@ -96,7 +96,9 @@ extension AntigravityRPCClient {
             || lower.contains("svg")
             || lower.contains("json")
             || lower.contains("javascript")
-            || lower.contains("xml")
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            || lower.hasSuffix("/xml")
+            || lower.hasSuffix("+xml")
     }
 
     private static func buildResolvedEmbedResource(

@@ -1496,7 +1496,7 @@ public struct CascadeStepCellView: View {
                 if let ca = step.codeAction {
                     Button {
                         let embedKind = MarkdownEmbedKind.detect(from: ca.targetFileUri)
-                        if ca.isArtifactFile || [.image, .video, .audio, .pdf].contains(embedKind) {
+                        if ca.isArtifactFile || [.image, .video, .audio, .pdf, .document].contains(embedKind) {
                             previewArtifactURI = ca.targetFileUri
                         } else {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
@@ -1549,7 +1549,7 @@ public struct CascadeStepCellView: View {
                     Button {
                         if step.type != .listDirectory {
                             let embedKind = MarkdownEmbedKind.detect(from: vf.fileUri)
-                            if [.htmlWidget, .svg, .image, .video, .audio, .pdf].contains(embedKind) {
+                            if [.htmlWidget, .svg, .image, .video, .audio, .pdf, .document].contains(embedKind) {
                                 previewArtifactURI = vf.fileUri
                             } else {
                                 store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
