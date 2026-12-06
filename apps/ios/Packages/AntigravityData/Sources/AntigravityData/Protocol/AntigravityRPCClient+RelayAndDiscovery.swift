@@ -15,7 +15,7 @@ extension AntigravityRPCClient {
             throw AntigravityRPCError.invalidEndpoint
         }
         let listStart = Date()
-        let primaryTimeout = timeoutInterval ?? 7.0
+        let primaryTimeout = timeoutInterval ?? 8.5
         func performRequest(apiKey: String?, attemptTimeout: TimeInterval = primaryTimeout) async throws -> (Data, HTTPURLResponse) {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -51,6 +51,26 @@ extension AntigravityRPCClient {
         var (data, http): (Data, HTTPURLResponse)
         do {
             (data, http) = try await performRequest(apiKey: activeApiKey)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code != .cancelled {
+            // Self-heal half-open 5G/CG-NAT sockets on client-side transport drop/timeout by
+            // resetting ONLY the unary pool and retrying once on a fresh TCP connection.
+            handshakeDiagBox.record("list(u=\(activeAuthUser)):err_retry(\(urlErr.code.rawValue))")
+            self.resetTransportConnectionPool(
+                reason: "list_instances_transport_retry",
+                force: true,
+                includeStreaming: false
+            )
+            if !hasCustomURLSessionOverride {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            do {
+                (data, http) = try await performRequest(apiKey: activeApiKey)
+            } catch {
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):err")
+                throw error
+            }
         } catch {
             handshakeDiagBox.record("list(u=\(activeAuthUser)):err")
             throw error
@@ -330,7 +350,7 @@ extension AntigravityRPCClient {
         let primaryUser = candidateAuthUsers[0]
         var stopFallbacks = false
         do {
-            let primaryTimeout = min(timeoutInterval ?? 7.0, 7.0)
+            let primaryTimeout = min(timeoutInterval ?? 8.5, 8.5)
             let primaryInstances = try await listRelayInstances(
                 authUserOverride: primaryUser,
                 timeoutInterval: primaryTimeout

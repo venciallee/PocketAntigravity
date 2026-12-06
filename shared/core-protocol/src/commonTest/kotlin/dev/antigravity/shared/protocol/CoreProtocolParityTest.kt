@@ -243,6 +243,12 @@ class CoreProtocolParityTest {
             (0..5).map { ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = false) },
         )
         assertEquals(
+            listOf(4.0, 8.0, 16.0, 32.0, 64.0, 120.0),
+            (0..5).map { ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = true) },
+        )
+        assertFalse(TlsEngineConfig().isStreaming)
+        assertTrue(TlsEngineConfig(isStreaming = true).isStreaming)
+        assertEquals(
             1,
             ConnectionPowerPolicy.offlineFailureThreshold(
                 RemoteConnectionChannel.CLOUD_RELAY,

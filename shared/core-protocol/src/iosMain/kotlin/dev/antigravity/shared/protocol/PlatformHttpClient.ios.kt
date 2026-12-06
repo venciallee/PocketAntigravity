@@ -50,10 +50,17 @@ internal actual fun createManagedPlatformHttpClient(
         expectSuccess = false
         engine {
             configureSession {
-                // Allow up to 65s cold Direct Cloud GetConversation hydrations, 45s StartCascade, & 60s photo uploads;
-                // individual RPCs enforce exact tighter deadlines via withSafeTimeoutOrNull.
-                timeoutIntervalForRequest = maxOf(95.0, config.requestTimeoutMs / 1000.0)
-                timeoutIntervalForResource = maxOf(180.0, (config.requestTimeoutMs * 3) / 1000.0)
+                if (config.isStreaming) {
+                    // Long-lived server push streams (JetboxSubscribeToSummaries): prevent 120s idle
+                    // and 360s resource self-abort cascades while staying bounded to 1h max lifetime.
+                    timeoutIntervalForRequest = maxOf(600.0, config.requestTimeoutMs / 1000.0)
+                    timeoutIntervalForResource = maxOf(3600.0, (config.requestTimeoutMs * 3) / 1000.0)
+                } else {
+                    // Allow up to 65s cold Direct Cloud GetConversation hydrations, 45s StartCascade, & 60s photo uploads;
+                    // individual RPCs enforce exact tighter deadlines via withSafeTimeoutOrNull.
+                    timeoutIntervalForRequest = maxOf(95.0, config.requestTimeoutMs / 1000.0)
+                    timeoutIntervalForResource = maxOf(180.0, (config.requestTimeoutMs * 3) / 1000.0)
+                }
                 HTTPMaximumConnectionsPerHost = 12L
                 HTTPShouldSetCookies = false
                 HTTPCookieStorage = null

@@ -12,6 +12,7 @@ public data class TlsEngineConfig(
     public val bypassProxyForLocalHosts: Boolean = true,
     public val requestTimeoutMs: Long = 20_000L,
     public val connectTimeoutMs: Long = 10_000L,
+    public val isStreaming: Boolean = false,
 ) {
     public val normalizedPinnedHex: String?
         get() = pinnedFingerprintSha256

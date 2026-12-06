@@ -7117,6 +7117,166 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testConnectionStabilityShortBackgroundGraceSoftOfflineAndDiagnosticsRedaction() async throws {
+        // 1. Short background grace window preserves warm state on quick app switch (< grace)
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.shortBackgroundGraceSeconds = 0.25
+        store.scheduleBackgroundSuspensionWithGrace()
+        XCTAssertFalse(store.isNetworkingSuspended, "Short-background grace must not suspend immediately")
+        store.cancelPendingBackgroundSuspension()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(store.isNetworkingSuspended, "Cancelling pending grace must keep networking warm")
+
+        // When grace elapses without cancellation, background suspension executes cleanly
+        store.shortBackgroundGraceSeconds = 0.05
+        var suspendedCallbackFired = false
+        store.scheduleBackgroundSuspensionWithGrace {
+            suspendedCallbackFired = true
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(store.isNetworkingSuspended)
+        XCTAssertTrue(suspendedCallbackFired)
+
+        // 2. Connection diagnostics report redacts secrets strictly
+        let syntheticApiKey = "AI" + "zaSyIOSSECRETDIAG00000000000000000000"
+        store.recordConnectionDiagnostic(
+            code: "diag-test",
+            detail: "SAPISID=cookie_secret Bearer bearer_secret \(syntheticApiKey)"
+        )
+        let report = store.connectionDiagnosticsReport()
+        XCTAssertTrue(report.contains("diag-test"))
+        XCTAssertFalse(report.contains("cookie_secret"))
+        XCTAssertFalse(report.contains("bearer_secret"))
+        XCTAssertFalse(report.contains("IOSSECRETDIAG"))
+
+        // 3. Unary-only transport pool reset preserves streaming pool count
+        let client = AntigravityRPCClient(
+            baseURL: URL(string: "https://antigravity.google.com/r/devmac01a2")!,
+            sessionCookie: "SAPISID=test; SID=test",
+            urlSession: .shared
+        )
+        await client.resetTransportConnectionPool(reason: "unary_timeout", force: true, includeStreaming: false)
+        let unaryCount1 = await client.unaryPoolResetCount
+        let streamCount1 = await client.streamingPoolResetCount
+        XCTAssertEqual(unaryCount1, 1)
+        XCTAssertEqual(streamCount1, 0, "Unary pool reset must not reset streaming pool")
+        await client.resetTransportConnectionPool(reason: "full_reconnect", force: true, includeStreaming: true)
+        let unaryCount2 = await client.unaryPoolResetCount
+        let streamCount2 = await client.streamingPoolResetCount
+        XCTAssertEqual(unaryCount2, 2)
+        XCTAssertEqual(streamCount2, 1)
+    }
+
+    @MainActor
+    func testHeartbeatSoftOfflineAbsorbsSingleTransientBlipAndProbeErrorDoesNotDoubleCount() async throws {
+        let hostUuid = "uuid-ios-soft-offline-1"
+        let hostName = "devmac01a2-dark-ray"
+
+        actor SoftOfflineEngineDouble: AntigravityKmpEnginePort {
+            var probeResponses: [Result<HostReachabilityProbeResult, Error>] = []
+            var refreshCalls: Int = 0
+            var probeCalls: Int = 0
+
+            nonisolated var engineName: String { "SoftOfflineEngineDouble" }
+            nonisolated var lastHandshakeDiagnostic: String { "" }
+            nonisolated var isSummaryStreamHealthy: Bool { true }
+            nonisolated var isUsingShortPollingFallback: Bool { false }
+            nonisolated var hasActiveBackendClient: Bool { true }
+
+            func setProbeResponses(_ responses: [Result<HostReachabilityProbeResult, Error>]) {
+                self.probeResponses = responses
+            }
+
+            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+                probeCalls += 1
+                guard !probeResponses.isEmpty else {
+                    return HostReachabilityProbeResult(latencyMs: 25, isSelectedHostOnline: true, isCloudReachable: true)
+                }
+                return try probeResponses.removeFirst().get()
+            }
+
+            func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+                try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+            }
+
+            func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult {
+                refreshCalls += 1
+                return KmpFederatedSyncResult(workspaces: [], summaries: [])
+            }
+
+            func connectDirectLan(endpointURLString: String, csrfToken: String, certSHA256: String?, hostName: String, isRestoringSavedSession: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+            func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+            func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+            func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "cid" }
+            func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+                KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+            }
+            func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload { throw AntigravityRPCError.interactionRejected }
+            func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+            func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+            func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+            nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+            nonisolated func onBackground() {}
+            func onForeground() async {}
+            func disconnectAndClearCredentials() async {}
+        }
+
+        let onlineInst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", supportsChunking: true, status: .connected)
+        let offlineInst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", supportsChunking: true, status: .disconnected)
+
+        let engine = SoftOfflineEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.kmpEngine = engine
+        store.rpcClient = AntigravityRPCClient(
+            baseURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            sessionCookie: "SAPISID=test; SID=test",
+            urlSession: .shared
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.softOfflineConfirmDelaySeconds = 0.02
+        store.activeHost = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: hostName,
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true,
+            latencyMs: 30
+        )
+
+        // 1. Single transient DISCONNECTED followed by CONNECTED on recheck is absorbed seamlessly
+        await engine.setProbeResponses([
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true)),
+            .success(HostReachabilityProbeResult(latencyMs: 35, availableRelayInstances: [onlineInst], activeRelayInstance: onlineInst, isSelectedHostOnline: true, isCloudReachable: true))
+        ])
+        await store.performLightweightHeartbeatTick(allowFullReconciliation: false)
+        XCTAssertTrue(store.isLiveBackendConnected, "Single transient DISCONNECTED blip must be absorbed")
+        XCTAssertTrue(store.activeHost.isOnline)
+        let probeCallsAfterAbsorb = await engine.probeCalls
+        XCTAssertEqual(probeCallsAfterAbsorb, 2)
+
+        // 2. Transient probe timeout in refreshWorkspacesAndSummaries counts ONCE (does NOT call refreshWorkspacesAndSummaries)
+        await engine.setProbeResponses([.failure(URLError(.timedOut))])
+        await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
+        let refreshCallsAfterProbeErr = await engine.refreshCalls
+        XCTAssertEqual(refreshCallsAfterProbeErr, 0, "Transient probe error must return early instead of double-counting via sync")
+        XCTAssertTrue(store.isLiveBackendConnected, "Single transient timeout must stay below Cloud Relay 2-strike threshold")
+
+        // 3. Confirmed two consecutive DISCONNECTED probes mark host offline cleanly
+        await engine.setProbeResponses([
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true)),
+            .success(HostReachabilityProbeResult(latencyMs: 40, availableRelayInstances: [offlineInst], activeRelayInstance: offlineInst, isSelectedHostOnline: false, isCloudReachable: true))
+        ])
+        await store.performLightweightHeartbeatTick(allowFullReconciliation: false)
+        XCTAssertFalse(store.isLiveBackendConnected, "Confirmed 2-strike DISCONNECTED must mark host offline")
+        XCTAssertFalse(store.activeHost.isOnline)
+    }
+
+    @MainActor
     func testUpstream238ApprovalSyncWireFormatProtobufDecodeAndRollback() async throws {
         func pbVarint(_ value: UInt64) -> Data { Data(ProtobufStepCodec.encodeVarint(value)) }
         func pbLd(_ field: Int, _ bytes: Data) -> Data {

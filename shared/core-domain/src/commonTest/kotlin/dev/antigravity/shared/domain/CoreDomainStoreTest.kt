@@ -9068,6 +9068,165 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testWeakNetworkSummaryStreamDegradesToHttpShortPollingAndSoftOfflineAbsorbsTransientBlip() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "uuid-weak-net-fallback-1"
+            val validKey = "AI" + "zaSyWEAKNETFALLBACK000000000000000000"
+            val streamShouldFail = MutableStateFlow(true)
+            val relayStatusCode = MutableStateFlow(1) // 1 = CONNECTED, 2 = DISCONNECTED
+            var streamAttempts = 0
+            var proxyWorkspaceCallsAfterConnect = 0
+            var connectDone = false
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                when {
+                    url.contains("ApiService/ListInstances") -> {
+                        val code = relayStatusCode.value
+                        respond(
+                            content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],$code,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/StreamProxyCommand") -> {
+                        streamAttempts += 1
+                        if (streamShouldFail.value) {
+                            throw IllegalStateException("Simulated weak-network stream drop #$streamAttempts")
+                        }
+                        val payload = """{"summaries":[]}""".encodeToByteArray()
+                        val frame = ByteArray(5 + payload.size)
+                        frame[0] = 0
+                        frame[1] = ((payload.size ushr 24) and 0xFF).toByte()
+                        frame[2] = ((payload.size ushr 16) and 0xFF).toByte()
+                        frame[3] = ((payload.size ushr 8) and 0xFF).toByte()
+                        frame[4] = (payload.size and 0xFF).toByte()
+                        payload.copyInto(frame, destinationOffset = 5)
+                        val jspbFrame = """[[1,"$hostUuid",${frame.joinToString(",", "[", "]") { (it.toInt() and 0xFF).toString() }}]]"""
+                        respond(
+                            content = jspbFrame,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ProxyCommand") -> {
+                        if (connectDone && url.contains("GetWorkspaceInfos")) {
+                            proxyWorkspaceCallsAfterConnect += 1
+                        }
+                        respond(
+                            content = """[1,"{}"]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = dev.antigravity.shared.domain.InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.streamErrorDebounceMs = 20L
+            coordinator.softOfflineConfirmDelayMs = 20L
+            coordinator.conversationSyncStore.summaryStreamRetryDelaysMs = longArrayOf(15L, 15L)
+            coordinator.conversationSyncStore.summaryStreamDegradedRetryDelayMs = 40L
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = validKey,
+                hostName = "devmac01a2-dark-ray",
+                startSummaryStream = true,
+            )
+            connectDone = true
+            proxyWorkspaceCallsAfterConnect = 0
+
+            // 1. Repeated non-fatal summary stream drops must degrade to HTTP short-polling fallback
+            //    WITHOUT running heavy verifyEndToEnd=true probes or marking the online host offline.
+            for (i in 0 until 80) {
+                if (coordinator.isUsingShortPollingFallback()) break
+                delay(15L)
+            }
+            assertTrue(
+                coordinator.isUsingShortPollingFallback(),
+                "3 consecutive non-fatal stream failures must enter HTTP short-polling fallback mode",
+            )
+            assertTrue(
+                coordinator.connectionState.value.isConnected && coordinator.connectionState.value.activeHost?.isOnline == true,
+                "Weak-network stream degradation must keep host ONLINE for unary HTTP short-polling",
+            )
+            assertEquals(
+                0,
+                proxyWorkspaceCallsAfterConnect,
+                "Passive stream drop must NOT trigger heavy verifyEndToEnd GetWorkspaceInfos probes",
+            )
+
+            // 2. Soft-offline deferral keeps UI online during a single transient DISCONNECTED blip,
+            //    and confirming probe reconciles cleanly.
+            relayStatusCode.value = 2
+            val deferredProbe = coordinator.probeHostReachabilityInternal(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = true,
+            )
+            assertFalse(deferredProbe.isSelectedHostOnline)
+            assertTrue(
+                coordinator.connectionState.value.isConnected && coordinator.connectionState.value.activeHost?.isOnline == true,
+                "Deferred soft-offline probe must NOT flash UI offline before confirmation recheck",
+            )
+
+            // Recovery before confirmation keeps host online seamlessly
+            relayStatusCode.value = 1
+            val recoveredProbe = coordinator.probeHostReachabilityInternal(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = false,
+            )
+            assertTrue(recoveredProbe.isSelectedHostOnline)
+            assertTrue(coordinator.connectionState.value.isConnected)
+
+            // Confirmed second DISCONNECTED probe commits offline transition cleanly
+            relayStatusCode.value = 2
+            val confirmedOffline = coordinator.probeHostReachabilityInternal(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = false,
+            )
+            assertFalse(confirmedOffline.isSelectedHostOnline)
+            assertFalse(coordinator.connectionState.value.isConnected)
+
+            // 3. Connection diagnostics report includes transport state & redacts secrets strictly
+            coordinator.connectionStore.recordDiagnosticEvent(
+                code = "diag-check",
+                detail = "SAPISID=secret_val Bearer tok_12345 AI" + "zaSySECRETKEY00000000000000000000000",
+            )
+            val report = coordinator.connectionDiagnosticsReport()
+            assertTrue(report.contains("HTTP Short-Polling Fallback"))
+            assertTrue(report.contains("stream-fallback-http-poll"))
+            assertFalse(report.contains("secret_val"), "Diagnostics must redact cookies")
+            assertFalse(report.contains("tok_12345"), "Diagnostics must redact Bearer tokens")
+            assertFalse(report.contains("SECRETKEY"), "Diagnostics must redact API keys")
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testPartialSyncWorkspaceOkTrajectoriesTimeoutPreservesCachedSummariesAndDrawerRefreshes() = runTest {
         withContext(Dispatchers.Default) {
         val instanceUuid = "inst-partial-sync-1"

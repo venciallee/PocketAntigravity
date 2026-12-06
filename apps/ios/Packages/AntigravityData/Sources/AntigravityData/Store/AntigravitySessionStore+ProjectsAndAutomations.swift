@@ -658,6 +658,20 @@ extension AntigravitySessionStore {
                         hostname: activeHost.hostname,
                         error: authErr
                     )
+                    return
+                }
+                if Self.isBackendOfflineError(authErr) {
+                    // Avoid double-counting a single 5GA/transport blip across probe + sync in the same call.
+                    recordConnectionDiagnostic(code: "probe-transient-error", detail: authErr.localizedDescription)
+                    consecutiveSyncFailures += 1
+                    let threshold = ConnectionPowerPolicy.offlineFailureThreshold(
+                        channel: activeHost.channel,
+                        error: authErr
+                    )
+                    if consecutiveSyncFailures >= threshold {
+                        markBackendOffline(error: authErr)
+                    }
+                    return
                 }
             } catch {
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
@@ -667,6 +681,20 @@ extension AntigravitySessionStore {
                         hostname: activeHost.hostname,
                         error: error
                     )
+                    return
+                }
+                if Self.isBackendOfflineError(error) {
+                    // Avoid double-counting a single 5GA/transport blip across probe + sync in the same call.
+                    recordConnectionDiagnostic(code: "probe-transient-error", detail: error.localizedDescription)
+                    consecutiveSyncFailures += 1
+                    let threshold = ConnectionPowerPolicy.offlineFailureThreshold(
+                        channel: activeHost.channel,
+                        error: error
+                    )
+                    if consecutiveSyncFailures >= threshold {
+                        markBackendOffline(error: error)
+                    }
+                    return
                 }
             }
         }
