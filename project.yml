@@ -30,6 +30,7 @@ targets:
       - path: apps/ios/App
         excludes:
           - "**/Info.plist"
+      - path: apps/ios/SharedUI/Brand
       - path: apps/ios/SharedUI/DesignSystem
       - path: apps/ios/SharedUI/LiveActivity
       - path: apps/ios/Extensions/LiveActivity
@@ -104,6 +105,7 @@ targets:
       - path: apps/ios/Watch
         excludes:
           - "**/Info.plist"
+      - path: apps/ios/SharedUI/Brand
     dependencies:
       - package: AntigravityData
       - target: PocketAGYWatchWidgets
@@ -146,6 +148,7 @@ targets:
       - path: apps/ios/WatchWidgets
         excludes:
           - "**/Info.plist"
+      - path: apps/ios/SharedUI/Brand
     dependencies:
       - package: AntigravityData
     info:
@@ -176,6 +179,7 @@ targets:
         excludes:
           - "**/Info.plist"
       - path: apps/ios/SharedUI/LiveActivity
+      - path: apps/ios/SharedUI/Brand
       - path: apps/ios/SharedUI/DesignSystem
     dependencies:
       - package: AntigravityData
@@ -206,6 +210,7 @@ targets:
       - path: apps/ios/Extensions/Share
         excludes:
           - "**/Info.plist"
+      - path: apps/ios/SharedUI/Brand
       - path: apps/ios/SharedUI/DesignSystem
     dependencies:
       - package: AntigravityData

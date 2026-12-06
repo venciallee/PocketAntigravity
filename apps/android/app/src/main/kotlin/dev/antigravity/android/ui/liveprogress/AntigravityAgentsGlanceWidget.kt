@@ -8,6 +8,8 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -32,6 +34,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import dev.antigravity.android.AppGraph
 import dev.antigravity.android.MainActivity
+import dev.antigravity.android.R
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressAgentSummary
 import dev.antigravity.shared.model.LiveProgressPhase
@@ -46,7 +49,9 @@ class AntigravityAgentsGlanceWidget : GlanceAppWidget() {
         val coordinator = runCatching { AppGraph.coordinator(context) }.getOrNull()
         val summaries = coordinator?.syncState?.value?.summaries.orEmpty()
         val reachableNonArchived = summaries.filter { summary ->
-            !summary.isArchived && (coordinator == null || coordinator.isVerificationMode || coordinator.isHostOnlineForSummary(summary))
+            !summary.isArchived &&
+                (coordinator == null || !coordinator.isUnsentLocalNewConversation(summary.cascadeId)) &&
+                (coordinator == null || coordinator.isVerificationMode || coordinator.isHostOnlineForSummary(summary))
         }
 
         val agentRows = if (reachableNonArchived.isNotEmpty()) {
@@ -134,15 +139,28 @@ private fun AntigravityGlanceWidgetContent(
             runningCount > 0 -> "Pocket AGY · $runningCount running"
             else -> "Pocket AGY · Idle"
         }
-        Text(
-            text = headerSummary,
-            style = TextStyle(
-                color = ColorProvider(inkSecondary),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            maxLines = 1,
-        )
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                provider = ImageProvider(R.drawable.ic_brand_badge),
+                contentDescription = "Pocket AGY",
+                modifier = GlanceModifier
+                    .size(18.dp)
+                    .cornerRadius(5.dp),
+            )
+            Spacer(modifier = GlanceModifier.width(7.dp))
+            Text(
+                text = headerSummary,
+                style = TextStyle(
+                    color = ColorProvider(inkSecondary),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
         Spacer(modifier = GlanceModifier.height(10.dp))
 
         rows.take(2).forEachIndexed { idx, row ->

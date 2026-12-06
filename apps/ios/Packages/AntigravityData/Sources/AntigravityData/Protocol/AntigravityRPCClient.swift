@@ -544,6 +544,12 @@ public actor AntigravityRPCClient {
     internal var pendingCloudNextPageToken: String? = nil
     internal var cachedDirectCloudTriggerIds: Set<String> = []
 
+    internal static let trajectoryReadMethods: Set<String> = [
+        "GetCascadeTrajectorySteps",
+        "GetCascadeTrajectory",
+        "LoadTrajectory",
+    ]
+
     internal func recordPinnedInstance(for cascadeId: String, instanceUuid: String?) {
         let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         let uuid = instanceUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1636,7 +1642,9 @@ public actor AntigravityRPCClient {
                     method: method,
                     instanceUuidOverride: actualTargetUuid
                 )
-                if !requestCascadeId.isEmpty && method != "StartCascade" {
+                if !requestCascadeId.isEmpty
+                    && method != "StartCascade"
+                    && !Self.trajectoryReadMethods.contains(method) {
                     recordPinnedInstance(for: requestCascadeId, instanceUuid: actualTargetUuid)
                 }
                 return [:]
@@ -1680,7 +1688,7 @@ public actor AntigravityRPCClient {
                 let pinCascadeId = (method == "StartCascade")
                     ? (Self.extractServerCascadeId(from: decoded) ?? "")
                     : requestCascadeId
-                if !pinCascadeId.isEmpty {
+                if !pinCascadeId.isEmpty && !Self.trajectoryReadMethods.contains(method) {
                     recordPinnedInstance(for: pinCascadeId, instanceUuid: actualTargetUuid)
                 }
                 return decoded

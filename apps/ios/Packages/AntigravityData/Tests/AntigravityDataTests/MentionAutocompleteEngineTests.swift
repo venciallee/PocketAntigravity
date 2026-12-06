@@ -403,6 +403,72 @@ final class MentionAutocompleteEngineTests: XCTestCase {
         )
         XCTAssertTrue(unsupportedCached.isHostUnsupported)
         XCTAssertEqual(box.currentHits(), hitsAfterFirst, "Negative-cached SearchWorkspaceFiles must skip redundant RPCs")
+
+        // 4. Home mention filtering with activeCascadeId: "" must NOT exclude store.activeCascadeId
+        let convSummary = CascadeSummary(
+            cascadeId: "cid-home-mentionable",
+            title: "Active Conv Mentionable From Home",
+            projectSlug: "app",
+            workspaceUri: "file:///Users/dev/app",
+            branchName: "main",
+            status: .done,
+            stepCount: 2
+        )
+        liveStore.summaries = [convSummary]
+        liveStore.activeCascadeId = convSummary.cascadeId
+        let chatFiltered = liveStore.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/app"
+        )
+        XCTAssertFalse(chatFiltered.contains(where: { $0.id == "conv:cid-home-mentionable" }), "Active chat must exclude itself from @ conversations")
+        let homeFiltered = liveStore.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/app",
+            activeCascadeId: ""
+        )
+        XCTAssertTrue(homeFiltered.contains(where: { $0.id == "conv:cid-home-mentionable" }), "Home new conversation must allow mentioning all conversations")
+    }
+
+    @MainActor
+    func testSelectCascadeClearsStaleComposerDraftAndAttachmentsOnConversationSwitch() {
+        let liveStore = AntigravitySessionStore.makeLiveStore()
+        liveStore.summaries = [
+            CascadeSummary(
+                cascadeId: "cid-cloud-a",
+                title: "Cloud A",
+                projectSlug: "repo",
+                workspaceUri: "file:///home/antigravity/demo/repo",
+                branchName: "main",
+                status: .done,
+                stepCount: 2
+            ),
+            CascadeSummary(
+                cascadeId: "cid-local-b",
+                title: "Local B",
+                projectSlug: "app",
+                workspaceUri: "file:///Users/dev/app",
+                branchName: "main",
+                status: .done,
+                stepCount: 2
+            )
+        ]
+        liveStore.selectCascade("cid-cloud-a")
+        liveStore.composerDraftText = "@"
+        liveStore.composerAttachments = [
+            ComposerAttachmentChip(kind: .ruleMention, label: "@rule:AGENTS.md", targetUri: "rule://workspace/AGENTS.md")
+        ]
+
+        // Re-selecting the same cascade preserves the in-progress draft & chips
+        liveStore.selectCascade("cid-cloud-a")
+        XCTAssertEqual(liveStore.composerDraftText, "@")
+        XCTAssertEqual(liveStore.composerAttachments.count, 1)
+
+        // Switching to a different conversation clears stale draft & chips so they never leak across chats
+        liveStore.selectCascade("cid-local-b")
+        XCTAssertEqual(liveStore.composerDraftText, "")
+        XCTAssertTrue(liveStore.composerAttachments.isEmpty)
     }
 }
 

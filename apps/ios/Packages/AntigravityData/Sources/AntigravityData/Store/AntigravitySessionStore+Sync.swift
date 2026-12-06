@@ -658,6 +658,40 @@ extension AntigravitySessionStore {
             }
         }
 
+        // Reconcile any active unsent pending draft's target host UUID/name when a host rotates after restart.
+        if var draft = pendingDraftConversation, !draft.isCloud {
+            if let u = draft.originInstanceUuid {
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    draft.originInstanceUuid = replacement.uuid
+                    draft.originHostName = replacement.name
+                    pendingDraftConversation = draft
+                } else if activeUuidRotated && u == previousActiveId {
+                    draft.originInstanceUuid = activeHost.instanceId
+                    draft.originHostName = activeHost.hostname
+                    pendingDraftConversation = draft
+                } else if let freshName = newNameByUuid[u], draft.originHostName != freshName {
+                    draft.originHostName = freshName
+                    pendingDraftConversation = draft
+                }
+            }
+        }
+
+        // Keep Swift `rpcClient` relay topology in sync with KMP/store updates so Swift-backed
+        // RPCs (e.g. Automations fallback, ManageSidecar) never read a stale offline roster.
+        if activeHost.channel == .cloudRelay, let client = rpcClient {
+            let syncUuid = activeHost.instanceId
+            let syncAuthUser = activeAuthUser
+            let syncInstances = relayInstances
+            Task {
+                await client.seedRelayState(
+                    resolvedInstanceUuid: syncUuid,
+                    authUser: syncAuthUser,
+                    relayApiKey: nil,
+                    relayInstances: syncInstances
+                )
+            }
+        }
+
         if !isVerificationMode && (projectsChanged || summariesChanged) {
             let localHostsSnapshot = pairedLocalHosts
             let storeRef = projectionStore
@@ -1441,7 +1475,7 @@ extension AntigravitySessionStore {
         if turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             return (.waiting, false)
         }
-        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+        if CascadeStep.hasTrailingActiveStep(in: remoteSteps) {
             return (.inProgress, true)
         }
         if let lastStep = remoteSteps.last, (lastStep.status == .error || lastStep.status == .cancelled) {
@@ -1461,7 +1495,7 @@ extension AntigravitySessionStore {
             case .runCommand:
                 return lastVisible.runCommand?.exitCode == nil || !hasCompletedAssistantReply
             default:
-                return lastVisible.isGenericToolStep
+                return lastVisible.isGenericToolStep || lastVisible.isUnrecognizedForwardStep
             }
         }()
 
@@ -1590,6 +1624,44 @@ extension AntigravitySessionStore {
         return true
     }
 
+    /// Resolves a possibly rotated Cloud Relay instance UUID from cached summaries to the currently
+    /// reachable instance UUID in the same Mac host family (matching KMP `AntigravityCoreCoordinator`).
+    internal func resolveLiveRelayTargetUuid(
+        rawUuid: String?,
+        hintHostName: String?
+    ) -> String? {
+        guard activeHost.channel == .cloudRelay, !availableRelayInstances.isEmpty else {
+            return rawUuid
+        }
+        let trimmedUuid = rawUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedHint = hintHostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedUuid.isEmpty,
+           let exact = availableRelayInstances.first(where: { $0.uuid == trimmedUuid }) {
+            if exact.status.isReachable { return exact.uuid }
+            let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !exactName.isEmpty,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable && $0.sameHostFamily(as: exactName)
+               }) {
+                return rotated.uuid
+            }
+            if !trimmedHint.isEmpty,
+               let rotatedByHint = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable && $0.sameHostFamily(as: trimmedHint)
+               }) {
+                return rotatedByHint.uuid
+            }
+            return exact.uuid
+        }
+        if !trimmedHint.isEmpty,
+           let byName = availableRelayInstances.first(where: {
+               $0.status.isReachable && ($0.name == trimmedHint || $0.sameHostFamily(as: trimmedHint))
+           }) {
+            return byName.uuid
+        }
+        return rawUuid
+    }
+
     /// Synchronizes `GetCascadeTrajectorySteps` (local-default Binary Protobuf + targeted JSON repair + runtime JSON ceiling learning) for `cascadeId`.
     /// Polls adaptively ONLY while an agent turn is actively streaming (`500ms` LAN / `1.0s` Relay; slowed in Low Power Mode).
     /// When the conversation is idle and the push stream is healthy, stops polling completely (0 idle RPCs) and relies
@@ -1598,7 +1670,8 @@ extension AntigravitySessionStore {
         _ cascadeId: String,
         pollUntilIdle: Bool = true,
         forceRefresh: Bool = false,
-        cancelInFlight: Bool = true
+        cancelInFlight: Bool = true,
+        showLatestSyncIndicator: Bool = false
     ) {
         let isLocallyEmpty = (stepsByCascadeId[cascadeId] ?? []).isEmpty
         if !cascadeId.isEmpty,
@@ -1607,6 +1680,9 @@ extension AntigravitySessionStore {
             if !forceRefresh {
                 if isLocallyEmpty && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
+                }
+                if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
+                    isSyncingLatestSteps = true
                 }
                 if pollUntilIdle {
                     activeStepSyncPollsUntilIdle = true
@@ -1621,6 +1697,9 @@ extension AntigravitySessionStore {
                 pendingStreamResyncCascadeId = cascadeId
                 if isLocallyEmpty && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
+                }
+                if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
+                    isSyncingLatestSteps = true
                 }
                 if pollUntilIdle {
                     activeStepSyncPollsUntilIdle = true
@@ -1639,10 +1718,14 @@ extension AntigravitySessionStore {
         let generation = stepSyncGeneration
         guard !isNetworkingSuspended else {
             isLoadingSteps = false
+            if !showLatestSyncIndicator {
+                isSyncingLatestSteps = false
+            }
             return
         }
         guard (hasPairedBackend || isLiveBackendConnected), !cascadeId.isEmpty else {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
             return
         }
 
@@ -1654,6 +1737,7 @@ extension AntigravitySessionStore {
         // Never show a stuck "Loading conversation history..." spinner or `not_found` error on them.
         if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
             return
         }
 
@@ -1684,13 +1768,22 @@ extension AntigravitySessionStore {
             && initialSummaryIsCloud
             && hasPairedBackend
             && !isActivelyConnectingNow
+        let canReachOnlinePeerViaKmp = kmpEngine != nil
+            && (kmpEngine?.hasActiveBackendClient == true)
+            && activeHost.channel == .cloudRelay
+            && !initialSummaryIsCloud
+            && summaryHostOnline
+            && hasPairedBackend
+            && !isActivelyConnectingNow
         let hasReadyRemoteClient = rpcClient != nil
             || (kmpEngine != nil && isLiveBackendConnected)
             || canReachCloudViaKmp
+            || canReachOnlinePeerViaKmp
         let storeRef = projectionStore
 
         if isBrandNewEmptySession {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
             if isKnownOfflineTarget || !forceRefresh {
                 return
             }
@@ -1703,8 +1796,14 @@ extension AntigravitySessionStore {
             let shouldNoteUncachedOffline = (!isDeviceNetworkReachable || isKnownOfflineTarget)
                 && !isBrandNewEmptySession
                 && !isActivelyConnectingNow
+            let keepSyncingWhileConnecting = isActivelyConnectingNow
+                && showLatestSyncIndicator
+                && !isBrandNewEmptySession
+                && isDeviceNetworkReachable
+                && !isConfirmedOfflinePeerHost
             if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
                 isLoadingSteps = isActivelyConnectingNow && !isBrandNewEmptySession
+                isSyncingLatestSteps = keepSyncingWhileConnecting
                 activeStepSyncCascadeId = cascadeId
                 activeStepSyncPollsUntilIdle = pollUntilIdle
                 stepPollingTask = Task { [weak self] in
@@ -1727,10 +1826,16 @@ extension AntigravitySessionStore {
                         self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: cached, persist: false)
                         if matchesActive {
                             self.isLoadingSteps = false
+                            let stillConnecting = !self.isLiveBackendConnected
+                                && (self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting)
+                            if !stillConnecting {
+                                self.isSyncingLatestSteps = false
+                            }
                             self.stepLoadErrorText = nil
                         }
                     } else if shouldNoteUncachedOffline && matchesActive {
                         self.isLoadingSteps = false
+                        self.isSyncingLatestSteps = false
                         if !self.isDeviceNetworkReachable {
                             self.stepLoadErrorText = "No internet connection and this conversation has not been cached on this device yet."
                         } else if isKnownOfflineCloud {
@@ -1756,11 +1861,13 @@ extension AntigravitySessionStore {
                             && (self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting)
                         if !stillConnecting && matchesActive {
                             self.isLoadingSteps = false
+                            self.isSyncingLatestSteps = false
                         }
                     }
                 }
             } else {
                 isLoadingSteps = false
+                isSyncingLatestSteps = keepSyncingWhileConnecting
             }
             return
         }
@@ -1783,6 +1890,9 @@ extension AntigravitySessionStore {
             isLoadingSteps = true
         } else {
             isLoadingSteps = false
+        }
+        if showLatestSyncIndicator && !isBrandNewEmptySession {
+            isSyncingLatestSteps = true
         }
 
         let clientRef = rpcClient
@@ -1814,6 +1924,7 @@ extension AntigravitySessionStore {
                         if self.activeCascadeId == cascadeId
                             || AntigravityCloudDetector.matchesCascadeIdentifier(self.activeCascadeId, cascadeId) {
                             self.isLoadingSteps = false
+                            self.isSyncingLatestSteps = false
                         }
                         self.stepPollingTask = nil
                         self.activeStepSyncCascadeId = nil
@@ -1861,6 +1972,7 @@ extension AntigravitySessionStore {
                     }
                     if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                         self.isLoadingSteps = false
+                        self.isSyncingLatestSteps = false
                         if self.lastFailedSendByCascadeId[cascadeId] == nil {
                             self.stepLoadErrorText = nil
                         }
@@ -1956,7 +2068,12 @@ extension AntigravitySessionStore {
                     break
                 }
                 let knownCount = summaryMeta?.stepCount ?? 0
-                let originUuid = summaryMeta?.originInstanceUuid
+                let originUuid: String? = summaryIsCloud
+                    ? summaryMeta?.originInstanceUuid
+                    : self.resolveLiveRelayTargetUuid(
+                        rawUuid: summaryMeta?.originInstanceUuid,
+                        hintHostName: summaryMeta?.originHostName
+                    )
                 let isEmptyNewSessionNow = self.locallyCreatedEmptyCascadeIds.contains(cascadeId)
                     && !(self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                 let existingStepsSnapshot = self.stepsByCascadeId[cascadeId] ?? []
@@ -2083,10 +2200,6 @@ extension AntigravitySessionStore {
                     } else if self.lastFailedSendByCascadeId[cascadeId] == nil {
                         self.stepLoadErrorText = nil
                     }
-                    if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
-                        self.isLoadingSteps = false
-                    }
-
                     let withinOptimisticWindow = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                     var stepsToPersist: [CascadeStep]? = nil
                     if !effectiveRemoteSteps.isEmpty {
@@ -2204,6 +2317,17 @@ extension AntigravitySessionStore {
                             self.stepLoadErrorText = "Could not load trajectory steps. Tap Retry to reload."
                         }
                     }
+                    let stillConnectingToBackend = !self.isLiveBackendConnected
+                        && (self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting)
+                    if self.stepSyncGeneration == generation
+                        && self.activeCascadeId == cascadeId
+                        && (!effectiveRemoteSteps.isEmpty || !stillConnectingToBackend) {
+                        let storedNow = self.stepsByCascadeId[cascadeId] ?? []
+                        let hasRenderableNow = storedNow.contains(where: \.hasRenderableChatContent)
+                        let waitingForFirstVisibleStep = !hasRenderableNow && stillActive
+                        self.isLoadingSteps = waitingForFirstVisibleStep
+                        self.isSyncingLatestSteps = false
+                    }
                     if belongsToActiveHost {
                         self.connectionLifecyclePhase = stillActive ? .onlineStreaming : .onlineIdle
                     }
@@ -2211,6 +2335,7 @@ extension AntigravitySessionStore {
                         self.flushNextQueuedMessageIfIdle()
                     }
                     if let stepsToPersist {
+                        self.markStepsPersistedToDisk(stepsToPersist, for: cascadeId)
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)
                     }
                 } catch {
@@ -2237,6 +2362,7 @@ extension AntigravitySessionStore {
                         }
                         if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                             self.isLoadingSteps = false
+                            self.isSyncingLatestSteps = false
                             let currentSteps = self.stepsByCascadeId[cascadeId] ?? []
                             let hasServerSteps = currentSteps.contains(where: { $0.type != .userInput })
                             if self.lastFailedSendByCascadeId[cascadeId] == nil
