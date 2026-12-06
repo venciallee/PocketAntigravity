@@ -95,6 +95,65 @@ public data class ConnectionState(
             !hasAnyOnlineLocalHost
 
     /**
+     * Resolves the currently reachable Cloud Relay instance backing `(instanceId, hostname)`,
+     * including Desktop restart / Cloud Relay UUID+suffix rotation (`sameHostFamily`) while
+     * preserving strict per-UUID isolation for separate devices sharing a plain display name.
+     */
+    public fun resolveReachableRelayInstance(
+        instanceId: String?,
+        hostname: String?,
+    ): RelayInstanceInfo? {
+        if (!isDeviceNetworkReachable) return null
+        if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn) return null
+        if (availableRelayInstances.isEmpty()) return null
+        val trimmedId = instanceId?.trim().orEmpty()
+        val trimmedName = hostname?.trim().orEmpty()
+
+        if (trimmedId.isNotEmpty()) {
+            val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
+            if (exact != null) {
+                if (exact.status.isReachable) return exact
+                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
+                // (e.g. `mbp01a2b3c-dark-ray` -> `mbp01a2b3c-bright-sky`):
+                // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
+                // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
+                // two separate devices sharing an identical plain display name keep strict per-UUID status.
+                val exactName = exact.name.trim()
+                if (exactName.isNotEmpty()) {
+                    availableRelayInstances.firstOrNull {
+                        it.uuid != exact.uuid && it.status.isReachable &&
+                            !it.name.trim().equals(exactName, ignoreCase = true) &&
+                            it.sameHostFamily(exactName)
+                    }?.let { return it }
+                }
+                if (trimmedName.isNotEmpty() && !trimmedName.equals(exactName, ignoreCase = true)) {
+                    availableRelayInstances.firstOrNull {
+                        it.uuid != exact.uuid && it.status.isReachable &&
+                            !it.name.trim().equals(trimmedName, ignoreCase = true) &&
+                            it.sameHostFamily(trimmedName)
+                    }?.let { return it }
+                }
+                return null
+            }
+        }
+        if (trimmedName.isNotEmpty()) {
+            availableRelayInstances.firstOrNull { it.name == trimmedName && it.status.isReachable }
+                ?.let { return it }
+            availableRelayInstances.firstOrNull { it.status.isReachable && it.sameHostFamily(trimmedName) }
+                ?.let { return it }
+        }
+        if (trimmedId.isNotEmpty() || trimmedName.isNotEmpty()) {
+            return null
+        }
+        val activeId = activeHost?.instanceId.orEmpty()
+        if (activeId.isNotEmpty()) {
+            availableRelayInstances.firstOrNull { it.uuid == activeId && it.status.isReachable }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /**
      * Authoritative per-host online evaluation aligned with iOS (`isLocalHostOnline`):
      * - Returns `false` immediately when the mobile device has no network connectivity.
      * - On Cloud Relay with a non-empty authoritative `availableRelayInstances` snapshot, resolves
@@ -111,51 +170,7 @@ public data class ConnectionState(
         val trimmedName = hostname?.trim().orEmpty()
 
         if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
-            if (trimmedId.isNotEmpty()) {
-                val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
-                if (exact != null) {
-                    if (exact.status.isReachable) return true
-                    // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
-                    // (e.g. `mbp01a2b3c-dark-ray` -> `mbp01a2b3c-bright-sky`):
-                    // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
-                    // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
-                    // two separate devices sharing an identical plain display name keep strict per-UUID status.
-                    val exactName = exact.name.trim()
-                    if (exactName.isNotEmpty() && availableRelayInstances.any {
-                            it.uuid != exact.uuid && it.status.isReachable &&
-                                !it.name.trim().equals(exactName, ignoreCase = true) &&
-                                it.sameHostFamily(exactName)
-                        }
-                    ) {
-                        return true
-                    }
-                    if (trimmedName.isNotEmpty() &&
-                        !trimmedName.equals(exactName, ignoreCase = true) &&
-                        availableRelayInstances.any {
-                            it.uuid != exact.uuid && it.status.isReachable &&
-                                !it.name.trim().equals(trimmedName, ignoreCase = true) &&
-                                it.sameHostFamily(trimmedName)
-                        }
-                    ) {
-                        return true
-                    }
-                    return false
-                }
-            }
-            if (trimmedName.isNotEmpty()) {
-                val nameMatches = availableRelayInstances.filter { it.name == trimmedName }
-                if (nameMatches.any { it.status.isReachable }) {
-                    return true
-                }
-                if (availableRelayInstances.any { it.status.isReachable && it.sameHostFamily(trimmedName) }) {
-                    return true
-                }
-            }
-            if (trimmedId.isNotEmpty() || trimmedName.isNotEmpty()) {
-                return false
-            }
-            val activeId = activeHost.instanceId
-            return availableRelayInstances.firstOrNull { it.uuid == activeId }?.status?.isReachable == true
+            return resolveReachableRelayInstance(trimmedId, trimmedName) != null
         }
 
         if (trimmedId.isNotEmpty()) {
@@ -170,6 +185,79 @@ public data class ConnectionState(
             }
         }
         return isConnected && (activeHost?.isOnline == true)
+    }
+
+    /**
+     * Computes a compact signature representing the effective Desktop host reachability for the
+     * Plugins / Customizations screen so UI observers automatically reload when the target host
+     * finishes connecting, comes online, rotates UUID, or switches scope — without churning on
+     * unrelated peer updates.
+     */
+    public fun customizationsConnectivityKey(
+        scopeKey: String,
+        explicitInstanceUuid: String? = null,
+    ): String {
+        val cleanedExplicit = explicitInstanceUuid?.trim().orEmpty()
+        val activeIsSyntheticCloud = activeHost?.instanceId?.startsWith("cloud-") == true
+        val targetSummary = when {
+            !hasPairedBackend -> "unpaired"
+            !isDeviceNetworkReachable -> "no-network"
+            activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn -> "reauth"
+            activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY -> {
+                if (cleanedExplicit.isNotEmpty()) {
+                    val reachable = resolveReachableRelayInstance(cleanedExplicit, null)
+                    if (reachable != null) {
+                        "online:${reachable.uuid}"
+                    } else if (availableRelayInstances.isEmpty() && isLocalHostOnline(cleanedExplicit, null)) {
+                        "online:$cleanedExplicit"
+                    } else if (isConnecting) {
+                        "connecting:$cleanedExplicit"
+                    } else {
+                        "offline:$cleanedExplicit"
+                    }
+                } else {
+                    when (val scope = selectedHostScope) {
+                        is AgentsHostFilterScope.LocalHost -> {
+                            val reachable = resolveReachableRelayInstance(scope.id, scope.name)
+                            if (reachable != null) {
+                                "online:${reachable.uuid}"
+                            } else if (availableRelayInstances.isEmpty() && isLocalHostOnline(scope.id, scope.name) && !activeIsSyntheticCloud) {
+                                "online:${scope.id}"
+                            } else if (isConnecting) {
+                                "connecting:${scope.id}"
+                            } else {
+                                "offline:${scope.id}"
+                            }
+                        }
+                        else -> {
+                            val preferred = resolveReachableRelayInstance(
+                                activeHost?.instanceId?.takeIf { !activeIsSyntheticCloud },
+                                activeHost?.hostname?.takeIf { !activeIsSyntheticCloud },
+                            ) ?: availableRelayInstances.firstOrNull { it.status.isReachable }
+                            if (preferred != null) {
+                                "online:${preferred.uuid}"
+                            } else if (hasAnyOnlineLocalHost && !activeIsSyntheticCloud) {
+                                "online:${activeHost?.instanceId.orEmpty()}"
+                            } else if (isConnecting) {
+                                "connecting:all"
+                            } else {
+                                "offline:all"
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (isConnected && activeHost?.isOnline == true) {
+                    "online:${activeHost.instanceId}"
+                } else if (isConnecting) {
+                    "connecting:${activeHost?.instanceId.orEmpty()}"
+                } else {
+                    "offline:${activeHost?.instanceId.orEmpty()}"
+                }
+            }
+        }
+        return "$scopeKey|$targetSummary"
     }
 
     /**

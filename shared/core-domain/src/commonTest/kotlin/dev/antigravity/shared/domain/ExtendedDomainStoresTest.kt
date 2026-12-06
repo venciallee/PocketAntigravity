@@ -1884,6 +1884,135 @@ class ExtendedDomainStoresTest {
         assertEquals(AgentPermissionPreset.TURBO, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
     }
 
+    @Test
+    fun customizationsHostResolutionSyncsWithConnectingRotatedUuidAndRetryProbe() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val oldUuid = "uuid-dark-ray-old"
+            val rotatedUuid = "uuid-bright-sky-new"
+            var serverHasOnlineHost = false
+            var listInstancesCalls = 0
+            val pluginRequestUuids = mutableListOf<String>()
+
+            val engine = io.ktor.client.engine.mock.MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    url.contains("ApiService/ListInstances") -> {
+                        listInstancesCalls += 1
+                        val listPayload = if (serverHasOnlineHost) {
+                            """[[["$oldUuid",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]],["$rotatedUuid",["mbp01a2b3c-bright-sky","2.36.0",true],1,[1740000010,0]]],5]"""
+                        } else {
+                            """[[["$oldUuid",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]]],5]"""
+                        }
+                        respond(
+                            content = listPayload,
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetAllPlugins") -> {
+                                if (body.contains(rotatedUuid)) pluginRequestUuids.add(rotatedUuid)
+                                if (body.contains(oldUuid)) pluginRequestUuids.add(oldUuid)
+                                """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                            }
+                            body.contains("GetAllCustomAgentConfigs") -> """{"configs":[]}"""
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", io.ktor.http.HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = io.ktor.client.HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. Initial connect while local Desktop host is offline -> caches DISCONNECTED instance
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$oldUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = oldUuid,
+                relayApiKey = "AI" + "zaSyPLUGINSYNC000000000000000000000",
+                hostName = "mbp01a2b3c-dark-ray",
+                startSummaryStream = false,
+            )
+            coordinator.connectionStore.selectHostScope(
+                dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(oldUuid, "mbp01a2b3c-dark-ray"),
+            )
+
+            val offlineKey = coordinator.connectionState.value.customizationsConnectivityKey("global")
+            assertTrue(offlineKey.contains("offline:"), "Offline host key must report offline: $offlineKey")
+
+            // 2. Non-probing refresh while offline reports DISCONNECTED without probing ListInstances
+            val callsBeforeNonProbe = listInstancesCalls
+            val offlineCatalog = coordinator.refreshCustomizations(workspaceUri = null, probeIfOffline = false)
+            assertTrue(offlineCatalog.isEmpty)
+            assertEquals(dev.antigravity.shared.model.CustomizationsLoadPhase.DISCONNECTED, coordinator.settingsStore.state.value.customizationsLoadPhase)
+            assertEquals(callsBeforeNonProbe, listInstancesCalls)
+
+            // 3. Desktop restarts and comes back online with rotated UUID+suffix (`mbp01a2b3c-bright-sky`):
+            //    tapping Retry (`probeIfOffline = true`) probes live ListInstances, resolves rotated same-host-family
+            //    instance (matching `isLocalHostOnline`), and loads plugins!
+            serverHasOnlineHost = true
+            val recoveredCatalog = coordinator.refreshCustomizations(workspaceUri = null, probeIfOffline = true)
+            assertTrue(listInstancesCalls > callsBeforeNonProbe, "Retry must probe live ListInstances when cached state is offline")
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(oldUuid, "mbp01a2b3c-dark-ray"))
+            assertEquals(dev.antigravity.shared.model.CustomizationsLoadPhase.LOADED, coordinator.settingsStore.state.value.customizationsLoadPhase)
+            assertEquals(listOf("GitHub"), recoveredCatalog.plugins.map { it.name })
+            assertEquals(listOf(rotatedUuid), pluginRequestUuids)
+
+            val onlineKey = coordinator.connectionState.value.customizationsConnectivityKey("global")
+            assertEquals("global|online:$rotatedUuid", onlineKey)
+            assertTrue(offlineKey != onlineKey)
+
+            // 4. Connecting state keeps Plugins in LOADING instead of prematurely flashing DISCONNECTED
+            val connectingState = coordinator.connectionState.value.copy(
+                isConnected = false,
+                isConnecting = true,
+                availableRelayInstances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = oldUuid,
+                        name = "mbp01a2b3c-dark-ray",
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+            )
+            assertTrue(
+                connectingState.customizationsConnectivityKey("global").contains("connecting:"),
+                "Connecting host must produce a connecting connectivity key",
+            )
+            coordinator.close()
+        }
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }

@@ -70,11 +70,18 @@ public struct CustomizationsSettingsView: View {
         if let loadedHost = store.customizationsHostName, !loadedHost.isEmpty {
             return loadedHost
         }
+        if store.customizationsLoadPhase == .disconnected {
+            return nil
+        }
         if store.hasPairedBackend || store.isLiveBackendConnected {
             let name = store.activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? nil : name
         }
         return nil
+    }
+
+    private var connectivitySyncKey: String {
+        store.customizationsConnectivityKey(for: scope)
     }
 
     private var normalizedQuery: String {
@@ -132,7 +139,7 @@ public struct CustomizationsSettingsView: View {
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rules-skills-screen")
-        .task(id: scope.scopeKey) {
+        .task(id: connectivitySyncKey) {
             guard !store.isVerificationMode else { return }
             await store.refreshCustomizations(scope: scope)
         }
@@ -159,7 +166,7 @@ public struct CustomizationsSettingsView: View {
             if !store.isVerificationMode {
                 Button {
                     Task {
-                        await store.refreshCustomizations(scope: scope)
+                        await store.refreshCustomizations(scope: scope, probeIfOffline: true)
                     }
                 } label: {
                     Group {
@@ -463,7 +470,7 @@ public struct CustomizationsSettingsView: View {
             if showRetry {
                 Button {
                     Task {
-                        await store.refreshCustomizations(scope: scope)
+                        await store.refreshCustomizations(scope: scope, probeIfOffline: true)
                     }
                 } label: {
                     Text(lang.t("Retry", "重试"))
