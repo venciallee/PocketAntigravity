@@ -167,14 +167,14 @@ extension AntigravitySessionStore {
                            !self.isNetworkingSuspended,
                            self.isDeviceNetworkReachable,
                            self.isLiveBackendConnected {
-                            let isDefinite = {
+                            let isAuthError: Bool = {
                                 if case AntigravityRPCError.unauthorized = error { return true }
-                                return ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+                                return false
                             }()
                             let droppedAt = Date()
-                            if !isDefinite {
-                                // Short settle debounce prevents a single transient Wi-Fi/VPN hiccup
-                                // from immediately flapping an online host to Offline.
+                            if !isAuthError {
+                                // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
+                                // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
                                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                                 guard !Task.isCancelled,
                                       self.summaryStreamGeneration == generation,
@@ -359,6 +359,18 @@ extension AntigravitySessionStore {
                     let hasActiveTasks = self.hasActiveLiveTasks
                     if self.isLiveBackendConnected && self.activeHost.isOnline {
                         let isRelay = (self.activeHost.channel == .cloudRelay)
+                        let streamHealthy = self.isSummaryStreamHealthy
+                        let reachableLocalCount = self.availableRelayInstances.filter(\.status.isReachable).count
+                        let needsFastLocalSync = self.needsActiveLocalFullSyncPolling(
+                            isRelay: isRelay,
+                            streamHealthy: streamHealthy,
+                            reachableLocalCount: reachableLocalCount
+                        )
+                        let needsFastCloudSync = isRelay
+                            && self.isCloudOnline
+                            && !self.isCloudReauthRequired
+                            && self.hasActiveCloudLiveTasks
+                        let needsFastActivePoll = needsFastLocalSync || needsFastCloudSync
                         let baseHeartbeat = isRelay
                             ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
                                 isLowPowerMode: isLowPower,
@@ -368,16 +380,18 @@ extension AntigravitySessionStore {
                                 channel: self.activeHost.channel,
                                 isLowPowerMode: isLowPower,
                                 isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
-                                isStreamHealthy: self.isSummaryStreamHealthy
+                                isStreamHealthy: streamHealthy
                             )
                         let activeSync = ConnectionPowerPolicy.activeLiveSyncInterval(
                             channel: self.activeHost.channel,
                             isLowPowerMode: isLowPower
                         )
-                        let heartbeatInterval = hasActiveTasks ? min(baseHeartbeat, activeSync) : baseHeartbeat
-                        let referenceActivity = hasActiveTasks
-                            ? self.lastFullSyncAt
-                            : (isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt)
+                        let heartbeatInterval = needsFastActivePoll ? min(baseHeartbeat, activeSync) : baseHeartbeat
+                        let referenceActivity: Date = {
+                            if needsFastLocalSync { return self.lastFullSyncAt }
+                            if needsFastCloudSync { return max(self.lastFullSyncAt, self.lastCloudActiveSyncAt) }
+                            return isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                        }()
                         let elapsedSinceActivity = Date().timeIntervalSince(referenceActivity)
                         return max(2.0, heartbeatInterval - elapsedSinceActivity)
                     } else {
@@ -420,7 +434,17 @@ extension AntigravitySessionStore {
                 if self.isLiveBackendConnected && self.activeHost.isOnline {
                     let streamHealthy = self.isSummaryStreamHealthy
                     let isRelay = (self.activeHost.channel == .cloudRelay)
-                    let nowHasActive = self.hasActiveLiveTasks
+                    let reachableLocalCount = self.availableRelayInstances.filter(\.status.isReachable).count
+                    let nowNeedsFastLocalSync = self.needsActiveLocalFullSyncPolling(
+                        isRelay: isRelay,
+                        streamHealthy: streamHealthy,
+                        reachableLocalCount: reachableLocalCount
+                    )
+                    let nowNeedsFastCloudSync = isRelay
+                        && self.isCloudOnline
+                        && !self.isCloudReauthRequired
+                        && self.hasActiveCloudLiveTasks
+                    let nowNeedsFastPoll = nowNeedsFastLocalSync || nowNeedsFastCloudSync
                     let baseHeartbeat = isRelay
                         ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
                             isLowPowerMode: self.isLowPowerModeEnabled,
@@ -436,26 +460,33 @@ extension AntigravitySessionStore {
                         channel: self.activeHost.channel,
                         isLowPowerMode: self.isLowPowerModeEnabled
                     )
-                    let heartbeatInterval = nowHasActive ? min(baseHeartbeat, activeSyncInterval) : baseHeartbeat
-                    let fullSyncInterval = nowHasActive
-                        ? activeSyncInterval
-                        : ConnectionPowerPolicy.onlineFullSyncInterval(
-                            channel: self.activeHost.channel,
-                            isLowPowerMode: self.isLowPowerModeEnabled
-                        )
-                    let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= fullSyncInterval
+                    let onlineFullSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
+                        channel: self.activeHost.channel,
+                        isLowPowerMode: self.isLowPowerModeEnabled
+                    )
+                    let heartbeatInterval = nowNeedsFastPoll ? min(baseHeartbeat, activeSyncInterval) : baseHeartbeat
+                    let localFullSyncInterval = nowNeedsFastLocalSync ? activeSyncInterval : onlineFullSyncInterval
+                    let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= localFullSyncInterval
                         || !streamHealthy
-                    let referenceActivity = nowHasActive
-                        ? self.lastFullSyncAt
-                        : (isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt)
+                    let needsCloudOnlySync = !needsFullSync
+                        && nowNeedsFastCloudSync
+                        && Date().timeIntervalSince(max(self.lastFullSyncAt, self.lastCloudActiveSyncAt)) >= activeSyncInterval
+                    let referenceActivity: Date = {
+                        if nowNeedsFastLocalSync { return self.lastFullSyncAt }
+                        if nowNeedsFastCloudSync { return max(self.lastFullSyncAt, self.lastCloudActiveSyncAt) }
+                        return isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                    }()
                     let refreshedElapsed = Date().timeIntervalSince(referenceActivity)
 
                     // Skip redundant heartbeat if topology probe (Relay) or push/RPC activity (LAN) already proved freshness recently
-                    if refreshedElapsed < heartbeatInterval * 0.8 && !needsFullSync {
+                    if refreshedElapsed < heartbeatInterval * 0.8 && !needsFullSync && !needsCloudOnlySync {
                         continue
                     }
 
-                    await self.performLightweightHeartbeatTick(allowFullReconciliation: needsFullSync)
+                    await self.performLightweightHeartbeatTick(
+                        allowFullReconciliation: needsFullSync,
+                        cloudOnlyReconciliation: needsCloudOnlySync
+                    )
                 } else {
                     let recovered = await self.performOfflineRecoveryProbe()
                     if !recovered {
@@ -920,7 +951,10 @@ extension AntigravitySessionStore {
         }
     }
 
-    internal func performLightweightHeartbeatTick(allowFullReconciliation: Bool) async {
+    internal func performLightweightHeartbeatTick(
+        allowFullReconciliation: Bool,
+        cloudOnlyReconciliation: Bool = false
+    ) async {
         guard !isNetworkingSuspended, isDeviceNetworkReachable, (kmpEngine != nil || rpcClient != nil) else { return }
         let generation = hostSwitchGeneration
         let isRelay = (activeHost.channel == .cloudRelay)
@@ -1004,6 +1038,13 @@ extension AntigravitySessionStore {
                         forceFullSync: false,
                         includeAutomations: false,
                         skipRelayMetadataProbe: true
+                    )
+                } else if cloudOnlyReconciliation {
+                    await refreshWorkspacesAndSummaries(
+                        forceFullSync: false,
+                        includeAutomations: false,
+                        skipRelayMetadataProbe: true,
+                        targetScope: .antigravityCloud
                     )
                 }
             }

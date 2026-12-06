@@ -175,9 +175,13 @@ public class AntigravityCoreCoordinator(
     private var lastRelayTopologyProbeAtMs: Long = 0L
     private val relayTopologyEpoch = MutableStateFlow(0L)
     private var lastFullSyncAtMs: Long = 0L
+    private var lastCloudActiveSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
     internal var streamErrorDebounceMs: Long = 1_500L
+    private var lastBackgroundedAtMs: Long? = null
+    internal var briefBackgroundResumeWindowMs: Long = 25_000L
+    internal var briefResumeSkipFullSyncMs: Long = 30_000L
     private val relayOfflineEpoch = MutableStateFlow(0L)
 
     private val _liveChatUpdates = MutableSharedFlow<AgentStateLiveUpdate>(
@@ -1525,7 +1529,11 @@ public class AntigravityCoreCoordinator(
                 consecutiveSyncFailures = 0
                 val now = currentTimeMillis()
                 lastBackendActivityAtMs = now
-                lastFullSyncAtMs = now
+                if (effectiveScope is AgentsHostFilterScope.AntigravityCloud) {
+                    lastCloudActiveSyncAtMs = now
+                } else {
+                    lastFullSyncAtMs = now
+                }
             }
         } else {
             consecutiveSyncFailures = 0
@@ -4912,6 +4920,37 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    internal fun hasActiveCloudLiveTasks(): Boolean {
+        val summaries = conversationSyncStore.state.value.summaries
+        return summaries.any { summary ->
+            !summary.isArchived &&
+                summary.isCloud &&
+                (isVerificationMode || isHostOnlineForSummary(summary)) &&
+                (
+                    summary.status == CortexStepStatus.WAITING ||
+                        summary.status == CortexStepStatus.BLOCKED ||
+                        summary.status == CortexStepStatus.IN_PROGRESS ||
+                        summary.status == CortexStepStatus.PENDING
+                    )
+        }
+    }
+
+    /**
+     * Returns true when active live tasks require full local+cloud polling at [ConnectionPowerPolicy.activeLiveSyncIntervalSeconds]
+     * (Direct LAN, unhealthy summary push stream, or multi-host Cloud Relay exceeding the 2-stream cap).
+     * When Cloud Relay has a healthy `JetboxSubscribeToSummaries` push stream covering all reachable local hosts,
+     * active local runs receive real-time push deltas without firing heavy 10s `GetAllCascadeTrajectories` snapshots.
+     */
+    internal fun needsActiveLocalFullSyncPolling(
+        isRelay: Boolean,
+        streamHealthy: Boolean,
+        reachableLocalCount: Int,
+    ): Boolean {
+        if (!hasActiveLiveTasks()) return false
+        if (!isRelay) return true
+        return !streamHealthy || reachableLocalCount > 2
+    }
+
     /**
      * Performs a lightweight summary reconciliation for active live progress surfaces
      * (Android `AgentProgressForegroundService` and iOS Dynamic Island background grace window)
@@ -5317,6 +5356,7 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun onBackground() {
+        lastBackgroundedAtMs = currentTimeMillis()
         val activeStreamTarget = liveChatStreamCascadeId
             ?.takeIf { it.isNotBlank() && liveChatStreamJob?.isActive == true }
             ?.let { Triple(it, liveChatStreamIsCloud, liveChatStreamInstanceUuidOverride) }
@@ -5353,6 +5393,9 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun onForeground() {
+        val backgroundedAt = lastBackgroundedAtMs
+        lastBackgroundedAtMs = null
+        val backgroundElapsedMs = backgroundedAt?.let { (currentTimeMillis() - it).coerceAtLeast(0L) } ?: Long.MAX_VALUE
         markLiveTasksAcknowledged()
         connectionStore.onForeground()
         if (isVerificationMode) return
@@ -5375,6 +5418,10 @@ public class AntigravityCoreCoordinator(
         val conn = connectionStore.state.value
         val client = connectionStore.activeClient()
         val host = conn.activeHost
+        val isBriefOnlineResume = backgroundElapsedMs < briefBackgroundResumeWindowMs &&
+            conn.isConnected &&
+            host?.isOnline == true &&
+            conn.isDeviceNetworkReachable
         val foregroundCascadeId = chatStore.state.value.activeCascadeId
             .ifBlank { suspendedLiveChatTarget?.first.orEmpty() }
         val shouldShowForegroundSync = foregroundCascadeId.isNotBlank() &&
@@ -5387,7 +5434,9 @@ public class AntigravityCoreCoordinator(
 
         try {
             if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
-                client.resetTransportConnectionPool(reason = "foreground", force = false)
+                if (!isBriefOnlineResume) {
+                    client.resetTransportConnectionPool(reason = "foreground", force = false)
+                }
                 scheduleProactiveCloudRenewalIfStale()
             }
 
@@ -5429,7 +5478,7 @@ public class AntigravityCoreCoordinator(
             val probe = try {
                 probeHostReachability(
                     allowCrossHostFallback = allowCrossHost,
-                    verifyEndToEnd = true,
+                    verifyEndToEnd = !isBriefOnlineResume,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -5441,12 +5490,18 @@ public class AntigravityCoreCoordinator(
             val activeHost = updatedConn.activeHost
             if (probe?.isSelectedHostOnline == true && activeHost != null && activeHost.isOnline) {
                 startManagedSummaryStream(client, activeHost)
-                try {
-                    refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Keep live connection state; periodic loop will reconcile.
+                val shouldSkipRedundantFullSync = isBriefOnlineResume &&
+                    lastFullSyncAtMs > 0L &&
+                    (currentTimeMillis() - lastFullSyncAtMs) < briefResumeSkipFullSyncMs &&
+                    !probe.relayTopologyChanged
+                if (!shouldSkipRedundantFullSync) {
+                    try {
+                        refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep live connection state; periodic loop will reconcile.
+                    }
                 }
                 try {
                     replayPendingOutbox()
@@ -6028,38 +6083,13 @@ public class AntigravityCoreCoordinator(
         lastStreamErrorProbeAtMs = nowMs
 
         val generation = hostSwitchGeneration
-        val isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
-        if (isUnregistered) {
-            relayTopologyEpoch.update { it + 1L }
-            relayOfflineEpoch.update { it + 1L }
-        }
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = scope.launch {
             try {
-                if (isUnregistered) {
-                    if (hostSwitchGeneration != generation) return@launch
-                    relayTopologyEpoch.update { it + 1L }
-                    relayOfflineEpoch.update { it + 1L }
-                    val pendingPostSync = postConnectSyncJob
-                    postConnectSyncJob = null
-                    pendingPostSync?.cancel()
-                    val offlineUuid = conn.activeHost?.instanceId
-                    if (!offlineUuid.isNullOrBlank()) {
-                        connectionStore.activeClient()?.markRelayInstancesDisconnected(setOf(offlineUuid))
-                    }
-                    if (pendingPostSync != null) {
-                        withTimeoutOrNull(250L) { pendingPostSync.join() }
-                    }
-                    connectionStore.markInstanceOffline(
-                        instanceUuid = offlineUuid,
-                        errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(error),
-                    )
-                    conversationSyncStore.stopSummarySubscriptionStream()
-                    startForegroundConnectivityLoopIfNeeded()
-                    return@launch
-                }
                 val isAuthError = error is AntigravityRpcError.Unauthorized
                 if (!isAuthError && streamErrorDebounceMs > 0L) {
+                    // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops) so
+                    // Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
                     delay(streamErrorDebounceMs)
                     if (!isActive || hostSwitchGeneration != generation) return@launch
                     val refreshedConn = connectionStore.state.value
@@ -6077,9 +6107,14 @@ public class AntigravityCoreCoordinator(
                 )
                 if (hostSwitchGeneration != generation) return@launch
                 if (!probe.isSelectedHostOnline) {
+                    relayTopologyEpoch.update { it + 1L }
                     relayOfflineEpoch.update { it + 1L }
-                    postConnectSyncJob?.cancel()
+                    val pendingPostSync = postConnectSyncJob
                     postConnectSyncJob = null
+                    pendingPostSync?.cancel()
+                    if (pendingPostSync != null) {
+                        withTimeoutOrNull(250L) { pendingPostSync.join() }
+                    }
                     conversationSyncStore.stopSummarySubscriptionStream()
                     startForegroundConnectivityLoopIfNeeded()
                 }
@@ -6271,7 +6306,17 @@ public class AntigravityCoreCoordinator(
                     if (isOnline) {
                         val streamHealthy = conversationSyncStore.state.value.isStreamHealthy
                         val isRelay = activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY
-                        val hasActiveTasks = hasActiveLiveTasks()
+                        val reachableLocalCount = conn.availableRelayInstances.count { it.status.isReachable }
+                        val needsFastLocalSync = needsActiveLocalFullSyncPolling(
+                            isRelay = isRelay,
+                            streamHealthy = streamHealthy,
+                            reachableLocalCount = reachableLocalCount,
+                        )
+                        val needsFastCloudSync = isRelay &&
+                            conn.isCloudOnline &&
+                            !conn.requiresCloudSignIn &&
+                            hasActiveCloudLiveTasks()
+                        val needsFastActivePoll = needsFastLocalSync || needsFastCloudSync
                         val baseHeartbeatSec = if (isRelay) {
                             ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(
                                 isLowPowerMode = isLowPower,
@@ -6289,9 +6334,11 @@ public class AntigravityCoreCoordinator(
                             channel = activeHost.channel,
                             isLowPowerMode = isLowPower,
                         )
-                        val heartbeatSec = if (hasActiveTasks) minOf(baseHeartbeatSec, activeSyncSec) else baseHeartbeatSec
-                        val referenceActivityMs = if (hasActiveTasks) {
+                        val heartbeatSec = if (needsFastActivePoll) minOf(baseHeartbeatSec, activeSyncSec) else baseHeartbeatSec
+                        val referenceActivityMs = if (needsFastLocalSync) {
                             lastFullSyncAtMs
+                        } else if (needsFastCloudSync) {
+                            maxOf(lastFullSyncAtMs, lastCloudActiveSyncAtMs)
                         } else if (isRelay) {
                             lastRelayTopologyProbeAtMs
                         } else {
@@ -6314,22 +6361,34 @@ public class AntigravityCoreCoordinator(
                             continue
                         }
 
-                        val nowHasActiveTasks = hasActiveLiveTasks()
                         val nowLowPower = powerStateProvider.isLowPowerModeEnabled
-                        val fullSyncSec = if (nowHasActiveTasks) {
-                            ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
-                                channel = activeHost.channel,
-                                isLowPowerMode = nowLowPower,
-                            )
-                        } else {
-                            ConnectionPowerPolicy.onlineFullSyncIntervalSeconds(
-                                channel = activeHost.channel,
-                                isLowPowerMode = nowLowPower,
-                            )
-                        }
                         val nowStreamHealthy = conversationSyncStore.state.value.isStreamHealthy
+                        val nowReachableLocalCount = liveConn.availableRelayInstances.count { it.status.isReachable }
+                        val nowNeedsFastLocalSync = needsActiveLocalFullSyncPolling(
+                            isRelay = isRelay,
+                            streamHealthy = nowStreamHealthy,
+                            reachableLocalCount = nowReachableLocalCount,
+                        )
+                        val nowNeedsFastCloudSync = isRelay &&
+                            liveConn.isCloudOnline &&
+                            !liveConn.requiresCloudSignIn &&
+                            hasActiveCloudLiveTasks()
+                        val onlineFullSyncSec = ConnectionPowerPolicy.onlineFullSyncIntervalSeconds(
+                            channel = activeHost.channel,
+                            isLowPowerMode = nowLowPower,
+                        )
+                        val activeLiveSyncSec = ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                            channel = activeHost.channel,
+                            isLowPowerMode = nowLowPower,
+                        )
+                        val localFullSyncSec = if (nowNeedsFastLocalSync) activeLiveSyncSec else onlineFullSyncSec
+                        val elapsedSinceFullSyncMs = currentTimeMillis() - lastFullSyncAtMs
+                        val elapsedSinceCloudSyncMs = currentTimeMillis() - maxOf(lastFullSyncAtMs, lastCloudActiveSyncAtMs)
                         val needsFullSync = !nowStreamHealthy ||
-                            (currentTimeMillis() - lastFullSyncAtMs) >= (fullSyncSec * 1_000.0).toLong()
+                            elapsedSinceFullSyncMs >= (localFullSyncSec * 1_000.0).toLong()
+                        val needsCloudOnlyActiveSync = !needsFullSync &&
+                            nowNeedsFastCloudSync &&
+                            elapsedSinceCloudSyncMs >= (activeLiveSyncSec * 1_000.0).toLong()
                         val allowCrossHost = liveConn.selectedHostScope !is AgentsHostFilterScope.LocalHost
 
                         try {
@@ -6352,6 +6411,11 @@ public class AntigravityCoreCoordinator(
                                 }
                                 if (probe.relayTopologyChanged || needsFullSync) {
                                     refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                                } else if (needsCloudOnlyActiveSync) {
+                                    refreshWorkspacesAndSummaries(
+                                        hostScope = AgentsHostFilterScope.AntigravityCloud,
+                                        skipRelayListRefresh = true,
+                                    )
                                 }
                             }
                             if (activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
