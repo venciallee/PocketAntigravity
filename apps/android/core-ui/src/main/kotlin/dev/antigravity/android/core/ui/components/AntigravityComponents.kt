@@ -110,13 +110,18 @@ import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.tr
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.ContentScale
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownAlertKind
 import dev.antigravity.shared.markdown.MarkdownBlock
+import dev.antigravity.shared.markdown.MarkdownEmbedKind
 import dev.antigravity.shared.markdown.MarkdownInline
 import dev.antigravity.shared.markdown.MarkdownListMarker
 import dev.antigravity.shared.markdown.MarkdownTableAlignment
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.ResolvedEmbedResource
 
 /**
  * Resolves the locked semantic status color for a KMP [CortexStepStatus].
@@ -592,6 +597,27 @@ fun MarkdownContentView(
     modifier: Modifier = Modifier,
     onLinkClick: (String) -> Unit = {},
 ) {
+    var inspectedArtifactUri by remember { mutableStateOf<String?>(null) }
+    val embedResolver = LocalEmbedResourceResolver.current
+
+    inspectedArtifactUri?.let { uri ->
+        RemoteArtifactPreviewDialog(
+            uri = uri,
+            onDismiss = { inspectedArtifactUri = null },
+        )
+    }
+
+    val effectiveLinkClick: (String) -> Unit = remember(onLinkClick, embedResolver) {
+        { target ->
+            val trimmed = target.trim()
+            if (embedResolver != null && dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath(trimmed)) {
+                inspectedArtifactUri = trimmed
+            } else {
+                onLinkClick(target)
+            }
+        }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -599,7 +625,7 @@ fun MarkdownContentView(
         blocks.forEach { block ->
             MarkdownBlockItem(
                 block = block,
-                onLinkClick = onLinkClick,
+                onLinkClick = effectiveLinkClick,
             )
         }
     }
@@ -860,49 +886,20 @@ private fun MarkdownBlockItem(
 
         is MarkdownBlock.AgentEmbed -> {
             val title = AntigravityMarkdownParser.humanReadableEmbedTitle(block.src, block.title)
-            AntigravitySurfaceCard(
-                containerColor = colors.surfaceSubtleBox,
-                cornerRadius = 14.dp,
-                contentPadding = PaddingValues(12.dp),
-                onClick = { onLinkClick(block.src) },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = block.kind.semanticIcon.toMaterialIcon(),
-                        contentDescription = block.kind.displayBadge,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (block.isStreamingIncomplete) {
-                                tr("${block.kind.displayBadge} · Streaming…", "${block.kind.displayBadge} · 流式传输中…")
-                            } else {
-                                block.kind.displayBadge
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.Link,
-                        contentDescription = tr("Open embed", "打开嵌入内容"),
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            if (block.kind == MarkdownEmbedKind.IMAGE && !block.isStreamingIncomplete) {
+                MarkdownInlineImageCard(
+                    id = "embed-${block.id}",
+                    src = block.src,
+                    caption = title,
+                    onFallbackClick = { onLinkClick(block.src) },
+                )
+            } else {
+                MarkdownAgentEmbedCard(
+                    src = block.src,
+                    explicitTitle = block.title,
+                    kind = block.kind,
+                    isStreamingIncomplete = block.isStreamingIncomplete,
+                )
             }
         }
 
@@ -942,42 +939,13 @@ private fun MarkdownBlockItem(
         is MarkdownBlock.Image -> {
             val label = block.title?.takeIf { it.isNotBlank() }
                 ?: block.alt.takeIf { it.isNotBlank() }
-                ?: block.src
-            AntigravitySurfaceCard(
-                containerColor = colors.surfaceSubtleBox,
-                cornerRadius = 14.dp,
-                contentPadding = PaddingValues(12.dp),
-                onClick = { onLinkClick(block.src) },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = tr("Image", "图片"),
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = block.src,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+                ?: block.src.substringBefore('?').substringAfterLast('/').ifBlank { block.src }
+            MarkdownInlineImageCard(
+                id = "md-img-${block.id}",
+                src = block.src,
+                caption = label,
+                onFallbackClick = { onLinkClick(block.src) },
+            )
         }
 
         is MarkdownBlock.Details -> {
@@ -1982,17 +1950,17 @@ fun AntigravityFloatingLoadingPill(
 }
 
 /**
- * Minimal borderless shimmering `Working` indicator aligned with Antigravity Remote Control.
+ * Minimal borderless shimmering `Working…` indicator aligned with Antigravity Remote Control.
  */
 @Composable
 fun AntigravityWorkingIndicator(
-    text: String = "Working",
+    text: String = "Working…",
     modifier: Modifier = Modifier,
     animated: Boolean = true,
 ) {
     val colors = LocalAntigravityColors.current
-    val baseColor = if (colors.isDark) Color(0xFF858996) else Color(0xFF727887)
-    val highlightColor = if (colors.isDark) Color(0xFFE0E4F0) else Color(0xFF242836)
+    val baseColor = if (colors.isDark) Color(0xFF7E8392) else Color(0xFF7A808F)
+    val highlightColor = if (colors.isDark) Color(0xFFF2F4FA) else Color(0xFF141824)
 
     if (animated) {
         val infiniteTransition = rememberInfiniteTransition(label = "workingShimmer")
@@ -2000,7 +1968,7 @@ fun AntigravityWorkingIndicator(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "workingShimmerProgress",

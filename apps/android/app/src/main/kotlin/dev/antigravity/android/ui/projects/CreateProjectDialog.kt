@@ -35,9 +35,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -91,6 +93,7 @@ import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectSourceKind
+import dev.antigravity.shared.model.RemoteFolderPathUtils
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -156,6 +159,7 @@ fun CreateProjectScreen(
         mutableStateOf(if (coordinator.isVerificationMode) "ledger-svc" else "")
     }
     var localFolderPath by remember { mutableStateOf("") }
+    var showFolderPicker by remember { mutableStateOf(false) }
     var driveFolderUrl by remember { mutableStateOf("") }
 
     LaunchedEffect(targetResolution) {
@@ -525,6 +529,14 @@ fun CreateProjectScreen(
                                 } else null,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (selectedHostId != host.instanceId) {
+                                        localFolderPath = ""
+                                        val curName = projectName.trim()
+                                        if (lastAutoFilledName.isNotEmpty() && curName == lastAutoFilledName) {
+                                            projectName = ""
+                                            lastAutoFilledName = ""
+                                        }
+                                    }
                                     selectedHostId = host.instanceId
                                     runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
                                     hostMenuExpanded = false
@@ -822,6 +834,7 @@ fun CreateProjectScreen(
 
                 ProjectRuntimeTarget.MAC_BOOK_PRO -> {
                     val hostName = selectedOnlineHost?.displayName ?: tr("Desktop", "桌面设备")
+                    val trimmedFolder = localFolderPath.trim()
                     Text(
                         text = tr("Workspace", "本地工作区"),
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
@@ -915,6 +928,14 @@ fun CreateProjectScreen(
                                         } else null,
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (selectedHostId != host.instanceId) {
+                                                localFolderPath = ""
+                                                val curName = projectName.trim()
+                                                if (lastAutoFilledName.isNotEmpty() && curName == lastAutoFilledName) {
+                                                    projectName = ""
+                                                    lastAutoFilledName = ""
+                                                }
+                                            }
                                             selectedHostId = host.instanceId
                                             runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
                                             deviceRowMenuExpanded = false
@@ -924,6 +945,122 @@ fun CreateProjectScreen(
                             }
                         }
                     }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showFolderPicker = true }
+                            .testTag("btn-browse-folder"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = colors.accentPeriwinkle,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = if (trimmedFolder.isEmpty()) {
+                                        tr("Choose folder on $hostName", "在 $hostName 上选择目录")
+                                    } else {
+                                        RemoteFolderPathUtils.basename(trimmedFolder)
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.inkReading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (trimmedFolder.isEmpty()) {
+                                        tr("Browse directories or create a new folder", "浏览远程目录或新建文件夹")
+                                    } else {
+                                        trimmedFolder
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = if (trimmedFolder.isEmpty()) FontFamily.Default else FontFamily.Monospace,
+                                    ),
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceActiveTab,
+                            ) {
+                                Text(
+                                    text = tr("Browse", "浏览"),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.pillActiveForeground,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = localFolderPath,
+                        onValueChange = { localFolderPath = it },
+                        label = { Text(tr("Folder path (optional)", "文件夹路径（可选）")) },
+                        placeholder = {
+                            Text(
+                                text = tr("/path/to/folder on $hostName", "$hostName 上的目录绝对路径"),
+                                color = colors.inkMuted,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        },
+                        trailingIcon = if (trimmedFolder.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { localFolderPath = "" },
+                                    modifier = Modifier.testTag("btn-clear-local-folder-path"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("Clear folder path", "清除目录路径"),
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input-local-folder-path"),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = colors.inkReading,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedLabelColor = colors.accentPeriwinkle,
+                            unfocusedLabelColor = colors.inkSecondary,
+                            focusedContainerColor = colors.canvasObsidian,
+                            unfocusedContainerColor = colors.canvasObsidian,
+                        ),
+                    )
 
                     OutlinedTextField(
                         value = projectName,
@@ -946,35 +1083,6 @@ fun CreateProjectScreen(
                             unfocusedContainerColor = colors.canvasObsidian,
                         ),
                     )
-
-                    OutlinedTextField(
-                        value = localFolderPath,
-                        onValueChange = { localFolderPath = it },
-                        label = { Text(tr("Folder path (optional)", "文件夹路径（可选）")) },
-                        placeholder = {
-                            Text(
-                                text = tr("/path/to/folder on $hostName", "$hostName 上的目录绝对路径"),
-                                color = colors.inkMuted,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input-local-folder-path"),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = colors.inkReading,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accentPeriwinkle,
-                            unfocusedBorderColor = colors.cardBorder,
-                            focusedLabelColor = colors.accentPeriwinkle,
-                            unfocusedLabelColor = colors.inkSecondary,
-                            focusedContainerColor = colors.canvasObsidian,
-                            unfocusedContainerColor = colors.canvasObsidian,
-                        ),
-                    )
                 }
 
                 null -> {
@@ -984,6 +1092,26 @@ fun CreateProjectScreen(
                 }
             }
         }
+    }
+
+    if (showFolderPicker && effectiveRunsOn == ProjectRuntimeTarget.MAC_BOOK_PRO) {
+        RemoteFolderPickerDialog(
+            coordinator = coordinator,
+            targetHostId = selectedOnlineHost?.instanceId,
+            targetHostName = selectedOnlineHost?.displayName ?: tr("Desktop", "桌面设备"),
+            initialPath = localFolderPath,
+            onSelectFolder = { pickedPath ->
+                localFolderPath = pickedPath
+                val derived = RemoteFolderPathUtils.basename(pickedPath)
+                val currentTrimmed = projectName.trim()
+                if (derived.isNotEmpty() && derived != "/" && (currentTrimmed.isEmpty() || currentTrimmed == lastAutoFilledName)) {
+                    projectName = derived
+                    lastAutoFilledName = derived
+                }
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false },
+        )
     }
 }
 

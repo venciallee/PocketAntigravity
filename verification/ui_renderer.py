@@ -420,7 +420,7 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
 
           <!-- Centered Hero Greeting -->
           <div style="flex:1; display:flex; align-items:center; justify-content:center; padding:0 18px;">
-            <h1 data-testid="home-greeting-title" style="font-size:30px; line-height:37px; font-weight:700; letter-spacing:-0.6px; text-align:center; color:#F5F6F8;">Welcome back,<br/>Alex. Where<br/>should we pick up?</h1>
+            <h1 data-testid="home-greeting-title" style="font-size:30px; line-height:37px; font-weight:700; letter-spacing:-0.6px; text-align:center; color:#F5F6F8;">Welcome back, Alex.<br/>What can I help with?</h1>
           </div>
 
           <!-- Bottom Docked Banner + Composer -->
