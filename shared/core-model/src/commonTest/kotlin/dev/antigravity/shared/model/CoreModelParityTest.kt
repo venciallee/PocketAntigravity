@@ -113,6 +113,15 @@ class CoreModelParityTest {
         )
         assertEquals("", AntigravityCloudDetector.normalizeWorkspaceUri("file:///home/antigravity", isCloud = true))
         assertTrue(AntigravityCloudDetector.isPlaygroundScratchUri("file:///Users/dev/.gemini/antigravity/playground/test"))
+
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("ledger-svc"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
     }
 
     @Test
@@ -264,11 +273,11 @@ class CoreModelParityTest {
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(
-            "Welcome back,\nVencial. Where\nshould we pick up?",
+            "Welcome back, Vencial.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting("Vencial Lee"),
         )
         assertEquals(
-            "Welcome back.\nWhere should\nwe pick up?",
+            "Welcome back.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting(null),
         )
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
@@ -459,6 +468,42 @@ class CoreModelParityTest {
             )
         )
         assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+    }
+
+    @Test
+    fun testHostVersionBadgeNormalizationAndLocalization() {
+        assertEquals("2.38.0-2", RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"))
+        assertEquals("2.38.0", RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"))
+        assertEquals("2.38.0-dev", RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(null))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(""))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        assertEquals(
+            "Ver 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+        assertEquals(
+            "Ver 2.38.0-dev",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", AppLanguage.ENGLISH),
+        )
+        assertNull(RemoteHostInstance.formatHostVersionBadge("", AppLanguage.ENGLISH))
+        assertEquals(
+            "Antigravity Desktop version 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity 桌面端版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
     }
 }
 

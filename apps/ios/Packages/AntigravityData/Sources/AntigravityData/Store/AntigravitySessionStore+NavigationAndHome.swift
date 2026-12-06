@@ -9,7 +9,10 @@ extension AntigravitySessionStore {
     }
 
     public var selectedProject: ProjectWorkspace? {
-        projects.first(where: { $0.id == selectedProjectId }) ?? projects.first
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+            return nil
+        }
+        return projects.first(where: { $0.id == selectedProjectId }) ?? projects.first
     }
 
     public var availableWorktrees: [String] {
@@ -269,6 +272,7 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
         stepSyncGeneration &+= 1
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         stepLoadErrorText = nil
     }
 
@@ -384,8 +388,14 @@ extension AntigravitySessionStore {
     }
 
     /// Ensures `selectedProjectId` and `selectedWorkspaceUri` point to a repository belonging to
-    /// `selectedHostScope` so switching devices immediately updates the composer's selected repository.
+    /// `selectedHostScope` so switching devices immediately updates the composer's selected repository,
+    /// while preserving an explicit "No Project" selection across refreshes and host switches.
     public func reconcileSelectedProjectForCurrentHostScope() {
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+            return
+        }
         let scopedNonEmpty = projects.filter { projectMatchesHostScope($0) && !$0.isNoProject }
         if let current = scopedNonEmpty.first(where: { $0.id == selectedProjectId }) {
             if selectedWorkspaceUri != current.workspaceUri {
@@ -396,11 +406,6 @@ extension AntigravitySessionStore {
         if let preferred = scopedNonEmpty.first {
             selectedProjectId = preferred.id
             selectedWorkspaceUri = preferred.workspaceUri
-            return
-        }
-        if let fallbackScoped = projects.first(where: { projectMatchesHostScope($0) }) {
-            selectedProjectId = fallbackScoped.id
-            selectedWorkspaceUri = fallbackScoped.workspaceUri
             return
         }
         if hasPairedBackend || isLiveBackendConnected {
@@ -1778,10 +1783,14 @@ extension AntigravitySessionStore {
     public func selectProject(_ projectSlug: String) {
         discardPendingDraftConversation()
         discardUnsentEmptyLocalDrafts()
-        selectedProjectId = projectSlug
-        if let project = projects.first(where: { $0.id == projectSlug || $0.name == projectSlug }) {
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(projectSlug) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+        } else if let project = projects.first(where: { !$0.isNoProject && ($0.id == projectSlug || $0.name == projectSlug) }) {
             selectedProjectId = project.id
             selectedWorkspaceUri = project.workspaceUri
+        } else {
+            selectedProjectId = projectSlug
         }
         selectedTab = .agents
         activeRoute = .tabRoot
@@ -1800,7 +1809,7 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func selectCascade(_ rawCascadeId: String) {
+    public func selectCascade(_ rawCascadeId: String, prioritizeLatestRefresh: Bool = false) {
         discardPendingDraftConversation()
         let matchedIdx = summaries.firstIndex(where: { $0.cascadeId == rawCascadeId })
             ?? summaries.firstIndex(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, rawCascadeId) })
@@ -1813,7 +1822,15 @@ extension AntigravitySessionStore {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
         let didChangeCascade = cascadeId != activeCascadeId
+        if didChangeCascade && !activeCascadeId.isEmpty {
+            flushPendingStepsPersistence(for: activeCascadeId)
+        }
         activeCascadeId = cascadeId
+        if (stepsByCascadeId[cascadeId] ?? []).isEmpty,
+           let peekedSteps = projectionStore.peekCachedSteps(cascadeId: cascadeId),
+           !peekedSteps.isEmpty {
+            stepsByCascadeId[cascadeId] = peekedSteps
+        }
         if didChangeCascade && !isVerificationMode {
             activeTurnDiffs = []
             selectedDiffFileIndex = 0
@@ -1825,6 +1842,7 @@ extension AntigravitySessionStore {
                 isSlashPopupDismissedManually = false
             }
         }
+        isSyncingLatestSteps = false
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
         var shouldSyncViewedAnnotation = false
@@ -1880,7 +1898,24 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            if prioritizeLatestRefresh && !isVerificationMode {
+                let isCloudTarget = resolveEffectiveCloudRuntime(for: cascadeId, summary: selectedSummary)
+                let isConfirmedOfflineLocal = hasPairedBackend
+                    && isLiveBackendConnected
+                    && !isCloudTarget
+                    && !isSummaryHostOnline(selectedSummary)
+                if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
+                    isSyncingLatestSteps = true
+                }
+                syncStepsForCascade(
+                    cascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                syncStepsForCascade(cascadeId, pollUntilIdle: true)
+            }
         } else {
             cancelActiveStepSyncAndResetLoading()
         }

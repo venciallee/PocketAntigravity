@@ -6,6 +6,12 @@ import UIKit
 #if canImport(WebKit)
 import WebKit
 #endif
+#if canImport(AVKit)
+import AVKit
+#endif
+#if canImport(PDFKit)
+import PDFKit
+#endif
 
 // MARK: - Antigravity `<agent-embed>` Interactive Widget Card & Sandboxed WKWebView
 
@@ -184,9 +190,38 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #else
                 unavailableEmbedFooter(reason: lang.t("Image preview is available on iOS.", "图片预览仅在 iOS 上可用。"))
                 #endif
+            } else if let res = resolved, res.isVideo, (res.binaryData != nil || res.source == .directNetwork) {
+                #if canImport(AVKit) && canImport(UIKit)
+                SandboxedVideoPlayerView(
+                    binaryData: res.binaryData,
+                    remoteURL: res.source == .directNetwork ? URL(string: res.uri) : nil,
+                    fileNameHint: shortFilename.isEmpty ? "video.mp4" : shortFilename
+                )
+                .frame(height: 260)
+                .background(Color.black)
+                #else
+                unavailableEmbedFooter(reason: lang.t("Video preview is available on iOS.", "视频预览仅在 iOS 上可用。"))
+                #endif
+            } else if let res = resolved, res.isPDF, let data = res.binaryData {
+                #if canImport(PDFKit) && canImport(UIKit)
+                SandboxedPDFPreviewView(data: data)
+                    .frame(height: 420)
+                    .background(AntigravityTheme.surfaceCodeBlock)
+                #else
+                unavailableEmbedFooter(reason: lang.t("PDF preview is available on iOS.", "PDF 预览仅在 iOS 上可用。"))
+                #endif
             } else if let res = resolved, let mdText = res.textContent, kind == .markdown {
                 AntigravityMarkdownView(markdown: mdText, variant: .blockquote, store: store)
                     .padding(12)
+            } else if let res = resolved, let rawText = res.textContent, !rawText.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(String(rawText.prefix(12_000)))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkLabel)
+                        .padding(12)
+                }
+                .frame(maxHeight: 340)
+                .background(AntigravityTheme.surfaceCodeBlock)
             } else {
                 unavailableEmbedFooter(reason: nil)
             }
@@ -203,11 +238,27 @@ internal struct MarkdownAgentEmbedCardView: View {
             await loadEmbedResource()
         }
         .sheet(isPresented: $showFullScreenSheet) {
-            EmbedFullScreenModalView(
-                title: displayTitle,
-                src: src,
-                resolved: resolved
-            )
+            if let res = resolved, res.isImage, let data = res.binaryData {
+                FullScreenImagePreviewSheet(
+                    items: [
+                        ImagePreviewItem(
+                            id: "embed-img-\(src)",
+                            title: displayTitle,
+                            mimeType: res.mimeType,
+                            binaryData: data,
+                            hostResourceURI: src
+                        )
+                    ],
+                    initialIndex: 0,
+                    store: store
+                )
+            } else {
+                EmbedFullScreenModalView(
+                    title: displayTitle,
+                    src: src,
+                    resolved: resolved
+                )
+            }
         }
     }
 
@@ -216,6 +267,8 @@ internal struct MarkdownAgentEmbedCardView: View {
         return (res.textContent != nil && (res.isHTML || res.isSVG))
             || res.source == .directNetwork
             || (res.isImage && res.binaryData != nil)
+            || (res.isVideo && (res.binaryData != nil || res.source == .directNetwork))
+            || (res.isPDF && res.binaryData != nil)
     }
 
     private func loadEmbedResource() async {
@@ -242,13 +295,14 @@ internal struct MarkdownAgentEmbedCardView: View {
 
     @ViewBuilder
     private func unavailableEmbedFooter(reason: String?) -> some View {
+        let isLocalHostPath = src.lowercased().hasPrefix("file://") || src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
         VStack(alignment: .leading, spacing: 8) {
             Text(
                 reason ?? (
-                    src.lowercased().hasPrefix("file://")
+                    isLocalHostPath
                         ? lang.t(
-                            "Host-local interactive artifact on your paired Mac. Tap Retry when Desktop or Companion Bridge is online, or copy the file path.",
-                            "此交互产物位于已配对的 Mac 本地。请在桌面端或桥接服务在线时点击重试，或复制文件路径。"
+                            "Host-local artifact on your paired machine. Tap Retry when Desktop or Cloud host is online, or copy the file path.",
+                            "此产物位于已配对主机本地。请在桌面端或云端宿主在线时点击重试，或复制文件路径。"
                         )
                         : lang.t("Interactive embed preview unavailable.", "暂无法预览交互式嵌入内容。")
                 )
@@ -363,6 +417,19 @@ internal struct EmbedFullScreenModalView: View {
                                 .padding(12)
                         }
                     }
+                    #endif
+                } else if let res = resolved, res.isVideo, (res.binaryData != nil || res.source == .directNetwork) {
+                    #if canImport(AVKit) && canImport(UIKit)
+                    SandboxedVideoPlayerView(
+                        binaryData: res.binaryData,
+                        remoteURL: res.source == .directNetwork ? URL(string: res.uri) : nil,
+                        fileNameHint: MarkdownLinkFormatting.shortFileBadge(src)
+                    )
+                    .background(Color.black)
+                    #endif
+                } else if let res = resolved, res.isPDF, let data = res.binaryData {
+                    #if canImport(PDFKit) && canImport(UIKit)
+                    SandboxedPDFPreviewView(data: data)
                     #endif
                 } else {
                     Text(src)
@@ -544,6 +611,83 @@ internal enum AntigravityEmbedHTMLWrapper {
         """
     }
 }
+
+#if canImport(PDFKit) && canImport(UIKit)
+internal struct SandboxedPDFPreviewView: UIViewRepresentable {
+    let data: Data
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.backgroundColor = AntigravityTheme.canvasObsidianUIColor
+        view.document = PDFDocument(data: data)
+        return view
+    }
+
+    func updateUIView(_ uiView: PDFView, context: Context) {
+        if uiView.document == nil {
+            uiView.document = PDFDocument(data: data)
+        }
+    }
+}
+#endif
+
+#if canImport(AVKit) && canImport(UIKit)
+internal struct SandboxedVideoPlayerView: View {
+    let binaryData: Data?
+    let remoteURL: URL?
+    let fileNameHint: String
+
+    @State private var player: AVPlayer? = nil
+    @State private var tempFileURL: URL? = nil
+    @Environment(\.appLanguage) private var lang
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView().tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Preparing video…", "正在准备视频…"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onAppear {
+            preparePlayerIfNeeded()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            if let url = tempFileURL {
+                try? FileManager.default.removeItem(at: url)
+                tempFileURL = nil
+            }
+        }
+    }
+
+    private func preparePlayerIfNeeded() {
+        guard player == nil else { return }
+        if let remoteURL {
+            player = AVPlayer(url: remoteURL)
+            return
+        }
+        guard let binaryData, !binaryData.isEmpty else { return }
+        let ext = (fileNameHint as NSString).pathExtension.lowercased()
+        let safeExt = ["mp4", "mov", "m4v", "webm"].contains(ext) ? ext : "mp4"
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy-video-\(UUID().uuidString).\(safeExt)")
+        if (try? binaryData.write(to: tempURL, options: .atomic)) != nil {
+            tempFileURL = tempURL
+            player = AVPlayer(url: tempURL)
+        }
+    }
+}
+#endif
 
 #if canImport(WebKit) && canImport(UIKit)
 internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {

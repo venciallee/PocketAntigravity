@@ -487,6 +487,14 @@ public enum AntigravityCloudDetector {
             || lower == "未选项目"
     }
 
+    /// Returns `true` when `rawSlug` represents an explicit standalone / "No Project" selection
+    /// (e.g. `"Recents"`, `"No Project"`, `"outside-of-project"`, `"cloud:Recents"`), distinguishing
+    /// it from an empty/unset selection (`""`) that should still auto-default to a scoped repository.
+    public static func isExplicitNoProjectSelection(_ rawSlug: String) -> Bool {
+        let trimmed = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && isNoProjectSlug(trimmed)
+    }
+
     public static func nonSentinelCloudProjectId(_ rawProjectId: String?) -> String? {
         guard let trimmed = rawProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
@@ -907,6 +915,38 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
             }
             return "\(trimmedOrigin)/r/\(instanceId)"
         }
+    }
+
+    /// Normalizes a raw Antigravity Desktop / host version string (e.g. `"v2.38.0-2"`,
+    /// `"2.38.0"`, `"V2.38.0-dev"`) into a clean version number without leading `"v"`/`"V"`
+    /// prefix (`"2.38.0-2"`, `"2.38.0-dev"`), returning `nil` for blank or sentinel values.
+    public static func normalizeHostVersionNumber(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower == "unknown" || lower == "n/a" || lower == "none" || lower == "-" {
+            return nil
+        }
+        let stripped = String(trimmed.drop(while: { $0 == "v" || $0 == "V" }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? nil : stripped
+    }
+
+    /// Formats a host's Antigravity Desktop version for concise UI badges
+    /// (e.g. `"Ver 2.38.0-2"` in English, `"版本 2.38.0-2"` in Simplified Chinese).
+    public static func formatHostVersionBadge(_ raw: String?, language: AppLanguage) -> String? {
+        guard let clean = normalizeHostVersionNumber(raw) else { return nil }
+        return language.t("Ver \(clean)", "版本 \(clean)")
+    }
+
+    /// Formats an explicit spoken accessibility description for a host's desktop version.
+    public static func formatHostVersionAccessibilityLabel(_ raw: String?, language: AppLanguage) -> String? {
+        guard let clean = normalizeHostVersionNumber(raw) else { return nil }
+        return language.t(
+            "Antigravity Desktop version \(clean)",
+            "Antigravity 桌面端版本 \(clean)"
+        )
     }
 
     /// Returns `true` when `rawHost` belongs to an official Antigravity Cloud Relay surface.
