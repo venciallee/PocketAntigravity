@@ -2971,30 +2971,59 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS)
+        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS) and no stacked steer bar
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming displays the Mid-Turn Queue/Steer action bar
+        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Tapping Queue enqueues the message and shows the Queued strip with 1-tap Steer button
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        // 3. Tapping primary Send (Queue by default) enqueues message #1 and shows single breathable queued row
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val queuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").assertIsDisplayed()
+        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Typing another draft then tapping Steer on the queued item promotes it without losing the current draft
+        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
+        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
         coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
         composeRule.waitForIdle()
-        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
         assertEquals("Keep my active draft", coordinator.chatState.value.draftInputText)
         assertTrue(
             coordinator.chatState.value.stepsByCascadeId[cid].orEmpty().any {
@@ -3002,6 +3031,12 @@ class AndroidInteractiveE2eTest {
                     it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
             },
         )
+
+        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
+        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -3087,7 +3122,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
         assertEquals(1, reconnectClickCount)
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
     }
 
