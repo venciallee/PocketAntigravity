@@ -100,6 +100,14 @@ public class ConversationSyncStore(
     private val observedCloudCascadeIds = MutableStateFlow<Set<String>>(emptySet())
     private val childWaitingByParentId =
         MutableStateFlow<Map<String, Map<String, JsonStepAndSummaryDecoder.ChildWaitingSummaryUpdate>>>(emptyMap())
+    private val stepConfirmedWaitingCascadeIds = MutableStateFlow<Set<String>>(emptySet())
+
+    public fun clearStepConfirmedWaiting(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        stepConfirmedWaitingCascadeIds.update { prev ->
+            if (cascadeId !in prev) prev else prev - cascadeId
+        }
+    }
 
     internal fun recordObservedCloudIds(summaries: Iterable<CascadeSummary>) {
         val discovered = HashSet<String>()
@@ -934,8 +942,21 @@ public class ConversationSyncStore(
         val hasNewActivity = incoming.stepCount > existing.stepCount ||
             (incoming.updatedAtEpochMs - existing.updatedAtEpochMs) > 500L
         val latestViewed = listOfNotNull(existing.lastUserViewTimeEpochMs, incoming.lastUserViewTimeEpochMs).maxOrNull()
+        val isWaitingConfirmedBySteps = (existing.status == CortexStepStatus.WAITING || existing.status == CortexStepStatus.BLOCKED) &&
+            incoming.status == CortexStepStatus.UNSPECIFIED &&
+            !hasNewActivity &&
+            (existing.cascadeId in stepConfirmedWaitingCascadeIds.value ||
+                incoming.cascadeId in stepConfirmedWaitingCascadeIds.value)
+        val resolvedStatus = if (isWaitingConfirmedBySteps) existing.status else incoming.status
+        if (!isWaitingConfirmedBySteps &&
+            (hasNewActivity || resolvedStatus != CortexStepStatus.WAITING && resolvedStatus != CortexStepStatus.BLOCKED)
+        ) {
+            clearStepConfirmedWaiting(existing.cascadeId)
+            clearStepConfirmedWaiting(incoming.cascadeId)
+        }
         val computedUnread = when {
-            incoming.status == CortexStepStatus.IN_PROGRESS || incoming.status == CortexStepStatus.PENDING -> false
+            resolvedStatus == CortexStepStatus.IN_PROGRESS || resolvedStatus == CortexStepStatus.PENDING -> false
+            resolvedStatus == CortexStepStatus.WAITING || resolvedStatus == CortexStepStatus.BLOCKED -> true
             hasNewActivity -> incoming.isUnread
             latestViewed != null && incoming.updatedAtEpochMs <= latestViewed -> false
             else -> incoming.isUnread
@@ -946,11 +967,11 @@ public class ConversationSyncStore(
             incoming = incoming,
             nowMs = nowMs,
         )
-        val effectiveSubtitle = if (effectiveUnread == incoming.isUnread) {
+        val effectiveSubtitle = if (effectiveUnread == incoming.isUnread && resolvedStatus == incoming.status) {
             incoming.statusSubtitle
         } else {
             JsonStepAndSummaryDecoder.buildLiveStatusSubtitle(
-                status = incoming.status,
+                status = resolvedStatus,
                 stepCount = mergedStepCount,
                 isUnread = effectiveUnread,
             )
@@ -1024,7 +1045,7 @@ public class ConversationSyncStore(
             projectSlug = resolvedProjectSlug,
             workspaceUri = resolvedWorkspaceUri,
             branchName = resolvedBranch,
-            status = incoming.status,
+            status = resolvedStatus,
             stepCount = mergedStepCount,
             currentStepIndex = incoming.currentStepIndex,
             totalSteps = maxOf(existing.totalSteps, incoming.totalSteps),
@@ -1042,7 +1063,7 @@ public class ConversationSyncStore(
             lastUserViewTimeEpochMs = latestViewed,
             permissionPreset = resolvedPermissionPreset,
             pendingInteractionTitle = when {
-                incoming.status == CortexStepStatus.WAITING || incoming.status == CortexStepStatus.BLOCKED ->
+                resolvedStatus == CortexStepStatus.WAITING || resolvedStatus == CortexStepStatus.BLOCKED ->
                     incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle
                 else -> null
             },
@@ -1119,6 +1140,33 @@ public class ConversationSyncStore(
     ): Boolean {
         if (cascadeId.isEmpty()) return false
         val derivedTitle = CascadeSummaryTitleResolver.deriveTitleFromSteps(steps)
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val waitingStep = if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            null
+        } else {
+            turnTail.lastOrNull {
+                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+            }
+        }
+        val hydratedWaitingTitle = waitingStep?.let { step ->
+            val req = step.effectiveRequestedInteraction
+            req?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+                ?: req?.askQuestion?.question?.takeIf { it.isNotBlank() }
+                ?: req?.permission?.let { p ->
+                    p.actionDescription?.takeIf { it.isNotBlank() } ?: "${p.action}(${p.target})"
+                }
+                ?: req?.filePermission?.absolutePathUri?.takeIf { it.isNotBlank() }
+                ?: req?.mcpToolName?.takeIf { it.isNotBlank() }
+                ?: req?.rawSummary?.takeIf { it.isNotBlank() }
+                ?: step.runCommand?.commandLine?.takeIf { it.isNotBlank() }
+        }
+        if (waitingStep != null) {
+            stepConfirmedWaitingCascadeIds.update { it + cascadeId }
+        } else if (steps.isNotEmpty()) {
+            clearStepConfirmedWaiting(cascadeId)
+        }
         var changed = false
         var touchedSummary: CascadeSummary? = null
 
@@ -1166,19 +1214,50 @@ public class ConversationSyncStore(
             val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
             val nextStepCount = maxOf(current.stepCount, steps.size)
             val shouldUpdateTitle = current.needsTitleHydration && !derivedTitle.isNullOrBlank()
-            val updated = if (shouldUpdateTitle || nextStepCount != current.stepCount || canonicalId != current.cascadeId) {
+            val nextStatus = when {
+                waitingStep != null -> CortexStepStatus.WAITING
+                (current.status == CortexStepStatus.WAITING || current.status == CortexStepStatus.BLOCKED) &&
+                    steps.isNotEmpty() &&
+                    (terminalTurnStatus == CortexStepStatus.DONE ||
+                        terminalTurnStatus == CortexStepStatus.ERROR ||
+                        terminalTurnStatus == CortexStepStatus.CANCELLED) -> terminalTurnStatus
+                else -> current.status
+            }
+            val nextPendingTitle = when {
+                nextStatus == CortexStepStatus.WAITING || nextStatus == CortexStepStatus.BLOCKED ->
+                    hydratedWaitingTitle ?: current.pendingInteractionTitle
+                else -> null
+            }
+            val nextUnread = if (nextStatus == CortexStepStatus.WAITING && activeViewedCascadeId.value != canonicalId) {
+                true
+            } else {
+                current.isUnread
+            }
+            val updated = if (shouldUpdateTitle ||
+                nextStepCount != current.stepCount ||
+                canonicalId != current.cascadeId ||
+                nextStatus != current.status ||
+                nextPendingTitle != current.pendingInteractionTitle ||
+                nextUnread != current.isUnread
+            ) {
                 changed = true
+                if (waitingStep != null && canonicalId != cascadeId) {
+                    stepConfirmedWaitingCascadeIds.update { it + canonicalId }
+                }
                 current.copy(
                     cascadeId = canonicalId,
                     title = if (shouldUpdateTitle) derivedTitle!! else current.title,
                     hasResolvedTitle = if (shouldUpdateTitle) true else current.hasResolvedTitle,
+                    status = nextStatus,
                     stepCount = nextStepCount,
                     currentStepIndex = maxOf(1, nextStepCount),
                     totalSteps = maxOf(current.totalSteps, nextStepCount),
+                    isUnread = nextUnread,
+                    pendingInteractionTitle = nextPendingTitle,
                     statusSubtitle = JsonStepAndSummaryDecoder.buildLiveStatusSubtitle(
-                        status = current.status,
+                        status = nextStatus,
                         stepCount = nextStepCount,
-                        isUnread = current.isUnread,
+                        isUnread = nextUnread,
                     ),
                 )
             } else {
@@ -1283,6 +1362,11 @@ public class ConversationSyncStore(
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
+        }
+        if (waitingStep != null) {
+            stepConfirmedWaitingCascadeIds.update { it + cascadeId }
+        } else if (steps.isNotEmpty() || isAuthoritativeTerminalRunStatus) {
+            clearStepConfirmedWaiting(cascadeId)
         }
         val derivedTitle = if (steps.isNotEmpty()) CascadeSummaryTitleResolver.deriveTitleFromSteps(steps) else null
 

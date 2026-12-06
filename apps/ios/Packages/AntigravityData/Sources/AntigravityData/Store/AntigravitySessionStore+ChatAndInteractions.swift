@@ -2250,6 +2250,7 @@ extension AntigravitySessionStore {
         stepOverride: CascadeStep? = nil
     ) {
         lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
+        stepConfirmedWaitingCascadeIds.remove(activeCascadeId)
         let currentSubagentWaitings = pendingSubagentWaitingSteps(for: activeCascadeId)
         let matchedSubagentStep: CascadeStep? = {
             if let override = stepOverride, override.isSubagentWaitingStep {

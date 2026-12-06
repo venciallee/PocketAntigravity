@@ -7232,16 +7232,20 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Live mode renders inline unsandboxed command permission card + above-composer waiting strip + scope menu
+            // 1. Live mode renders a single docked Antigravity-Browser-style approval card above the composer
+            //    with numbered options and ZERO duplicate amber approval strip.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-status-review-approval").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-generic-gate-more-10").performClick()
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("menu-always-allow-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-deny-10").assertIsDisplayed()
 
-            // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            // 2. Selecting option 2 ("Yes, and always allow in this conversation") + Submit approves directly
+            //    WITHOUT mandatory BiometricPrompt.
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").performClick()
+            composeRule.onNodeWithTag("btn-generic-gate-allow-10").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 coordinator.chatState.value.lastDispatchedInteraction != null
             }

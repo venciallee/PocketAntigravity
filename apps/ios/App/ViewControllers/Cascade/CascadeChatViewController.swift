@@ -718,7 +718,18 @@ public struct CascadeChatViewController: View {
                                                 .padding(.horizontal, 4)
                                                 .accessibilityIdentifier("chat-subagent-blocked-header")
 
-                                                ForEach(subagentWaitings, id: \.waitingInteractionKey) { subStep in
+                                                let dockedWaitingKey: String? = {
+                                                    guard !isStaticESDDFixtureView, !isTurnStopped,
+                                                          let docked = store.pendingWaitingStep,
+                                                          let dockedReq = docked.effectiveRequestedInteraction,
+                                                          dockedReq.kind != .askQuestion,
+                                                          dockedReq.kind != .elicitation else { return nil }
+                                                    return docked.waitingInteractionKey
+                                                }()
+                                                let inlineSubagentWaitings = subagentWaitings.filter {
+                                                    $0.waitingInteractionKey != dockedWaitingKey
+                                                }
+                                                ForEach(inlineSubagentWaitings, id: \.waitingInteractionKey) { subStep in
                                                     if let req = subStep.effectiveRequestedInteraction {
                                                         StepInlineApprovalCardView(
                                                             store: store,
@@ -1052,12 +1063,30 @@ public struct CascadeChatViewController: View {
                     .padding(.top, 4)
                 }
 
-                // Above-Composer Status Strip (shown in ESDD fixture or when an explicit approval/question gate awaits user action;
-                // ordinary streaming Stop is handled directly inside ChatComposerView's adaptive primary button)
-                if isStaticESDDFixtureView || (activePendingDraft == nil && store.pendingWaitingStep != nil) {
+                // Above-Composer Approval Dock / Status Strip:
+                // - In static ESDD verification mode: keep legacy status strip for pixel-locked fixtures.
+                // - In live mode: dock a single Antigravity-Browser-style approval card directly above the
+                //   composer (eliminating the duplicate amber strip + inline card double stack).
+                //   Question/elicitation gates keep the compact strip that opens the structured question sheet.
+                if isStaticESDDFixtureView {
                     waitingStatusStrip(scrollProxy: scrollProxy)
                         .padding(.horizontal, 14)
                         .padding(.top, 4)
+                } else if activePendingDraft == nil,
+                          !isTurnStopped,
+                          let waitingStep = store.pendingWaitingStep,
+                          let waitingReq = waitingStep.effectiveRequestedInteraction {
+                    let isQuestionGate = (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation)
+                    if isQuestionGate {
+                        waitingStatusStrip(scrollProxy: scrollProxy)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 4)
+                    } else {
+                        StepInlineApprovalCardView(store: store, step: waitingStep, requested: waitingReq)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+                            .padding(.bottom, 2)
+                    }
                 }
             }
 

@@ -311,74 +311,85 @@ public struct StepInlineApprovalCardView: View {
 
     private struct CardDescriptor {
         let icon: String
+        let iconTintIsWarning: Bool
         let title: String
         let detail: String
         let secondaryNote: String?
-        let primaryLabel: String
         let supportsScopedAllow: Bool
     }
 
+    private enum ApprovalOptionKind: Hashable {
+        case allowOnce
+        case allowInConversation
+        case alwaysAllow
+        case reject
+    }
+
+    private struct ApprovalOptionRow: Identifiable {
+        let number: Int
+        let kind: ApprovalOptionKind
+        let title: String
+        let subtitle: String?
+        let accessibilityId: String
+
+        var id: ApprovalOptionKind { kind }
+    }
+
+    @State private var selectedOption: ApprovalOptionKind = .allowOnce
+    @State private var rejectReasonText: String = ""
+
     private var descriptor: CardDescriptor {
         switch requested.kind {
+        case .runCommand:
+            let resolvedCmd = requested.runCommand?.proposedCommandLine
+                ?? step.runCommand?.proposedCommandLine
+                ?? step.runCommand?.commandLine
+                ?? ""
+            return CardDescriptor(
+                icon: "terminal",
+                iconTintIsWarning: false,
+                title: lang.t("Allow running this command?", "允许运行此命令？"),
+                detail: resolvedCmd.isEmpty
+                    ? lang.t("Confirm pending terminal command", "确认待执行的终端命令")
+                    : resolvedCmd,
+                secondaryNote: nil,
+                supportsScopedAllow: true
+            )
         case .permission:
             let spec = requested.permission
             let action = spec?.action ?? "action"
             let lowerAction = action.lowercased()
             let target = spec?.target ?? "*"
-            let plugin = spec?.pluginName.map { " [\($0)]" } ?? ""
             let allowScopes = (spec?.persistSuggestionType != .blocked)
-            if lowerAction == "command" || lowerAction == "unsandboxed" {
-                let isUnsandboxed = (lowerAction == "unsandboxed")
-                let defaultTitle = isUnsandboxed
-                    ? lang.t("Run unsandboxed command?", "在沙箱外运行此命令？")
-                    : lang.t("Run this command?", "运行此命令？")
-                let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? spec!.actionDescription!
-                    : defaultTitle
-                let cautionNote = isUnsandboxed
-                    ? lang.t(
-                        "Confirm the command is safe to run outside the sandbox with full network and disk access.",
-                        "请确认该命令安全，它将在沙箱外运行并拥有完整的网络与磁盘访问权限。"
-                    )
-                    : spec?.reason
-                return CardDescriptor(
-                    icon: isUnsandboxed ? "exclamationmark.triangle.fill" : "terminal",
-                    title: title,
-                    detail: target,
-                    secondaryNote: cautionNote,
-                    primaryLabel: lang.t("Allow", "允许"),
-                    supportsScopedAllow: allowScopes
+            let isUnsandboxed = (lowerAction == "unsandboxed")
+            let isCommand = (lowerAction == "command" || isUnsandboxed)
+            let isFile = ApprovalDisplayFormatter.isFileAction(action)
+            let icon: String = {
+                if isUnsandboxed { return "exclamationmark.triangle" }
+                if isCommand { return "terminal" }
+                if lowerAction == "list_dir" || lowerAction == "create_directory" { return "folder" }
+                if isFile { return "doc.text" }
+                return "shield"
+            }()
+            let title = ApprovalDisplayFormatter.permissionQuestionTitle(
+                action: action,
+                fallbackDescription: spec?.actionDescription,
+                pluginName: spec?.pluginName,
+                language: lang
+            )
+            let detail = ApprovalDisplayFormatter.formattedPermissionTarget(action: action, target: target)
+            let cautionNote = isUnsandboxed
+                ? lang.t(
+                    "Confirm the command is safe to run outside the sandbox with full network and disk access.",
+                    "请确认该命令安全，它将在沙箱外运行并拥有完整的网络与磁盘访问权限。"
                 )
-            }
-            if lowerAction == "execute_url" {
-                let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                    ? spec!.actionDescription!
-                    : lang.t("Allow executing actions on this URL?", "允许在此网址执行操作？")
-                let pattern = spec?.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let detailText: String = {
-                    if let pattern, !pattern.isEmpty, target != "*", !target.isEmpty, target != pattern {
-                        return "\(target)  ·  \(pattern)"
-                    }
-                    return target == "*" ? (pattern ?? action) : target
-                }()
-                return CardDescriptor(
-                    icon: "lock.shield.fill",
-                    title: title,
-                    detail: detailText,
-                    secondaryNote: spec?.reason,
-                    primaryLabel: lang.t("Allow Once", "仅允许一次"),
-                    supportsScopedAllow: allowScopes
-                )
-            }
-            let title = (spec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                ? spec!.actionDescription!
-                : lang.t("Permission Request\(plugin)", "权限请求\(plugin)")
+                : spec?.reason
             return CardDescriptor(
-                icon: "exclamationmark.shield.fill",
+                icon: icon,
+                iconTintIsWarning: isUnsandboxed,
                 title: title,
-                detail: target == "*" ? action : "\(action): \(target)",
-                secondaryNote: spec?.reason,
-                primaryLabel: lang.t("Allow", "允许"),
+                detail: detail.isEmpty ? action : detail,
+                secondaryNote: cautionNote,
                 supportsScopedAllow: allowScopes
             )
         case .filePermission:
@@ -386,14 +397,18 @@ public struct StepInlineApprovalCardView: View {
                 ?? step.viewFile?.fileUri
                 ?? step.codeAction?.targetFileUri
                 ?? ""
-            let cleanedPath = rawPath.replacingOccurrences(of: "file://", with: "")
+            let cleanedPath = ApprovalDisplayFormatter.abbreviateHomePath(rawPath)
             let isDir = requested.filePermission?.isDirectory ?? (step.type == .listDirectory)
             return CardDescriptor(
-                icon: isDir ? "folder.badge.questionmark" : "doc.badge.gearshape",
-                title: isDir ? lang.t("Folder Access Approval", "文件夹访问审批") : lang.t("File Access Approval", "文件访问审批"),
-                detail: cleanedPath.isEmpty ? lang.t("Confirm access to workspace or external file", "确认访问工作区或外部文件") : cleanedPath,
+                icon: isDir ? "folder" : "doc.text",
+                iconTintIsWarning: false,
+                title: isDir
+                    ? lang.t("Allow access to this folder?", "允许访问此文件夹？")
+                    : lang.t("Allow access to this path?", "允许访问此路径？"),
+                detail: cleanedPath.isEmpty
+                    ? lang.t("Confirm access to workspace or external file", "确认访问工作区或外部文件")
+                    : cleanedPath,
                 secondaryNote: requested.filePermission?.blockReason,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: true
             )
         case .executeUrl, .openBrowserUrl, .browserAction, .executeBrowserJavascript,
@@ -403,97 +418,97 @@ public struct StepInlineApprovalCardView: View {
                 ?? requested.rawSummary
                 ?? lang.t("Allow agent to continue browser action", "允许 Agent 继续执行浏览器操作")
             return CardDescriptor(
-                icon: "safari.fill",
-                title: lang.t("Browser Action · \(domain)", "浏览器操作 · \(domain)"),
+                icon: "safari",
+                iconTintIsWarning: false,
+                title: lang.t("Allow browser action on \(domain)?", "允许在 \(domain) 执行浏览器操作？"),
                 detail: detail.isEmpty ? lang.t("Allow agent to continue browser action", "允许 Agent 继续执行浏览器操作") : detail,
                 secondaryNote: nil,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: true
             )
         case .downloadUrl:
             let file = requested.downloadUrl?.fileName ?? "file"
             let origin = requested.downloadUrl?.origin ?? ""
             return CardDescriptor(
-                icon: "arrow.down.circle.fill",
-                title: lang.t("Browser Download · \(file)", "浏览器下载 · \(file)"),
+                icon: "arrow.down.circle",
+                iconTintIsWarning: false,
+                title: lang.t("Allow downloading \(file)?", "允许下载 \(file)？"),
                 detail: lang.t("From \(origin) → \(requested.downloadUrl?.destinationFolder ?? "~/Downloads")", "从 \(origin) → \(requested.downloadUrl?.destinationFolder ?? "~/Downloads")"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: true
             )
         case .browserUpload:
             let files = requested.browserUpload?.fileNames.joined(separator: ", ") ?? "files"
             return CardDescriptor(
-                icon: "arrow.up.doc.fill",
-                title: lang.t("One-Time Upload Confirmation", "单次文件上传确认"),
+                icon: "arrow.up.doc",
+                iconTintIsWarning: false,
+                title: lang.t("Allow uploading files?", "允许上传文件？"),
                 detail: lang.t("Upload \(files) to \(requested.browserUpload?.origin ?? "site")", "上传 \(files) 至 \(requested.browserUpload?.origin ?? "站点")"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: false
             )
         case .workflowScript:
             return CardDescriptor(
-                icon: "flowchart.fill",
-                title: lang.t("Approve Dynamic Workflow Script", "批准动态工作流脚本"),
+                icon: "flowchart",
+                iconTintIsWarning: false,
+                title: lang.t("Allow running workflow script?", "允许运行动态工作流脚本？"),
                 detail: requested.workflowScript?.title ?? lang.t("Python orchestrator script", "Python 编排脚本"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Approve", "批准"),
                 supportsScopedAllow: false
             )
         case .mcp:
             let server = requested.mcpServerName ?? step.mcpToolCall?.serverName ?? "MCP"
             let tool = requested.mcpToolName ?? step.mcpToolCall?.toolName ?? "tool"
             return CardDescriptor(
-                icon: "wrench.and.screwdriver.fill",
-                title: lang.t("MCP Tool Approval · \(server)", "MCP 工具审批 · \(server)"),
-                detail: lang.t("Invoke \(tool)", "调用 \(tool)"),
+                icon: "wrench.and.screwdriver",
+                iconTintIsWarning: false,
+                title: lang.t("Allow \(server) tool action?", "允许调用 \(server) 工具？"),
+                detail: tool,
                 secondaryNote: requested.rawSummary,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: true
             )
         case .sendCommandInput:
             let stdinText = requested.rawSummary ?? step.runCommand?.commandLine ?? lang.t("Send input to running terminal process", "向运行中的终端进程发送输入")
             return CardDescriptor(
-                icon: "terminal.fill",
-                title: lang.t("Send Terminal Input?", "发送终端输入？"),
+                icon: "terminal",
+                iconTintIsWarning: false,
+                title: lang.t("Allow sending terminal input?", "允许发送终端输入？"),
                 detail: stdinText,
                 secondaryNote: nil,
-                primaryLabel: lang.t("Approve", "批准"),
                 supportsScopedAllow: false
             )
         case .readUrlContent:
             return CardDescriptor(
                 icon: "globe",
-                title: lang.t("Fetch External URL?", "读取外部网页？"),
+                iconTintIsWarning: false,
+                title: lang.t("Allow fetching this URL?", "允许读取此网页？"),
                 detail: requested.rawSummary ?? lang.t("Allow agent to fetch external web content", "允许 Agent 读取外部网页内容"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: true
             )
         case .deploy:
             return CardDescriptor(
-                icon: "paperplane.fill",
-                title: lang.t("Confirm Deployment?", "确认部署？"),
+                icon: "paperplane",
+                iconTintIsWarning: false,
+                title: lang.t("Allow this deployment?", "允许执行部署？"),
                 detail: requested.rawSummary ?? lang.t("Allow agent to proceed with deployment", "允许 Agent 执行部署"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Approve", "批准"),
                 supportsScopedAllow: false
             )
         case .runExtensionCode:
             return CardDescriptor(
-                icon: "puzzlepiece.extension.fill",
-                title: lang.t("Run Extension Action?", "运行扩展操作？"),
+                icon: "puzzlepiece.extension",
+                iconTintIsWarning: false,
+                title: lang.t("Allow extension action?", "允许执行扩展操作？"),
                 detail: requested.rawSummary ?? lang.t("Allow agent to execute IDE extension action", "允许 Agent 执行 IDE 扩展操作"),
                 secondaryNote: nil,
-                primaryLabel: lang.t("Allow Once", "仅允许一次"),
                 supportsScopedAllow: false
             )
         default:
             let fallbackCandidates: [String?] = [
                 requested.rawSummary,
-                requested.filePermission?.absolutePathUri,
-                step.viewFile?.fileUri,
-                step.codeAction?.targetFileUri,
+                requested.filePermission.map { ApprovalDisplayFormatter.abbreviateHomePath($0.absolutePathUri) },
+                step.viewFile.map { ApprovalDisplayFormatter.abbreviateHomePath($0.fileUri) },
+                step.codeAction.map { ApprovalDisplayFormatter.abbreviateHomePath($0.targetFileUri) },
                 step.search?.query,
                 step.runCommand?.commandLine
             ]
@@ -503,26 +518,88 @@ public struct StepInlineApprovalCardView: View {
                 ?? lang.t("Step \(step.stepIndex + 1) is waiting for your approval to continue.", "第 \(step.stepIndex + 1) 步正等待你的审批以继续。")
             let title: String = {
                 if step.type == .notifyUser {
-                    return lang.t("Waiting for Your Review", "等待你的审查")
+                    return lang.t("Ready for your review", "等待你的审查")
                 }
                 if let key = requested.rawMemberKey, !key.isEmpty, key != "approvalInteraction" {
-                    return lang.t("Approval Required · \(key)", "需要审批 · \(key)")
+                    return lang.t("Allow \(key)?", "允许 \(key)？")
                 }
-                return lang.t("Approval Required · Step \(step.stepIndex + 1)", "需要审批 · 第 \(step.stepIndex + 1) 步")
+                return lang.t("Allow this action?", "允许执行此操作？")
             }()
             return CardDescriptor(
-                icon: "exclamationmark.shield.fill",
+                icon: "shield",
+                iconTintIsWarning: false,
                 title: title,
                 detail: fallbackDetail,
                 secondaryNote: nil,
-                primaryLabel: lang.t("Approve", "批准"),
                 supportsScopedAllow: false
             )
         }
     }
 
+    private func options(for info: CardDescriptor) -> [ApprovalOptionRow] {
+        var rows: [ApprovalOptionRow] = [
+            ApprovalOptionRow(
+                number: 1,
+                kind: .allowOnce,
+                title: lang.t("Yes, allow this time", "允许本次"),
+                subtitle: nil,
+                accessibilityId: "btn-approval-option-once-\(step.stepIndex)"
+            )
+        ]
+        if info.supportsScopedAllow {
+            rows.append(
+                ApprovalOptionRow(
+                    number: 2,
+                    kind: .allowInConversation,
+                    title: lang.t("Yes, and always allow in this conversation", "本对话内始终允许"),
+                    subtitle: nil,
+                    accessibilityId: "btn-approval-option-chat-\(step.stepIndex)"
+                )
+            )
+            rows.append(
+                ApprovalOptionRow(
+                    number: 3,
+                    kind: .alwaysAllow,
+                    title: lang.t("Yes, and always allow", "始终允许"),
+                    subtitle: nil,
+                    accessibilityId: "btn-approval-option-always-\(step.stepIndex)"
+                )
+            )
+        }
+        rows.append(
+            ApprovalOptionRow(
+                number: rows.count + 1,
+                kind: .reject,
+                title: lang.t("No", "拒绝"),
+                subtitle: lang.t("(tell the agent what to do instead)", "（可告诉 Agent 改怎么做）"),
+                accessibilityId: "btn-approval-option-deny-\(step.stepIndex)"
+            )
+        )
+        return rows
+    }
+
+    private func submitSelectedOption() {
+        switch selectedOption {
+        case .allowOnce:
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
+        case .allowInConversation:
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation, stepOverride: step)
+        case .alwaysAllow:
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow, stepOverride: step)
+        case .reject:
+            let feedback = rejectReasonText.trimmingCharacters(in: .whitespacesAndNewlines)
+            rejectReasonText = ""
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
+            if !feedback.isEmpty {
+                store.composerDraftText = feedback
+                store.sendCurrentDraft(bypassStreamingQueue: true)
+            }
+        }
+    }
+
     public var body: some View {
-        if requested.kind == .runCommand {
+        let isStaticVerificationFixture = store.isVerificationMode && !store.isLiveBackendConnected
+        if requested.kind == .runCommand && isStaticVerificationFixture {
             let resolvedCmd = requested.runCommand?.proposedCommandLine
                 ?? step.runCommand?.proposedCommandLine
                 ?? step.runCommand?.commandLine
@@ -539,38 +616,31 @@ public struct StepInlineApprovalCardView: View {
                 store.presentedSheet = .askQuestion(stepIndex: step.stepIndex)
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "list.bullet.rectangle.portrait.fill")
+                    Image(systemName: "list.bullet.rectangle.portrait")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(lang.t("Structured Question Pending", "待回答结构化问题"))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                        Text(lang.t("Question Pending", "待回答问题"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
                         Text(requested.askQuestion?.question ?? requested.rawSummary ?? lang.t("Tap to answer agent question", "点击回答 Agent 的问题"))
                             .font(.system(size: 13))
-                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
                             .lineLimit(3)
                     }
                     Spacer(minLength: 6)
                     Text(lang.t("Answer", "回答"))
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
-                        .background(AntigravityTheme.statusWaiting, in: Capsule())
+                        .frame(minHeight: 34)
+                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
                 }
                 .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(AntigravityTheme.surfaceCard)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(AntigravityTheme.surfaceAmberTint)
-                        )
-                )
+                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(AntigravityTheme.statusWaiting.opacity(0.35), lineWidth: 1)
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
@@ -579,11 +649,11 @@ public struct StepInlineApprovalCardView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "desktopcomputer.and.arrow.down")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
-                    Text(lang.t("New Approval Type · Approve on Desktop", "新审批类型 · 请在桌面端处理"))
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Text(lang.t("Approve on Desktop", "请在桌面端处理此审批"))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(2)
                     Spacer()
                     if let fieldNum = requested.rawWireFieldNumber {
@@ -601,12 +671,12 @@ public struct StepInlineApprovalCardView: View {
                         .lineLimit(4)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
                 Text(
                     lang.t(
-                        "This Antigravity Desktop host requested an interaction schema newer than this iOS build. Approve or deny it directly in Antigravity Desktop, then refresh.",
+                        "This Antigravity Desktop host requested a newer interaction schema. Approve or deny it directly in Antigravity Desktop, then refresh.",
                         "此 Antigravity 桌面端请求了较新版协议的审批类型。请直接在桌面端批准或拒绝后点击刷新。"
                     )
                 )
@@ -626,23 +696,16 @@ public struct StepInlineApprovalCardView: View {
                 .accessibilityIdentifier("btn-step-approval-refresh-\(step.stepIndex)")
             }
             .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(AntigravityTheme.surfaceAmberTint)
-                    )
-            )
+            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(AntigravityTheme.statusWaiting.opacity(0.35), lineWidth: 1)
+                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("card-step-approval-desktop-required-\(step.stepIndex)")
         } else {
             let info = descriptor
-            let persistPatternLabel = requested.permission?.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let optionRows = options(for: info)
             VStack(alignment: .leading, spacing: 10) {
                 if let subRole = step.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !subRole.isEmpty {
                     HStack(spacing: 6) {
@@ -658,13 +721,13 @@ public struct StepInlineApprovalCardView: View {
 
                 HStack(spacing: 8) {
                     Image(systemName: info.icon)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(info.iconTintIsWarning ? AntigravityTheme.statusWaiting : AntigravityTheme.inkSecondary)
                     Text(info.title)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(2)
-                    Spacer()
+                    Spacer(minLength: 4)
                 }
 
                 Text(info.detail)
@@ -672,14 +735,14 @@ public struct StepInlineApprovalCardView: View {
                     .foregroundStyle(AntigravityTheme.inkReading)
                     .lineSpacing(2)
                     .lineLimit(4)
-                    .padding(10)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AntigravityTheme.surfaceCodeBlock)
+                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 if let note = info.secondaryNote, !note.isEmpty {
                     Text(note)
@@ -688,105 +751,151 @@ public struct StepInlineApprovalCardView: View {
                         .lineLimit(2)
                 }
 
-                HStack(spacing: 8) {
+                VStack(spacing: 4) {
+                    ForEach(optionRows) { option in
+                        let isSelected = (selectedOption == option.kind)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                selectedOption = option.kind
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text("\(option.number)")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
+                                    .frame(width: 21, height: 21)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(isSelected ? AntigravityTheme.surfaceElevated : AntigravityTheme.surfaceCodeBlock)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(
+                                                isSelected ? AntigravityTheme.accentPeriwinkle.opacity(0.45) : AntigravityTheme.glassHairline,
+                                                lineWidth: 1
+                                            )
+                                    )
+
+                                HStack(spacing: 4) {
+                                    Text(option.title)
+                                        .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                    if let sub = option.subtitle {
+                                        Text(sub)
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(AntigravityTheme.inkMuted)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(isSelected ? AntigravityTheme.surfaceSelectionTint : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(
+                                        isSelected ? AntigravityTheme.accentPeriwinkle.opacity(0.28) : Color.clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(option.accessibilityId)
+                    }
+                }
+
+                if selectedOption == .reject {
+                    TextField(
+                        lang.t("Tell the agent what to do instead (optional)", "告诉 Agent 改怎么做（可选）"),
+                        text: $rejectReasonText
+                    )
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
+                    .submitLabel(.send)
+                    .onSubmit {
+                        submitSelectedOption()
+                    }
+                    .accessibilityIdentifier("field-approval-reject-reason-\(step.stepIndex)")
+                }
+
+                HStack(spacing: 10) {
+                    if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
+                        Button {
+                            store.currentRoute = .planReview
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(lang.t("Review Plan", "审查方案"))
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .frame(minHeight: 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer(minLength: 4)
+
                     Button {
+                        rejectReasonText = ""
                         store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
                         Text(lang.t("Deny", "拒绝"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .padding(.horizontal, 18)
-                            .frame(
-                                minWidth: 92,
-                                maxWidth: info.supportsScopedAllow ? 120 : .infinity,
-                                minHeight: AntigravityTheme.minTouchTargetPt
-                            )
-                            .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("btn-step-deny-\(step.stepIndex)")
 
-                    HStack(spacing: 1) {
-                        Button {
-                            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
-                        } label: {
-                            Text(info.primaryLabel)
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
-                                .background(AntigravityTheme.statusWaiting)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
-
-                        if info.supportsScopedAllow {
-                            let chatScopeTitle: String = {
-                                if let p = persistPatternLabel, !p.isEmpty {
-                                    return lang.t("Allow \(p) in this chat", "本对话允许 \(p)")
-                                }
-                                return lang.t("Allow in this chat", "本对话允许")
-                            }()
-                            let globalScopeTitle: String = {
-                                if let p = persistPatternLabel, !p.isEmpty {
-                                    return lang.t("Always allow \(p)", "始终允许 \(p)")
-                                }
-                                return lang.t("Always allow", "始终允许")
-                            }()
-                            Menu {
-                                Button {
-                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation, stepOverride: step)
-                                } label: {
-                                    Label(chatScopeTitle, systemImage: "bubble.left.and.bubble.right")
-                                }
-                                Button {
-                                    store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow, stepOverride: step)
-                                } label: {
-                                    Label(globalScopeTitle, systemImage: "checkmark.shield")
-                                }
-                            } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
-                                    .background(AntigravityTheme.statusWaiting.opacity(0.92))
-                            }
-                            .accessibilityLabel(lang.t("More allow options", "更多允许选项"))
-                            .accessibilityIdentifier("btn-step-approve-more-\(step.stepIndex)")
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
                     Button {
-                        store.currentRoute = .planReview
+                        submitSelectedOption()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Text(lang.t("Review Plan & Comment", "审查方案并批注"))
-                                .font(.system(size: 13, weight: .semibold))
+                        HStack(spacing: 5) {
+                            Text(selectedOption == .reject ? lang.t("Send", "发送") : lang.t("Submit", "提交"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Image(systemName: "return")
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(AntigravityTheme.accentPeriwinkle.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 38)
+                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
                 }
             }
             .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(AntigravityTheme.surfaceAmberTint)
-                    )
-            )
+            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(AntigravityTheme.statusWaiting.opacity(0.32), lineWidth: 1)
+                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 3)
+            .onChange(of: step.stepIndex) { _, _ in
+                selectedOption = .allowOnce
+                rejectReasonText = ""
+            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("card-step-approval-\(step.stepIndex)")
         }

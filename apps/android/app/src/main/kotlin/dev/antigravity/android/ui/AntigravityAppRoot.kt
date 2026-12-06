@@ -669,7 +669,8 @@ fun AntigravityAppRoot(
             destination == AppRoute.AddContext ||
             destination is AppRoute.SlashMenu ||
             destination == AppRoute.ModelAndMode ||
-            destination is AppRoute.PermissionsPreset
+            destination is AppRoute.PermissionsPreset ||
+            destination is AppRoute.RulesAndSkills
         if (!preservesChatDraft) {
             coordinator.discardPendingDraftConversation()
             coordinator.discardUnsentEmptyLocalDrafts()

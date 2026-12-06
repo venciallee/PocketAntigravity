@@ -1487,14 +1487,62 @@ extension AntigravityRPCClient {
         } else {
             status = CortexStepStatus.from(jsonName: statusRaw)
         }
-        let summaryRequestedInteraction: RequestedInteraction? = obj["requestedInteraction"]?.objectValue.flatMap {
+        let waitingStepEntry: [String: JSONValue]? = {
+            if let arr = obj["waitingSteps"]?.arrayValue ?? obj["waiting_steps"]?.arrayValue,
+               let firstObj = arr.compactMap(\.objectValue).first {
+                return firstObj
+            }
+            return obj["waitingStep"]?.objectValue
+                ?? obj["waiting_step"]?.objectValue
+                ?? obj["latestWaitingStep"]?.objectValue
+                ?? obj["latest_waiting_step"]?.objectValue
+        }()
+        let hasWaitingStepCollection: Bool = {
+            if let arr = obj["waitingSteps"]?.arrayValue ?? obj["waiting_steps"]?.arrayValue, !arr.isEmpty {
+                return true
+            }
+            if let arr = obj["requestedInteractions"]?.arrayValue ?? obj["requested_interactions"]?.arrayValue, !arr.isEmpty {
+                return true
+            }
+            if waitingStepEntry != nil {
+                return true
+            }
+            if let count = obj["waitingStepCount"]?.intValue ?? obj["waiting_step_count"]?.intValue, count > 0 {
+                return true
+            }
+            return false
+        }()
+        let rawRequestedInteractionObj: [String: JSONValue]? = {
+            if let direct = obj["requestedInteraction"]?.objectValue { return direct }
+            if let snake = obj["requested_interaction"]?.objectValue { return snake }
+            if let arr = obj["requestedInteractions"]?.arrayValue ?? obj["requested_interactions"]?.arrayValue,
+               let first = arr.compactMap(\.objectValue).first {
+                return first
+            }
+            if let nested = waitingStepEntry?["requestedInteraction"]?.objectValue { return nested }
+            if let nestedSnake = waitingStepEntry?["requested_interaction"]?.objectValue { return nestedSnake }
+            if let stepObj = waitingStepEntry?["step"]?.objectValue {
+                if let inner = stepObj["requestedInteraction"]?.objectValue { return inner }
+                if let innerSnake = stepObj["requested_interaction"]?.objectValue { return innerSnake }
+            }
+            return nil
+        }()
+        let summaryRequestedInteraction: RequestedInteraction? = rawRequestedInteractionObj.flatMap {
             Self.decodeJSONRequestedInteraction($0, fallbackCommandLine: nil, fallbackCwd: nil)
         }
-        let hasExplicitWaitingFlag = obj["waitingForUser"]?.boolValue == true
-            || obj["hasPendingInteraction"]?.boolValue == true
-            || obj["needsUserAction"]?.boolValue == true
-            || obj["waitingForUserInput"]?.boolValue == true
-            || summaryRequestedInteraction != nil
+        let hasExplicitWaitingFlag: Bool = {
+            if obj["waitingForUser"]?.boolValue == true { return true }
+            if obj["waiting_for_user"]?.boolValue == true { return true }
+            if obj["hasPendingInteraction"]?.boolValue == true { return true }
+            if obj["has_pending_interaction"]?.boolValue == true { return true }
+            if obj["needsUserAction"]?.boolValue == true { return true }
+            if obj["needs_user_action"]?.boolValue == true { return true }
+            if obj["needsInput"]?.boolValue == true { return true }
+            if obj["needs_input"]?.boolValue == true { return true }
+            if obj["waitingForUserInput"]?.boolValue == true { return true }
+            if obj["waiting_for_user_input"]?.boolValue == true { return true }
+            return hasWaitingStepCollection || summaryRequestedInteraction != nil
+        }()
         if hasExplicitWaitingFlag
             && status != .error
             && status != .cancelled

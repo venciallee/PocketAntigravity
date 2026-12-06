@@ -1421,6 +1421,60 @@ class CoreProtocolParityTest {
             )
         )
         assertEquals(CortexStepStatus.ERROR, errSummary.status)
+
+        // waitingSteps (proto field 8 in JSON) promotes IDLE/RUNNING summary to WAITING and extracts nested requestedInteraction title
+        val waitingStepsJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-sidecar-wait-4",
+              "summary": "Daily water reminder",
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "stepCount": 6,
+              "waitingSteps": [
+                {
+                  "stepIndex": 5,
+                  "requestedInteraction": {
+                    "permission": {
+                      "action": "write_file",
+                      "target": "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val waitingStepsSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-sidecar-wait-4",
+                value = waitingStepsJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingStepsSummary.status)
+        assertEquals(
+            "write_file(/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json)",
+            waitingStepsSummary.pendingInteractionTitle,
+        )
+
+        // needsInput boolean flag promotes IDLE summary to WAITING
+        val needsInputJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-needs-input-5",
+              "summary": "Schedule task",
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "needsInput": true,
+              "stepCount": 4
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val needsInputSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-needs-input-5",
+                value = needsInputJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, needsInputSummary.status)
     }
 
     @Test
