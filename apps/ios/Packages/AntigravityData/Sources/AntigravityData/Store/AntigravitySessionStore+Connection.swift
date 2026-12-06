@@ -1628,6 +1628,8 @@ extension AntigravitySessionStore {
         lastBackendActivityAt = .distantPast
         lastRelayTopologyProbeAt = .distantPast
         lastFullSyncAt = .distantPast
+        lastCloudActiveSyncAt = .distantPast
+        lastBackgroundedAt = nil
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
         connectionLifecyclePhase = .disconnected
@@ -1716,6 +1718,7 @@ extension AntigravitySessionStore {
     public func suspendNetworkingForBackground() {
         guard !isVerificationMode else { return }
         guard !isNetworkingSuspended else { return }
+        lastBackgroundedAt = Date()
         isNetworkingSuspended = true
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
@@ -1790,10 +1793,17 @@ extension AntigravitySessionStore {
 
         reconnectAttemptCount = 0
         nextReconnectAt = nil
-        if wasSuspended {
+        let backgroundElapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+        lastBackgroundedAt = nil
+        let isBriefOnlineResume = wasSuspended
+            && backgroundElapsed < briefBackgroundResumeWindowSeconds
+            && isLiveBackendConnected
+            && activeHost.isOnline
+            && isDeviceNetworkReachable
+        if wasSuspended && !isBriefOnlineResume {
             connectionLifecyclePhase = .connecting
         }
-        if wasSuspended || !isLiveBackendConnected {
+        if (wasSuspended && !isBriefOnlineResume) || !isLiveBackendConnected {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
         }
         if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
@@ -1802,11 +1812,16 @@ extension AntigravitySessionStore {
             }
         }
 
-        await refreshWorkspacesAndSummaries(
-            forceFullSync: true,
-            includeAutomations: selectedTab == .automations,
-            verifyRelayEndToEnd: true
-        )
+        let shouldSkipBriefFullSync = isBriefOnlineResume
+            && selectedTab != .automations
+            && Date().timeIntervalSince(lastFullSyncAt) < briefResumeSkipFullSyncSeconds
+        if !shouldSkipBriefFullSync {
+            await refreshWorkspacesAndSummaries(
+                forceFullSync: !isBriefOnlineResume,
+                includeAutomations: selectedTab == .automations,
+                verifyRelayEndToEnd: !isBriefOnlineResume
+            )
+        }
         if userDisplayName == nil &&
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in

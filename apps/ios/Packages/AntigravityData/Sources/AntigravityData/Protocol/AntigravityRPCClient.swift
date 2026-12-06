@@ -56,9 +56,10 @@ public actor AntigravityRPCClient {
     internal static let livenessProbeTimeoutSeconds: TimeInterval = 10.0
     internal static let transientProbeOfflineThreshold: Int = 2
     internal static let explicitVerifyRetryDelayNanoseconds: UInt64 = 1_000_000_000
-    internal static let deadInstanceCooldownScheduleSeconds: [TimeInterval] = [8.0, 20.0, 45.0]
-    internal static let deadInstanceCooldownSeconds: TimeInterval = 8.0
-    internal static let timedOutInstanceCooldownSeconds: TimeInterval = 20.0
+    internal static let deadInstanceCooldownScheduleSeconds: [TimeInterval] = [4.0, 10.0, 25.0]
+    internal static let deadInstanceCooldownSeconds: TimeInterval = 4.0
+    internal static let timedOutInstanceCooldownSeconds: TimeInterval = 10.0
+    internal var transientTunnelRetryDelayNanoseconds: UInt64 = 1_600_000_000
     internal var cachedRelayInstances: [RelayInstanceInfo] = []
     internal var lastEndToEndVerifiedAtByUuid: [String: Date] = [:]
     internal var lastDirectCloudVerifiedAt: Date? = nil
@@ -778,6 +779,7 @@ public actor AntigravityRPCClient {
             self.directCloudRetryBaseDelayMs = 10
             self.directCloudEnsureEnvPollIntervalMs = 15
             self.directCloudEnsureEnvMaxWaitMs = 3_000
+            self.transientTunnelRetryDelayNanoseconds = 25_000_000
             self.urlSession = urlSession
             self.streamingURLSession = urlSession
             self.interactiveStreamURLSession = urlSession
@@ -1938,9 +1940,35 @@ public actor AntigravityRPCClient {
                 return try await sendOnce(to: resolved.selected.uuid, authUserOverride: resolved.matchedAuthUser)
             }
             throw AntigravityRPCError.unauthorized(msg)
-        } catch {
-            if error is CancellationError {
-                throw error
+        } catch let firstErr {
+            if firstErr is CancellationError {
+                throw firstErr
+            }
+            let isHeavyInteractiveWrite = (method == "SendUserCascadeMessage" || method == "StartCascade")
+            let firstIsUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(firstErr)
+            let firstIsRelay502Or503: Bool = {
+                if case let AntigravityRPCError.httpError(code, _) = firstErr {
+                    return code == 502 || code == 503
+                }
+                return false
+            }()
+            let error: Error
+            if !ignoreCachedOfflineStatus,
+               self.isRelayInstanceRecentlyVerified(initialTargetUuid),
+               (firstIsUnregistered || (!isHeavyInteractiveWrite && firstIsRelay502Or503)) {
+                // Ride out Desktop's ~1.2-1.5s WebChannel drain/reconnect window transparently without
+                // poisoning a live host into dead-instance cooldown or flapping UI to Offline.
+                try await Task.sleep(nanoseconds: self.transientTunnelRetryDelayNanoseconds)
+                do {
+                    return try await sendOnce(to: initialTargetUuid)
+                } catch let retryErr {
+                    if retryErr is CancellationError {
+                        throw retryErr
+                    }
+                    error = retryErr
+                }
+            } else {
+                error = firstErr
             }
             let isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
             let isTransportTimeout: Bool = {
@@ -1952,7 +1980,6 @@ public actor AntigravityRPCClient {
                 }
                 return false
             }()
-            let isHeavyInteractiveWrite = (method == "SendUserCascadeMessage" || method == "StartCascade")
             let isNonCriticalMetadataRpc = Self.nonCriticalMetadataRpcMethods.contains(method)
             if isInstanceUnregistered {
                 self.markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered: true)
