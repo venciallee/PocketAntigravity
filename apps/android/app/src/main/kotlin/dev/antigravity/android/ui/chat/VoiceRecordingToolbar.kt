@@ -1,13 +1,8 @@
 package dev.antigravity.android.ui.chat
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -36,16 +31,22 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -53,22 +54,167 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.model.VoiceWaveformNormalizer
-import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Persistent shared-anchor composer bottom toolbar implementing an iOS-native interruptible spring
- * morph between Text Input Mode and Voice Dictation Mode across both Home and Chat composers:
+ * Zero-recomposition, zero-allocation live acoustic waveform feed shared between
+ * [VoiceDictationController] (`onRmsChanged`) and [VoiceWaveformStrip]'s VSync-driven `Canvas`.
+ *
+ * Advances a fixed-size [FloatArray] ring buffer directly in the Choreographer frame loop so
+ * parent composer screens (`CascadeChatScreen`, `AgentsHomeScreen`) perform zero recompositions
+ * during live voice dictation and bars scroll continuously at 60/120fps.
+ */
+@Stable
+class VoiceWaveformFeed(
+    capacity: Int = VoiceWaveformNormalizer.DEFAULT_BAR_COUNT,
+) {
+    val capacity: Int = max(8, capacity)
+    private val ring = FloatArray(this.capacity)
+    private var head: Int = 0
+    private var liveNormalized: Float = 0f
+    private var stepPeakNormalized: Float = 0f
+    private var lastInputNanos: Long = 0L
+    private var isAcceptingInput: Boolean = false
+
+    private var liveLevel: Float = 0f
+    private var scrollAccumulatorSec: Double = 0.0
+    private var lastFrameNanos: Long = 0L
+    private var startingBlend: Float = 0f
+    private var shimmerPhaseRad: Float = 0f
+
+    fun resetForNewSession(isStarting: Boolean = true) {
+        ring.fill(0f)
+        head = 0
+        liveNormalized = 0f
+        stepPeakNormalized = 0f
+        lastInputNanos = 0L
+        isAcceptingInput = true
+        liveLevel = 0f
+        scrollAccumulatorSec = 0.0
+        lastFrameNanos = 0L
+        startingBlend = if (isStarting) 1f else 0f
+        shimmerPhaseRad = 0f
+    }
+
+    /**
+     * Freezes the current visual bar heights when stopping/cancelling so the exit spring
+     * (`revealProgress: 1f -> 0f`) smoothly collapses active bars into baseline dots instead of
+     * snapping flat on Frame 0.
+     */
+    fun freezeForCollapse() {
+        liveNormalized = 0f
+        stepPeakNormalized = 0f
+        isAcceptingInput = false
+        lastFrameNanos = 0L
+    }
+
+    fun pushNormalizedRms(
+        normalized: Float,
+        nowNanos: Long = SystemClock.elapsedRealtimeNanos(),
+    ) {
+        if (!isAcceptingInput) return
+        val clamped = normalized.coerceIn(0f, 1f)
+        liveNormalized = clamped
+        if (clamped > stepPeakNormalized) {
+            stepPeakNormalized = clamped
+        }
+        lastInputNanos = nowNanos
+    }
+
+    fun advance(
+        frameTimeNanos: Long,
+        isStarting: Boolean,
+        isRecording: Boolean,
+        isFlushing: Boolean,
+        nowNanos: Long = SystemClock.elapsedRealtimeNanos(),
+    ) {
+        val dtSec = if (lastFrameNanos > 0L && frameTimeNanos >= lastFrameNanos) {
+            ((frameTimeNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+        } else {
+            0.0
+        }
+        lastFrameNanos = frameTimeNanos
+
+        if (dtSec > 0.0) {
+            shimmerPhaseRad = ((shimmerPhaseRad + (dtSec * 4.2).toFloat()) % (Math.PI.toFloat() * 2f))
+            val targetBlend = if (isStarting) 1f else 0f
+            val blendStep = (dtSec / 0.18).toFloat()
+            startingBlend = when {
+                startingBlend < targetBlend -> min(targetBlend, startingBlend + blendStep)
+                startingBlend > targetBlend -> max(targetBlend, startingBlend - blendStep)
+                else -> startingBlend
+            }
+        }
+
+        val stepInterval = VoiceWaveformNormalizer.STEP_INTERVAL_SECONDS
+        if (isRecording && !isFlushing) {
+            val ageMs = if (lastInputNanos > 0L) (nowNanos - lastInputNanos) / 1_000_000L else Long.MAX_VALUE
+            val incomingTarget = if (isAcceptingInput && ageMs in 0L..160L) {
+                max(liveNormalized, stepPeakNormalized)
+            } else {
+                0f
+            }
+            liveLevel = VoiceWaveformNormalizer.smoothLevelForDelta(
+                previous = liveLevel,
+                incoming = incomingTarget,
+                deltaSeconds = dtSec,
+            )
+            scrollAccumulatorSec += dtSec
+            var commits = 0
+            while (scrollAccumulatorSec >= stepInterval && commits < 4) {
+                scrollAccumulatorSec -= stepInterval
+                ring[head] = liveLevel
+                head = (head + 1) % ring.size
+                stepPeakNormalized = 0f
+                commits += 1
+            }
+            if (scrollAccumulatorSec >= stepInterval) {
+                scrollAccumulatorSec %= stepInterval
+            }
+        } else if (isFlushing) {
+            liveLevel = VoiceWaveformNormalizer.smoothLevelForDelta(
+                previous = liveLevel,
+                incoming = 0f,
+                deltaSeconds = dtSec,
+            )
+        }
+    }
+
+    fun sampleAtLogicalIndex(index: Int): Float {
+        if (index !in 0 until ring.size) return 0f
+        return ring[(head + index) % ring.size]
+    }
+
+    fun currentScrollFraction(isRecording: Boolean): Float =
+        if (!isRecording) {
+            0f
+        } else {
+            (scrollAccumulatorSec / VoiceWaveformNormalizer.STEP_INTERVAL_SECONDS)
+                .toFloat()
+                .coerceIn(0f, 0.999f)
+        }
+
+    fun currentLiveLevel(): Float = liveLevel
+
+    fun currentStartingBlend(): Float = startingBlend
+
+    fun currentShimmerPhase(): Float = shimmerPhaseRad
+}
+
+/**
+ * Persistent shared-anchor composer bottom toolbar implementing an interruptible spring morph
+ * between Text Input Mode and Voice Dictation Mode across both Home and Chat composers:
  *
  * - **Left anchor (`+ ⇄ ×`)**: `+` rotates 45° in place into `×` while its soft pill blooms/retracts.
- * - **Center track**: Model & permissions chrome glides/softens via blur-replace while the 36-dot
- *   scrolling waveform unfurls right-to-left out of the mic slot and smoothly collapses back on exit.
- * - **Right-1 anchor (`🎤 ⇄ ■`)**: Matched-slot pill bloom + optical scale/blur glyph swap.
+ * - **Center track**: Model & permissions chrome glides/fades cleanly via GPU `graphicsLayer` while
+ *   the 36-dot scrolling waveform unfurls right-to-left out of the mic slot and smoothly collapses back.
+ * - **Right-1 anchor (`🎤 ⇄ ■`)**: Matched-slot pill bloom + optical scale/alpha glyph swap.
  * - **Right-2 anchor (`→ / ⚡ / ■`)**: 100% physically pinned across modes (zero flicker or jump).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -77,7 +223,7 @@ fun ComposerMorphingToolbar(
     isVoiceActive: Boolean,
     isVoiceStarting: Boolean,
     isFinishingForSend: Boolean,
-    waveformSamples: List<Float>,
+    waveformSamples: List<Float> = emptyList(),
     canSend: Boolean,
     showStreamingStop: Boolean,
     showSteerIcon: Boolean,
@@ -103,28 +249,40 @@ fun ComposerMorphingToolbar(
     voiceLanguageMenuContent: @Composable BoxScope.() -> Unit,
     sendDropdownMenuContent: (@Composable BoxScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    isVoiceRecording: Boolean = false,
+    waveformFeed: VoiceWaveformFeed? = null,
 ) {
     val colors = LocalAntigravityColors.current
+    val designProfile = LocalAntigravityDesignProfile.current
+
+    val morphSpring = remember(designProfile.usesExpressiveMotion) {
+        if (designProfile.usesExpressiveMotion) {
+            spring<Float>(dampingRatio = 0.84f, stiffness = 360f)
+        } else {
+            spring(dampingRatio = 0.90f, stiffness = 380f)
+        }
+    }
+    val waveSpring = remember(designProfile.usesExpressiveMotion) {
+        if (designProfile.usesExpressiveMotion) {
+            spring<Float>(dampingRatio = 0.84f, stiffness = 280f)
+        } else {
+            spring(dampingRatio = 0.90f, stiffness = 300f)
+        }
+    }
 
     val morphProgress by animateFloatAsState(
         targetValue = if (isVoiceActive) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f),
+        animationSpec = morphSpring,
         label = "composer-voice-morph",
     )
     val waveReveal by animateFloatAsState(
         targetValue = if (isVoiceActive) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 260f),
+        animationSpec = waveSpring,
         label = "composer-wave-reveal",
-    )
-    val anchorSlotSize by animateDpAsState(
-        targetValue = if (isVoiceActive) 36.dp else 34.dp,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 340f),
-        label = "composer-anchor-size",
     )
 
     val clampedMorph = morphProgress.coerceIn(0f, 1f)
     val chromeAlpha = (1f - clampedMorph * 1.40f).coerceIn(0f, 1f)
-    val chromeBlurDp = ((1f - chromeAlpha) * 3.5f).dp
     val micAlpha = (1f - clampedMorph * 1.45f).coerceIn(0f, 1f)
     val stopAlpha = ((clampedMorph - 0.25f) * 1.45f).coerceIn(0f, 1f) *
         if (isFinishingForSend) 0.45f else 1f
@@ -186,12 +344,13 @@ fun ComposerMorphingToolbar(
                 if (isVoiceActive) base.testTag("composer-voice-recording-bar") else base
             },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (isVoiceActive) 6.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // 1. Left Shared Anchor: `+` smoothly rotates 45° into `×` with blooming circular pill
+        // Fixed 36dp slot avoids mid-morph toolbar relayout and Canvas width thrashing.
         Box(
             modifier = Modifier
-                .size(anchorSlotSize)
+                .size(36.dp)
                 .clip(CircleShape)
                 .background(
                     if (!isVoiceActive && highlightAddContext) colors.surfaceActiveTab else Color.Transparent,
@@ -232,7 +391,7 @@ fun ComposerMorphingToolbar(
             )
         }
 
-        // 2. Center Morphing Track: Idle Chrome (blur-replace glide) ⇄ Staggered Dot-Bar Waveform
+        // 2. Center Morphing Track: Idle Chrome (GPU opacity/scale glide) ⇄ Staggered Dot-Bar Waveform
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -249,29 +408,24 @@ fun ComposerMorphingToolbar(
                             scaleX = s
                             scaleY = s
                             translationY = (1f - chromeAlpha) * 5.dp.toPx()
-                        }
-                        .let { base ->
-                            if (chromeBlurDp > 0.1.dp) base.blur(chromeBlurDp) else base
                         },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     content = idleCenterContent,
                 )
             }
 
             if (waveReveal > 0.005f) {
-                val waveBlurDp = ((1f - waveReveal.coerceIn(0f, 1f)) * 1.6f).dp
                 VoiceWaveformStrip(
                     samples = waveformSamples,
+                    feed = waveformFeed,
                     isStarting = isVoiceStarting,
+                    isRecording = isVoiceRecording,
                     isFlushing = isFinishingForSend,
                     revealProgress = waveReveal,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(30.dp)
-                        .let { base ->
-                            if (waveBlurDp > 0.1.dp) base.blur(waveBlurDp) else base
-                        }
                         .let { base ->
                             if (isVoiceActive) {
                                 base
@@ -289,7 +443,7 @@ fun ComposerMorphingToolbar(
         Box {
             Box(
                 modifier = Modifier
-                    .size(anchorSlotSize)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .combinedClickable(
                         enabled = !(isVoiceActive && isFinishingForSend),
@@ -324,7 +478,6 @@ fun ComposerMorphingToolbar(
                 }
 
                 if (micAlpha > 0.01f) {
-                    val micBlurDp = (clampedMorph * 2.8f).dp
                     Icon(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = if (!isVoiceActive) dictateCd else null,
@@ -336,15 +489,11 @@ fun ComposerMorphingToolbar(
                                 val s = (1f - clampedMorph * 0.35f).coerceAtLeast(0.4f)
                                 scaleX = s
                                 scaleY = s
-                            }
-                            .let { base ->
-                                if (micBlurDp > 0.1.dp) base.blur(micBlurDp) else base
                             },
                     )
                 }
 
                 if (stopAlpha > 0.01f) {
-                    val stopBlurDp = ((1f - clampedMorph) * 2.8f).dp
                     Box(
                         modifier = Modifier
                             .size(10.5.dp)
@@ -353,9 +502,6 @@ fun ComposerMorphingToolbar(
                                 val s = (0.48f + 0.52f * morphProgress).coerceAtLeast(0.3f)
                                 scaleX = s
                                 scaleY = s
-                            }
-                            .let { base ->
-                                if (stopBlurDp > 0.1.dp) base.blur(stopBlurDp) else base
                             }
                             .clip(RoundedCornerShape(2.5.dp))
                             .background(colors.inkReading),
@@ -451,6 +597,8 @@ fun VoiceRecordingToolbar(
     onStopToEdit: () -> Unit,
     onDirectSend: () -> Unit,
     modifier: Modifier = Modifier,
+    isRecording: Boolean = false,
+    feed: VoiceWaveformFeed? = null,
 ) {
     val colors = LocalAntigravityColors.current
     val isSendEnabled = canSend && !isFinishingForSend
@@ -511,7 +659,9 @@ fun VoiceRecordingToolbar(
 
         VoiceWaveformStrip(
             samples = samples,
+            feed = feed,
             isStarting = isStarting,
+            isRecording = isRecording,
             isFlushing = isFinishingForSend,
             revealProgress = 1f,
             modifier = Modifier
@@ -588,46 +738,74 @@ fun VoiceRecordingToolbar(
 }
 
 /**
- * Pure Compose `Canvas` rendering a scrolling dot-bar acoustic waveform with right-to-left
- * staggered dot unfurl (`revealProgress: 0f -> 1f`) and smooth vertical bar collapse + gather
- * back toward the mic anchor (`revealProgress: 1f -> 0f`).
+ * Pure Compose VSync-driven `Canvas` rendering a continuously scrolling 60/120fps dot-bar acoustic
+ * waveform with right-to-left staggered dot unfurl (`revealProgress: 0f -> 1f`) and smooth vertical
+ * bar collapse + gather back toward the mic anchor (`revealProgress: 1f -> 0f`).
+ *
+ * Frame timing is read exclusively inside `Canvas`'s draw scope so live animation skips Composition
+ * and Layout completely.
  */
 @Composable
 fun VoiceWaveformStrip(
-    samples: List<Float>,
+    samples: List<Float> = emptyList(),
     isStarting: Boolean,
     isFlushing: Boolean,
     revealProgress: Float = 1f,
     modifier: Modifier = Modifier,
+    isRecording: Boolean = false,
+    feed: VoiceWaveformFeed? = null,
 ) {
     val colors = LocalAntigravityColors.current
     val baseColor = colors.inkReading
     val clampedReveal = revealProgress.coerceIn(0f, 1f)
-
-    val shimmerPhase = if (isStarting && clampedReveal > 0.01f) {
-        val transition = rememberInfiniteTransition(label = "voice-starting-wave")
-        val animated by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "voice-starting-phase",
+    val shouldAnimate = clampedReveal > 0.005f && (
+        isStarting ||
+            isRecording ||
+            (isFlushing && feed != null && (feed.currentLiveLevel() > 0.001f || feed.currentStartingBlend() > 0.001f))
         )
-        animated
-    } else {
-        0f
+
+    // Frame clock read ONLY inside Canvas draw lambda -> zero recomposition / zero relayout!
+    var frameTickNanos by remember { mutableLongStateOf(0L) }
+    var fallbackShimmerPhase by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(shouldAnimate, feed, isStarting, isRecording, isFlushing) {
+        if (!shouldAnimate) return@LaunchedEffect
+        var startNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos == 0L) startNanos = frameNanos
+                if (feed != null) {
+                    feed.advance(
+                        frameTimeNanos = frameNanos,
+                        isStarting = isStarting,
+                        isRecording = isRecording,
+                        isFlushing = isFlushing,
+                    )
+                } else {
+                    fallbackShimmerPhase = frameNanos - startNanos
+                }
+                frameTickNanos = frameNanos
+            }
+            if (isFlushing && !isStarting && !isRecording &&
+                (feed == null || (feed.currentLiveLevel() <= 0.001f && feed.currentStartingBlend() <= 0.001f))
+            ) {
+                break
+            }
+        }
     }
 
     Canvas(modifier = modifier) {
+        // Subscribe this draw pass (and ONLY this draw pass) to the VSync frame clock.
+        @Suppress("UNUSED_VARIABLE")
+        val drawTick = frameTickNanos
         if (clampedReveal <= 0.005f || size.width <= 8f || size.height <= 4f) return@Canvas
 
         val barWidthPx = 2.4.dp.toPx()
         val minSpacingPx = 3.0.dp.toPx()
         val slotWidthPx = barWidthPx + minSpacingPx
         val maxFitCount = max(8, ((size.width + minSpacingPx) / slotWidthPx).toInt())
-        val barCount = min(max(samples.size, VoiceWaveformNormalizer.DEFAULT_BAR_COUNT), maxFitCount)
+        val sourceCount = feed?.capacity ?: samples.size
+        val barCount = min(max(sourceCount, VoiceWaveformNormalizer.DEFAULT_BAR_COUNT), maxFitCount)
         if (barCount <= 0) return@Canvas
 
         val actualGapPx = if (barCount > 1) {
@@ -635,62 +813,95 @@ fun VoiceWaveformStrip(
         } else {
             0f
         }
+        val slotStepPx = barWidthPx + actualGapPx
         val totalWidthPx = barCount * barWidthPx + max(0, barCount - 1) * actualGapPx
         val startX = (size.width - totalWidthPx) * 0.5f
         val midY = size.height * 0.5f
         val minDotHeightPx = 2.4.dp.toPx()
         val maxBarHeightPx = max(minDotHeightPx + 2f, min(22.dp.toPx(), size.height - 4.dp.toPx()))
         val cornerRadius = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
-        val sourceStart = max(0, samples.size - barCount)
+        val sourceStart = max(0, sourceCount - barCount)
         val driftMaxPx = 8.dp.toPx()
 
-        for (idx in 0 until barCount) {
-            // Right-to-left stagger emanating from the Mic/Stop anchor slot
-            val distFromMic = (barCount - 1 - idx).toFloat() / max(1, barCount - 1).toFloat()
-            val delay = distFromMic * 0.36f
-            val localReveal = ((clampedReveal - delay) / (1f - delay)).coerceIn(0f, 1f)
-            if (localReveal <= 0.01f) continue
+        val scrollFraction = feed?.currentScrollFraction(isRecording = isRecording) ?: 0f
+        val startingBlend = feed?.currentStartingBlend() ?: if (isStarting) 1f else 0f
+        val shimmerPhase = feed?.currentShimmerPhase()
+            ?: ((fallbackShimmerPhase / 1_000_000_000.0) * 4.2).toFloat()
 
-            val baseAmplitude = when {
-                isStarting -> {
-                    val normPos = idx.toFloat() / max(1, barCount - 1).toFloat()
+        val drawSlotCount = if (feed != null && scrollFraction > 0.0005f) barCount + 1 else barCount
+        val leftFadeWidth = max(slotStepPx * 3.5f, 1f)
+        val rightFadeWidth = max(slotStepPx * 2.5f, 1f)
+        val leftEdgeBound = startX - slotStepPx * 0.5f
+        val rightEdgeBound = startX + totalWidthPx + slotStepPx * 0.5f
+
+        clipRect {
+            for (slot in 0 until drawSlotCount) {
+                // Right-to-left stagger emanating from the Mic/Stop anchor slot
+                val clampedLogical = min(slot, barCount - 1).toFloat()
+                val distFromMic = if (barCount > 1) {
+                    (barCount - 1 - clampedLogical) / (barCount - 1).toFloat()
+                } else {
+                    0f
+                }
+                val delay = distFromMic * 0.36f
+                val localReveal = ((clampedReveal - delay) / (1f - delay)).coerceIn(0f, 1f)
+                if (localReveal <= 0.01f) continue
+
+                val liveAmplitude = when {
+                    isFlushing && feed == null -> 0f
+                    feed != null -> {
+                        if (slot == barCount) {
+                            feed.currentLiveLevel().coerceIn(0f, 1f)
+                        } else {
+                            feed.sampleAtLogicalIndex(sourceStart + slot).coerceIn(0f, 1f)
+                        }
+                    }
+                    else -> {
+                        val sampleIdx = sourceStart + slot
+                        if (sampleIdx < samples.size) samples[sampleIdx].coerceIn(0f, 1f) else 0f
+                    }
+                }
+
+                val baseAmplitude = if (startingBlend > 0.001f) {
+                    val normPos = clampedLogical / max(1, barCount - 1).toFloat()
                     val wave = 0.5f + 0.5f * sin(shimmerPhase - normPos * 5.2f)
-                    0.05f + 0.14f * wave
+                    val shimmerAmp = 0.05f + 0.14f * wave
+                    shimmerAmp * startingBlend + liveAmplitude * (1f - startingBlend)
+                } else {
+                    liveAmplitude
                 }
-                isFlushing -> 0f
-                else -> {
-                    val sampleIdx = sourceStart + idx
-                    if (sampleIdx < samples.size) samples[sampleIdx].coerceIn(0f, 1f) else 0f
+
+                // Active bars flatten smoothly toward baseline dots before dots gather away
+                val shapedAmplitude = baseAmplitude * localReveal.toDouble().pow(1.35).toFloat()
+                val barHeightPx = max(
+                    1.5f,
+                    (minDotHeightPx + shapedAmplitude * (maxBarHeightPx - minDotHeightPx)) * (0.35f + 0.65f * localReveal),
+                )
+                val driftX = (1f - localReveal) * driftMaxPx
+                val x = startX + (slot - scrollFraction) * slotStepPx + driftX
+                val centerX = x + barWidthPx * 0.5f
+
+                val leftFade = ((centerX - leftEdgeBound) / leftFadeWidth).coerceIn(0f, 1f)
+                val rightFade = ((rightEdgeBound - centerX) / rightFadeWidth).coerceIn(0f, 1f)
+                val edgeFade = min(leftFade, rightFade)
+                if (edgeFade <= 0.005f) continue
+
+                val y = midY - barHeightPx * 0.5f
+
+                val intensityAlpha = when {
+                    isFlushing -> 0.24f
+                    shapedAmplitude > 0.12f -> 0.48f + shapedAmplitude * 0.52f
+                    else -> 0.28f
                 }
+                val finalAlpha = (intensityAlpha * (0.30f + 0.70f * edgeFade) * localReveal).coerceIn(0f, 1f)
+
+                drawRoundRect(
+                    color = baseColor.copy(alpha = finalAlpha),
+                    topLeft = Offset(x, y),
+                    size = Size(barWidthPx, barHeightPx),
+                    cornerRadius = cornerRadius,
+                )
             }
-
-            // Active bars flatten smoothly toward baseline dots before dots gather away
-            val shapedAmplitude = baseAmplitude * localReveal.toDouble().pow(1.35).toFloat()
-            val barHeightPx = max(
-                1.5f,
-                (minDotHeightPx + shapedAmplitude * (maxBarHeightPx - minDotHeightPx)) * (0.35f + 0.65f * localReveal),
-            )
-            val driftX = (1f - localReveal) * driftMaxPx
-            val x = startX + idx * (barWidthPx + actualGapPx) + driftX
-            val y = midY - barHeightPx * 0.5f
-
-            val edgeFade = min(
-                min((idx + 1).toFloat() / 4f, (barCount - idx).toFloat() / 3f),
-                1f,
-            )
-            val intensityAlpha = when {
-                isFlushing -> 0.24f
-                shapedAmplitude > 0.12f -> 0.48f + shapedAmplitude * 0.52f
-                else -> 0.28f
-            }
-            val finalAlpha = (intensityAlpha * (0.30f + 0.70f * edgeFade) * localReveal).coerceIn(0f, 1f)
-
-            drawRoundRect(
-                color = baseColor.copy(alpha = finalAlpha),
-                topLeft = Offset(x, y),
-                size = Size(barWidthPx, barHeightPx),
-                cornerRadius = cornerRadius,
-            )
         }
     }
 }

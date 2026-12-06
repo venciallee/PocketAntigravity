@@ -2666,8 +2666,8 @@ class AdaptiveTrajectorySyncTest {
             val json = Json { ignoreUnknownKeys = true }
             var streamFallbackCalls = 0
             var jsonFallbackCalls = 0
-            val tailBinaryPayload = buildBinaryPlannerSteps(32)
-            val tailB64 = tailBinaryPayload.toByteString().base64()
+            val knownStepCount = 60
+            var requestedTailStart = -1
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
@@ -2711,6 +2711,9 @@ class AdaptiveTrajectorySyncTest {
                                 }
                             }
                             if (startIdx >= 20) {
+                                // Honor the requested offset like a real server: return steps startIdx..<knownStepCount.
+                                requestedTailStart = startIdx
+                                val tailB64 = buildBinaryPlannerSteps(knownStepCount - startIdx).toByteString().base64()
                                 respond(
                                     content = """["$tailB64",[["content-type","application/proto"]]]""",
                                     status = HttpStatusCode.OK,
@@ -2750,13 +2753,18 @@ class AdaptiveTrajectorySyncTest {
             val partialSnapshots = mutableListOf<List<CascadeStep>>()
             val result = client.fetchAllTrajectorySteps(
                 cascadeId = localCid,
-                knownStepCount = 60,
+                knownStepCount = knownStepCount,
                 isCloud = false,
                 onPartialSteps = { partialSnapshots.add(it) },
             )
 
-            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat >=50 steps must paint 32 tail steps first")
-            assertEquals(32, result.size, "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out")
+            assertTrue(requestedTailStart > 0, "Long Cloud Relay local chat must request a tail slice first")
+            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat must paint the tail window first")
+            assertEquals(
+                knownStepCount - requestedTailStart,
+                result.size,
+                "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out",
+            )
             assertEquals(1, streamFallbackCalls, "Must fast-try StreamAgentStateUpdates before falling back to preserved tail")
             assertEquals(0, jsonFallbackCalls, "Must NOT discard tail steps and burn Path 2 JSON fallbacks")
         }
@@ -5917,6 +5925,316 @@ class AdaptiveTrajectorySyncTest {
     }
 
     @Test
+    fun testCloudRelayTail404SkipsDuplicateFullFetchAndUsesLoadTrajectoryWake() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "a1b2c3d4-0099-4000-8000-000000000099-v2"
+            val lock = Mutex()
+            var stepsCalls = 0
+            var loadCalls = 0
+            var woken = false
+            val protoBytes = buildBinaryPlannerSteps(count = 4)
+            val protoB64 = protoBytes.toByteString().base64()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["demo-mac","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val (_, rpcPath, _) = decodeProxyCommandInner(bytes.decodeToString())
+                        when (rpcPath.substringAfterLast('/')) {
+                            "LoadTrajectory" -> {
+                                lock.withLock {
+                                    loadCalls += 1
+                                    woken = true
+                                }
+                                respond(
+                                    content = encodeJspbProxyResponse("{}"),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "GetCascadeTrajectorySteps" -> {
+                                val isWoken = lock.withLock {
+                                    stepsCalls += 1
+                                    woken
+                                }
+                                if (isWoken) {
+                                    respond(
+                                        content = """["$protoB64",[["content-type","application/proto"]]]""",
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = """[5,"not_found: trajectory not found"]""",
+                                        status = HttpStatusCode.NotFound,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // knownStepCount = 35 (>= 30) triggers tail-first fetch; on tail 404 it must jump
+            // straight to LoadTrajectory wake instead of issuing a doomed pre-wake startIndex=0 call.
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = "cas-tail-wake-35",
+                knownStepCount = 35,
+                isCloud = false,
+            )
+            assertEquals(4, steps.size)
+            assertEquals(1, lock.withLock { loadCalls }, "Dormant trajectory must wake via LoadTrajectory once")
+            assertEquals(
+                2,
+                lock.withLock { stepsCalls },
+                "Expected exactly 2 GetCascadeTrajectorySteps calls (1 tail 404 + 1 post-wake full fetch), never a redundant pre-wake full fetch",
+            )
+        }
+    }
+
+    @Test
+    fun testLocalSendSkipsSecondRetryWhenLoadTrajectoryConfirmsNotFound() = runTest {
+        withContext(Dispatchers.Default) {
+            val lock = Mutex()
+            var sendCalls = 0
+            var loadCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        lock.withLock { sendCalls += 1 }
+                        respond(
+                            content = """{"code":"not_found","message":"trajectory not found"}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    path.endsWith("/LoadTrajectory") -> {
+                        lock.withLock { loadCalls += 1 }
+                        respond(
+                            content = """{"code":"not_found","message":"trajectory not found"}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = testHost("demo-mac-send-404"),
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            assertFailsWith<Throwable> {
+                client.sendUserCascadeMessage(
+                    cascadeId = "cas-missing-on-host",
+                    message = "Large attachment follow-up",
+                    isCloud = false,
+                )
+            }
+            assertEquals(1, lock.withLock { loadCalls })
+            assertEquals(
+                1,
+                lock.withLock { sendCalls },
+                "When LoadTrajectory confirms 404, local send must not re-upload the full payload a second time",
+            )
+        }
+    }
+
+    @Test
+    fun testSeedStrippedFieldsEliminatesColdLaunch400RetryAndNotifiesCallback() = runTest {
+        withContext(Dispatchers.Default) {
+            val lock = Mutex()
+            val learned = mutableListOf<Triple<String, String, String>>()
+            var badRequestCount = 0
+            var sendCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
+                if (path.endsWith("/SendUserCascadeMessage")) {
+                    lock.withLock { sendCount += 1 }
+                    if ("\"modelConfig\"" in bodyText) {
+                        lock.withLock { badRequestCount += 1 }
+                        respond(
+                            content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"modelConfig\""}""",
+                            status = HttpStatusCode.BadRequest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val host = testHost("demo-mac-strip-seed")
+            val client1 = AntigravityKmpRpcClient(
+                host = host,
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+            client1.setOnStrippedFieldLearned { hostKey, method, field ->
+                learned.add(Triple(hostKey, method, field))
+            }
+
+            client1.sendUserCascadeMessage(cascadeId = "cas-strip-1", message = "First send", isCloud = false)
+            assertEquals(1, lock.withLock { badRequestCount })
+            assertEquals(2, lock.withLock { sendCount })
+            val firstLearned = assertNotNull(learned.firstOrNull { it.second == "SendUserCascadeMessage" && it.third == "modelConfig" })
+
+            // Cold-launch Client #2 seeded with persisted stripped fields succeeds on attempt #1 with 0 HTTP 400s
+            lock.withLock {
+                badRequestCount = 0
+                sendCount = 0
+            }
+            val client2 = AntigravityKmpRpcClient(
+                host = host,
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+            client2.seedStrippedFieldsByHost(
+                mapOf(firstLearned.first to mapOf("SendUserCascadeMessage" to setOf("modelConfig")))
+            )
+            client2.sendUserCascadeMessage(cascadeId = "cas-strip-2", message = "Cold-launch send", isCloud = false)
+            assertEquals(0, lock.withLock { badRequestCount }, "Seeded client must strip unknown field proactively with 0 HTTP 400 retries")
+            assertEquals(1, lock.withLock { sendCount })
+        }
+    }
+
+    @Test
+    fun testDecodeAgentStateStepsUpdateRespectsRequestedStartIndexWhenIndicesOmitted() {
+        // Server returns 16 tail steps for a 100-step chat after `initialStepsPageBounds.startIndex = 84`,
+        // omitting `indices` and `pageBounds` in the response. Must assign 84..99, NEVER overwrite 0..15!
+        val tailJson = buildString {
+            append("""{"update":{"conversationId":"cas-tail-offset","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":100,"steps":[""")
+            for (i in 0 until 16) {
+                if (i > 0) append(",")
+                append("""{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Tail $i"}}""")
+            }
+            append("]}}}}")
+        }
+        val obj = Json.parseToJsonElement(tailJson) as JsonObject
+        val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
+            obj = obj,
+            cascadeId = "cas-tail-offset",
+            requestedStartIndex = 84,
+        )
+        assertEquals(16, decoded.steps.size)
+        assertEquals((84..99).toList(), decoded.steps.map { it.stepIndex })
+
+        // If server ignored pageBounds and returned all 100 steps (rawSteps.size == totalLength), anchor at 0..99
+        val fullJson = buildString {
+            append("""{"update":{"conversationId":"cas-tail-offset","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":100,"steps":[""")
+            for (i in 0 until 100) {
+                if (i > 0) append(",")
+                append("""{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Step $i"}}""")
+            }
+            append("]}}}}")
+        }
+        val fullObj = Json.parseToJsonElement(fullJson) as JsonObject
+        val fullDecoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
+            obj = fullObj,
+            cascadeId = "cas-tail-offset",
+            requestedStartIndex = 84,
+        )
+        assertEquals(100, fullDecoded.steps.size)
+        assertEquals(0, fullDecoded.steps.first().stepIndex)
+        assertEquals(99, fullDecoded.steps.last().stepIndex)
+    }
+
+    @Test
+    fun testTailProtoDetectsIgnoredStepOffsetEvenWhenServerReturnsFewerThanKnownStepCount() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-ignored-offset-short"
+            // Summary advertises knownStepCount = 100, but server ignores step_offset and returns 95 steps starting at 0
+            // (which is < knownStepCount=100, yet > tailWindow+4=52). Must re-index at 0..94, NOT 52..146!
+            fun varint(v: Int): ByteArray {
+                var n = v.toUInt()
+                val out = mutableListOf<Byte>()
+                while (n > 0x7Fu) {
+                    out.add(((n and 0x7Fu) or 0x80u).toByte())
+                    n = n shr 7
+                }
+                out.add((n and 0x7Fu).toByte())
+                return out.toByteArray()
+            }
+            fun lenField(fieldNum: Int, payload: ByteArray): ByteArray =
+                varint((fieldNum shl 3) or 2) + varint(payload.size) + payload
+            fun varintField(fieldNum: Int, value: Int): ByteArray =
+                varint((fieldNum shl 3) or 0) + varint(value)
+            val serverStepsBytes = (0 until 95).fold(ByteArray(0)) { acc, idx ->
+                val stepBytes = if (idx == 0) {
+                    varintField(1, 14) + varintField(4, 3) + lenField(19, lenField(1, "Start $idx".encodeToByteArray()))
+                } else {
+                    varintField(1, 15) + varintField(4, 3) + lenField(20, lenField(1, "Reply $idx".encodeToByteArray()))
+                }
+                acc + lenField(1, stepBytes)
+            }
+            val engine = MockEngine { req ->
+                if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
+                    respond(
+                        content = serverStepsBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                    )
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-dev",
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+            val partialEmissions = mutableListOf<List<CascadeStep>>()
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 100,
+                isCloud = false,
+                onPartialSteps = { partialEmissions.add(it) },
+            )
+            assertEquals(95, steps.size)
+            assertEquals((0 until 95).toList(), steps.map { it.stepIndex })
+            assertTrue(partialEmissions.isNotEmpty())
+            assertEquals(0, partialEmissions.first().first().stepIndex, "Must not mis-stamp step 0 with tailOffset=52")
+        }
+    }
+
+    @Test
     fun testIncrementalBinaryDeltaBacktracksToEarlierInProgressStepToRefreshTerminalStatus() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cas-backtrack-delta-1"
@@ -6045,6 +6363,373 @@ class AdaptiveTrajectorySyncTest {
                 refreshed[1].status,
                 "Earlier IN_PROGRESS step must be refreshed to DONE on incremental binary delta sync",
             )
+        }
+    }
+
+    @Test
+    fun localProjectIdResolutionHealsPoisonedCacheRetriesTransientListFailureAndHonorsExplicitIdWithEmptyUri() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "mac-proj-heal-01"
+            val alphaProjId = "11111111-aaaa-4000-8000-000000000001"
+            val betaProjId = "22222222-bbbb-4000-8000-000000000002"
+            val validKey = "AI" + "zaSyHEALPROJ0000000000000000000000000"
+            val mutex = Mutex()
+            val startPayloads = mutableListOf<String>()
+            var listProjectsAttempts = 0
+            var failFirstListProjects = true
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook-A","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val rpcPath = (parsed[1] as JsonPrimitive).content
+                        val innerJson = CloudRelayJspbCodec.decodeBase64Flexible((parsed[2] as JsonPrimitive).content)?.decodeToString().orEmpty()
+                        when (rpcPath.substringAfterLast('/')) {
+                            "GetAllCascadeTrajectories" -> {
+                                // Simulate a stale/cross-project summary tagging alpha-repo URI with betaProjId
+                                respond(
+                                    content = encodeJspbProxyResponse(
+                                        """
+                                        {
+                                          "trajectorySummaries": {
+                                            "cas-poison-1": {
+                                              "summary": "Poisoned summary",
+                                              "stepCount": 2,
+                                              "status": "CASCADE_RUN_STATUS_IDLE",
+                                              "lastModifiedTime": "2026-04-12T10:00:00Z",
+                                              "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/workspace/alpha-repo"}],
+                                              "trajectoryMetadata": {"projectId": "$betaProjId"}
+                                            }
+                                          }
+                                        }
+                                        """.trimIndent(),
+                                    ),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "GetWorkspaceInfos" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/workspace/alpha-repo","displayName":"alpha-repo"},{"workspaceUri":"file:///Users/dev/workspace/beta-repo","displayName":"beta-repo"}]}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "ListProjects" -> {
+                                val shouldFail = mutex.withLock {
+                                    listProjectsAttempts += 1
+                                    failFirstListProjects && listProjectsAttempts == 1
+                                }
+                                if (shouldFail) {
+                                    respond(
+                                        content = """{"code":"unavailable","message":"transient timeout"}""",
+                                        status = HttpStatusCode.ServiceUnavailable,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{"projectIds":["$alphaProjId","$betaProjId"]}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            "ReadProject" -> {
+                                val reqObj = Json.parseToJsonElement(innerJson) as JsonObject
+                                val pid = (reqObj["id"] as JsonPrimitive).content
+                                val folderUri = if (pid == alphaProjId) {
+                                    "file:///Users/dev/workspace/alpha-repo"
+                                } else {
+                                    "file:///Users/dev/workspace/beta-repo"
+                                }
+                                val name = if (pid == alphaProjId) "alpha-repo" else "beta-repo"
+                                respond(
+                                    content = encodeJspbProxyResponse(
+                                        """{"project":{"id":"$pid","name":"$name","projectResources":{"resources":[{"gitFolder":{"folderUri":"$folderUri","gitBranch":"main"}}]}}}""",
+                                    ),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "StartCascade" -> {
+                                mutex.withLock { startPayloads.add(innerJson) }
+                                respond(
+                                    content = encodeJspbProxyResponse("""{"cascadeId":"cas-healed-ok"}"""),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "MacBook-A",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            // 1. Transient ListProjects 503 during initial StartCascade must NOT negative-cache for 30s;
+            //    the very next StartCascade retries ListProjects and resolves the exact alphaProjId.
+            client.startCascade(
+                workspaceUri = "file:///Users/dev/workspace/alpha-repo",
+                isCloud = false,
+                instanceUuidOverride = hostUuid,
+            )
+            assertEquals(1, mutex.withLock { listProjectsAttempts })
+            assertTrue(
+                mutex.withLock { startPayloads.last() }.contains(""""workspaceUris":["file:///Users/dev/workspace/alpha-repo"]"""),
+                "First call after transient ListProjects 503 falls back cleanly to workspaceUris",
+            )
+
+            // 2. Poison observed cache via GetAllCascadeTrajectories (alpha-repo URI tagged with betaProjId),
+            //    then startCascade must retry ListProjects + ReadProject, detect betaProjId belongs to beta-repo,
+            //    and heal alpha-repo -> alphaProjId!
+            client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                targetInstanceUuid = hostUuid,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = false,
+            )
+            client.startCascade(
+                workspaceUri = "file:///Users/dev/workspace/alpha-repo",
+                isCloud = false,
+                instanceUuidOverride = hostUuid,
+            )
+            assertEquals(2, mutex.withLock { listProjectsAttempts }, "Transient 503 must not write 30s negative cache")
+            val healedStart = mutex.withLock { startPayloads.last() }
+            assertTrue(
+                healedStart.contains(""""projectId":"$alphaProjId""""),
+                "Authoritative ReadProject URI mapping must heal cross-project poisoned observation, got: $healedStart",
+            )
+            assertFalse(healedStart.contains(betaProjId), "Must never route alpha-repo to betaProjId")
+
+            // 3. Explicit localProjectId with empty workspaceUri must still bind projectEnvConfig.projectId
+            client.startCascade(
+                workspaceUri = "",
+                isCloud = false,
+                localProjectId = alphaProjId,
+                instanceUuidOverride = hostUuid,
+            )
+            val explicitOnlyStart = mutex.withLock { startPayloads.last() }
+            assertTrue(
+                explicitOnlyStart.contains(""""projectId":"$alphaProjId""""),
+                "Explicit localProjectId must survive empty workspaceUri, got: $explicitOnlyStart",
+            )
+        }
+    }
+
+    @Test
+    fun testLocalZeroStepCountFallsBackToGetCascadeTrajectoryAndStreamAgentStateUpdates() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-local-zero-known-1"
+            val mutex = Mutex()
+            val calledMethods = mutableListOf<String>()
+            var returnFromGetTrajectory = true
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val method = path.substringAfterLast('/')
+                mutex.withLock { calledMethods.add(method) }
+                when (method) {
+                    "GetCascadeTrajectorySteps" -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    "LoadTrajectory" -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    "GetCascadeTrajectory" -> {
+                        if (returnFromGetTrajectory) {
+                            respond(
+                                content = """{"trajectory":{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Recovered via GetCascadeTrajectory"}]}}]}}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond(
+                                content = "{}",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    "StreamAgentStateUpdates" -> {
+                        fun connectFrame(text: String, flags: Byte = 0x00): ByteArray {
+                            val b = text.encodeToByteArray()
+                            val n = b.size
+                            return byteArrayOf(
+                                flags,
+                                ((n ushr 24) and 0xFF).toByte(),
+                                ((n ushr 16) and 0xFF).toByte(),
+                                ((n ushr 8) and 0xFF).toByte(),
+                                (n and 0xFF).toByte(),
+                            ) + b
+                        }
+                        // Frame 1: empty stub (`totalLength: 0`), Frame 2: hydrated steps
+                        val frame1 = """{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":0}}}}"""
+                        val frame2 = """{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Recovered via StreamAgentStateUpdates"}]}}]}}}}"""
+                        val payload = connectFrame(frame1) + connectFrame(frame2) + connectFrame("{}", flags = 0x02)
+                        respond(
+                            content = payload,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-dev",
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42101",
+                    isOnline = true,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Even with knownStepCount == 0 and empty 200 `{}` from GetCascadeTrajectorySteps, must try GetCascadeTrajectory
+            val viaTraj = client.fetchAllTrajectorySteps(cascadeId = cid, knownStepCount = 0, isCloud = false)
+            assertEquals(1, viaTraj.size)
+            assertEquals("Recovered via GetCascadeTrajectory", viaTraj.first().userInput)
+
+            // 2. When GetCascadeTrajectory ALSO returns empty `{}`, must fall back to StreamAgentStateUpdates and survive Frame-1 empty stub
+            returnFromGetTrajectory = false
+            val viaStream = client.fetchAllTrajectorySteps(cascadeId = "$cid-stream", knownStepCount = 0, isCloud = false)
+            assertEquals(1, viaStream.size)
+            assertEquals("Recovered via StreamAgentStateUpdates", viaStream.first().userInput)
+            val methodsSnapshot = mutex.withLock { calledMethods.toList() }
+            assertTrue("GetCascadeTrajectory" in methodsSnapshot)
+            assertTrue("StreamAgentStateUpdates" in methodsSnapshot)
+        }
+    }
+
+    @Test
+    fun testMultiWindowEmptyResponseDoesNotPinWrongWindowAndRefreshesInstances() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-multi-win-empty-1"
+            val winA = "inst-win-a-empty"
+            val winB = "inst-win-b-owner"
+            val mutex = Mutex()
+            var listCalls = 0
+            val targetsByCall = mutableListOf<String>()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        val callNum = mutex.withLock { listCalls += 1; listCalls }
+                        val body = if (callNum == 1) {
+                            """[[["$winA",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]]],5]"""
+                        } else {
+                            """[[["$winA",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]],["$winB",["demo-mac-dark-ray","2.36.0",true],1,[1740000001,0]]],5]"""
+                        }
+                        respond(
+                            content = body,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val targetUuid = (parsed[0] as JsonPrimitive).content
+                        val rpcPath = (parsed[1] as JsonPrimitive).content
+                        val method = rpcPath.substringAfterLast('/')
+                        mutex.withLock { targetsByCall.add("$targetUuid:$method") }
+                        if (targetUuid == winB && method == "GetCascadeTrajectorySteps") {
+                            respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Found on Window B"}]}}]}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            // Window A returns empty 200 `{}` (NOT 404)
+                            respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        respond(
+                            content = "[]",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = winA,
+                    hostname = "demo-mac-dark-ray",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$winA",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test-sapisid; __Secure-1PSID=test-sid",
+                relayApiKey = "test-relay-api-key",
+                httpClientOverride = HttpClient(engine),
+            )
+            // Seed initial single-window cache (`winA` only)
+            client.listRelayInstances()
+            assertEquals(1, mutex.withLock { listCalls })
+
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 0,
+                isCloud = false,
+                instanceUuidOverride = winA,
+            )
+            assertEquals(1, steps.size)
+            assertEquals("Found on Window B", steps.first().userInput)
+            assertTrue(mutex.withLock { listCalls } >= 2, "Must refresh ListInstances when cached window returns empty 200")
+
+            // Follow-up sync must stay pinned to Window B (NOT Window A!)
+            mutex.withLock { targetsByCall.clear() }
+            val secondSteps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 1,
+                isCloud = false,
+                instanceUuidOverride = winA,
+            )
+            assertEquals(1, secondSteps.size)
+            val firstTarget = mutex.withLock { targetsByCall.firstOrNull().orEmpty() }
+            assertTrue(firstTarget.startsWith("$winB:"), "Expected follow-up fetch pinned to $winB, got $firstTarget")
         }
     }
 }

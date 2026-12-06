@@ -1,5 +1,7 @@
 package dev.antigravity.android
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -13,6 +15,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -434,5 +438,290 @@ class AndroidSidebarDrawerGestureTest {
         composeRule.onNodeWithTag("btn-settings-back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackGestureExitsSettingsAcrossHomeMoreSubpageAndChat() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // 1. Open Settings -> More subpage -> System Back returns to Settings -> System Back returns to Home
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("row-settings-more").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 2. Open Settings from CascadeChat Permissions overlay -> System Back returns to CascadeChat
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preset-settings-footer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackGestureExitsSettingsToWelcomeWhenUnpaired() {
+        val coordinator = AntigravityCoreCoordinator()
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun sidebarDrawerPinsSectionAndProjectHeadersWhileScrolling() {
+        val host = RemoteHostInstance(
+            instanceId = "uuid-dev-host",
+            hostname = "Dev Workstation",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-host",
+            isOnline = true,
+        )
+        val pinnedLib = ProjectWorkspace(
+            id = "pinned-lib",
+            name = "pinned-lib",
+            pathDisplay = "~/pinned-lib",
+            workspaceUri = "file:///Users/dev/pinned-lib",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
+            originInstanceUuid = host.instanceId,
+        )
+        val demoApp = ProjectWorkspace(
+            id = "demo-app",
+            name = "demo-app",
+            pathDisplay = "~/demo-app",
+            workspaceUri = "file:///Users/dev/demo-app",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
+            originInstanceUuid = host.instanceId,
+        )
+        val sampleSvc = ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "~/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
+            originInstanceUuid = host.instanceId,
+        )
+        val allProjects = listOf(pinnedLib, demoApp, sampleSvc)
+
+        val summaries = buildList {
+            // 8 individually pinned conversations
+            for (i in 1..8) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "cas-pin-$i",
+                        title = "Pinned task $i",
+                        projectSlug = demoApp.id,
+                        workspaceUri = demoApp.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 2_000_000L - i * 1000L,
+                        isPinned = true,
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            // 8 conversations under pinned-lib
+            for (i in 1..8) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "cas-pinned-lib-$i",
+                        title = "Pinned lib work $i",
+                        projectSlug = pinnedLib.id,
+                        workspaceUri = pinnedLib.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_900_000L - i * 1000L,
+                        isPinned = false,
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            // 12 conversations under demo-app
+            for (i in 1..12) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "cas-demo-$i",
+                        title = "Demo app feature $i",
+                        projectSlug = demoApp.id,
+                        workspaceUri = demoApp.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_800_000L - i * 1000L,
+                        isPinned = false,
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            // 12 conversations under sample-svc
+            for (i in 1..12) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "cas-svc-$i",
+                        title = "Sample service fix $i",
+                        projectSlug = sampleSvc.id,
+                        workspaceUri = sampleSvc.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_700_000L - i * 1000L,
+                        isPinned = false,
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            // 20 standalone conversations under Recents so scrolling deep into Recents exceeds viewport height
+            for (i in 1..20) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "cas-recent-$i",
+                        title = "Standalone note $i",
+                        projectSlug = "Recents",
+                        workspaceUri = "",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_600_000L - i * 1000L,
+                        isPinned = false,
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+        }
+
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = host,
+            knownHosts = listOf(host),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = allProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = demoApp.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = allProjects,
+            summaries = summaries,
+        )
+        coordinator.toggleProjectPinned(pinnedLib.id)
+        coordinator.selectHostScope(AgentsHostFilterScope.AllHosts)
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer-list").assertIsDisplayed()
+
+        // 1. At initial top rest position, no sticky overlay should be mounted
+        assertEquals(0, composeRule.onAllNodesWithTag("sticky-drawer-overlay").fetchSemanticsNodes().size)
+
+        // 2. Scroll into Pinned conversations -> Tier 1 Pinned sticks alone
+        composeRule.onNodeWithTag("sidebar-drawer-list").performScrollToIndex(3)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sticky-section-pinned").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sticky-project-header-pinned-lib").fetchSemanticsNodes().size)
+
+        // 3. Scroll into pinned-lib conversations -> Tier 1 Pinned + Tier 2 pinned-lib stick together
+        // Index layout: 0=Pinned header, 1..8=pinned convs, 9=pinned-lib header, 10..17=pinned-lib convs
+        composeRule.onNodeWithTag("sidebar-drawer-list").performScrollToIndex(12)
+        composeRule.waitForIdle()
+        val pinnedTier1Bounds = composeRule.onNodeWithTag("sticky-section-pinned").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val pinnedLibTier2Bounds = composeRule.onNodeWithTag("sticky-project-header-pinned-lib").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(
+            "Pinned section header must sit above pinned project header",
+            pinnedTier1Bounds.bottom <= pinnedLibTier2Bounds.top + 1.dp,
+        )
+
+        // 4. Scroll into Projects -> demo-app conversations -> Tier 1 Projects + Tier 2 demo-app stick together
+        // Index layout: 18=spacer, 19=Projects header, 20=demo-app header, 21..32=demo-app convs
+        composeRule.onNodeWithTag("sidebar-drawer-list").performScrollToIndex(24)
+        composeRule.waitForIdle()
+        val projectsTier1Bounds = composeRule.onNodeWithTag("sticky-section-projects").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val demoAppTier2Bounds = composeRule.onNodeWithTag("sticky-project-header-demo-app").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(
+            "Projects section header must sit above demo-app project header",
+            projectsTier1Bounds.bottom <= demoAppTier2Bounds.top + 1.dp,
+        )
+        composeRule.onNodeWithTag("sticky-btn-display-options").assertIsDisplayed()
+        composeRule.onNodeWithTag("sticky-btn-create-project").assertIsDisplayed()
+
+        // 5. Scroll into sample-svc conversations -> Tier 1 Projects stays pinned, Tier 2 switches to sample-svc
+        // Index layout: 33=sample-svc header, 34..45=sample-svc convs
+        composeRule.onNodeWithTag("sidebar-drawer-list").performScrollToIndex(37)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sticky-section-projects").assertIsDisplayed()
+        composeRule.onNodeWithTag("sticky-project-header-sample-svc").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sticky-project-header-demo-app").fetchSemanticsNodes().size)
+
+        // 6. Tapping collapse on the sticky project header collapses sample-svc and immediately unsticks Tier 2
+        composeRule.onNodeWithTag("sticky-project-toggle-sample-svc").performClick()
+        composeRule.waitForIdle()
+        assertTrue("sample-svc should be collapsed after clicking sticky toggle", "sample-svc" in coordinator.workspaceStore.state.value.collapsedProjectIds)
+        assertEquals(0, composeRule.onAllNodesWithTag("sticky-project-header-sample-svc").fetchSemanticsNodes().size)
+
+        // Re-expand sample-svc and scroll into Recents -> Tier 1 Recents sticks alone
+        coordinator.workspaceStore.toggleProjectExpanded(projectId = sampleSvc.id, persist = false)
+        composeRule.waitForIdle()
+        // Index layout: 46=spacer, 47=Recents header, 48..67=Recents convs
+        composeRule.onNodeWithTag("sidebar-drawer-list").performScrollToIndex(52)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sticky-section-recents").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sticky-section-projects").fetchSemanticsNodes().size)
     }
 }

@@ -103,6 +103,64 @@ public object MentionContextEngine {
     }
 
     /**
+     * Appends a mention trigger token (e.g. `"@"` or `"@drive:"`) to [toDraft] with a clean
+     * whitespace boundary so [activeMentionContext] immediately opens the floating mention popup.
+     */
+    public fun appendMentionTrigger(toDraft: String, token: String = "@"): String {
+        val cleanToken = token.ifBlank { "@" }
+        if (toDraft.isEmpty()) return cleanToken
+        if (toDraft.endsWith(cleanToken, ignoreCase = true)) return toDraft
+        if (toDraft.last().isWhitespace()) return "$toDraft$cleanToken"
+        return "$toDraft $cleanToken"
+    }
+
+    /**
+     * Prepares [toDraft] for opening the `/` Actions & Skills slash popup from Add Context.
+     * - Empty draft -> `"/"`
+     * - Already an active slash token -> unchanged
+     * - Composable chain of `/commands` -> appends `" /"`
+     * - Existing prose draft -> returns `null` so the UI opens the slash popup in forced mode
+     *   and [SlashCommandItem.applySelection] prepends the chosen `/command`.
+     */
+    public fun prepareSlashTriggerDraft(toDraft: String): String? {
+        if (toDraft.trim().isEmpty()) return "/"
+        if (SlashCommandItem.activeSlashContext(toDraft) != null) return toDraft
+        val trimmed = toDraft.trim()
+        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isNotEmpty() && tokens.all { it.startsWith("/") && it.length >= 2 }) {
+            return "${toDraft.trimEnd()} /"
+        }
+        return null
+    }
+
+    /**
+     * Returns `true` when [plugin] corresponds to the official Antigravity Google Drive plugin.
+     */
+    public fun isGoogleDrivePlugin(plugin: PluginCatalogItem): Boolean {
+        val candidates = listOf(plugin.id, plugin.name, plugin.directoryName)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        return candidates.any { raw ->
+            raw == "gdrive" ||
+                raw == "google drive" ||
+                raw == "google-drive" ||
+                raw == "google_drive" ||
+                raw.endsWith("/gdrive") ||
+                raw.endsWith("-gdrive") ||
+                raw.contains("google-drive") ||
+                raw.contains("google_drive") ||
+                raw.contains("google drive")
+        }
+    }
+
+    /**
+     * Returns `true` when the connected host has the Google Drive plugin installed and enabled.
+     * Mirrors Antigravity Web: Remote Control shows `Drive · Set up` until enabled, then allows `@drive:`.
+     */
+    public fun hasGoogleDrivePluginEnabled(plugins: List<PluginCatalogItem>): Boolean =
+        plugins.any { it.isEnabled && isGoogleDrivePlugin(it) }
+
+    /**
      * Available browse categories for bare `@` depending on session runtime.
      */
     public fun browseCategories(isCloudSession: Boolean): List<MentionBrowseCategory> =

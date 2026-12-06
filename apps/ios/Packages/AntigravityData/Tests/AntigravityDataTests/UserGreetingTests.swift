@@ -29,11 +29,11 @@ final class UserGreetingTests: XCTestCase {
         // Greeting copy renders real name when present, or clean nameless fallback
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: "Vencial Lee"),
-            "Welcome back,\nVencial. Where\nshould we pick up?"
+            "Welcome back, Vencial.\nWhat can I help with?"
         )
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: nil),
-            "Welcome back.\nWhere should\nwe pick up?"
+            "Welcome back.\nWhat can I help with?"
         )
         XCTAssertEqual(
             UserGreetingFormatter.compactBackdropGreeting(displayName: "Vencial Lee"),
@@ -45,16 +45,16 @@ final class UserGreetingTests: XCTestCase {
         )
         XCTAssertEqual(
             UserGreetingFormatter.addContextBackdropGreeting(displayName: nil),
-            "Welcome back.\nWhere should we pick\nup?"
+            "Welcome back.\nWhat can I help with?"
         )
         // Chinese greeting copy renders real name when present, or clean nameless fallback
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: "Vencial Lee", language: .zhHans),
-            "欢迎回来，\nVencial。\n今天从哪里开始？"
+            "欢迎回来，Vencial。\n有什么可以帮你？"
         )
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: nil, language: .zhHans),
-            "欢迎回来。\n今天从哪里\n开始？"
+            "欢迎回来。\n有什么可以帮你？"
         )
         XCTAssertEqual(
             UserGreetingFormatter.compactBackdropGreeting(displayName: "Vencial Lee", language: .zhHans),
@@ -66,7 +66,7 @@ final class UserGreetingTests: XCTestCase {
         )
         XCTAssertEqual(
             UserGreetingFormatter.addContextBackdropGreeting(displayName: nil, language: .zhHans),
-            "欢迎回来。\n今天从哪里开始？"
+            "欢迎回来。\n有什么可以帮你？"
         )
     }
 
@@ -108,7 +108,7 @@ final class UserGreetingTests: XCTestCase {
         // Fresh live store must NEVER display mock "Alex"
         XCTAssertNil(liveStore.userDisplayName)
         XCTAssertFalse(liveStore.homeHeroGreetingText.contains("Alex"))
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhere should\nwe pick up?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhat can I help with?")
 
         // Refreshing via KMP engine populates real name and persists it
         let mockEngine = StubUserProfileKmpEngine(returnedName: "Vencial Lee")
@@ -117,14 +117,14 @@ final class UserGreetingTests: XCTestCase {
         await liveStore.refreshUserProfile()
 
         XCTAssertEqual(liveStore.userDisplayName, "Vencial")
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back,\nVencial. Where\nshould we pick up?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
         XCTAssertFalse(liveStore.homeHeroGreetingText.contains("Alex"))
 
         // Switching app language updates hero greeting immediately
         liveStore.setAppLanguage(.zhHans)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "欢迎回来，\nVencial。\n今天从哪里开始？")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "欢迎回来，Vencial。\n有什么可以帮你？")
         liveStore.setAppLanguage(.english)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back,\nVencial. Where\nshould we pick up?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
 
         // Cold-starting a new live store immediately restores the cached real name
         let restarted = AntigravitySessionStore.makeLiveStore(
@@ -134,16 +134,16 @@ final class UserGreetingTests: XCTestCase {
             preferencesStore: prefs
         )
         XCTAssertEqual(restarted.userDisplayName, "Vencial")
-        XCTAssertEqual(restarted.homeHeroGreetingText, "Welcome back,\nVencial. Where\nshould we pick up?")
+        XCTAssertEqual(restarted.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
 
         // Disconnect clears cached name cleanly
         await liveStore.disconnectBackendAndClearKeychain()
         XCTAssertNil(liveStore.userDisplayName)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhere should\nwe pick up?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhat can I help with?")
 
         // ESDD verification store keeps deterministic "Alex" fixture
         let verifyStore = AntigravitySessionStore.makeESDDVerificationStore()
-        XCTAssertEqual(verifyStore.homeHeroGreetingText, "Welcome back,\nAlex. Where\nshould we pick up?")
+        XCTAssertEqual(verifyStore.homeHeroGreetingText, "Welcome back, Alex.\nWhat can I help with?")
         XCTAssertFalse(verifyStore.isInteractiveDemoMode)
     }
 
@@ -180,6 +180,41 @@ final class UserGreetingTests: XCTestCase {
         XCTAssertTrue(store.summaries.isEmpty)
         XCTAssertTrue(store.projects.isEmpty)
         XCTAssertNil(store.userDisplayName)
+    }
+
+    func testHostVersionBadgeNormalizationAndLocalization() {
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"), "2.38.0-2")
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"), "2.38.0")
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "), "2.38.0-dev")
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber(nil))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber(""))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", language: .english),
+            "Ver 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", language: .zhHans),
+            "版本 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", language: .english),
+            "Ver 2.38.0-dev"
+        )
+        XCTAssertNil(RemoteHostInstance.formatHostVersionBadge("", language: .english))
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", language: .english),
+            "Antigravity Desktop version 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", language: .zhHans),
+            "Antigravity 桌面端版本 2.38.0-2"
+        )
     }
 }
 

@@ -3,9 +3,14 @@ package dev.antigravity.android
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -56,6 +61,82 @@ class AndroidEmulatorE2eTest {
             composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
             composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
             composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun emulatorComposerSlashAndMentionFloatingPopups() {
+        // 1. Home composer: `/` Actions + Skills and `@` Browse Rules -> chip attach & removal on real runtime
+        launchVerifyScene("UE01_AGENTS_HOME").use {
+            composeRule.onNodeWithTag("home-composer-input").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/pl")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-item-plan").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-slash-item-plan").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-popup").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan ")
+
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/go")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-item-go-testing").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("composer-slash-item-go-testing").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-popup").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("/go-testing ")
+
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-filter-rules").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-rules").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithContentDescription("Remove @rule:AGENTS.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Remove @rule:AGENTS.md").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithContentDescription("Remove @rule:AGENTS.md").fetchSemanticsNodes().isEmpty()
+            }
+        }
+
+        // 2. Chat composer: `/compact` action and `@AGENTS` rule chip attach & removal
+        launchVerifyScene("UE07_CHAT_AND_COMPOSER").use {
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("composer-text-input").performTextReplacement("/co")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-item-compact").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-slash-item-compact").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-slash-popup").fetchSemanticsNodes().isEmpty()
+            }
+
+            composeRule.onNodeWithTag("composer-text-input").performTextReplacement("@AGENTS")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithContentDescription("Remove @rule:AGENTS.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Remove @rule:AGENTS.md").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithContentDescription("Remove @rule:AGENTS.md").fetchSemanticsNodes().isEmpty()
+            }
         }
     }
 

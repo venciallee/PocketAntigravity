@@ -18,6 +18,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var recordedFeedbackEvents: [[String: String]] = []
     private var automationsRefreshCount = 0
     private var searchWorkspaceFilesRequests: [[String: String]] = []
+    private var searchWorkspaceFilesServerError = false
     private var searchWorkspaceFilesUnsupported = false
     private var recordedSentMessageBodies: [String] = []
 
@@ -25,6 +26,12 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return searchWorkspaceFilesRequests.count
+    }
+
+    func setSearchWorkspaceFilesServerError(_ failed: Bool) {
+        lock.lock()
+        searchWorkspaceFilesServerError = failed
+        lock.unlock()
     }
 
     func setSearchWorkspaceFilesUnsupported(_ unsupported: Bool) {
@@ -564,6 +571,10 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let query = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: .whitespacesAndNewlines)
             searchWorkspaceFilesRequests.append(["query": query, "workspaceUri": wsUri])
+            if searchWorkspaceFilesServerError {
+                let errData = Data("{\"code\":\"internal\",\"message\":\"workspace index unavailable\"}".utf8)
+                return (500, "application/json", errData)
+            }
             if searchWorkspaceFilesUnsupported {
                 let errData = Data("{\"code\":\"unimplemented\",\"message\":\"SearchWorkspaceFiles not implemented\"}".utf8)
                 return (404, "application/json", errData)
@@ -1149,6 +1160,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             sidebarButton.waitForExistence(timeout: 6),
             "Returning from chat must show Agents Home with btn-sidebar"
         )
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home must collapse the software keyboard"
+        )
 
         let markdownTableTurnReply = """
         全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
@@ -1486,6 +1501,54 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "CORTEX_STEP_TYPE_NOTIFY_USER content must render in CascadeChatViewController"
         )
         attachScreenshot(named: "03_Opened_Live_Conversation_From_Sidebar")
+
+        // 4. Verify simplified Antigravity Browser-aligned chat `...` menu (no redundant legacy actions)
+        let chatMoreButton = app.buttons["btn-chat-more"]
+        XCTAssertTrue(
+            chatMoreButton.waitForExistence(timeout: 5),
+            "Chat header must expose top-right overflow menu button"
+        )
+        chatMoreButton.tap()
+        let overviewMenuItem = app.buttons["Conversation Overview"]
+        XCTAssertTrue(
+            overviewMenuItem.waitForExistence(timeout: 4),
+            "Chat overflow menu must include Conversation Overview"
+        )
+        XCTAssertTrue(app.buttons["Rename"].exists, "Chat overflow menu must include Rename")
+        XCTAssertTrue(app.buttons["Pin"].exists || app.buttons["Unpin"].exists, "Chat overflow menu must include Pin/Unpin")
+        XCTAssertTrue(app.buttons["Archive"].exists || app.buttons["Unarchive"].exists, "Chat overflow menu must include Archive/Unarchive")
+        XCTAssertTrue(app.buttons["Copy Conversation ID"].exists, "Chat overflow menu must include Copy Conversation ID")
+        for removedTitle in [
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ] {
+            XCTAssertFalse(
+                app.buttons[removedTitle].exists,
+                "Simplified chat overflow menu must not contain legacy item '\(removedTitle)'"
+            )
+        }
+        // Toggle Pin -> reopen menu and verify it flips to Unpin, then open Overview sheet and close cleanly
+        if app.buttons["Pin"].exists {
+            app.buttons["Pin"].tap()
+            XCTAssertTrue(waitForNonExistence(overviewMenuItem, timeout: 3))
+            chatMoreButton.tap()
+            XCTAssertTrue(
+                app.buttons["Unpin"].waitForExistence(timeout: 4),
+                "Tapping Pin in chat overflow menu must flip the action to Unpin"
+            )
+        }
+        app.buttons["Conversation Overview"].tap()
+        let overviewSheet = app.descendants(matching: .any)["sheet_conversation_overview"].firstMatch
+        XCTAssertTrue(
+            overviewSheet.waitForExistence(timeout: 5),
+            "Tapping Conversation Overview in chat overflow menu must present Conversation Overview sheet"
+        )
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(overviewSheet, timeout: 4))
 
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
@@ -2276,11 +2339,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Restoring System appearance mode must mark appearance-mode-system as selected"
         )
 
-        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        // 9. Verify native iOS left-edge AND content-area right-swipe pop pushed Settings back to Home
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             sidebarButton.waitForExistence(timeout: 5),
             "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        sidebarButton.tap()
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
+        settingsNav.tap()
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Re-opening Settings from Sidebar must display pushed Settings screen"
+        )
+        performContentSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Content-area right-swipe on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        // 10. Verify Settings pushed from unpaired Welcome screen also supports both edge and content right-swipe back
+        let welcomeApp = XCUIApplication()
+        welcomeApp.launchArguments = ["--ui-showcase", "welcome"]
+        welcomeApp.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        welcomeApp.launch()
+
+        let welcomeSettingsBtn = welcomeApp.buttons["btn-welcome-settings"]
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 8),
+            "Welcome screen must render bottom-left Settings button"
+        )
+        welcomeSettingsBtn.tap()
+        let welcomePushedSettingsBack = welcomeApp.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            welcomePushedSettingsBack.waitForExistence(timeout: 5),
+            "Tapping Welcome Settings button must push Settings screen"
+        )
+        performEdgeSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Left-edge swipe-back on Settings pushed from Welcome must pop cleanly back to Welcome"
+        )
+
+        welcomeSettingsBtn.tap()
+        XCTAssertTrue(welcomePushedSettingsBack.waitForExistence(timeout: 5))
+        performContentSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Content-area right-swipe on Settings pushed from Welcome must pop cleanly back to Welcome"
         )
     }
 
@@ -2444,6 +2551,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let softwareKeyboard = app.keyboards.firstMatch
+        if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
+            XCTAssertLessThanOrEqual(
+                composerInput.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer text input must stay visible above the software keyboard"
+            )
+            XCTAssertLessThanOrEqual(
+                sendButton.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer toolbar must stay visible above the software keyboard"
+            )
+        }
         let branchMinYBeforeSlash = branchSelector.frame.minY
         composerInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")
@@ -2646,6 +2766,25 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
         XCTAssertTrue(attachOnlySent, "Sending with only an attached @ mention chip must dispatch fallback context prompt + file item")
 
+        // Folder mention (`@tag/` -> `Kind.folder`) attach + live send wire verification
+        chatInput.tap()
+        chatInput.typeText("@tag/")
+        let folderRow = app.buttons["mention-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Typing '@tag/' must list folder internal/tag/ via SearchWorkspaceFiles")
+        folderRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@tag/"].waitForExistence(timeout: 4), "Selecting folder must attach @tag/ chip")
+        chatInput.typeText("check folder")
+        let countBeforeFolderSend = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+        let folderSent = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeFolderSend else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("check folder") && latest.contains("internal/tag/")
+        }
+        XCTAssertTrue(folderSent, "Sending with attached @tag/ folder chip must transmit folder URI on wire")
+
         // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
         chatInput.tap()
         chatInput.typeText("@READ")
@@ -2665,6 +2804,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         backToHome.tap()
         let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
         XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home after composer typing must collapse the software keyboard"
+        )
         sidebarBtn.tap()
         let cloudConvRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
         XCTAssertTrue(cloudConvRow.waitForExistence(timeout: 6))
@@ -2692,10 +2835,60 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
-        clearComposerText(chatInput)
 
-        // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
-        server.setSearchWorkspaceFilesUnsupported(true)
+        // Cloud live compose with `@rule` + `@conv` chips while `cid-arch-research` is streaming ->
+        // Send queues follow-up into `composer-queued-messages-strip`, then Steer dispatches NEXT_INVOCATION + both chips
+        let cloudRuleRow = app.buttons["mention-row-rule:AGENTS.md"].firstMatch
+        XCTAssertTrue(cloudRuleRow.waitForExistence(timeout: 4), "Cloud mention popup must expose @rule:AGENTS.md")
+        cloudRuleRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("@Sam")
+        let cloudConvRowItem = app.buttons["mention-row-conv:cid-sample-review"].firstMatch
+        XCTAssertTrue(cloudConvRowItem.waitForExistence(timeout: 4), "Cloud mention popup must expose conversation mention")
+        cloudConvRowItem.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("cloud steer")
+        let midTurnSteerBar = app.descendants(matching: .any)["composer-midturn-steer-bar"].firstMatch
+        XCTAssertTrue(midTurnSteerBar.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display mid-turn Queue/Steer bar")
+        let countBeforeCloudQueue = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+
+        let queuedStrip = app.descendants(matching: .any)["composer-queued-messages-strip"].firstMatch
+        XCTAssertTrue(queuedStrip.waitForExistence(timeout: 5), "Mid-turn Send with default WHEN_IDLE must enqueue follow-up into queued strip")
+        XCTAssertEqual(
+            server.sentMessageBodiesSnapshot().count,
+            countBeforeCloudQueue,
+            "Queued mid-turn follow-up must not dispatch SendUserCascadeMessage before Steer"
+        )
+        let steerQueuedBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'btn-steer-queued-'")).firstMatch
+        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 4), "Queued strip must render btn-steer-queued button")
+        steerQueuedBtn.tap()
+
+        let cloudSteeredVerified = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeCloudQueue else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("cloud steer")
+                && (latest.contains("rule_mention") || latest.contains("ruleMention"))
+                && (latest.contains("conversation_mention") || latest.contains("conversationMention"))
+                && latest.contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION")
+        }
+        XCTAssertTrue(
+            cloudSteeredVerified,
+            "Steering queued Cloud follow-up must transmit NEXT_INVOCATION + @rule + @conv mentions (sent: \(server.sentMessageBodiesSnapshot()))"
+        )
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountBeforeCloud,
+            "Cloud compose + queue + steer must still make zero SearchWorkspaceFiles RPC calls"
+        )
+
+        // 6. Local host `SearchWorkspaceFiles` error & unsupported degradation:
+        // verify HTTP 500 (`mention-host-error-banner`) FIRST before 404 negative-cache (`mention-host-unsupported-banner`)
+        server.setSearchWorkspaceFilesServerError(true)
         if backToHome.waitForExistence(timeout: 4) {
             backToHome.tap()
         }
@@ -2707,6 +2900,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
         chatInput.tap()
+        chatInput.typeText("@")
+        let errorBanner = app.descendants(matching: .any)["mention-host-error-banner"].firstMatch
+        XCTAssertTrue(
+            errorBanner.waitForExistence(timeout: 6),
+            "HTTP 500 on Desktop SearchWorkspaceFiles must display explicit mention-host-error-banner"
+        )
+        XCTAssertTrue(
+            app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
+            "Rules must remain selectable when SearchWorkspaceFiles returns a transient HTTP 500"
+        )
+        attachScreenshot(named: "07e_Live_Mention_Host_Error_Banner")
+
+        server.setSearchWorkspaceFilesServerError(false)
+        server.setSearchWorkspaceFilesUnsupported(true)
+        clearComposerText(chatInput)
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
@@ -2721,7 +2929,92 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
             "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
-        attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
+        attachScreenshot(named: "07f_Live_Mention_Host_Unsupported_Banner")
+    }
+
+    /// Regression test: pairing via modal `.sheet` on `AntigravityWelcomeView` must defer the root
+    /// `Welcome -> pairedShellView` transition until UIKit finishes dismissing the modal sheet,
+    /// ensuring zero orphaned touch-blocking overlay on Agents Home after first-time onboarding.
+    func testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let sidebarButton = app.buttons["btn-sidebar"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 8), "Initial live launch must reach Agents Home")
+
+        // 1. Disconnect cleanly to enter the unpaired Welcome screen deterministically
+        let settingsNav = app.buttons["drawer-nav-settings"]
+        for _ in 0..<2 {
+            sidebarButton.tap()
+            if settingsNav.waitForExistence(timeout: 4) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5), "Sidebar must expose Settings nav")
+        settingsNav.tap()
+
+        let disconnectButton = app.buttons["btn-disconnect-host"]
+        scrollUntilHittable(disconnectButton, in: app, maxSwipes: 8)
+        XCTAssertTrue(disconnectButton.waitForExistence(timeout: 6), "Settings must expose Sign Out & Disconnect Host")
+        disconnectButton.tap()
+
+        let getStartedButton = app.buttons["btn-welcome-get-started"]
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 8), "Disconnecting must present AntigravityWelcomeView")
+
+        // 2. Open and dismiss the QR scanner modal sheet on Welcome to verify single `.sheet(item:)` lifecycle
+        getStartedButton.tap()
+        let scanQRButton = app.buttons["btn-welcome-scan-qr"]
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5), "Get Started must reveal Pair via QR Code")
+        scanQRButton.tap()
+
+        let qrCloseButton = app.buttons["btn-qr-close"]
+        XCTAssertTrue(qrCloseButton.waitForExistence(timeout: 6), "Pair via QR Code must present QR scanner sheet")
+        qrCloseButton.tap()
+        XCTAssertTrue(waitForNonExistence(qrCloseButton, timeout: 5), "QR scanner sheet must dismiss cleanly")
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 5) && getStartedButton.isHittable)
+
+        // 3. Pair through the QR scanner modal sheet and verify `Welcome -> pairedShellView` leaves Home fully hittable
+        getStartedButton.tap()
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5))
+        scanQRButton.tap()
+
+        let manualInput = app.textFields["input-qr-manual-link"]
+        XCTAssertTrue(manualInput.waitForExistence(timeout: 8), "Simulator QR scanner must show manual pairing link input")
+        manualInput.tap()
+        manualInput.typeText("antigravity://pair?url=http://127.0.0.1:\(server.port)&csrf=uitest-csrf-token&name=WelcomeSheetHost")
+
+        let connectButton = app.buttons["btn-qr-manual-connect"]
+        XCTAssertTrue(connectButton.waitForExistence(timeout: 4) && connectButton.isEnabled)
+        connectButton.tap()
+
+        // 4. Verify Agents Home is completely interactive (no orphaned UIKit modal layer swallowing touches)
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 10), "Pairing via Welcome sheet must transition to Agents Home")
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 6) { sidebarButton.isHittable },
+            "Agents Home btn-sidebar must be hittable immediately after Welcome sheet dismissal"
+        )
+        sidebarButton.tap()
+        let drawerPanel = app.descendants(matching: .any)["sidebar-drawer-panel"].firstMatch
+        XCTAssertTrue(
+            drawerPanel.waitForExistence(timeout: 5),
+            "Tapping btn-sidebar after Welcome modal transition must open Sidebar Drawer (no touch freeze)"
+        )
+        let drawerScrim = app.descendants(matching: .any)["sidebar-drawer-scrim"].firstMatch
+        if drawerScrim.waitForExistence(timeout: 3) && drawerScrim.isHittable {
+            drawerScrim.tap()
+        } else {
+            performSwipeCloseDrawer(in: app)
+        }
+        XCTAssertTrue(waitForNonExistence(drawerPanel, timeout: 5))
+
+        let searchButton = app.buttons["btn-global-search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 5) && searchButton.isHittable)
+        searchButton.tap()
+        let searchInput = app.descendants(matching: .any)["global-search-input"].firstMatch
+        XCTAssertTrue(
+            searchInput.waitForExistence(timeout: 5),
+            "Tapping btn-global-search after Welcome modal transition must open Global Search cleanly"
+        )
     }
 
     private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {
@@ -2780,6 +3073,72 @@ final class AntigravityInteractiveUITests: XCTestCase {
         return element.exists && (element.value as? String) == expected
     }
 
+    /// Verifies that a single tap on blank space outside the composer immediately dismisses
+    /// keyboard focus on both Home and Chat without interfering with navigation or controls.
+    func testSingleTapBlankAreaDismissesKeyboardOnHomeAndChat() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let hostPill = app.buttons["host-switcher-pill"].firstMatch
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 8), "Home must appear on launch")
+
+        func hasKeyboardFocus(_ element: XCUIElement) -> Bool {
+            (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+        }
+
+        // 1. Home: focus composer, then single-tap blank hero area above composer -> focus/keyboard dismisses immediately
+        let homeInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        XCTAssertTrue(homeInput.waitForExistence(timeout: 6), "Home composer input must exist")
+        homeInput.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 4.0) { hasKeyboardFocus(homeInput) || app.keyboards.count > 0 },
+            "Tapping Home composer must focus text input"
+        )
+        let homeHadSoftwareKeyboard = app.keyboards.count > 0
+
+        let homeBlankSpot = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        homeBlankSpot.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) {
+                !hasKeyboardFocus(homeInput) && (!homeHadSoftwareKeyboard || app.keyboards.count == 0)
+            },
+            "A single tap on Home blank area must immediately dismiss keyboard focus"
+        )
+
+        // 2. Open a live conversation via Sidebar and verify single-tap dismissal in Chat
+        let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
+        XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 5))
+        sidebarBtn.tap()
+        let convRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 6), "Sidebar must list conversation row")
+        convRow.tap()
+
+        let chatInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        XCTAssertTrue(chatInput.waitForExistence(timeout: 6), "Chat composer input must exist")
+        chatInput.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 4.0) { hasKeyboardFocus(chatInput) || app.keyboards.count > 0 },
+            "Tapping Chat composer must focus text input"
+        )
+        let chatHadSoftwareKeyboard = app.keyboards.count > 0
+
+        let chatBlankSpot = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+        chatBlankSpot.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) {
+                !hasKeyboardFocus(chatInput) && (!chatHadSoftwareKeyboard || app.keyboards.count == 0)
+            },
+            "A single tap on Chat blank transcript area must immediately dismiss keyboard focus"
+        )
+
+        // 3. Interactive controls in Chat remain immediately responsive on first tap
+        let backBtn = app.buttons["btn-back-sessions"].firstMatch
+        XCTAssertTrue(backBtn.waitForExistence(timeout: 4))
+        backBtn.tap()
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 5), "Back button must navigate to Home on first tap")
+    }
+
     private func scrollUntilHittable(
         _ element: XCUIElement,
         in app: XCUIApplication,
@@ -2827,6 +3186,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         start.press(forDuration: 0.02, thenDragTo: end)
     }
 
+    private func performContentSwipeBack(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        start.press(forDuration: 0.02, thenDragTo: end)
+    }
+
     private func performSwipeCloseDrawer(in app: XCUIApplication) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
@@ -2854,5 +3219,147 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// End-to-end simulator test verifying Antigravity-Web-aligned `+ Add Context` across
+    /// Cloud (hides Files/Folder/Drive), Local Desktop Files (live `SearchWorkspaceFiles`), Folder,
+    /// Mentions (`@` + Google Drive row), Actions (`/`), Browser (`/browser`), Drive (`Set up` ->
+    /// Global Customizations), and real `SendUserCascadeMessage` wire payload.
+    @MainActor
+    func testLiveAddContextWebParityEndToEnd() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let heroGreeting = app.descendants(matching: .any)["home-hero-greeting"].firstMatch
+        XCTAssertTrue(heroGreeting.waitForExistence(timeout: 12))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        // 0. EmbeddedDesktopMockServer defaults Home to the newest Cloud project (`cid-arch-research`):
+        //    verify Cloud Add Context shows Photos, Device Files, Mentions, Actions, Browser and HIDES Files/Folder/Drive.
+        let addContextButton = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(addContextButton.waitForExistence(timeout: 5))
+        addContextButton.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertFalse(app.buttons["ctx-menu-files"].exists, "Cloud Add Context must hide Desktop Files")
+        XCTAssertFalse(app.buttons["ctx-menu-folder"].exists, "Cloud Add Context must hide Desktop Folder")
+        XCTAssertFalse(app.buttons["ctx-menu-drive"].exists, "Cloud Add Context must hide Desktop Drive")
+        let closeAddContext = app.buttons["btn-close-add-context"].firstMatch
+        XCTAssertTrue(closeAddContext.waitForExistence(timeout: 4))
+        closeAddContext.tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-live-menu"].firstMatch, timeout: 4))
+
+        // Switch Home to local Desktop project `sample_app_ai` for full Remote Control Add Context parity
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        // 1. Open '+' Add Context live menu on Desktop and verify all Remote Control Web-parity items
+        addContextButton.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-files"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-drive"].exists)
+
+        // 2. Drill into Files -> live SearchWorkspaceFiles -> select manager.go -> Add to message
+        app.buttons["ctx-menu-files"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-workspace-picker"].waitForExistence(timeout: 5))
+        let fileRow = app.buttons["ctx-row-file:internal/tag/manager.go"].firstMatch
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles file row must appear in Files picker")
+        fileRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+        XCTAssertGreaterThanOrEqual(server.searchWorkspaceFilesCount(), 1)
+
+        // 3. Drill into Folder -> select internal/tag/ -> Add to message
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-folder"].tap()
+        let folderRow = app.buttons["ctx-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles directory row must appear in Folder picker")
+        folderRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+
+        // 4. Tap Mentions -> closes sheet & opens floating composer-mention-popup with Google Drive row -> select Conversation
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-mentions"].tap()
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 6), "Tapping Mentions must open live floating @ mention popup")
+        app.buttons["mention-filter-plugins"].firstMatch.tap()
+        XCTAssertTrue(
+            app.buttons["mention-row-google-drive"].waitForExistence(timeout: 4),
+            "Desktop @ mention popup must expose Google Drive integration row"
+        )
+        app.buttons["mention-filter-conversations"].firstMatch.tap()
+        let convRow = app.buttons["mention-row-conv:cid-arch-research"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 5), "Live @ mention popup must list real conversation candidates")
+        convRow.tap()
+        XCTAssertTrue(waitForNonExistence(mentionPopup, timeout: 4))
+
+        // 4b. Tap Actions -> closes sheet & opens floating composer-slash-popup -> select /plan
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-actions"].tap()
+        let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 6), "Tapping Actions must open live floating / slash command popup")
+        let planItem = app.buttons["composer-slash-item-plan"].firstMatch
+        XCTAssertTrue(planItem.waitForExistence(timeout: 4))
+        planItem.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4))
+
+        // 5. Tap Browser -> attaches removable /browser workflow pill
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-browser"].tap()
+        XCTAssertTrue(app.buttons["composer-workflow-chip"].waitForExistence(timeout: 5), "Tapping Browser must attach /browser workflow pill")
+
+        // 6. Send message -> assert real SendUserCascadeMessage RPC received /browser + /plan + file + folder + conversation mention
+        let sendButton = app.buttons["composer-btn-send"].firstMatch
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
+        sendButton.tap()
+
+        let sentVerified = waitUntilCondition(timeout: 8.0) {
+            server.sentMessageBodiesSnapshot().contains { body in
+                body.contains("/browser")
+                    && body.contains("/plan")
+                    && body.contains("internal/tag/manager.go")
+                    && body.contains("internal/tag/")
+                    && body.contains("cid-arch-research")
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+            }
+        }
+        XCTAssertTrue(
+            sentVerified,
+            "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation_mention, got: \(server.sentMessageBodiesSnapshot())"
+        )
+
+        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations
+        let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(chatAddContext.waitForExistence(timeout: 6))
+        chatAddContext.tap()
+        let driveRow = app.buttons["ctx-menu-drive"].firstMatch
+        XCTAssertTrue(driveRow.waitForExistence(timeout: 5))
+        driveRow.tap()
+        XCTAssertTrue(
+            waitForTextContaining("Customizations", in: app, timeout: 6) || waitForTextContaining("自定义", in: app, timeout: 6),
+            "Tapping Drive [Set up] must navigate to Global Customizations"
+        )
     }
 }
