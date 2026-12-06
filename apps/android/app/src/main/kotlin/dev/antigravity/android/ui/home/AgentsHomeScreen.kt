@@ -1952,9 +1952,11 @@ fun AgentsHomeScreen(
                             onSelectGoogleDrive = {
                                 if (isGoogleDriveEnabled) {
                                     val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText)
-                                    draftText = dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
-                                        base,
-                                        token = "@drive:",
+                                    updateHomeDraft(
+                                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                            base,
+                                            token = "@drive:",
+                                        ),
                                     )
                                     isMentionPopupDismissed = false
                                 } else {
@@ -1987,9 +1989,11 @@ fun AgentsHomeScreen(
                 instanceUuidOverride = selectedProject?.originInstanceUuid,
                 onTriggerMentions = { token ->
                     isSlashPopupForced = false
-                    draftText = dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
-                        draftText,
-                        token = token,
+                    updateHomeDraft(
+                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                            draftText,
+                            token = token,
+                        ),
                     )
                     isMentionPopupDismissed = false
                 },
@@ -1998,7 +2002,7 @@ fun AgentsHomeScreen(
                     isSlashPopupDismissed = false
                     val prepared = dev.antigravity.shared.model.MentionContextEngine.prepareSlashTriggerDraft(draftText)
                     if (prepared != null) {
-                        draftText = prepared
+                        updateHomeDraft(prepared)
                         isSlashPopupForced = false
                     } else {
                         isSlashPopupForced = true
