@@ -1502,6 +1502,54 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         attachScreenshot(named: "03_Opened_Live_Conversation_From_Sidebar")
 
+        // 4. Verify simplified Antigravity Browser-aligned chat `...` menu (no redundant legacy actions)
+        let chatMoreButton = app.buttons["btn-chat-more"]
+        XCTAssertTrue(
+            chatMoreButton.waitForExistence(timeout: 5),
+            "Chat header must expose top-right overflow menu button"
+        )
+        chatMoreButton.tap()
+        let overviewMenuItem = app.buttons["Conversation Overview"]
+        XCTAssertTrue(
+            overviewMenuItem.waitForExistence(timeout: 4),
+            "Chat overflow menu must include Conversation Overview"
+        )
+        XCTAssertTrue(app.buttons["Rename"].exists, "Chat overflow menu must include Rename")
+        XCTAssertTrue(app.buttons["Pin"].exists || app.buttons["Unpin"].exists, "Chat overflow menu must include Pin/Unpin")
+        XCTAssertTrue(app.buttons["Archive"].exists || app.buttons["Unarchive"].exists, "Chat overflow menu must include Archive/Unarchive")
+        XCTAssertTrue(app.buttons["Copy Conversation ID"].exists, "Chat overflow menu must include Copy Conversation ID")
+        for removedTitle in [
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ] {
+            XCTAssertFalse(
+                app.buttons[removedTitle].exists,
+                "Simplified chat overflow menu must not contain legacy item '\(removedTitle)'"
+            )
+        }
+        // Toggle Pin -> reopen menu and verify it flips to Unpin, then open Overview sheet and close cleanly
+        if app.buttons["Pin"].exists {
+            app.buttons["Pin"].tap()
+            XCTAssertTrue(waitForNonExistence(overviewMenuItem, timeout: 3))
+            chatMoreButton.tap()
+            XCTAssertTrue(
+                app.buttons["Unpin"].waitForExistence(timeout: 4),
+                "Tapping Pin in chat overflow menu must flip the action to Unpin"
+            )
+        }
+        app.buttons["Conversation Overview"].tap()
+        let overviewSheet = app.descendants(matching: .any)["sheet_conversation_overview"].firstMatch
+        XCTAssertTrue(
+            overviewSheet.waitForExistence(timeout: 5),
+            "Tapping Conversation Overview in chat overflow menu must present Conversation Overview sheet"
+        )
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(overviewSheet, timeout: 4))
+
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             heroGreeting.waitForExistence(timeout: 5),
