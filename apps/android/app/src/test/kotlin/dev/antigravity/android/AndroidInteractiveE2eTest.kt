@@ -6453,6 +6453,37 @@ class AndroidInteractiveE2eTest {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
     }
+
+    @Test
+    fun pairingAutoTransitionDismissesOpenQrDialogAndKeepsHomeInteractive() {
+        val coordinator = AntigravityCoreCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+
+        // 1. Fresh install opens on Welcome -> open Connect sheet -> open QR scanner overlay
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
+
+        // 2. Background session restoration marks the coordinator paired/populated
+        coordinator.enterInteractiveDemoMode()
+        composeRule.waitForIdle()
+
+        // 3. Auto-transition to Home must also dismiss the QR overlay so Home remains fully tappable
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertDoesNotExist()
+        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-composer-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+    }
 }
 
 

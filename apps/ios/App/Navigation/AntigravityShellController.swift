@@ -201,6 +201,8 @@ public struct AntigravityRootContainerView: View {
     @Environment(\.antigravityDesignProfile) private var designProfile
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
+    @State private var isShowingPairedShell: Bool
+    @State private var isWelcomePresentingModal: Bool = false
     @State private var activeModalSheet: ModalSheetDestination?
     @State private var navigationPath: [ShellPushDestination] = []
     @State private var settingsScannerTriggered: Bool = false
@@ -240,6 +242,31 @@ public struct AntigravityRootContainerView: View {
         self._activeVerifyCase = activeVerifyCase
         self.activeShowcaseCase = activeShowcaseCase
         self._selectedTab = State(initialValue: ShellTab(primaryTab: store.selectedTab))
+        self._isShowingPairedShell = State(
+            initialValue: store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+        )
+    }
+
+    private var wantsPairedShell: Bool {
+        store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+    }
+
+    private func syncRootShellPresentation() {
+        let target = wantsPairedShell
+        guard target != isShowingPairedShell else { return }
+        if target {
+            // Wait until any active UIKit `.sheet` on `AntigravityWelcomeView` has completely
+            // finished dismissing before tearing down the welcome root view; otherwise iOS can
+            // orphan a full-screen `UITransitionView` / dimming layer that swallows all touches.
+            guard !isWelcomePresentingModal else { return }
+            isShowingPairedShell = true
+        } else {
+            activeModalSheet = nil
+            store.presentedSheet = nil
+            store.isPresentingCloudReauthSheet = false
+            isWelcomePresentingModal = false
+            isShowingPairedShell = false
+        }
     }
 
     public var body: some View {
@@ -272,13 +299,22 @@ public struct AntigravityRootContainerView: View {
             case .settings:    store.selectedTab = .settings
             }
         }
+        .onAppear {
+            syncRootShellPresentation()
+        }
+        .onChange(of: wantsPairedShell) { _, _ in
+            syncRootShellPresentation()
+        }
+        .onChange(of: isWelcomePresentingModal) { _, _ in
+            syncRootShellPresentation()
+        }
     }
 
     // MARK: - Interactive Navigation Shell
 
     @ViewBuilder
     private var interactiveNavigationView: some View {
-        if !store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected {
+        if !isShowingPairedShell {
             AntigravityWelcomeView(
                 store: store,
                 onConnected: {
@@ -288,6 +324,12 @@ public struct AntigravityRootContainerView: View {
                         store.activeRoute = .tabRoot
                         selectedTab = .agents
                     }
+                },
+                onModalPresentationChanged: { isPresenting in
+                    if isWelcomePresentingModal != isPresenting {
+                        isWelcomePresentingModal = isPresenting
+                    }
+                    syncRootShellPresentation()
                 }
             )
         } else {
