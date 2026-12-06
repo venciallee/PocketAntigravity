@@ -7169,7 +7169,7 @@ class CoreDomainStoreTest {
             val rpcClient = AntigravityKmpRpcClient(
                 host = host,
                 csrfToken = "csrf-test",
-                httpClient = HttpClient(engine),
+                httpClientOverride = HttpClient(engine),
             )
 
             // 1. Send while in-memory steps are empty (loading in progress) for a 4-step conversation
