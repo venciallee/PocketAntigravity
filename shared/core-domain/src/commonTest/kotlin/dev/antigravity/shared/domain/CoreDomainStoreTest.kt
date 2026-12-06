@@ -6785,6 +6785,168 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun unsentEmptyLocalDraftsAreExcludedFromMentionsCachePersistenceAndDiscardedOnLeave() = runTest {
+        withContext(Dispatchers.Default) {
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val host = RemoteHostInstance(
+                instanceId = "inst-draft-clean-1",
+                hostname = "dev-mac",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/inst-draft-clean-1",
+                isOnline = true,
+            )
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = host,
+                knownHosts = listOf(host),
+                statusText = "Connected · dev-mac",
+            )
+            val persistedSummary = CascadeSummary(
+                cascadeId = "server-conv-existing-1",
+                title = "Existing Server Session",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                branchName = "main",
+                status = CortexStepStatus.DONE,
+                stepCount = 4,
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+                updatedAtEpochMs = 1_700_000_000_000L,
+            )
+            coordinator.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = listOf(
+                    ProjectWorkspace(
+                        id = "sample-svc",
+                        name = "sample-svc",
+                        pathDisplay = "/Users/dev/sample-svc",
+                        workspaceUri = "file:///Users/dev/sample-svc",
+                        runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = "dev-mac",
+                        activeBranch = "main",
+                        originInstanceUuid = "inst-draft-clean-1",
+                    ),
+                ),
+                summaries = listOf(persistedSummary),
+            )
+
+            // 1. Create an unsent local draft (nothing typed/sent yet)
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "New Conversation",
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+            )
+            assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+
+            // 2. Unsent empty draft must NOT appear in @ mention conversation candidates
+            val mentionCandidates = coordinator.filteredMentionCandidates(
+                query = "",
+                isCloudSession = false,
+                workspaceUri = "file:///Users/dev/sample-svc",
+                activeCascadeId = "",
+            )
+            assertFalse(
+                mentionCandidates.any { it.id == "conv:$draftId" || it.title == "New Conversation" },
+                "Unsent empty local draft must not appear in @ mention candidates",
+            )
+            assertTrue(
+                mentionCandidates.any { it.id == "conv:server-conv-existing-1" },
+                "Existing server conversation must remain in @ mention candidates",
+            )
+
+            // 3. Stale persisted unsent empty local drafts are filtered out on cold cache hydration
+            val stalePersistedDraft = CascadeSummary(
+                cascadeId = "cascade-new-stale-999",
+                title = "New Conversation",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                branchName = "main",
+                status = CortexStepStatus.UNSPECIFIED,
+                stepCount = 0,
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+                updatedAtEpochMs = 1_700_000_005_000L,
+            )
+            storage.saveHostShards(
+                listOf(
+                    HostProjectionShard(
+                        hostKey = "host:inst-draft-clean-1",
+                        instanceId = "inst-draft-clean-1",
+                        hostname = "dev-mac",
+                        isCloud = false,
+                        summaries = listOf(stalePersistedDraft, persistedSummary),
+                        projects = emptyList(),
+                        updatedAtEpochMs = 1_700_000_005_000L,
+                    ),
+                ),
+            )
+            val coldCoordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coldCoordinator.conversationSyncStore.hydrateFromCache()
+            assertFalse(
+                coldCoordinator.syncState.value.summaries.any { it.cascadeId == "cascade-new-stale-999" },
+                "Stale persisted unsent empty local draft must be dropped on hydrateFromCache",
+            )
+            assertTrue(
+                coldCoordinator.syncState.value.summaries.any { it.cascadeId == "server-conv-existing-1" },
+            )
+            coldCoordinator.close()
+
+            // 4. Discarding abandoned drafts removes unsent draft cleanly while preserving existing summaries
+            coordinator.discardUnsentEmptyLocalDrafts()
+            assertFalse(
+                coordinator.syncState.value.summaries.any { it.cascadeId == draftId },
+                "discardUnsentEmptyLocalDrafts must remove abandoned unsent draft summary",
+            )
+            assertEquals("", coordinator.chatState.value.activeCascadeId)
+            assertTrue(
+                coordinator.syncState.value.summaries.any { it.cascadeId == "server-conv-existing-1" },
+            )
+
+            // 5. Once a draft has a sent user step, it is no longer unsent and survives discardUnsentEmptyLocalDrafts
+            val sentDraftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "Fix auth regression",
+                isCloud = false,
+                originInstanceUuid = "inst-draft-clean-1",
+                originHostName = "dev-mac",
+            )
+            coordinator.chatStore.injectDebugSteps(
+                listOf(
+                    CascadeStep(
+                        cascadeId = sentDraftId,
+                        stepIndex = 0,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix auth regression",
+                    ),
+                ),
+            )
+            assertFalse(coordinator.isUnsentLocalNewConversation(sentDraftId))
+            coordinator.discardUnsentEmptyLocalDrafts()
+            assertTrue(
+                coordinator.syncState.value.summaries.any { it.cascadeId == sentDraftId },
+                "Draft with sent user step must NOT be discarded",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testRefreshLatestStepsAndForegroundResumeShowSyncingLatestIndicatorEvenWhileCachedWorking() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "live-activity-resume-1"

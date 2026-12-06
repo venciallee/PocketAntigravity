@@ -117,6 +117,7 @@ private sealed interface AppRoute {
     data object AddContext : AppRoute
     data class SlashMenu(val includeSideQuestionPreview: Boolean = false) : AppRoute
     data object ModelAndMode : AppRoute
+    data object VoiceMode : AppRoute
     data object StructuredQuestion : AppRoute
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
@@ -594,6 +595,18 @@ fun AntigravityAppRoot(
 
     fun navigateTo(destination: AppRoute, keepDrawerOpen: Boolean = false) {
         dismissKeyboard()
+        val preservesChatDraft = destination is AppRoute.CascadeChat ||
+            destination == AppRoute.StructuredQuestion ||
+            destination == AppRoute.PlanReview ||
+            destination == AppRoute.TurnDiffReview ||
+            destination == AppRoute.AddContext ||
+            destination is AppRoute.SlashMenu ||
+            destination == AppRoute.ModelAndMode ||
+            destination is AppRoute.PermissionsPreset
+        if (!preservesChatDraft) {
+            coordinator.discardPendingDraftConversation()
+            coordinator.discardUnsentEmptyLocalDrafts()
+        }
         if (destination is AppRoute.CascadeChat || destination == AppRoute.StructuredQuestion) {
             when (currentRoute) {
                 AppRoute.NewConversationHome,
@@ -636,6 +649,8 @@ fun AntigravityAppRoot(
     }
 
     fun openNewConversation(projectId: String = "") {
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts()
         val matchedProject = if (projectId.isNotBlank()) {
             coordinator.workspaceStore.selectProject(projectId)
             coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
@@ -664,6 +679,8 @@ fun AntigravityAppRoot(
         if (isDrawerOpen) {
             closeDrawer()
         }
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts(excludingCascadeId = cascadeId)
         val targetSummary = syncState.summaries.firstOrNull {
             it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
@@ -678,6 +695,10 @@ fun AntigravityAppRoot(
         val didChangeCascade = cascadeId != chatState.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
+            if (!cascadeId.startsWith("cascade-new-")) {
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
+            }
         }
         previewFileDiffTarget = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
@@ -713,6 +734,7 @@ fun AntigravityAppRoot(
             AppRoute.AddContext,
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
+            AppRoute.VoiceMode,
             AppRoute.LiveUpdatesSpec,
             -> AppRoute.NewConversationHome
 
@@ -737,6 +759,7 @@ fun AntigravityAppRoot(
                 ) {
                     coordinator.discardPendingDraftConversation()
                 }
+                coordinator.discardUnsentEmptyLocalDrafts()
                 chatOriginRoute
             }
 
@@ -895,16 +918,7 @@ fun AntigravityAppRoot(
                                 navigateTo(AppRoute.PermissionsPreset(isRemote = isRemote))
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
-                            onOpenVoiceMode = {
-                                val targetCascade = coordinator.chatState.value.activeCascadeId
-                                    .ifBlank { coordinator.syncState.value.summaries.firstOrNull()?.cascadeId.orEmpty() }
-                                    .ifBlank { if (coordinator.isVerificationMode) "cas-rate-limiter" else "" }
-                                if (targetCascade.isNotBlank()) {
-                                    coordinator.chatStore.setActiveCascade(targetCascade)
-                                    currentRoute = AppRoute.CascadeChat(targetCascade)
-                                    activeChatOverlay = ChatOverlaySheet.VOICE_MODE
-                                }
-                            },
+                            onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
                             onOpenReSignIn = {
                                 val relayUrl = connectionState.activeHost?.endpointUrl
                                     ?.takeIf { it.startsWith("https://") }
@@ -920,6 +934,7 @@ fun AntigravityAppRoot(
                             },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
                             initialSearchOpen = initialShowcaseScene == AndroidShowcaseScene.GLOBAL_SEARCH,
+                            sendScope = scope,
                         )
                     }
 
@@ -1047,6 +1062,7 @@ fun AntigravityAppRoot(
                                         stepSyncRetryNonce += 1
                                     }
                                 },
+                                sendScope = scope,
                             )
 
                             when (activeChatOverlay) {
@@ -1179,6 +1195,13 @@ fun AntigravityAppRoot(
                         )
                     }
 
+                    AppRoute.VoiceMode -> {
+                        VoiceModeSheet(
+                            coordinator = coordinator,
+                            onDismiss = { navigateTo(AppRoute.NewConversationHome) },
+                        )
+                    }
+
                     AppRoute.StructuredQuestion -> {
                         StructuredQuestionScreen(
                             coordinator = coordinator,
@@ -1198,6 +1221,7 @@ fun AntigravityAppRoot(
                         TurnDiffReviewScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
+                            sendScope = scope,
                         )
                     }
 

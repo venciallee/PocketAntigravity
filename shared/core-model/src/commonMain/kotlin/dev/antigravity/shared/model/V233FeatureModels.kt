@@ -972,7 +972,7 @@ public fun deriveLocalRevertFilePreviews(
         if (step.type != CortexStepType.CODE_ACTION) continue
         if (step.status != CortexStepStatus.DONE) continue
         val ca = step.codeAction ?: continue
-        if (ca.isArtifactFile) continue
+        if (ca.isArtifactFile || !ca.hasResolvedFilePath) continue
         val uri = ca.targetFileUri.trim()
         if (uri.isEmpty()) continue
         val existing = byUri[uri]

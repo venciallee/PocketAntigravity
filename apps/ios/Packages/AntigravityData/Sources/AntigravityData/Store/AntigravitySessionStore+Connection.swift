@@ -55,7 +55,10 @@ extension AntigravitySessionStore {
     /// and backward-compatible global projections. When `refreshedHostKeys` is provided, only those refreshed shards
     /// are rewritten on disk so offline hosts' cached shards are never overwritten or touched.
     internal func persistHostProjections(refreshedHostKeys: Set<String>? = nil) async {
-        let nonFixtureSummaries = summaries.filter { !Self.esddFixtureCascadeIds.contains($0.cascadeId) }
+        let nonFixtureSummaries = summaries.filter {
+            !Self.esddFixtureCascadeIds.contains($0.cascadeId)
+                && !isUnsentLocalNewConversation($0.cascadeId)
+        }
         let nonFixtureProjects = projects.filter { !Self.esddFixtureProjectIds.contains($0.id) }
         let fallbackId = activeHost.instanceId
         let fallbackName = activeHost.hostname
@@ -232,7 +235,8 @@ extension AntigravitySessionStore {
         var seenWorkspaceKeys = Set<String>()
 
         for shard in shards {
-            for rawSummary in shard.summaries where !Self.esddFixtureCascadeIds.contains(rawSummary.cascadeId) {
+            for rawSummary in shard.summaries where !Self.esddFixtureCascadeIds.contains(rawSummary.cascadeId)
+                && !Self.isUnsentPersistedLocalDraft(rawSummary) {
                 var s = rawSummary
                 // Disk-cached projections capture whatever transient running/pending status existed at
                 // last persist time. Demote to idle until an online host confirms a live run on handshake,
@@ -2059,7 +2063,8 @@ extension AntigravitySessionStore {
             }
             var cachedSummariesById: [String: CascadeSummary] = [:]
             for shard in shards {
-                for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
+                for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId)
+                    && !Self.isUnsentPersistedLocalDraft(s) {
                     var copy = shard.isCloud
                         ? s
                         : Self.healCachedLocalShardSummary(s, knownCloudProjectIds: knownCloudProjectIds)
