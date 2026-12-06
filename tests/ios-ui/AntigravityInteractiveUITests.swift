@@ -1894,27 +1894,23 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
 
-        // Verify tapping Revert presents a centered system modal Alert (not an anchored popover/confirmationDialog)
-        // with explicit Cancel and destructive Revert actions.
+        // Verify tapping Revert presents the native adaptive Confirm Undo sheet with file-changes toggle,
+        // Cancel, and destructive Revert actions.
         revertButton.tap()
-        let revertAlert = app.alerts.firstMatch
+        let revertConfirmBtn = app.buttons["btn-confirm-user-revert"]
         XCTAssertTrue(
-            revertAlert.waitForExistence(timeout: 5),
-            "Tapping Revert must present a centered system modal alert rather than an anchored popover/action sheet"
+            revertConfirmBtn.waitForExistence(timeout: 5),
+            "Tapping Revert must present the Confirm Undo sheet with destructive Revert action"
         )
-        let revertConfirmBtn = revertAlert.buttons["Revert"].exists
-            ? revertAlert.buttons["Revert"]
-            : revertAlert.buttons["回退"]
-        let revertCancelBtn = revertAlert.buttons["Cancel"].exists
-            ? revertAlert.buttons["Cancel"]
-            : revertAlert.buttons["取消"]
-        XCTAssertTrue(revertConfirmBtn.exists, "Revert alert must include destructive Revert action")
-        XCTAssertTrue(revertCancelBtn.exists, "Revert alert must include Cancel action")
-        attachScreenshot(named: "04c_Live_Revert_Confirmation_Alert")
+        let revertCancelBtn = app.buttons["btn-cancel-user-revert"]
+        let revertFilesToggle = app.switches["toggle-revert-files"]
+        XCTAssertTrue(revertCancelBtn.exists, "Confirm Undo sheet must include Cancel action")
+        XCTAssertTrue(revertFilesToggle.exists, "Confirm Undo sheet must include Revert file changes toggle")
+        attachScreenshot(named: "04c_Live_Revert_Confirmation_Sheet")
         revertCancelBtn.tap()
         XCTAssertTrue(
-            waitForNonExistence(revertAlert, timeout: 5),
-            "Tapping Cancel must dismiss the Revert confirmation alert"
+            waitForNonExistence(revertConfirmBtn, timeout: 5),
+            "Tapping Cancel must dismiss the Confirm Undo sheet"
         )
     }
 

@@ -31,6 +31,7 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SkillSummary
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
@@ -3723,6 +3724,83 @@ public class AntigravityCoreCoordinator(
             cascadeId = cascadeId,
             instanceUuidOverride = instanceUuidOverride,
         )
+    }
+
+    /**
+     * Fetches the affected-file preview for undoing a user message at [userStepIndex]
+     * (rewinding the trajectory to `userStepIndex - 1`, matching Antigravity Browser).
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchRevertPreviewForUserMessage(
+        cascadeId: String,
+        userStepIndex: Int,
+        isCloudOverride: Boolean? = null,
+        instanceUuidOverride: String? = null,
+    ): RevertPreviewResult {
+        val targetCascadeId = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        val summary = syncState.value.summaries.firstOrNull { it.cascadeId == targetCascadeId }
+        val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(targetCascadeId, summary)
+        val resolvedOriginUuid = instanceUuidOverride ?: summary?.originInstanceUuid
+        return chatStore.fetchRevertPreview(
+            client = connectionStore.activeClient(),
+            cascadeId = targetCascadeId,
+            stepIndex = userStepIndex - 1,
+            isCloud = resolvedIsCloud,
+            instanceUuidOverride = resolvedOriginUuid,
+        )
+    }
+
+    /**
+     * Undoes a user message at [userStepIndex] (sending `stepIndex = userStepIndex - 1` to
+     * `LanguageServerService/RevertToCascadeStep` on Desktop or
+     * `JetskiRemoteAgentProxyService/RevertCascadeToStep` on Cloud), restores the message text
+     * into the composer draft for immediate edit-and-resend, and optimistically marks any running
+     * summary idle with full rollback on failure.
+     */
+    @Throws(Throwable::class)
+    public suspend fun revertToUserMessage(
+        cascadeId: String,
+        userStepIndex: Int,
+        conversationOnly: Boolean = false,
+        restoredDraftText: String? = null,
+        isCloudOverride: Boolean? = null,
+        instanceUuidOverride: String? = null,
+    ): Boolean {
+        val targetCascadeId = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        val summary = syncState.value.summaries.firstOrNull { it.cascadeId == targetCascadeId }
+        val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(targetCascadeId, summary)
+        val resolvedOriginUuid = instanceUuidOverride ?: summary?.originInstanceUuid
+        val targetStep = chatStore.state.value.stepsByCascadeId[targetCascadeId]
+            ?.firstOrNull { it.stepIndex == userStepIndex }
+        val promptToRestore = restoredDraftText ?: targetStep?.userInput
+        val previousSummaryStatus = summary?.status
+        val shouldMarkIdle = previousSummaryStatus == CortexStepStatus.IN_PROGRESS ||
+            previousSummaryStatus == CortexStepStatus.PENDING
+        optimisticSendActiveUntilMsByCascadeId.update { it - targetCascadeId }
+        if (shouldMarkIdle) {
+            conversationSyncStore.updateSummaries { list ->
+                list.map { item ->
+                    if (item.cascadeId == targetCascadeId) item.copy(status = CortexStepStatus.DONE) else item
+                }
+            }
+        }
+        val succeeded = chatStore.revertToStep(
+            client = connectionStore.activeClient(),
+            cascadeId = targetCascadeId,
+            stepIndex = userStepIndex - 1,
+            conversationOnly = conversationOnly,
+            restoredDraftText = promptToRestore,
+            isCloud = resolvedIsCloud,
+            instanceUuidOverride = resolvedOriginUuid,
+        )
+        if (!succeeded && shouldMarkIdle && previousSummaryStatus != null) {
+            conversationSyncStore.updateSummaries { list ->
+                list.map { item ->
+                    if (item.cascadeId == targetCascadeId) item.copy(status = previousSummaryStatus) else item
+                }
+            }
+        }
+        return succeeded
     }
 
     public fun feedbackForStep(cascadeId: String, stepIndex: Int): MessageFeedbackKind? =

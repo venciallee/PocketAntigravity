@@ -1486,6 +1486,25 @@ public object DirectOnePlatformCodec {
             writeStringField(1, conversationId)
         }.toByteArray()
 
+    /**
+     * Encodes `google.gca.aicode.v1alpha.RevertCascadeToStepRequest`:
+     * - field 1 (`string`): `conversation_id`
+     * - field 2 (`int32`): `step_index` (signed two's-complement varint; `-1` reverts step 0)
+     * - field 3 (`bool`): `conversation_only`
+     * - field 4 (`string`): `request_id`
+     */
+    public fun encodeRevertCascadeToStepRequest(
+        conversationId: String,
+        stepIndex: Int,
+        conversationOnly: Boolean = false,
+        requestId: String = "",
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, conversationId)
+        writeInt32Field(2, stepIndex, writeIfZero = true)
+        writeBoolField(3, conversationOnly)
+        writeStringField(4, requestId)
+    }.toByteArray()
+
     // MARK: - 5. Direct Cloud Streaming (`StreamAgentStateUpdates`) & OnePlatform `PbStreamParser`
 
     public fun encodeStreamAgentStateUpdatesRequest(

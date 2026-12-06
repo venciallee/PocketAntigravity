@@ -1113,10 +1113,42 @@ class LiveMockServer:
                     self._send_json(200, {"ok": True, "method": method})
                     return
 
+                if method == "GetRevertPreview":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "codeEditPreviews": [
+                                {
+                                    "fileUri": "file:///Users/dev/demo-repo/middleware/ratelimit.go",
+                                    "actionType": "CODE_REVERT_ACTION_TYPE_MODIFY",
+                                    "diff": {
+                                        "lines": [
+                                            {"type": "DIFF_LINE_TYPE_INSERT", "text": "+// revert"},
+                                            {"type": "DIFF_LINE_TYPE_DELETE", "text": "-// old"},
+                                        ]
+                                    },
+                                }
+                            ]
+                        },
+                    )
+                    return
+
+                if method == "RevertToCascadeStep":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "method": method,
+                            "metadata": {"revertedUris": []},
+                        },
+                    )
+                    return
+
                 if method in (
                     "CancelBackgroundTask",
                     "StopSubagent",
-                    "RevertConversationToStep",
                     "SetPermissionPreset",
                     "RecordAnalyticsEvent",
                 ):

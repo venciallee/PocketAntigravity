@@ -6370,7 +6370,7 @@ class CoreDomainStoreTest {
     fun testCapabilityNoticeRevisionTracksRepeatedErrorsAndRevertFailureUsesNoticeBanner() = runTest {
         val cid = "cas-revert-notice-test"
         val engine = MockEngine { request ->
-            if (request.url.encodedPath.endsWith("/RevertConversationToStep")) {
+            if (request.url.encodedPath.endsWith("/RevertToCascadeStep")) {
                 respond(
                     content = """{"code":"internal","message":"Unknown Error."}""",
                     status = HttpStatusCode.InternalServerError,
@@ -6446,6 +6446,133 @@ class CoreDomainStoreTest {
         assertNull(coordinator.capabilityErrorBanner.value)
 
         coordinator.close()
+    }
+
+    @Test
+    fun testRevertUserMessageRestoresComposerDraftMarksIdleAndRollsBackOnFailure() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-revert-domain-1"
+            val recordedRequests = mutableListOf<String>()
+            var shouldFail = false
+            val mockEngine = MockEngine { req ->
+                val path = req.url.encodedPath
+                if (path.endsWith("/RevertToCascadeStep")) {
+                    recordedRequests.add(req.body.toByteArray().decodeToString())
+                    if (shouldFail) {
+                        return@MockEngine respond(
+                            content = """{"code":"internal","message":"revert failed on host"}""",
+                            status = HttpStatusCode.InternalServerError,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                respond(
+                    content = """{"metadata":{"revertedUris":[]}}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+                secretStore = dev.antigravity.shared.platform.InMemorySecretStore(),
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42424",
+                csrfToken = "csrf-test",
+                hostName = "MacBook Pro",
+                startSummaryStream = false,
+            )
+
+            val steps = listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "First prompt",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "First answer"),
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 2,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Typo prompt to edit",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 3,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "", thinking = "Searching..."),
+                ),
+            )
+            coordinator.conversationSyncStore.upsertSummary(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Revert test",
+                    workspaceUri = "file:///Users/dev/demo-repo",
+                    status = CortexStepStatus.IN_PROGRESS,
+                    stepCount = steps.size,
+                    projectSlug = "demo",
+                ),
+            )
+            coordinator.chatStore.setActiveCascade(cid)
+            coordinator.chatStore.seedCachedSteps(cid, steps)
+            coordinator.chatStore.setDraftInputText("unsent draft")
+
+            // 1. Failure rolls back steps, running status, AND restores original draft
+            shouldFail = true
+            val failOk = coordinator.revertToUserMessage(
+                cascadeId = cid,
+                userStepIndex = 2,
+                conversationOnly = true,
+            )
+            assertFalse(failOk)
+            assertEquals(4, coordinator.chatStore.state.value.stepsByCascadeId[cid]?.size)
+            assertEquals("unsent draft", coordinator.chatStore.state.value.draftInputText)
+            assertEquals(
+                CortexStepStatus.IN_PROGRESS,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+
+            // 2. Success sends stepIndex = 1 (userStepIndex - 1), truncates to 0..1, marks idle, and restores prompt to composer
+            shouldFail = false
+            val ok = coordinator.revertToUserMessage(
+                cascadeId = cid,
+                userStepIndex = 2,
+                conversationOnly = true,
+            )
+            assertTrue(ok)
+            assertEquals(2, coordinator.chatStore.state.value.stepsByCascadeId[cid]?.size)
+            assertEquals(listOf(0, 1), coordinator.chatStore.state.value.stepsByCascadeId[cid]?.map { it.stepIndex })
+            assertEquals("Typo prompt to edit", coordinator.chatStore.state.value.draftInputText)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertTrue(recordedRequests.last().contains("\"stepIndex\":1"))
+            assertTrue(recordedRequests.last().contains("\"conversationOnly\":true"))
+            coordinator.close()
+        }
     }
 }
 

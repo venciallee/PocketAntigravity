@@ -2256,3 +2256,140 @@ public enum NotificationPolicy: Sendable {
         }
     }
 }
+
+/// Upstream `exa.language_server_pb.CodeRevertActionType` returned by
+/// `LanguageServerService/GetRevertPreview` or derived locally for Cloud sessions.
+public enum RevertCodeActionType: String, ResilientStringEnum, CaseIterable, Hashable {
+    case unspecified = "CODE_REVERT_ACTION_TYPE_UNSPECIFIED"
+    case modify = "CODE_REVERT_ACTION_TYPE_MODIFY"
+    case create = "CODE_REVERT_ACTION_TYPE_CREATE"
+    case delete = "CODE_REVERT_ACTION_TYPE_DELETE"
+
+    public static var unknownFallback: RevertCodeActionType { .unspecified }
+
+    public func localizedBadge(language: AppLanguage) -> String {
+        switch self {
+        case .create: return language.t("Create", "还原新建")
+        case .delete: return language.t("Delete", "删除")
+        case .modify, .unspecified: return language.t("Modified", "还原修改")
+        }
+    }
+
+    public static func fromRawOrWire(_ raw: String?) -> RevertCodeActionType {
+        let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        guard !cleaned.isEmpty else { return .unspecified }
+        if let exact = Self.allCases.first(where: { $0.rawValue == cleaned }) {
+            return exact
+        }
+        if cleaned == "1" || cleaned.contains("MODIFY") { return .modify }
+        if cleaned == "2" || cleaned.contains("CREATE") { return .create }
+        if cleaned == "3" || cleaned.contains("DELETE") { return .delete }
+        return .unspecified
+    }
+}
+
+public struct RevertFilePreview: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { fileUri }
+    public var fileUri: String
+    public var displayPath: String
+    public var actionType: RevertCodeActionType
+    public var additions: Int
+    public var deletions: Int
+
+    public init(
+        fileUri: String,
+        displayPath: String,
+        actionType: RevertCodeActionType = .modify,
+        additions: Int = 0,
+        deletions: Int = 0
+    ) {
+        self.fileUri = fileUri
+        self.displayPath = displayPath
+        self.actionType = actionType
+        self.additions = additions
+        self.deletions = deletions
+    }
+}
+
+public struct RevertPreviewResult: Codable, Sendable, Equatable {
+    public var files: [RevertFilePreview]
+    public var errorMessage: String?
+    public var supportsConversationOnly: Bool
+    public var isDerivedLocally: Bool
+
+    public init(
+        files: [RevertFilePreview] = [],
+        errorMessage: String? = nil,
+        supportsConversationOnly: Bool = true,
+        isDerivedLocally: Bool = false
+    ) {
+        self.files = files
+        self.errorMessage = errorMessage
+        self.supportsConversationOnly = supportsConversationOnly
+        self.isDerivedLocally = isDerivedLocally
+    }
+
+    /// Derives affected workspace files locally from cached steps after `targetStepIndex`,
+    /// matching Antigravity Browser's client-side Cloud preview (`Mc2QKe`).
+    public static func deriveLocally(
+        from steps: [CascadeStep],
+        targetStepIndex: Int
+    ) -> [RevertFilePreview] {
+        var orderedUris: [String] = []
+        var byUri: [String: RevertFilePreview] = [:]
+        let sorted = steps
+            .filter { $0.stepIndex > targetStepIndex }
+            .sorted { $0.stepIndex < $1.stepIndex }
+        for step in sorted {
+            guard step.type == .codeAction,
+                  step.status == .done,
+                  let ca = step.codeAction,
+                  !ca.isArtifactFile else {
+                continue
+            }
+            let uri = ca.targetFileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !uri.isEmpty else { continue }
+            if var existing = byUri[uri] {
+                existing.additions += max(0, ca.additions)
+                existing.deletions += max(0, ca.deletions)
+                byUri[uri] = existing
+            } else {
+                let lowerDesc = ca.description.lowercased()
+                let inferredAction: RevertCodeActionType
+                if ca.additions > 0 && ca.deletions == 0 && lowerDesc.contains("create") {
+                    inferredAction = .delete
+                } else if ca.deletions > 0 && ca.additions == 0 && lowerDesc.contains("delete") {
+                    inferredAction = .create
+                } else {
+                    inferredAction = .modify
+                }
+                let display = ca.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+                orderedUris.append(uri)
+                byUri[uri] = RevertFilePreview(
+                    fileUri: uri,
+                    displayPath: display.isEmpty ? uri : display,
+                    actionType: inferredAction,
+                    additions: max(0, ca.additions),
+                    deletions: max(0, ca.deletions)
+                )
+            }
+        }
+        return orderedUris.compactMap { byUri[$0] }
+    }
+
+    /// Returns `true` when a step is eligible for the Revert ("Undo to this point") action,
+    /// aligned with Antigravity Browser (`shd` + `Lhd`):
+    /// - Only delivered `.userInput` steps (not queued in outbox, not failed/pending).
+    /// - On Cloud (`remote`) sessions, interrupting steer steps sent while the agent was running
+    ///   are not revertible.
+    public static func canRevertUserStep(
+        _ step: CascadeStep,
+        isCloudConversation: Bool
+    ) -> Bool {
+        guard step.type == .userInput else { return false }
+        if step.isQueuedInOutbox { return false }
+        if step.status == .error || step.status == .pending { return false }
+        if isCloudConversation && step.deliveryStrategy.isSteer { return false }
+        return true
+    }
+}

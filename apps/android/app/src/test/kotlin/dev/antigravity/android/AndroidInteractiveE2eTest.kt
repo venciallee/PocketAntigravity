@@ -3338,12 +3338,12 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsNotSelected()
         composeRule.onNodeWithTag("toast-assistant-feedback-1").assertDoesNotExist()
 
-        // 3c. Tapping Revert presents the hoisted centered confirmation dialog with Cancel & Revert actions
+        // 3c. Tapping Revert presents the hoisted Confirm Undo dialog with file-changes toggle, Cancel & Revert actions
         composeRule.onNodeWithTag("btn-user-revert-0").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dialog-confirm-user-revert").assertIsDisplayed()
-        composeRule.onNodeWithText("Revert conversation to this message?", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Steps after this message will be removed.", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Confirm Undo", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle-revert-files").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-confirm-user-revert").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-cancel-user-revert").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-cancel-user-revert").performClick()

@@ -156,11 +156,14 @@ def verify_direct_lan_and_cloud_relay():
             assert_true(code == 200 and len(search.get("trajectories", [])) >= 1, f"{transport_name} SearchAllConversations failed")
 
         # Direct LAN extra checks: Rich artifacts (.ipynb + .html + frontmatter .md), VCS stage/unstage/discard,
-        # CancelBackgroundTask, StopSubagent, RevertConversationToStep, SetPermissionPreset, RestartMcpServer, Toggle/InstallPlugin
+        # CancelBackgroundTask, StopSubagent, RevertToCascadeStep, GetRevertPreview, SetPermissionPreset, RestartMcpServer, Toggle/InstallPlugin
         code, arts = rpc_direct(base_url, csrf, "GetArtifactSnapshots", {"cascadeId": "cas-rate-limiter"})
         assert_true(code == 200, "GetArtifactSnapshots failed")
         kinds = {a.get("kind") for a in arts.get("artifacts", [])}
         assert_true({"implementationPlan", "jupyterNotebook", "generativeUIHTML"}.issubset(kinds), f"Missing artifact kinds: {kinds}")
+
+        code, preview = rpc_direct(base_url, csrf, "GetRevertPreview", {"cascadeId": "cas-rate-limiter", "stepIndex": 1})
+        assert_true(code == 200 and isinstance(preview.get("codeEditPreviews"), list), f"Direct LAN GetRevertPreview failed: {code} {preview}")
 
         for method, payload in [
             ("GitStageFile", {"filePath": "middleware/ratelimit.go"}),
@@ -168,7 +171,7 @@ def verify_direct_lan_and_cloud_relay():
             ("GitDiscardFile", {"filePath": "middleware/ratelimit.go"}),
             ("CancelBackgroundTask", {"taskId": "bg-vegeta-1"}),
             ("StopSubagent", {"subagentId": "sub-bench-1"}),
-            ("RevertConversationToStep", {"cascadeId": "cas-rate-limiter", "stepIndex": 2}),
+            ("RevertToCascadeStep", {"cascadeId": "cas-rate-limiter", "stepIndex": 1, "conversationOnly": False}),
             ("SetPermissionPreset", {"cascadeId": "cas-rate-limiter", "preset": "PERMISSION_PRESET_DEFAULT"}),
             ("RestartMcpServer", {"serverName": "postgres-dev"}),
             ("TogglePlugin", {"pluginId": "plugin-github", "isEnabled": True}),

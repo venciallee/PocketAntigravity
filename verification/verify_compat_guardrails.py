@@ -21,10 +21,20 @@ Prevents compatibility regressions automatically during future feature iteration
 4. Three-Way Enum-Downgrade Map Parity (Swift <-> KMP <-> Companion Bridge):
    - Every enum downgrade key in `HostCapabilityRegistry.swift`, `HostCapabilityRegistry.kt`, and
      `BRIDGE_ENUM_DOWNGRADES` in `scripts/mac-companion-bridge.py` must stay 1:1 in sync.
+5. Authoritative Upstream RPC Catalog Verification (`specs/upstream-rpc-catalog.json`):
+   - Every Connect-RPC method called on Desktop (`LanguageServerService`) or registered in
+     `HostCapabilityRegistry` (Swift + KMP) must exist in the verified upstream service catalog
+     (`exa.language_server_pb.LanguageServerService`), be an explicit `companionBridgeOnlyMethods`
+     handler implemented in `scripts/mac-companion-bridge.py`, or be explicitly ratcheted in
+     `legacyUnverifiedQuarantine` / `legacyCloudOnlyOnDesktopQuarantine` (never grow quarantine).
+   - Every Direct Cloud OnePlatform `rpcMethod` called in Swift or KMP must exist in the verified
+     `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService` method catalog (zero quarantine).
+   - Swift and KMP `HostCapabilityRegistry` registered method sets must stay 1:1 in sync.
 """
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -179,6 +189,35 @@ def _parse_bridge_enum_downgrades(bridge_path: Path) -> dict[str, str]:
                     if isinstance(value, dict):
                         return {str(k): str(v) for k, v in value.items()}
     return {}
+
+
+def _parse_direct_cloud_rpc_methods(protocol_dir: Path, kmp_protocol_src: Path, repo_root: Path) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    swift_cloud: dict[str, list[str]] = {}
+    kmp_cloud: dict[str, list[str]] = {}
+    swift_re = re.compile(r'\brpcMethod:\s*"([A-Z][A-Za-z0-9_]+)"')
+    kmp_re = re.compile(r'\brpcMethod\s*=\s*"([A-Z][A-Za-z0-9_]+)"')
+
+    for pf in sorted(protocol_dir.glob("*.swift")):
+        for lineno, line in enumerate(pf.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("///"):
+                continue
+            for m in swift_re.finditer(line):
+                swift_cloud.setdefault(m.group(1), []).append(f"{pf.relative_to(repo_root)}:{lineno}")
+
+    if kmp_protocol_src.exists():
+        for kf in sorted(kmp_protocol_src.rglob("*.kt")):
+            rel_parts = kf.relative_to(kmp_protocol_src).parts
+            if rel_parts and "Test" in rel_parts[0]:
+                continue
+            for lineno, line in enumerate(kf.read_text(encoding="utf-8").splitlines(), start=1):
+                stripped = line.strip()
+                if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                    continue
+                for m in kmp_re.finditer(line):
+                    kmp_cloud.setdefault(m.group(1), []).append(f"{kf.relative_to(repo_root)}:{lineno}")
+
+    return swift_cloud, kmp_cloud
 
 
 def inspect_compatibility_guardrails(repo_root: Path = ROOT) -> dict:
@@ -410,6 +449,107 @@ def inspect_compatibility_guardrails(repo_root: Path = ROOT) -> dict:
             f"Three-way Swift <-> KMP <-> Companion Bridge enum downgrade parity verified ({len(kmp_downgrades)} mappings in sync)"
         )
 
+    # --- Guardrail 5: Authoritative Upstream RPC Catalog & Channel Verification ---
+    catalog_path = repo_root / "specs" / "upstream-rpc-catalog.json"
+    swift_cloud_methods, kmp_cloud_methods = _parse_direct_cloud_rpc_methods(protocol_dir, kmp_protocol_src, repo_root)
+    if not catalog_path.exists():
+        errors.append(
+            f"Missing authoritative upstream RPC catalog at {catalog_path.relative_to(repo_root)} "
+            "(required to prevent unverified/hallucinated RPC method names)"
+        )
+    else:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        services = catalog.get("services") or {}
+        ls_methods = set(services.get("exa.language_server_pb.LanguageServerService") or [])
+        cloud_methods = set(services.get("google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService") or [])
+        bridge_only = set((catalog.get("companionBridgeOnlyMethods") or {}).keys())
+        cloud_only_quarantine = set((catalog.get("legacyCloudOnlyOnDesktopQuarantine") or {}).keys())
+        unverified_quarantine = set((catalog.get("legacyUnverifiedQuarantine") or {}).keys())
+
+        if not ls_methods or not cloud_methods:
+            errors.append(
+                "specs/upstream-rpc-catalog.json must populate both LanguageServerService and JetskiRemoteAgentProxyService method lists"
+            )
+        else:
+            # 5a. Swift <-> KMP registry parity
+            if kmp_registered_methods and registered_methods != kmp_registered_methods:
+                swift_only_reg = sorted(registered_methods - kmp_registered_methods)
+                kmp_only_reg = sorted(kmp_registered_methods - registered_methods)
+                errors.append(
+                    "Swift <-> KMP HostCapabilityRegistry drift detected: "
+                    f"swift_only={swift_only_reg}, kmp_only={kmp_only_reg}"
+                )
+            else:
+                checks.append(
+                    f"Swift <-> KMP HostCapabilityRegistry parity verified ({len(registered_methods)} registered methods)"
+                )
+
+            # 5b. Every companionBridgeOnlyMethods entry must actually have a handler in mac-companion-bridge.py
+            bridge_text = bridge_path.read_text(encoding="utf-8") if bridge_path.exists() else ""
+            missing_bridge_handlers = sorted(m for m in bridge_only if m not in bridge_text)
+            if missing_bridge_handlers:
+                errors.append(
+                    "specs/upstream-rpc-catalog.json lists companionBridgeOnlyMethods without handlers in "
+                    f"scripts/mac-companion-bridge.py: {missing_bridge_handlers}"
+                )
+
+            # 5c. Validate all Desktop LanguageServerService calls + HostCapabilityRegistry entries
+            allowed_desktop_methods = ls_methods | bridge_only | cloud_only_quarantine | unverified_quarantine
+            all_desktop_referenced = set(used_methods.keys()) | set(kmp_used_methods.keys()) | registered_methods | kmp_registered_methods
+            unknown_desktop = sorted(all_desktop_referenced - allowed_desktop_methods)
+            if unknown_desktop:
+                details = []
+                for m in unknown_desktop:
+                    loc = (used_methods.get(m) or kmp_used_methods.get(m) or ["HostCapabilityRegistry"])[0]
+                    hint = " (exists on Cloud JetskiRemoteAgentProxyService only — use Direct Cloud OnePlatform!)" if m in cloud_methods else ""
+                    details.append(f"{m} ({loc}){hint}")
+                errors.append(
+                    "Unverified or non-existent LanguageServerService RPC method(s) detected (must be verified against "
+                    "Antigravity Browser/Desktop descriptors and recorded in specs/upstream-rpc-catalog.json): "
+                    f"{details}"
+                )
+            else:
+                verified_desktop_count = len(all_desktop_referenced & ls_methods)
+                checks.append(
+                    f"Upstream LanguageServerService catalog guardrail passed: {verified_desktop_count} verified upstream "
+                    f"methods ({len(all_desktop_referenced & bridge_only)} bridge-only, "
+                    f"{len(all_desktop_referenced & unverified_quarantine)} legacy-quarantined, 0 unverified new methods)"
+                )
+
+            # 5d. Validate every Direct Cloud OnePlatform rpcMethod strictly against JetskiRemoteAgentProxyService
+            all_cloud_used: dict[str, list[str]] = {}
+            for m, locs in swift_cloud_methods.items():
+                all_cloud_used.setdefault(m, []).extend(locs)
+            for m, locs in kmp_cloud_methods.items():
+                all_cloud_used.setdefault(m, []).extend(locs)
+            unknown_cloud = sorted(set(all_cloud_used.keys()) - cloud_methods)
+            if unknown_cloud:
+                details = [f"{m} ({all_cloud_used[m][0]})" for m in unknown_cloud]
+                errors.append(
+                    "Unverified Direct Cloud OnePlatform (JetskiRemoteAgentProxyService) RPC method(s) detected: "
+                    f"{details}"
+                )
+            else:
+                checks.append(
+                    f"Upstream JetskiRemoteAgentProxyService catalog guardrail passed: all {len(all_cloud_used)} Direct Cloud "
+                    f"methods verified (Swift={len(swift_cloud_methods)}, KMP={len(kmp_cloud_methods)})"
+                )
+
+            # 5e. Quarantine monotonic ratchet: stale entries removed once fixed, invalid overlaps forbidden
+            stale_unverified = sorted(unverified_quarantine - all_desktop_referenced)
+            stale_cloud_only = sorted(cloud_only_quarantine - all_desktop_referenced)
+            misclassified_unverified = sorted(unverified_quarantine & (ls_methods | cloud_methods | bridge_only))
+            if stale_unverified or stale_cloud_only:
+                errors.append(
+                    "Stale quarantine entry(ies) in specs/upstream-rpc-catalog.json no longer referenced in client code "
+                    f"(remove them to ratchet quarantine downward): unverified={stale_unverified}, cloud_only={stale_cloud_only}"
+                )
+            if misclassified_unverified:
+                errors.append(
+                    "Entries in legacyUnverifiedQuarantine already exist in verified services or companionBridgeOnlyMethods: "
+                    f"{misclassified_unverified}"
+                )
+
     return {
         "passed": len(errors) == 0,
         "checks": checks,
@@ -420,6 +560,8 @@ def inspect_compatibility_guardrails(repo_root: Path = ROOT) -> dict:
         "kmpRegisteredMethodCount": len(kmp_registered_methods),
         "kmpUsedMethodCount": len(kmp_used_methods),
         "kmpResilientEnumCount": kmp_resilient_count,
+        "directCloudSwiftMethodCount": len(swift_cloud_methods),
+        "directCloudKmpMethodCount": len(kmp_cloud_methods),
     }
 
 

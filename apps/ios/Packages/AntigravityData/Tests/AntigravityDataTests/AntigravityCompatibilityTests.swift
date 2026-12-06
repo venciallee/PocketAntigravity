@@ -182,7 +182,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 return (resp, Data("{\"code\":\"unimplemented\",\"message\":\"unknown method SendSideQuestion\"}".utf8))
             }
 
-            if path.hasSuffix("/RevertConversationToStep") {
+            if path.hasSuffix("/RevertToCascadeStep") {
                 // Transient 503 must NOT poison negative capability cache
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
                 return (resp, Data("{\"code\":\"unavailable\",\"message\":\"Desktop temporarily offline\"}".utf8))
@@ -250,7 +250,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             XCTFail("Expected 503")
         } catch {}
         let updatedProfile = await client.capabilityProfile()
-        XCTAssertFalse(updatedProfile.isMethodKnownUnsupported("RevertConversationToStep"))
+        XCTAssertFalse(updatedProfile.isMethodKnownUnsupported("RevertToCascadeStep"))
     }
 
     func testDirectLANPinAndDeleteFallbackToUpstreamAnnotationMethods() async throws {
@@ -6447,6 +6447,183 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertGreaterThan(rev3, rev2)
         store.dismissCompatibilityNotice()
         XCTAssertNil(store.compatibilityNoticeText)
+    }
+
+    @MainActor
+    func testRevertToCascadeStepDesktopPreviewCloudDirectAndComposerDraftRollback() async throws {
+        // 1. Capability registry maps real upstream methods (never RevertConversationToStep)
+        XCTAssertEqual(HostCapability.capability(forMethod: "RevertToCascadeStep"), .revertToStep)
+        XCTAssertEqual(HostCapability.capability(forMethod: "GetRevertPreview"), .revertToStep)
+        XCTAssertNil(HostCapability.capability(forMethod: "RevertConversationToStep"))
+
+        // 2. Resilient enum decoding + eligibility parity
+        let unknownAction = try JSONDecoder().decode(RevertCodeActionType.self, from: Data("\"CODE_REVERT_ACTION_TYPE_V99\"".utf8))
+        XCTAssertEqual(unknownAction, .unspecified)
+        let userStep = CascadeStep(
+            cascadeId: "cas-revert-ios",
+            stepIndex: 2,
+            type: .userInput,
+            status: .done,
+            userInput: "Edit this prompt"
+        )
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(userStep, isCloudConversation: false))
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(userStep, isCloudConversation: true))
+        XCTAssertFalse(RevertPreviewResult.canRevertUserStep(
+            CascadeStep(cascadeId: "cas-revert-ios", stepIndex: 2, type: .userInput, status: .done, userInput: "q", isQueuedInOutbox: true),
+            isCloudConversation: false
+        ))
+        let steerStep = CascadeStep(
+            cascadeId: "cas-revert-ios",
+            stepIndex: 2,
+            type: .userInput,
+            status: .done,
+            userInput: "steer",
+            deliveryStrategy: .nextInvocation
+        )
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(steerStep, isCloudConversation: false))
+        XCTAssertFalse(RevertPreviewResult.canRevertUserStep(steerStep, isCloudConversation: true))
+
+        // 3. Direct Cloud protobuf encoding for RevertCascadeToStepRequest (including negative stepIndex -1)
+        let protoBytes = DirectOnePlatformCodec.encodeRevertCascadeToStepRequest(
+            conversationId: "v1/default/conversations/cas-cloud-ios",
+            stepIndex: -1,
+            conversationOnly: true,
+            requestId: "req-ios-1"
+        )
+        XCTAssertFalse(protoBytes.isEmpty)
+        var offset = 0
+        var decodedConvId: String? = nil
+        var decodedStepIndex: Int? = nil
+        var decodedConvOnly: Bool? = nil
+        var decodedReqId: String? = nil
+        while offset < protoBytes.count {
+            guard let tag = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) else { break }
+            let fieldNum = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if wireType == 0, let val = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) {
+                if fieldNum == 2 { decodedStepIndex = Int(Int64(bitPattern: val)) }
+                if fieldNum == 3 { decodedConvOnly = (val != 0) }
+            } else if wireType == 2, let len = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) {
+                let end = offset + Int(len)
+                let slice = protoBytes[offset..<end]
+                offset = end
+                let str = String(data: slice, encoding: .utf8)
+                if fieldNum == 1 { decodedConvId = str }
+                if fieldNum == 4 { decodedReqId = str }
+            } else {
+                break
+            }
+        }
+        XCTAssertEqual(decodedConvId, "v1/default/conversations/cas-cloud-ios")
+        XCTAssertEqual(decodedStepIndex, -1)
+        XCTAssertEqual(decodedConvOnly, true)
+        XCTAssertEqual(decodedReqId, "req-ios-1")
+
+        // 4. Desktop GetRevertPreview + RevertToCascadeStep + safety guard + Store draft restoration & rollback
+        let recordedCalls = LockedArray<(String, [String: JSONValue])>()
+        let shouldFailRevert = LockedFlag()
+        let shouldRejectConvOnly = LockedFlag()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let rawBody = CompatMockURLProtocol.readBody(from: req)
+            let obj = (try? JSONDecoder().decode([String: JSONValue].self, from: rawBody)) ?? [:]
+            if path.hasSuffix("/GetRevertPreview") {
+                recordedCalls.append(("GetRevertPreview", obj))
+                let payload = """
+                {"codeEditPreviews":[{"fileUri":"file:///Users/dev/app/Service.swift","actionType":"CODE_REVERT_ACTION_TYPE_MODIFY","diff":{"lines":[{"type":"DIFF_LINE_TYPE_INSERT","text":"+a"},{"type":"DIFF_LINE_TYPE_DELETE","text":"-b"}]}}]}
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data(payload.utf8))
+            }
+            if path.hasSuffix("/RevertToCascadeStep") {
+                recordedCalls.append(("RevertToCascadeStep", obj))
+                if shouldRejectConvOnly.get() && obj["conversationOnly"] != nil {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("{\"code\":\"invalid_argument\",\"message\":\"unknown field \\\"conversationOnly\\\"\"}".utf8))
+                }
+                if shouldFailRevert.get() {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("{\"code\":\"internal\",\"message\":\"host error\"}".utf8))
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data("{\"metadata\":{\"revertedUris\":[]}}".utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("{}".utf8))
+        }
+        let host = RemoteHostInstance(
+            instanceId: "direct-revert-ios",
+            hostname: "MacBook Pro",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:18787")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(host: host, csrfToken: "test-csrf", urlSession: session)
+
+        // Preview fetch parses affected files
+        let preview = await client.getRevertPreview(cascadeId: "cas-revert-ios", stepIndex: 1)
+        XCTAssertEqual(preview.files.count, 1)
+        XCTAssertEqual(preview.files.first?.displayPath, "Service.swift")
+        XCTAssertEqual(preview.files.first?.additions, 1)
+        XCTAssertEqual(preview.files.first?.deletions, 1)
+
+        // conversationOnly=true must NEVER be stripped on 400 unknown field
+        shouldRejectConvOnly.set(true)
+        let beforeSafe = recordedCalls.snapshot().count
+        do {
+            try await client.revertConversationToStep(cascadeId: "cas-revert-ios", stepIndex: 1, conversationOnly: true)
+            XCTFail("Expected safe 400 error when older host rejects conversationOnly")
+        } catch let AntigravityRPCError.httpError(code, body) {
+            XCTAssertEqual(code, 400)
+            XCTAssertTrue(body.lowercased().contains("conversation-only"))
+        }
+        XCTAssertEqual(recordedCalls.snapshot().count, beforeSafe + 1)
+        shouldRejectConvOnly.set(false)
+
+        // Store-level revertUserMessage: rollback on failure restores steps, running status, and draft
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = host
+        store.rpcClient = client
+        let cid = "cas-revert-ios"
+        let initialSteps = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "First"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Reply")),
+            userStep,
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .inProgress, plannerResponse: PlannerResponsePayload(response: "", thinking: "Working"))
+        ]
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Revert iOS",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                status: .inProgress,
+                stepCount: initialSteps.count
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = initialSteps
+        store.composerDraftText = "existing draft"
+
+        shouldFailRevert.set(true)
+        store.revertUserMessage(userStep, conversationOnly: true)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.count, 4)
+        XCTAssertEqual(store.composerDraftText, "existing draft")
+        XCTAssertEqual(store.summaries.first?.status, CortexStepStatus.inProgress)
+
+        // Success truncates to 0..1, sets idle, restores prompt to composer, and sends stepIndex=1 + conversationOnly=true
+        shouldFailRevert.set(false)
+        store.revertUserMessage(userStep, conversationOnly: true)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.map { $0.stepIndex }, [0, 1])
+        XCTAssertEqual(store.composerDraftText, "Edit this prompt")
+        XCTAssertEqual(store.summaries.first?.status, CortexStepStatus.done)
+        let lastCall = recordedCalls.snapshot().last
+        XCTAssertEqual(lastCall?.0, "RevertToCascadeStep")
+        XCTAssertEqual(lastCall?.1["stepIndex"]?.intValue, 1)
+        XCTAssertEqual(lastCall?.1["conversationOnly"]?.boolValue, true)
     }
 }
 

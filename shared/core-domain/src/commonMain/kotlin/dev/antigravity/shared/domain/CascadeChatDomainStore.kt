@@ -15,8 +15,10 @@ import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.PendingDraftConversation
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import dev.antigravity.shared.model.deriveLocalRevertFilePreviews
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.HostCapability
@@ -404,26 +406,59 @@ public class CascadeChatDomainStore(
     }
 
     @Throws(Throwable::class)
+    public suspend fun fetchRevertPreview(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String,
+        stepIndex: Int,
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): RevertPreviewResult {
+        val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
+        val cachedSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+        if (client == null) {
+            return RevertPreviewResult(
+                files = deriveLocalRevertFilePreviews(cachedSteps, stepIndex),
+                supportsConversationOnly = true,
+                isDerivedLocally = true,
+            )
+        }
+        return client.getRevertPreview(
+            cascadeId = targetCascadeId,
+            stepIndex = stepIndex,
+            cachedSteps = cachedSteps,
+            isCloud = isCloud,
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
+    @Throws(Throwable::class)
     public suspend fun revertToStep(
         client: AntigravityKmpRpcClient?,
         cascadeId: String,
         stepIndex: Int,
+        conversationOnly: Boolean = false,
+        restoredDraftText: String? = null,
+        isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
-    ) {
+    ): Boolean {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val previousPending = pendingOptimisticTurnsByCascadeId.value[targetCascadeId]
         pendingOptimisticTurnsByCascadeId.update { it - targetCascadeId }
         val previousSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
         val previousFeedback = _state.value.stepFeedbackByStepId
+        val previousDraft = _state.value.draftInputText
         val truncated = previousSteps.filter { it.stepIndex <= stepIndex }
         val removedIds = previousSteps.filter { it.stepIndex > stepIndex }.map { it.id }.toSet()
-        if (removedIds.isNotEmpty()) {
-            _state.update { prev ->
-                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId - removedIds)
-            }
+        _state.update { prev ->
+            prev.copy(
+                stepFeedbackByStepId = if (removedIds.isNotEmpty()) prev.stepFeedbackByStepId - removedIds else prev.stepFeedbackByStepId,
+                draftInputText = restoredDraftText ?: prev.draftInputText,
+                stepLoadErrorText = null,
+            )
         }
         putSteps(targetCascadeId, truncated)
+        var rolledBack = false
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.REVERT_TO_STEP,
@@ -431,19 +466,29 @@ public class CascadeChatDomainStore(
                 onCapabilityError(msg)
             },
             rollback = {
+                rolledBack = true
                 if (!previousPending.isNullOrEmpty()) {
                     pendingOptimisticTurnsByCascadeId.update { it + (targetCascadeId to previousPending) }
                 }
-                _state.update { it.copy(stepFeedbackByStepId = previousFeedback) }
+                _state.update { prev ->
+                    val shouldRestoreDraft = restoredDraftText != null && prev.draftInputText == restoredDraftText
+                    prev.copy(
+                        stepFeedbackByStepId = previousFeedback,
+                        draftInputText = if (shouldRestoreDraft) previousDraft else prev.draftInputText,
+                    )
+                }
                 putSteps(targetCascadeId, previousSteps)
             },
         ) { rpc ->
             rpc.revertConversationToStep(
                 cascadeId = targetCascadeId,
                 stepIndex = stepIndex,
+                conversationOnly = conversationOnly,
+                isCloud = isCloud,
                 instanceUuidOverride = instanceUuidOverride,
             )
         }
+        return !rolledBack
     }
 
     /**

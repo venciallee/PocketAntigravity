@@ -36,10 +36,14 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
+import dev.antigravity.shared.model.RevertCodeActionType
+import dev.antigravity.shared.model.RevertFilePreview
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SidecarManageAction
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
+import dev.antigravity.shared.model.deriveLocalRevertFilePreviews
 import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -10623,19 +10627,231 @@ public class AntigravityKmpRpcClient(
             ?: "Read-only side answer for: $question"
     }
 
+    /**
+     * Fetches the code-edit revert preview for rewinding a conversation to [stepIndex]
+     * (the last kept step index; pass `clickedUserStepIndex - 1` to undo a user message).
+     *
+     * - Cloud sessions derive affected files locally from [cachedSteps] (matching Antigravity
+     *   Browser `/remote`, as `JetskiRemoteAgentProxyService` has no `GetRevertPreview` RPC).
+     * - Desktop sessions invoke `LanguageServerService/GetRevertPreview` and gracefully fall back
+     *   to local step-derived previews when unavailable.
+     */
+    @Throws(Throwable::class)
+    public suspend fun getRevertPreview(
+        cascadeId: String,
+        stepIndex: Int,
+        cachedSteps: List<CascadeStep> = emptyList(),
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): RevertPreviewResult {
+        val trimmed = cascadeId.trim()
+        val isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloud = isCloud)
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            return RevertPreviewResult(
+                files = deriveLocalRevertFilePreviews(cachedSteps, stepIndex),
+                supportsConversationOnly = true,
+                isDerivedLocally = true,
+            )
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(trimmed) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val profile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(effectiveInstanceUuid) })
+        val supportsConversationOnly = profile.parsedVersion?.let { it >= AntigravitySemVer(2, 15, 0) } ?: true
+        return try {
+            val res = callUnaryJson(
+                method = "GetRevertPreview",
+                body = buildJsonObject {
+                    put("cascadeId", trimmed)
+                    put("stepIndex", stepIndex)
+                },
+                instanceUuidOverride = effectiveInstanceUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawPreviews = res["codeEditPreviews"] as? JsonArray ?: JsonArray(emptyList())
+            val files = rawPreviews.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val uri = (obj["fileUri"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (uri.isEmpty()) return@mapNotNull null
+                val actionRaw = (obj["actionType"] as? JsonPrimitive)?.contentOrNull
+                val action = RevertCodeActionType.fromRawOrWire(actionRaw)
+                var additions = 0
+                var deletions = 0
+                val diffObj = obj["diff"] as? JsonObject
+                val diffLines = diffObj?.get("lines") as? JsonArray
+                if (diffLines != null) {
+                    for (lineElem in diffLines) {
+                        val lineObj = lineElem as? JsonObject ?: continue
+                        val lineType = (lineObj["type"] as? JsonPrimitive)?.contentOrNull?.uppercase().orEmpty()
+                        when {
+                            lineType.contains("INSERT") || lineType.contains("ADD") || lineType == "1" -> additions += 1
+                            lineType.contains("DELETE") || lineType.contains("REMOVE") || lineType == "2" -> deletions += 1
+                        }
+                    }
+                }
+                val displayName = uri
+                    .removePrefix("file://")
+                    .substringAfterLast('/')
+                    .ifBlank { uri }
+                RevertFilePreview(
+                    fileUri = uri,
+                    displayPath = displayName,
+                    actionType = action,
+                    additions = additions,
+                    deletions = deletions,
+                )
+            }
+            RevertPreviewResult(
+                files = files,
+                supportsConversationOnly = supportsConversationOnly,
+                isDerivedLocally = false,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val localFallback = deriveLocalRevertFilePreviews(cachedSteps, stepIndex)
+            val errMsg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                null
+            } else {
+                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
+            }
+            RevertPreviewResult(
+                files = localFallback,
+                errorMessage = errMsg,
+                supportsConversationOnly = supportsConversationOnly,
+                isDerivedLocally = true,
+            )
+        }
+    }
+
+    /**
+     * Rewinds a conversation so [stepIndex] is the last kept step index (passing
+     * `clickedUserStepIndex - 1` removes the clicked user message and all subsequent steps,
+     * matching Antigravity Browser).
+     *
+     * - Cloud sessions dispatch 1-hop Direct OnePlatform
+     *   `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/RevertCascadeToStep`.
+     * - Desktop sessions dispatch `exa.language_server_pb.LanguageServerService/RevertToCascadeStep`.
+     *   When [conversationOnly] is `true`, unknown-field stripping is disabled so older Desktop
+     *   hosts never silently strip `conversationOnly` and unexpectedly revert workspace files.
+     */
+    @Throws(Throwable::class)
     public suspend fun revertConversationToStep(
         cascadeId: String,
         stepIndex: Int,
+        conversationOnly: Boolean = false,
+        isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
     ) {
-        callUnaryJson(
-            method = "RevertConversationToStep",
-            body = buildJsonObject {
-                put("cascadeId", cascadeId)
-                put("stepIndex", stepIndex)
-            },
-            instanceUuidOverride = instanceUuidOverride,
-        )
+        val trimmed = cascadeId.trim()
+        val isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloud = isCloud)
+        val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            if (stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", "disabled")
+                }
+            } else {
+                val candidates = buildDirectCloudConversationCandidates(trimmed)
+                if (candidates.isEmpty() && !allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", "http-404:conversation-not-found")
+                }
+                val startMs = currentTimeMillis()
+                val requestId = "revert-$startMs-${Random.nextInt(100_000, 999_999)}"
+                var lastReason = "not-found"
+                for (candidate in candidates) {
+                    val reqBytes = DirectOnePlatformCodec.encodeRevertCascadeToStepRequest(
+                        conversationId = candidate,
+                        stepIndex = stepIndex,
+                        conversationOnly = conversationOnly,
+                        requestId = requestId,
+                    )
+                    try {
+                        when (
+                            val res = callDirectOnePlatformUnary(
+                                rpcMethod = "RevertCascadeToStep",
+                                requestBody = reqBytes,
+                                perCallTimeoutMs = 15_000L,
+                                allowNotFoundOn400 = true,
+                            )
+                        ) {
+                            is DirectOnePlatformUnaryResult.Ok -> {
+                                recordDirectCloudConversationMatch(trimmed, candidate)
+                                logStepSyncDiag("CloudRevert(directCloud) OK cid=${trimmed.take(28)} step=$stepIndex convOnly=$conversationOnly t=${currentTimeMillis() - startMs}ms")
+                                return
+                            }
+                            is DirectOnePlatformUnaryResult.NotFound -> {
+                                lastReason = res.detail
+                            }
+                            is DirectOnePlatformUnaryResult.Unavailable -> {
+                                lastReason = res.reason
+                                break
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastReason = if (isTransportTimeoutError(e)) "timeout" else (e.message ?: e::class.simpleName ?: "error").take(80)
+                        break
+                    }
+                    if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+                }
+                logStepSyncDiag("CloudRevert(directCloud) failed cid=${trimmed.take(28)} reason=$lastReason t=${currentTimeMillis() - startMs}ms")
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", lastReason, timedOut = lastReason == "timeout")
+                }
+                val (allKnownDesktopsOffline, directDisabled) = stateMutex.withLock {
+                    (cachedRelayInstances.isNotEmpty() && cachedRelayInstances.none { it.status.isReachable }) to
+                        directOnePlatformCloudUnsupported
+                }
+                if (allKnownDesktopsOffline && !directDisabled) {
+                    throw AntigravityRpcError.HttpError(
+                        502,
+                        "Antigravity Cloud could not revert conversation ($lastReason).",
+                    )
+                }
+            }
+        }
+
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(trimmed) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val body = buildJsonObject {
+            put("cascadeId", trimmed)
+            put("stepIndex", stepIndex)
+            if (conversationOnly) {
+                put("conversationOnly", true)
+            }
+        }
+        try {
+            callUnaryJson(
+                method = "RevertToCascadeStep",
+                body = body,
+                instanceUuidOverride = effectiveInstanceUuid,
+                // Safety by default: NEVER silently strip `conversationOnly=true` on older hosts,
+                // which would unexpectedly revert workspace files when the user opted out!
+                allowStripUnknownFields = !conversationOnly,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AntigravityRpcError.HttpError) {
+            val unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(e.body)
+            if (conversationOnly && (
+                    unknownField.equals("conversationOnly", ignoreCase = true) ||
+                        unknownField.equals("conversation_only", ignoreCase = true)
+                    )
+            ) {
+                throw AntigravityRpcError.HttpError(
+                    statusCode = 400,
+                    body = "This Antigravity Desktop version does not support conversation-only undo. Update Antigravity Desktop or enable 'Revert file changes'.",
+                )
+            }
+            throw e
+        }
     }
 
     /**
