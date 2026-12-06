@@ -204,6 +204,11 @@ public class AntigravityKmpRpcClient(
             "JetboxReadUserConfig",
             "GetPermissionSettings",
         )
+        private val TRAJECTORY_READ_METHODS: Set<String> = setOf(
+            "GetCascadeTrajectorySteps",
+            "GetCascadeTrajectory",
+            "LoadTrajectory",
+        )
 
         /**
          * Builds the 4 sequential single-field `JetboxWriteState` payloads matching Antigravity Web's
@@ -2744,7 +2749,10 @@ public class AntigravityKmpRpcClient(
             val respData = unwrapConnectFramedPayloadIfNeeded(rawRespBytes)
             if (respData.isEmpty()) {
                 observeResponseMetadata(respHeaders, null, method, actualTargetUuid)
-                if (requestCascadeId.isNotEmpty() && method != "StartCascade") {
+                if (requestCascadeId.isNotEmpty() &&
+                    method != "StartCascade" &&
+                    method !in TRAJECTORY_READ_METHODS
+                ) {
                     recordPinnedInstanceForCascade(requestCascadeId, actualTargetUuid)
                 }
                 return JsonObject(emptyMap())
@@ -2780,7 +2788,7 @@ public class AntigravityKmpRpcClient(
                 } else {
                     requestCascadeId
                 }
-                if (pinCascadeId.isNotEmpty()) {
+                if (pinCascadeId.isNotEmpty() && method !in TRAJECTORY_READ_METHODS) {
                     recordPinnedInstanceForCascade(pinCascadeId, actualTargetUuid)
                 }
                 return decoded
@@ -6824,7 +6832,12 @@ public class AntigravityKmpRpcClient(
                 val seedUuid = primaryTarget ?: instanceUuidOverride ?: currentResolvedInstanceUuid()
                     ?: targetInstanceIdentifier.takeIf { instanceUuidOverride == null && !isWildcardRelayIdentifier(it) }
                 val familySeed = instances.firstOrNull { it.uuid == seedUuid }?.name
-                    ?: targetInstanceIdentifier.takeIf { instanceUuidOverride == null && !isWildcardRelayIdentifier(it) }.orEmpty()
+                    ?: if (instanceUuidOverride == null) {
+                        currentResolvedInstanceUuid()?.let { resId -> instances.firstOrNull { it.uuid == resId }?.name }
+                            ?: targetInstanceIdentifier.takeIf { !isWildcardRelayIdentifier(it) }.orEmpty()
+                    } else {
+                        ""
+                    }
                 val peers = stateMutex.withLock {
                     val nowMs = currentTimeMillis()
                     instances.filter { inst ->
@@ -6960,6 +6973,7 @@ public class AntigravityKmpRpcClient(
                 (primaryError as AntigravityRpcError.HttpError).body.contains(CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX)
             val shouldRefreshInstances = !isBackgroundPreload && !isClientCloudStreamTimeout && (
                 cachedInstances.isEmpty() ||
+                    (!isRemoteCloud && primaryError == null) ||
                     (primaryError is AntigravityRpcError.HttpError && (
                         (primaryError as AntigravityRpcError.HttpError).statusCode in setOf(502, 503, 504) ||
                             ProtocolCompatibilityEngine.isInstanceNotRegisteredError(primaryError!!) ||
@@ -7484,7 +7498,7 @@ public class AntigravityKmpRpcClient(
         // - For dormant Cloud chats: if `LoadTrajectory` just succeeded in waking the conversation into
         //   daemon memory during Path 2 while legacy unary RPCs still returned empty/404, retry
         //   `StreamAgentStateUpdates` now that the trajectory is warm.
-        val shouldRetryAgentStateStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != null || knownStepCount > 0)) ||
+        val shouldRetryAgentStateStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != null || knownStepCount > 0 || !isBackgroundPreload)) ||
             (isRemoteCloud && didWakeViaLoadTrajectory)
         if (shouldRetryAgentStateStream) {
             try {
@@ -8156,10 +8170,9 @@ public class AntigravityKmpRpcClient(
                                         val isReportedEmpty = totalLen == 0 ||
                                             (totalLen == null && stepsByIndex.isEmpty() && knownStepCount == 0 && !isMetadataProbe && activeTailStartIndex == null)
                                         if (sawMainTrajectory && isReportedEmpty) {
-                                            if (!isRemoteCloud && knownStepCount == 0) {
-                                                settleJob?.cancel()
-                                                throw SnapshotCompleteSignal()
-                                            }
+                                            // Wait through `emptyZeroGraceWindowMs` (150-600ms local / 300-650ms Cloud)
+                                            // instead of aborting on Frame 1, because Antigravity 2.x may emit an initial
+                                            // empty stub while hydrating SQLite/disk steps on Frame 2.
                                             // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently
                                             // emits an immediate `totalLength: 0` stub while hydrating remote steps from
                                             // Google RemoteAgentProxy (~1.5-4s). NEVER cancel an open stream prematurely at
@@ -8601,7 +8614,10 @@ public class AntigravityKmpRpcClient(
         val skipCloudTrajectoryFallback = isRemoteCloud &&
             loadTrajectoryFailedNotFound &&
             (firstStepsFailedNotFound || cloudStreamSupported)
-        if (!skipCloudTrajectoryFallback && rawSteps.isEmpty() && (firstResp == null || lastError != null || knownStepCount > 0 || !alreadyWoken)) {
+        val shouldTryGetCascadeTrajectory = !skipCloudTrajectoryFallback &&
+            rawSteps.isEmpty() &&
+            (!isRemoteCloud || firstResp == null || lastError != null || knownStepCount > 0 || !alreadyWoken)
+        if (shouldTryGetCascadeTrajectory) {
             val trajVariants: List<CloudTrajectoryBackendField?> = if (isRemoteCloud) {
                 orderedCloudBackendFields("GetCascadeTrajectory", targetUuid)
             } else {

@@ -1568,7 +1568,16 @@ public class AntigravityCoreCoordinator(
     ): List<CascadeStep> {
         if (cascadeId.isBlank() || startIndex < 0) return emptyList()
         val client = connectionStore.activeClient() ?: return emptyList()
-        if (client.isBinaryProtobufStepsUnsupported(instanceUuidOverride)) return emptyList()
+        val conn = connectionStore.state.value
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedTargetUuid = resolveLiveRelayTargetUuid(
+            rawUuid = instanceUuidOverride ?: summary?.originInstanceUuid,
+            hintHostName = summary?.originHostName,
+            conn = conn,
+        )
+        if (client.isBinaryProtobufStepsUnsupported(resolvedTargetUuid)) return emptyList()
         activeForegroundSyncCount.update { it + 1 }
         return try {
             preemptNonTargetPreloads(keepCascadeId = cascadeId)
@@ -1576,7 +1585,7 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 startIndex = startIndex,
                 endIndex = knownStepCount,
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = resolvedTargetUuid,
                 allowCrossHostFailover = false,
             )
             lastBackendActivityAtMs = currentTimeMillis()
@@ -2358,6 +2367,15 @@ public class AntigravityCoreCoordinator(
         val fallbackProjectSlug = summary?.projectSlug ?: fallbackProj?.id.orEmpty()
         val fallbackWorkspaceUri = summary?.workspaceUri ?: fallbackProj?.workspaceUri.orEmpty()
 
+        val resolvedTargetUuid = if (resolvedCloud) {
+            instanceUuidOverride
+        } else {
+            resolveLiveRelayTargetUuid(
+                rawUuid = instanceUuidOverride ?: summary?.originInstanceUuid,
+                hintHostName = summary?.originHostName,
+                conn = connectionStore.state.value,
+            )
+        }
         val effectiveKnownCount = maxOf(knownStepCount, summary?.stepCount ?: 0)
         val shouldPreemptTargetPreload = resolvedCloud || effectiveKnownCount >= 50
         activeForegroundSyncCount.update { it + 1 }
@@ -2374,7 +2392,7 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 knownStepCount = effectiveKnownCount,
                 isCloud = resolvedCloud,
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = resolvedTargetUuid,
                 summaryStatus = summary?.status,
                 summaryUpdatedAtEpochMs = summary?.updatedAtEpochMs ?: 0L,
                 forceRefresh = forceRefresh || preemptedTarget,
@@ -2837,12 +2855,21 @@ public class AntigravityCoreCoordinator(
             conversationSyncStore.markHydrating(cascadeId)
         }
         try {
+            val resolvedTargetUuid = if (isCloud) {
+                summary.originInstanceUuid
+            } else {
+                resolveLiveRelayTargetUuid(
+                    rawUuid = summary.originInstanceUuid,
+                    hintHostName = summary.originHostName,
+                    conn = conn,
+                )
+            }
             var steps = chatStore.preloadSteps(
                 client = client,
                 cascadeId = cascadeId,
                 knownStepCount = summary.stepCount,
                 isCloud = isCloud,
-                instanceUuidOverride = summary.originInstanceUuid,
+                instanceUuidOverride = resolvedTargetUuid,
                 requireRemoteRefresh = false,
             )
             if (steps.isNotEmpty() && shouldMarkHydrating &&
@@ -2853,7 +2880,7 @@ public class AntigravityCoreCoordinator(
                     cascadeId = cascadeId,
                     knownStepCount = summary.stepCount,
                     isCloud = isCloud,
-                    instanceUuidOverride = summary.originInstanceUuid,
+                    instanceUuidOverride = resolvedTargetUuid,
                     requireRemoteRefresh = true,
                 )
             }

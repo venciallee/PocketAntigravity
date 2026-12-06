@@ -6625,6 +6625,198 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(lastCall?.1["stepIndex"]?.intValue, 1)
         XCTAssertEqual(lastCall?.1["conversationOnly"]?.boolValue, true)
     }
+
+    func testLocalZeroStepCountFallsBackToGetCascadeTrajectoryAndStreamAndRefreshesEmptyMultiWindow() async throws {
+        final class LocalZeroProbeState: @unchecked Sendable {
+            private let lock = NSLock()
+            var returnFromGetTrajectory = true
+            var listCalls = 0
+            var targets: [String] = []
+            var methods: [String] = []
+
+            func recordMethod(_ m: String) {
+                lock.lock(); defer { lock.unlock() }
+                methods.append(m)
+            }
+            func setReturnFromGetTrajectory(_ v: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                returnFromGetTrajectory = v
+            }
+            func shouldReturnFromGetTrajectory() -> Bool {
+                lock.lock(); defer { lock.unlock() }
+                return returnFromGetTrajectory
+            }
+            func nextListCall() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                listCalls += 1
+                return listCalls
+            }
+            func recordTarget(_ t: String) {
+                lock.lock(); defer { lock.unlock() }
+                targets.append(t)
+            }
+            func clearTargets() {
+                lock.lock(); defer { lock.unlock() }
+                targets.removeAll()
+            }
+            func snapshot() -> (methods: [String], listCalls: Int, targets: [String]) {
+                lock.lock(); defer { lock.unlock() }
+                return (methods, listCalls, targets)
+            }
+        }
+
+        let connectFrame: @Sendable (String, UInt8) -> Data = { json, flags in
+            let body = Data(json.utf8)
+            var out = Data([flags])
+            var len = UInt32(body.count).bigEndian
+            out.append(Data(bytes: &len, count: 4))
+            out.append(body)
+            return out
+        }
+
+        let makeResp: @Sendable (URLRequest, Int, String, Data) -> (HTTPURLResponse, Data) = { req, status, contentType, data in
+            let resp = HTTPURLResponse(
+                url: req.url ?? URL(string: "http://127.0.0.1")!,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: ["Content-Type": contentType]
+            )!
+            return (resp, data)
+        }
+
+        // 1. Direct local host with knownStepCount == 0 & empty 200 `{}` from GetCascadeTrajectorySteps
+        let state = LocalZeroProbeState()
+        let directSession = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let method = path.split(separator: "/").last.map(String.init) ?? ""
+            state.recordMethod(method)
+            switch method {
+            case "GetCascadeTrajectorySteps", "LoadTrajectory":
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            case "GetCascadeTrajectory":
+                if state.shouldReturnFromGetTrajectory() {
+                    let body = #"{"trajectory":{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift GetCascadeTrajectory"}]}}]}}"#
+                    return makeResp(req, 200, "application/json", Data(body.utf8))
+                }
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            case "StreamAgentStateUpdates":
+                var payload = Data()
+                payload.append(connectFrame(#"{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":0}}}}"#, 0x00))
+                payload.append(connectFrame(#"{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift StreamAgentStateUpdates"}]}}]}}}}"#, 0x00))
+                payload.append(connectFrame("{}", 0x02))
+                return makeResp(req, 200, "application/connect+json", payload)
+            default:
+                return makeResp(req, 200, "application/json", Data("{}".utf8))
+            }
+        }
+        let directHost = RemoteHostInstance(
+            instanceId: "swift-local-zero",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42109")!,
+            isOnline: true
+        )
+        let directClient = AntigravityRPCClient(host: directHost, csrfToken: "csrf-test", urlSession: directSession)
+
+        let viaTraj = try await directClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-zero-1",
+            knownStepCount: 0,
+            isCloud: false
+        )
+        XCTAssertEqual(viaTraj.count, 1)
+        XCTAssertEqual(viaTraj.first?.userInput, "Swift GetCascadeTrajectory")
+
+        state.setReturnFromGetTrajectory(false)
+        let viaStream = try await directClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-zero-2",
+            knownStepCount: 0,
+            isCloud: false
+        )
+        XCTAssertEqual(viaStream.count, 1)
+        XCTAssertEqual(viaStream.first?.userInput, "Swift StreamAgentStateUpdates")
+
+        // 2. Multi-window Cloud Relay: empty 200 `{}` on Window A must NOT pin Window A and must refresh ListInstances to find Window B
+        let winA = "swift-win-a-empty"
+        let winB = "swift-win-b-owner"
+        let relaySession = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData: Data = {
+                if let b = req.httpBody { return b }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var out = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                return out
+            }()
+            if path.hasSuffix("/ListInstances") {
+                let n = state.nextListCall()
+                let json = n == 1
+                    ? #"[[["\#(winA)",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]]],5]"#
+                    : #"[[["\#(winA)",["demo-mac-dark-ray","2.36.0",true],1,[1740000000,0]],["\#(winB)",["demo-mac-dark-ray","2.36.0",true],1,[1740000001,0]]],5]"#
+                return makeResp(req, 200, "application/json+protobuf", Data(json.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               let targetUuid = arr.first as? String,
+               let rpcPath = arr.dropFirst().first as? String {
+                let method = rpcPath.split(separator: "/").last.map(String.init) ?? ""
+                state.recordTarget("\(targetUuid):\(method)")
+                let inner: String
+                if targetUuid == winB && method == "GetCascadeTrajectorySteps" {
+                    inner = #"{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Swift Window B"}]}}]}"#
+                } else {
+                    inner = "{}"
+                }
+                let b64 = Data(inner.utf8).base64EncodedString()
+                return makeResp(req, 200, "application/json+protobuf", Data(#"["\#(b64)",[["content-type","application/json"]]]"#.utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                return makeResp(req, 200, "application/json+protobuf", Data("[]".utf8))
+            }
+            return makeResp(req, 200, "application/json", Data("{}".utf8))
+        }
+        let relayHost = RemoteHostInstance(
+            instanceId: winA,
+            hostname: "demo-mac-dark-ray",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(winA)")!,
+            isOnline: true
+        )
+        let relayClient = AntigravityRPCClient(
+            host: relayHost,
+            sessionCookie: "SAPISID=test-sapisid; __Secure-1PSID=test-sid",
+            relayApiKey: "test-relay-api-key",
+            urlSession: relaySession
+        )
+        _ = try await relayClient.listRelayInstances()
+        let multiWinSteps = try await relayClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-multi-win-1",
+            knownStepCount: 0,
+            isCloud: false,
+            instanceUuidOverride: winA
+        )
+        XCTAssertEqual(multiWinSteps.count, 1)
+        XCTAssertEqual(multiWinSteps.first?.userInput, "Swift Window B")
+        XCTAssertGreaterThanOrEqual(state.snapshot().listCalls, 2)
+
+        state.clearTargets()
+        let secondSteps = try await relayClient.fetchAllTrajectorySteps(
+            cascadeId: "cas-swift-multi-win-1",
+            knownStepCount: 1,
+            isCloud: false,
+            instanceUuidOverride: winA
+        )
+        XCTAssertEqual(secondSteps.count, 1)
+        XCTAssertTrue(state.snapshot().targets.first?.hasPrefix("\(winB):") == true, "Expected follow-up fetch pinned to \(winB), got \(state.snapshot().targets)")
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {
