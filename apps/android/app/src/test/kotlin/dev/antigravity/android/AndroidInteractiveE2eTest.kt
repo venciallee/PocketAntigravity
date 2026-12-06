@@ -6477,10 +6477,10 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("btn-home-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
             val sentJson = sentPayloads.first()
-            assertTrue(sentJson.contains("/browser Inspect staging"), "Expected /browser prefix in payload: $sentJson")
-            assertTrue(sentJson.contains("internal/middleware/ratelimit.go"), "Expected @file URI in payload: $sentJson")
-            assertTrue(sentJson.contains("internal/middleware/"), "Expected @folder URI in payload: $sentJson")
-            assertTrue(sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"), "Expected typed conversation mention in payload: $sentJson")
+            assertTrue("Expected /browser prefix in payload: $sentJson", sentJson.contains("/browser Inspect staging"))
+            assertTrue("Expected @file URI in payload: $sentJson", sentJson.contains("internal/middleware/ratelimit.go"))
+            assertTrue("Expected @folder URI in payload: $sentJson", sentJson.contains("internal/middleware/"))
+            assertTrue("Expected typed conversation mention in payload: $sentJson", sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"))
 
             // 8. Inside Chat: Drive [Set up] navigates directly to Global Customizations (never empty picker)
             composeRule.waitForIdle()
@@ -6505,8 +6505,8 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
             assertTrue(
-                coordinator.chatState.value.draftInputText.contains("@drive:"),
                 "Enabled Google Drive plugin must insert @drive: into composer draft, got: ${coordinator.chatState.value.draftInputText}",
+                coordinator.chatState.value.draftInputText.contains("@drive:"),
             )
 
             // 9. Cloud session parity: Files, Folder, and Drive are hidden in Cloud Add Context
