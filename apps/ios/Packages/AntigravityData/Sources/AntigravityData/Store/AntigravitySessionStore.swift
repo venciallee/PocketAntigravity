@@ -673,6 +673,8 @@ public final class AntigravitySessionStore {
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var lastStepsPersistedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var lastPersistedStepCountByCascadeId: [String: Int] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
     internal var localSummaryStreamTasks: [String: Task<Void, Never>] = [:]
@@ -884,10 +886,7 @@ public final class AntigravitySessionStore {
         kmpLiveChatStreamTask?.cancel()
         kmpLiveChatStreamTask = nil
         kmpEngine?.stopLiveChatStream()
-        for task in liveStepPersistDebounceTasks.values {
-            task.cancel()
-        }
-        liveStepPersistDebounceTasks.removeAll()
+        flushPendingStepsPersistence()
         for task in localSummaryStreamTasks.values {
             task.cancel()
         }
@@ -899,6 +898,7 @@ public final class AntigravitySessionStore {
     }
 
     public func stopLiveChatStream() {
+        flushPendingStepsPersistence(for: activeCascadeId)
         kmpEngine?.stopLiveChatStream()
     }
 
@@ -1307,17 +1307,77 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func markStepsPersistedToDisk(_ steps: [CascadeStep], for cascadeId: String, at date: Date = Date()) {
+        guard !cascadeId.isEmpty else { return }
+        lastStepsPersistedAtByCascadeId[cascadeId] = date
+        lastPersistedStepCountByCascadeId[cascadeId] = steps.count
+    }
+
+    internal func flushPendingStepsPersistence(for cascadeId: String? = nil) {
+        guard !isVerificationMode else { return }
+        var targets = Set<String>()
+        if let cascadeId, !cascadeId.isEmpty {
+            if let pendingTask = liveStepPersistDebounceTasks.removeValue(forKey: cascadeId) {
+                pendingTask.cancel()
+                targets.insert(cascadeId)
+            } else if let steps = stepsByCascadeId[cascadeId], !steps.isEmpty,
+                      !cascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(cascadeId) {
+                let lastCount = lastPersistedStepCountByCascadeId[cascadeId]
+                if lastCount == nil || lastCount != steps.count {
+                    targets.insert(cascadeId)
+                }
+            }
+        } else {
+            for (cid, task) in liveStepPersistDebounceTasks {
+                task.cancel()
+                targets.insert(cid)
+            }
+            liveStepPersistDebounceTasks.removeAll()
+            if !activeCascadeId.isEmpty,
+               !activeCascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(activeCascadeId),
+               let active = stepsByCascadeId[activeCascadeId], !active.isEmpty {
+                targets.insert(activeCascadeId)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let storeRef = projectionStore
+        let now = Date()
+        for cid in targets {
+            guard let steps = stepsByCascadeId[cid], !steps.isEmpty else { continue }
+            markStepsPersistedToDisk(steps, for: cid, at: now)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cid)
+            }
+        }
+    }
+
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
+        let now = Date()
+        let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
+        let prevTime = lastStepsPersistedAtByCascadeId[cascadeId]
+        // Persist immediately on completion, first write for this conversation, step-count increase,
+        // or periodic 2s checkpoint so continuous streaming frames never starve disk persistence.
+        let shouldFlushNow = immediate
+            || prevCount == nil
+            || prevCount != steps.count
+            || (prevTime.map { now.timeIntervalSince($0) >= 2.0 } ?? true)
         let storeRef = projectionStore
-        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
-            if !immediate {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if shouldFlushNow {
+            markStepsPersistedToDisk(steps, for: cascadeId, at: now)
+            liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cascadeId)
             }
+            return
+        }
+        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
             await storeRef.saveProjectedSteps(steps, for: cascadeId)
             await MainActor.run {
+                self?.markStepsPersistedToDisk(steps, for: cascadeId)
                 self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }

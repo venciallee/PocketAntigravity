@@ -1234,7 +1234,7 @@ fun CascadeChatScreen(
         val isShowingHistoryLoadPill = activePendingDraft == null && !coordinator.isVerificationMode && (
             isActivelyConnectingForChat ||
                 isShowingSyncingLatestPill ||
-                (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
+                (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps || isCascadeStreaming)) ||
                 (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
             )
         val activeFloatingPillTitle: String? = when {
@@ -1552,7 +1552,24 @@ fun CascadeChatScreen(
                     }
                 }
             } else if (!coordinator.isVerificationMode && displayItems.isEmpty()) {
-                if (!isShowingHistoryLoadPill) {
+                if (isShowingHistoryLoadPill) {
+                    if (isCascadeStreaming) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp, vertical = 56.dp),
+                            contentAlignment = Alignment.TopStart,
+                        ) {
+                            AntigravityWorkingIndicator(
+                                text = tr("Working…", "处理中…"),
+                                animated = !coordinator.isVerificationMode,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag("chat-inline-working-indicator"),
+                            )
+                        }
+                    }
+                } else {
                     val knownStepCount = activeSummary?.stepCount ?: 0
                     Box(
                         modifier = Modifier

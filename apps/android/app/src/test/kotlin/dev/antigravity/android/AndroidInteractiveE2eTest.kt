@@ -6305,6 +6305,92 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun androidProjectionStoragePeekAndRemoveStepsAndRunningEmptyChatShowsWorking() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val storage = dev.antigravity.android.core.platform.AndroidProjectionStorage(context)
+        val draftId = "cascade-new-android-cache-test"
+        val realId = "srv-android-cache-test"
+        val userStep = dev.antigravity.shared.model.CascadeStep(
+            cascadeId = realId,
+            stepIndex = 0,
+            type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            userInput = "Android cache round-trip prompt",
+        )
+        kotlinx.coroutines.runBlocking {
+            storage.saveSteps(draftId, listOf(userStep.copy(cascadeId = draftId)))
+            storage.saveSteps(realId, listOf(userStep))
+            assertEquals("Android cache round-trip prompt", storage.peekCachedSteps(realId)?.firstOrNull()?.userInput)
+            storage.removeSteps(draftId)
+            assertEquals(null, storage.peekCachedSteps(draftId))
+            assertTrue(storage.loadSteps(draftId).isEmpty())
+            assertEquals(1, storage.loadSteps(realId).size)
+        }
+
+        // Verify running conversation with only internal non-renderable step shows Working + loading pill (never blank / No visible messages)
+        val coordinator = AntigravityCoreCoordinator(
+            secretStore = dev.antigravity.shared.platform.InMemorySecretStore(),
+            networkMonitor = dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor(),
+            powerStateProvider = dev.antigravity.shared.platform.StaticPowerStateProvider(),
+            preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            val runningCid = "srv-running-internal-only"
+            coordinator.conversationSyncStore.upsertSummary(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = runningCid,
+                    title = "Active Internal Only",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                    stepCount = 1,
+                    originInstanceUuid = "inst-1",
+                    originHostName = "dev-mac",
+                ),
+            )
+            coordinator.chatStore.setActiveCascade(runningCid)
+            coordinator.chatStore.injectDebugSteps(
+                listOf(
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = runningCid,
+                        stepIndex = 0,
+                        type = dev.antigravity.shared.model.CortexStepType.CHECKPOINT,
+                        status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                    ),
+                ),
+            )
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("chat-empty-history-card").fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking {
+                storage.removeSteps(realId)
+                coordinator.close()
+            }
+        }
+    }
+
+    @Test
     fun atc71_unsentNewConversationDraftIsHiddenFromSidebarDrawerUntilFirstMessageSent() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,

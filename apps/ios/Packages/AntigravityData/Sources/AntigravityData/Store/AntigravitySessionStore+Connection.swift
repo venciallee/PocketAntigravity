@@ -341,24 +341,38 @@ extension AntigravitySessionStore {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
 
-            // Warm persisted trajectory steps only for recent & unhydrated conversations (up to 8)
-            // so launch remains instant (<10ms) without blocking the projection actor with mass decodes.
+            // Warm persisted trajectory steps for recent & active conversations (up to 24)
+            // so tapping recent/running/pinned conversations renders immediately on Frame 0.
+            let maxWarmCount = 24
             var idsToWarm: [String] = []
             var seenWarm = Set<String>()
             if !activeCascadeId.isEmpty, seenWarm.insert(activeCascadeId).inserted {
                 idsToWarm.append(activeCascadeId)
             }
+            for s in hydratedSummaries where !s.isArchived
+                && (s.status == .inProgress || s.status == .pending || s.status == .waiting || s.status == .blocked) {
+                if seenWarm.insert(s.cascadeId).inserted {
+                    idsToWarm.append(s.cascadeId)
+                }
+                if idsToWarm.count >= maxWarmCount { break }
+            }
+            for s in hydratedSummaries where !s.isArchived && s.isPinned {
+                if seenWarm.insert(s.cascadeId).inserted {
+                    idsToWarm.append(s.cascadeId)
+                }
+                if idsToWarm.count >= maxWarmCount { break }
+            }
             for s in hydratedSummaries where s.needsTitleHydration {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 8 { break }
+                if idsToWarm.count >= maxWarmCount { break }
             }
             for s in hydratedSummaries where !s.isArchived {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 8 { break }
+                if idsToWarm.count >= maxWarmCount { break }
             }
             if !idsToWarm.isEmpty {
                 if deferStepWarmup {
@@ -1723,6 +1737,7 @@ extension AntigravitySessionStore {
     public func suspendNetworkingForBackground() {
         guard !isVerificationMode else { return }
         guard !isNetworkingSuspended else { return }
+        flushPendingStepsPersistence()
         isNetworkingSuspended = true
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
