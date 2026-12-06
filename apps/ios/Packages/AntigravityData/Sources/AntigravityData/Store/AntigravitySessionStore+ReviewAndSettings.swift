@@ -1805,28 +1805,126 @@ extension AntigravitySessionStore {
         cascadeId: String,
         title: String,
         previousStatus: CortexStepStatus,
-        newStatus: CortexStepStatus
+        newStatus: CortexStepStatus,
+        stepCount: Int = 1,
+        pendingActionPreview: String? = nil
     ) {
+        guard !isVerificationMode else { return }
         let wasManualStop = manuallyCancelledCascadeIds.contains(cascadeId)
-        if NotificationPolicy.shouldNotify(
+            || manuallyCancelledCascadeIds.contains(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0, cascadeId) })
+        if wasManualStop && (newStatus == .cancelled || newStatus == .done || newStatus == .unspecified) {
+            manuallyCancelledCascadeIds = manuallyCancelledCascadeIds.filter {
+                $0 != cascadeId && !AntigravityCloudDetector.matchesCascadeIdentifier($0, cascadeId)
+            }
+        }
+        guard NotificationPolicy.shouldNotify(
             previousStatus: previousStatus,
             newStatus: newStatus,
             wasManuallyCancelled: wasManualStop,
             preferences: appearancePreferences
-        ) {
-            let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
-            let body: String
-            switch newStatus {
-            case .waiting, .blocked:
-                body = isZh ? "\(title) 需要你确认后继续" : "Approval or input required in \(title)"
-            case .done, .unspecified:
-                body = isZh ? "\(title) 已完成" : "Agent finished working on \(title)"
-            case .error:
-                body = isZh ? "\(title) 执行出错" : "Run encountered an error in \(title)"
-            default:
-                body = isZh ? "\(title) 状态已更新" : "Status updated in \(title)"
+        ) else {
+            if newStatus != .waiting && newStatus != .blocked {
+                lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: cascadeId)
             }
-            lastNotificationEvent = (id: UUID().uuidString, title: title, body: body, cascadeId: cascadeId)
+            return
+        }
+
+        let summary = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })
+        let waitingStep = stepsByCascadeId[cascadeId]?.last(where: {
+            $0.status == .waiting || $0.status == .blocked
+        })
+        let resolvedPreview: String? = [
+            pendingActionPreview,
+            waitingStep?.runCommand?.proposedCommandLine,
+            waitingStep?.runCommand?.commandLine,
+            waitingStep?.effectiveRequestedInteraction?.runCommand?.proposedCommandLine,
+            waitingStep?.effectiveRequestedInteraction?.askQuestion?.question,
+            waitingStep?.effectiveRequestedInteraction?.permission.map { "\($0.action)(\($0.target))" },
+            waitingStep?.effectiveRequestedInteraction?.rawSummary,
+            summary?.pendingInteractionTitle
+        ]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+
+        let signature = "\(newStatus.jsonName)|\(stepCount)|\(resolvedPreview ?? "")"
+        if lastNotifiedAlertSignatureByCascadeId[cascadeId] == signature {
+            return
+        }
+        lastNotifiedAlertSignatureByCascadeId[cascadeId] = signature
+
+        let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        let isApproval = (newStatus == .waiting || newStatus == .blocked)
+        let body: String
+        switch newStatus {
+        case .waiting, .blocked:
+            if let resolvedPreview, !resolvedPreview.isEmpty {
+                body = isZh ? "需要你确认：\(resolvedPreview)" : "Confirmation required: \(resolvedPreview)"
+            } else {
+                body = isZh ? "\(title) 需要你确认后继续" : "Approval or input required in \(title)"
+            }
+        case .done, .unspecified:
+            body = isZh ? "\(title) 已完成" : "Agent finished working on \(title)"
+        case .error:
+            body = isZh ? "\(title) 执行出错" : "Run encountered an error in \(title)"
+        default:
+            body = isZh ? "\(title) 状态已更新" : "Status updated in \(title)"
+        }
+        let eventId = UUID().uuidString
+        let resolvedStepIndex = waitingStep?.stepIndex ?? max(1, summary?.currentStepIndex ?? stepCount)
+        let resolvedTotalSteps = max(summary?.totalSteps ?? 1, resolvedStepIndex)
+        let structuredEvent = LocalNotificationEvent(
+            id: eventId,
+            cascadeId: cascadeId,
+            title: title,
+            body: body,
+            newStatus: newStatus,
+            isApproval: isApproval,
+            stepIndex: resolvedStepIndex,
+            totalSteps: resolvedTotalSteps,
+            pendingActionPreview: resolvedPreview
+        )
+        lastNotificationEvent = (id: eventId, title: title, body: body, cascadeId: cascadeId)
+        onLocalNotificationEvent?(structuredEvent)
+    }
+
+    internal func isActivelyViewingCascadeInForeground(_ cascadeId: String) -> Bool {
+        guard isAppInForeground else { return false }
+        if case .cascadeChat(let openId) = activeRoute, !openId.isEmpty {
+            return openId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(openId, cascadeId)
+        }
+        return false
+    }
+
+    internal func processSummaryNotificationTransitions(
+        _ transitions: [(previous: CascadeSummary?, updated: CascadeSummary)]
+    ) {
+        guard !isVerificationMode, !transitions.isEmpty else { return }
+        for item in transitions {
+            let updated = item.updated
+            guard !updated.isArchived else { continue }
+            let cid = updated.cascadeId
+            guard !cid.isEmpty else { continue }
+            let prevStatus: CortexStepStatus
+            if let previous = item.previous {
+                guard previous.status != updated.status else { continue }
+                prevStatus = previous.status
+            } else {
+                guard updated.status == .waiting || updated.status == .blocked else { continue }
+                prevStatus = .inProgress
+            }
+            if isActivelyViewingCascadeInForeground(cid) {
+                continue
+            }
+            evaluateNotificationTransition(
+                cascadeId: cid,
+                title: updated.title,
+                previousStatus: prevStatus,
+                newStatus: updated.status,
+                stepCount: updated.stepCount,
+                pendingActionPreview: updated.pendingInteractionTitle
+            )
         }
     }
 

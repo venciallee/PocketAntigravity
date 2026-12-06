@@ -26,6 +26,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1882,6 +1883,166 @@ class ExtendedDomainStoresTest {
         )
         assertFalse(convFail.succeeded)
         assertEquals(AgentPermissionPreset.TURBO, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
+    }
+
+    @Test
+    fun coordinatorEmitsApprovalNotificationEventsAcrossStreamBatchAndBackgroundStates() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val emitted = mutableListOf<dev.antigravity.shared.model.ConversationNotificationEvent>()
+        val collectJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            coordinator.notificationEvents.collect { emitted.add(it) }
+        }
+
+        val runningA = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-a",
+            title = "Deploy Staging",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 3,
+        )
+        val runningB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-b",
+            title = "Run Migration",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 5,
+        )
+        coordinator.conversationSyncStore.updateSummaries { listOf(runningA, runningB) }
+
+        // 1. Two conversations transitioning IN_PROGRESS -> WAITING in the same stream batch must BOTH emit
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningA.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 4,
+                        pendingInteractionTitle = "git push origin main",
+                    ),
+                    runningB.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 6,
+                        pendingInteractionTitle = "sqlx migrate run",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size)
+        assertEquals(setOf("cas-notif-a", "cas-notif-b"), emitted.map { it.cascadeId }.toSet())
+        assertTrue(emitted.all { it.isApproval })
+        assertEquals("git push origin main", emitted.first { it.cascadeId == "cas-notif-a" }.pendingActionPreview)
+
+        // 2. Duplicate stream snapshot for the exact same waiting step must NOT re-emit
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningA.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 4,
+                        pendingInteractionTitle = "git push origin main",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size)
+
+        // 3. Open conversation in FOREGROUND suppresses alert; same conversation in BACKGROUND MUST emit
+        val runningC = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-notif-c",
+            title = "Active Foreground Chat",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 2,
+        )
+        coordinator.conversationSyncStore.upsertSummary(runningC)
+        coordinator.chatStore.setActiveCascade("cas-notif-c")
+        coordinator.setAppForeground(true)
+
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 3,
+                        pendingInteractionTitle = "npm publish",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, emitted.size, "Actively viewed foreground chat should not fire a redundant alert")
+
+        // Return to IN_PROGRESS, move app to background, then transition to WAITING -> must alert!
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                        stepCount = 4,
+                    ),
+                ),
+            ),
+        )
+        coordinator.setAppForeground(false)
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningC.copy(
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 5,
+                        pendingInteractionTitle = "npm publish",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(3, emitted.size, "Backgrounded app must still emit approval alert for active chat")
+        assertEquals("cas-notif-c", emitted.last().cascadeId)
+        assertTrue(emitted.last().isApproval)
+
+        // 4. Brand-new Desktop conversation arriving already in WAITING must alert
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    dev.antigravity.shared.model.CascadeSummary(
+                        cascadeId = "cas-desktop-new-wait",
+                        title = "Desktop PR Merge",
+                        projectSlug = "sample-svc",
+                        workspaceUri = "file:///Users/dev/sample-svc",
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 7,
+                        pendingInteractionTitle = "gh pr merge 42 --squash",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(4, emitted.size)
+        assertEquals("cas-desktop-new-wait", emitted.last().cascadeId)
+
+        // 5. Manual cancel suppresses completion alert when suppressManualStopNotification is enabled
+        val runningD = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-manual-stop-d",
+            title = "Manual Stop Run",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 2,
+        )
+        coordinator.conversationSyncStore.upsertSummary(runningD)
+        coordinator.cancelActiveTurn("cas-manual-stop-d")
+        coordinator.conversationSyncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    runningD.copy(status = dev.antigravity.shared.model.CortexStepStatus.DONE, stepCount = 3),
+                ),
+            ),
+        )
+        assertEquals(4, emitted.size, "Manually cancelled turn must not emit a completion alert")
+
+        collectJob.cancel()
     }
 
     @Test

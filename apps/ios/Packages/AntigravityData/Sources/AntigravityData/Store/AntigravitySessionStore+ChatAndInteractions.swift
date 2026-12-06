@@ -1478,6 +1478,7 @@ extension AntigravitySessionStore {
         optimisticActiveUntilByCascadeId.removeValue(forKey: cascadeId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: cascadeId)
         manuallyCancelledCascadeIds.insert(cascadeId)
+        lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: cascadeId)
         if var currentSteps = stepsByCascadeId[cascadeId] {
             for i in currentSteps.indices where currentSteps[i].status == .inProgress || currentSteps[i].status == .pending || currentSteps[i].status == .waiting {
                 currentSteps[i].status = .cancelled
@@ -1559,10 +1560,85 @@ extension AntigravitySessionStore {
         resolveWaitingStep(stepIndex: resolvedStepIndex, decision: .reject)
     }
 
+    /// Resolves a notification quick action (`Allow` / `Deny`) even when steps for `cascadeId`
+    /// have not yet been loaded into memory, falling back to opening the conversation if still unavailable.
+    public func resolveNotificationApprovalAction(
+        cascadeId: String,
+        stepIndex: Int?,
+        allow: Bool
+    ) async {
+        let targetCid = cascadeId.isEmpty ? activeCascadeId : cascadeId
+        guard !targetCid.isEmpty else { return }
+        if activeCascadeId != targetCid {
+            selectCascade(targetCid)
+        }
+        let findTargetStepIndex: () -> Int? = { [weak self] in
+            guard let self else { return nil }
+            let loaded = self.stepsByCascadeId[targetCid] ?? []
+            if let stepIndex, loaded.contains(where: { $0.stepIndex == stepIndex && ($0.status == .waiting || $0.status == .blocked) }) {
+                return stepIndex
+            }
+            if let waiting = loaded.last(where: { ($0.status == .waiting || $0.status == .blocked) && $0.effectiveRequestedInteraction != nil }) {
+                return waiting.stepIndex
+            }
+            if let stepIndex, loaded.contains(where: { $0.stepIndex == stepIndex }) {
+                return stepIndex
+            }
+            return self.pendingWaitingStep?.stepIndex
+        }
+        if let resolved = findTargetStepIndex() {
+            if allow {
+                approveWaitingCommandWithFaceID(stepIndex: resolved)
+            } else {
+                denyWaitingCommand(stepIndex: resolved)
+            }
+            return
+        }
+        // Steps were not loaded yet (background conversation) — fetch once and retry.
+        if let engine = kmpEngine {
+            let summary = summaries.first(where: { $0.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, targetCid) })
+            let isCloud = resolveEffectiveCloudRuntime(for: targetCid, summary: summary)
+            if let fetched = try? await engine.forceSyncSteps(
+                cascadeId: targetCid,
+                knownStepCount: summary?.stepCount ?? 0,
+                isCloud: isCloud,
+                instanceUuidOverride: summary?.originInstanceUuid
+            ), !fetched.isEmpty {
+                stepsByCascadeId[targetCid] = fetched
+                if activeCascadeId == targetCid {
+                    activeSteps = fetched
+                }
+            }
+        } else if let client = rpcClient {
+            let summary = summaries.first(where: { $0.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, targetCid) })
+            let isCloud = resolveEffectiveCloudRuntime(for: targetCid, summary: summary)
+            if let fetched = try? await client.fetchAllTrajectorySteps(
+                cascadeId: targetCid,
+                isCloud: isCloud,
+                instanceUuidOverride: summary?.originInstanceUuid
+            ), !fetched.isEmpty {
+                stepsByCascadeId[targetCid] = fetched
+                if activeCascadeId == targetCid {
+                    activeSteps = fetched
+                }
+            }
+        }
+        if let resolved = findTargetStepIndex() {
+            if allow {
+                approveWaitingCommandWithFaceID(stepIndex: resolved)
+            } else {
+                denyWaitingCommand(stepIndex: resolved)
+            }
+        } else {
+            activeRoute = .cascadeChat(targetCid)
+        }
+    }
+
     public func resolveWaitingStep(
         stepIndex: Int,
         decision: InteractionDecision
     ) {
+        lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
         guard var steps = stepsByCascadeId[activeCascadeId],
               let idx = steps.firstIndex(where: { $0.stepIndex == stepIndex }) else {
             return
