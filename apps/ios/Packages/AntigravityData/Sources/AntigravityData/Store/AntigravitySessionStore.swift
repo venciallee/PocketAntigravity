@@ -140,7 +140,18 @@ public final class AntigravitySessionStore {
     public var includeSideQuestionInSlashMenu: Bool = false
 
     // MARK: - Active Trajectory & Message List State (`UE07`)
-    public var activeCascadeId: String
+    public var activeCascadeId: String {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            let oldKey = Self.canonicalDraftCascadeKey(oldValue)
+            let newKey = Self.canonicalDraftCascadeKey(activeCascadeId)
+            guard oldKey != newKey else { return }
+            guard pendingDraftConversation == nil else { return }
+            withSuppressedDraftPersistence {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
             displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
@@ -157,7 +168,22 @@ public final class AntigravitySessionStore {
     public static let defaultAutomationGuidedPrompt = "Guide me through creating an automated task"
     public var pendingDraftConversation: PendingDraftConversation? = nil
     public var composerWorkflowCommand: String? = nil
-    public var composerDraftText: String = ""
+    public var homeDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistHomeDraftIfNeeded(homeDraftText)
+        }
+    }
+    public var composerDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistActiveConversationDraftIfNeeded(composerDraftText)
+        }
+    }
+    public internal(set) var draftsByCascadeId: [String: String] = [:]
+    internal var draftCascadeOrder: [String] = []
+    @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
+    @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
     public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
 
@@ -189,6 +215,9 @@ public final class AntigravitySessionStore {
     internal static let remotePermissionDefaultsKey = "antigravity.ios.permissionPreset.remote"
     public static let appearanceModeDefaultsKey = "antigravity.ios.appearanceMode"
     public static let appLanguageDefaultsKey = "antigravity.ios.appLanguage"
+    internal static let composerDraftsDefaultsKey = "antigravity.ios.composerDrafts.v1"
+    internal static let maxPersistedDraftConversations = 50
+    internal static let maxPersistedDraftLength = 16_000
     internal var hasModifiedAppearanceModeInSession: Bool = false
     internal var hasModifiedLanguageInSession: Bool = false
     internal var hasModifiedDisplayOptionsInSession: Bool = false
@@ -472,6 +501,9 @@ public final class AntigravitySessionStore {
     }
 
     public var isLoadingSteps: Bool = false
+    public var isSyncingLatestSteps: Bool = false
+    /// Cascade identifier currently running an active (non-sleeping) foreground step sync.
+    public var inFlightStepSyncCascadeId: String? = nil
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
@@ -672,6 +704,8 @@ public final class AntigravitySessionStore {
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var lastStepsPersistedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var lastPersistedStepCountByCascadeId: [String: Int] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
     internal var localSummaryStreamTasks: [String: Task<Void, Never>] = [:]
@@ -679,7 +713,13 @@ public final class AntigravitySessionStore {
     internal var hasReceivedLocalStreamEvent: Bool = false
     internal var hasReceivedCloudStreamEvent: Bool = false
     internal var summaryPollingTask: Task<Void, Never>? = nil
-    internal var stepPollingTask: Task<Void, Never>? = nil
+    internal var stepPollingTask: Task<Void, Never>? = nil {
+        didSet {
+            if stepPollingTask == nil, inFlightStepSyncCascadeId != nil {
+                inFlightStepSyncCascadeId = nil
+            }
+        }
+    }
     internal var conversationPreloadTask: Task<Void, Never>? = nil
     internal var conversationPreloadQueue: [String] = []
     internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
@@ -782,8 +822,12 @@ public final class AntigravitySessionStore {
         remoteSteps: [CascadeStep]
     ) -> [CascadeStep] {
         guard !remoteSteps.isEmpty, !cascadeId.isEmpty else { return remoteSteps }
+        let mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous: stepsByCascadeId[cascadeId] ?? [],
+            incoming: remoteSteps
+        )
         guard let pendingList = pendingOptimisticTurnsByCascadeId[cascadeId], !pendingList.isEmpty else {
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         let now = Date()
@@ -793,43 +837,53 @@ public final class AntigravitySessionStore {
         }
         guard !validPending.isEmpty else {
             pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         var consumedRemoteStepIndices = Set<Int>()
+        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
             let isConfirmedOnServer: Bool
             if turn.baselineMaxStepIndex >= 0 {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.stepIndex > turn.baselineMaxStepIndex
                         && remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    let remoteStartsAfterBaseline = (remoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
-                    let postSteps = remoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
+                    let remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
+                    let postSteps = mediaPreservedRemoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
                     isConfirmedOnServer = remoteStartsAfterBaseline
                         && postSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else if turn.isBrandNewSession {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    isConfirmedOnServer = remoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                    isConfirmedOnServer = mediaPreservedRemoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else {
-                if let matchingUser = remoteSteps.last(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.last(where: { remote in
                     remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                         && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
                     isConfirmedOnServer = false
@@ -841,6 +895,15 @@ public final class AntigravitySessionStore {
             }
         }
 
+        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+            ? mediaPreservedRemoteSteps
+            : mediaPreservedRemoteSteps.map { remote in
+                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
+                var copy = remote
+                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
+                return copy
+            }
+
         if remainingPending.count != pendingList.count {
             if remainingPending.isEmpty {
                 pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
@@ -849,11 +912,11 @@ public final class AntigravitySessionStore {
             }
         }
         guard !remainingPending.isEmpty else {
-            return remoteSteps
+            return enrichedRemoteSteps
         }
 
-        var nextIdx = (remoteSteps.map(\.stepIndex).max() ?? -1) + 1
-        var merged = remoteSteps
+        var nextIdx = (enrichedRemoteSteps.map(\.stepIndex).max() ?? -1) + 1
+        var merged = enrichedRemoteSteps
         merged.reserveCapacity(remoteSteps.count + remainingPending.count)
         for turn in remainingPending {
             var copy = turn.step
@@ -883,10 +946,7 @@ public final class AntigravitySessionStore {
         kmpLiveChatStreamTask?.cancel()
         kmpLiveChatStreamTask = nil
         kmpEngine?.stopLiveChatStream()
-        for task in liveStepPersistDebounceTasks.values {
-            task.cancel()
-        }
-        liveStepPersistDebounceTasks.removeAll()
+        flushPendingStepsPersistence()
         for task in localSummaryStreamTasks.values {
             task.cancel()
         }
@@ -898,6 +958,7 @@ public final class AntigravitySessionStore {
     }
 
     public func stopLiveChatStream() {
+        flushPendingStepsPersistence(for: activeCascadeId)
         kmpEngine?.stopLiveChatStream()
     }
 
@@ -1165,8 +1226,13 @@ public final class AntigravitySessionStore {
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
                 let isTailFirstPartialSlice = !update.isSnapshotComplete
                     && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice && self.isLoadingSteps {
-                    self.isLoadingSteps = false
+                if !isTailFirstPartialSlice {
+                    if self.isLoadingSteps {
+                        self.isLoadingSteps = false
+                    }
+                    if self.isSyncingLatestSteps {
+                        self.isSyncingLatestSteps = false
+                    }
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
                     || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))
@@ -1301,17 +1367,77 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func markStepsPersistedToDisk(_ steps: [CascadeStep], for cascadeId: String, at date: Date = Date()) {
+        guard !cascadeId.isEmpty else { return }
+        lastStepsPersistedAtByCascadeId[cascadeId] = date
+        lastPersistedStepCountByCascadeId[cascadeId] = steps.count
+    }
+
+    internal func flushPendingStepsPersistence(for cascadeId: String? = nil) {
+        guard !isVerificationMode else { return }
+        var targets = Set<String>()
+        if let cascadeId, !cascadeId.isEmpty {
+            if let pendingTask = liveStepPersistDebounceTasks.removeValue(forKey: cascadeId) {
+                pendingTask.cancel()
+                targets.insert(cascadeId)
+            } else if let steps = stepsByCascadeId[cascadeId], !steps.isEmpty,
+                      !cascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(cascadeId) {
+                let lastCount = lastPersistedStepCountByCascadeId[cascadeId]
+                if lastCount == nil || lastCount != steps.count {
+                    targets.insert(cascadeId)
+                }
+            }
+        } else {
+            for (cid, task) in liveStepPersistDebounceTasks {
+                task.cancel()
+                targets.insert(cid)
+            }
+            liveStepPersistDebounceTasks.removeAll()
+            if !activeCascadeId.isEmpty,
+               !activeCascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(activeCascadeId),
+               let active = stepsByCascadeId[activeCascadeId], !active.isEmpty {
+                targets.insert(activeCascadeId)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let storeRef = projectionStore
+        let now = Date()
+        for cid in targets {
+            guard let steps = stepsByCascadeId[cid], !steps.isEmpty else { continue }
+            markStepsPersistedToDisk(steps, for: cid, at: now)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cid)
+            }
+        }
+    }
+
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
+        let now = Date()
+        let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
+        let prevTime = lastStepsPersistedAtByCascadeId[cascadeId]
+        // Persist immediately on completion, first write for this conversation, step-count increase,
+        // or periodic 2s checkpoint so continuous streaming frames never starve disk persistence.
+        let shouldFlushNow = immediate
+            || prevCount == nil
+            || prevCount != steps.count
+            || (prevTime.map { now.timeIntervalSince($0) >= 2.0 } ?? true)
         let storeRef = projectionStore
-        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
-            if !immediate {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if shouldFlushNow {
+            markStepsPersistedToDisk(steps, for: cascadeId, at: now)
+            liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cascadeId)
             }
+            return
+        }
+        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
             await storeRef.saveProjectedSteps(steps, for: cascadeId)
             await MainActor.run {
+                self?.markStepsPersistedToDisk(steps, for: cascadeId)
                 self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }
@@ -1602,6 +1728,197 @@ public final class AntigravitySessionStore {
         kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
     }
 
+    // MARK: - Persistent Composer Drafts (Home + Per-Conversation)
+
+    private struct PersistedConversationDraft: Codable, Sendable, Equatable {
+        let id: String
+        let text: String
+    }
+
+    private struct PersistedComposerDraftsPayload: Codable, Sendable, Equatable {
+        let home: String?
+        let conversations: [PersistedConversationDraft]?
+    }
+
+    internal static func canonicalDraftCascadeKey(_ cascadeId: String) -> String {
+        AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+    }
+
+    private static func normalizePersistedDraft(_ text: String?) -> String? {
+        guard let text else { return nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if text.count > maxPersistedDraftLength {
+            return String(text.prefix(maxPersistedDraftLength))
+        }
+        return text
+    }
+
+    public func savedDraft(forCascadeId cascadeId: String) -> String {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return "" }
+        return draftsByCascadeId[key] ?? ""
+    }
+
+    internal func withSuppressedDraftPersistence(_ body: () -> Void) {
+        let previous = isApplyingPersistedDraftMutation
+        isApplyingPersistedDraftMutation = true
+        defer { isApplyingPersistedDraftMutation = previous }
+        body()
+    }
+
+    internal func hydratePersistedComposerDrafts() {
+        guard !isVerificationMode else { return }
+        guard let raw = preferencesStore.string(forKey: Self.composerDraftsDefaultsKey),
+              let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(PersistedComposerDraftsPayload.self, from: data) else {
+            withSuppressedDraftPersistence {
+                homeDraftText = ""
+                lastPersistedHomeDraft = nil
+                draftsByCascadeId = [:]
+                draftCascadeOrder = []
+                if pendingDraftConversation == nil {
+                    composerDraftText = ""
+                }
+            }
+            return
+        }
+        let normalizedHome = Self.normalizePersistedDraft(payload.home)
+        var loadedMap: [String: String] = [:]
+        var loadedOrder: [String] = []
+        for entry in payload.conversations ?? [] {
+            let key = Self.canonicalDraftCascadeKey(entry.id)
+            guard !key.isEmpty, let value = Self.normalizePersistedDraft(entry.text) else { continue }
+            if loadedMap[key] != nil {
+                loadedOrder.removeAll { $0 == key }
+            }
+            loadedMap[key] = value
+            loadedOrder.append(key)
+        }
+        while loadedOrder.count > Self.maxPersistedDraftConversations {
+            let eldest = loadedOrder.removeFirst()
+            loadedMap.removeValue(forKey: eldest)
+        }
+        withSuppressedDraftPersistence {
+            homeDraftText = normalizedHome ?? ""
+            lastPersistedHomeDraft = normalizedHome
+            draftsByCascadeId = loadedMap
+            draftCascadeOrder = loadedOrder
+            if pendingDraftConversation == nil {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
+
+    internal func persistHomeDraftIfNeeded(_ text: String) {
+        let normalized = Self.normalizePersistedDraft(text)
+        guard normalized != lastPersistedHomeDraft else { return }
+        lastPersistedHomeDraft = normalized
+        guard !isVerificationMode else { return }
+        persistComposerDraftsToPreferences()
+    }
+
+    internal func persistActiveConversationDraftIfNeeded(_ text: String) {
+        guard pendingDraftConversation == nil else { return }
+        let key = Self.canonicalDraftCascadeKey(activeCascadeId)
+        guard !key.isEmpty else { return }
+        let normalized = Self.normalizePersistedDraft(text)
+        let didChange: Bool
+        if let normalized {
+            if draftsByCascadeId[key] == normalized && draftCascadeOrder.last == key {
+                didChange = false
+            } else {
+                draftsByCascadeId[key] = normalized
+                draftCascadeOrder.removeAll { $0 == key }
+                draftCascadeOrder.append(key)
+                while draftCascadeOrder.count > Self.maxPersistedDraftConversations {
+                    let eldest = draftCascadeOrder.removeFirst()
+                    draftsByCascadeId.removeValue(forKey: eldest)
+                }
+                didChange = true
+            }
+        } else {
+            if draftsByCascadeId.removeValue(forKey: key) != nil {
+                draftCascadeOrder.removeAll { $0 == key }
+                didChange = true
+            } else {
+                didChange = false
+            }
+        }
+        if didChange && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func migrateDraft(from oldId: String, to newId: String) {
+        let oldKey = Self.canonicalDraftCascadeKey(oldId)
+        let newKey = Self.canonicalDraftCascadeKey(newId)
+        guard !oldKey.isEmpty, oldKey != newKey else { return }
+        guard let carried = draftsByCascadeId.removeValue(forKey: oldKey) else { return }
+        draftCascadeOrder.removeAll { $0 == oldKey }
+        if !newKey.isEmpty && draftsByCascadeId[newKey] == nil {
+            draftsByCascadeId[newKey] = carried
+            draftCascadeOrder.removeAll { $0 == newKey }
+            draftCascadeOrder.append(newKey)
+        }
+        if !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    public func removeDraft(forCascadeId cascadeId: String) {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return }
+        let removed = draftsByCascadeId.removeValue(forKey: key) != nil
+        if removed {
+            draftCascadeOrder.removeAll { $0 == key }
+        }
+        if Self.canonicalDraftCascadeKey(activeCascadeId) == key && pendingDraftConversation == nil {
+            withSuppressedDraftPersistence {
+                composerDraftText = ""
+            }
+        }
+        if removed && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func clearAllComposerDrafts(clearPersisted: Bool) {
+        withSuppressedDraftPersistence {
+            homeDraftText = ""
+            lastPersistedHomeDraft = nil
+            composerDraftText = ""
+            draftsByCascadeId = [:]
+            draftCascadeOrder = []
+        }
+        if clearPersisted && !isVerificationMode {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+        }
+    }
+
+    private func persistComposerDraftsToPreferences() {
+        let normalizedHome = Self.normalizePersistedDraft(homeDraftText)
+        lastPersistedHomeDraft = normalizedHome
+        let orderedEntries: [PersistedConversationDraft] = draftCascadeOrder.compactMap { key in
+            guard let value = draftsByCascadeId[key],
+                  let normalized = Self.normalizePersistedDraft(value) else {
+                return nil
+            }
+            return PersistedConversationDraft(id: key, text: normalized)
+        }
+        if normalizedHome == nil && orderedEntries.isEmpty {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+            return
+        }
+        let payload = PersistedComposerDraftsPayload(
+            home: normalizedHome,
+            conversations: Array(orderedEntries.suffix(Self.maxPersistedDraftConversations))
+        )
+        if let data = try? JSONEncoder().encode(payload),
+           let json = String(data: data, encoding: .utf8) {
+            preferencesStore.set(json, forKey: Self.composerDraftsDefaultsKey)
+        }
+    }
+
     internal func recordPendingPinOverride(
         cascadeId: String,
         isPinned: Bool,
@@ -1829,7 +2146,10 @@ public final class AntigravitySessionStore {
         store.selectedDiffLineNumber = nil
         store.availableGitHubRepos = []
         store.composerAttachments = []
-        store.composerDraftText = ""
+        store.withSuppressedDraftPersistence {
+            store.composerDraftText = ""
+        }
+        store.hydratePersistedComposerDrafts()
         store.permissionRules = []
         store.connectionStatusText = "Not Connected"
         if let rawLocal = store.preferencesStore.string(forKey: Self.localPermissionDefaultsKey),

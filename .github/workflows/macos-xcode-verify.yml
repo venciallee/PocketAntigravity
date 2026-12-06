@@ -1,13 +1,8 @@
-name: macOS Xcode & iOS Simulator E2E Verification
+name: macOS Xcode & iOS Fast PR Verification (Compile + Swift Tests; Opt-in Full E2E)
 
 on:
-  push:
-    branches: [main, "release/**"]
-    tags: ["v*", "release-*"]
   pull_request:
     branches: [main, "release/**"]
-  release:
-    types: [created, published, prereleased, edited]
   workflow_dispatch:
     inputs:
       verification_mode:
@@ -20,6 +15,8 @@ on:
           - release
           - auto
 
+permissions: {}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,15 +26,19 @@ jobs:
     name: Impact Analysis + Fast Gates (DocSync, Compat Guardrails, Live RPC, ESDD)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       is_release: ${{ steps.plan.outputs.is_release }}
+      pr_fast: ${{ steps.plan.outputs.pr_fast }}
       needs_macos: ${{ steps.plan.outputs.needs_macos }}
       run_gate1: ${{ steps.plan.outputs.run_gate1 }}
       run_compat_guardrails: ${{ steps.plan.outputs.run_compat_guardrails }}
       run_gate2_live_rpc: ${{ steps.plan.outputs.run_gate2_live_rpc }}
       run_gate2_v233: ${{ steps.plan.outputs.run_gate2_v233 }}
       run_gate3_ios_build: ${{ steps.plan.outputs.run_gate3_ios_build }}
+      run_ios_device_build: ${{ steps.plan.outputs.run_ios_device_build }}
       ios_simulator_mode: ${{ steps.plan.outputs.ios_simulator_mode }}
       run_live_app_rpc: ${{ steps.plan.outputs.run_live_app_rpc }}
       run_kmp_full_release: ${{ steps.plan.outputs.run_kmp_full_release }}
@@ -47,24 +48,30 @@ jobs:
 
     steps:
       - name: Checkout repository (full history for accurate diff & version-bump detection)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Evaluate Change Scope, Blast Radius & Release Triggers
+      - name: Evaluate Change Scope, Blast Radius & PR-Fast / Release Triggers
         id: plan
         env:
+          EVENT_NAME: ${{ github.event_name }}
           VERIFICATION_MODE_INPUT: ${{ inputs.verification_mode }}
         run: |
           set -euo pipefail
           mkdir -p verification/output
+          PR_FAST_FLAG=""
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            PR_FAST_FLAG="--pr-fast"
+          fi
           python3 verification/e2e_impact_planner.py \
+            ${PR_FAST_FLAG} \
             --plan-out verification/output/e2e-plan.json \
             --github-output "$GITHUB_OUTPUT" \
             --github-step-summary "$GITHUB_STEP_SUMMARY"
 
-      - name: "[Gate 0] Script Syntax, Doc-Sync Watcher, Impact-Scoped Compat Guardrails, CR Agent & Planner Self-Test"
+      - name: "[Gate 0] Script Syntax, Doc-Sync Watcher, Compat Guardrails, Batch Gatekeeper & Planner Self-Test"
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -79,6 +86,7 @@ jobs:
             scripts/run-doc-sync-agent.py \
             scripts/prepare-cr-context.py \
             scripts/ai_doc_review.py \
+            scripts/audit-release-e2e-gaps.py \
             scripts/mac-companion-bridge.py \
             verification/mock_language_server.py \
             verification/verify-live-rpc-flow.py \
@@ -88,6 +96,7 @@ jobs:
             verification/verify_doc_hygiene.py \
             verification/verify-compat-matrix.py \
             verification/e2e_impact_planner.py \
+            verification/adaptive_batch_gatekeeper.py \
             verification/ios-simulator-runner.py \
             verification/esdd_inspector.py \
             verification/esdd-verify.py
@@ -109,19 +118,25 @@ jobs:
           fi
           python3 scripts/prepare-cr-context.py --validate-config --self-test
           python3 verification/e2e_impact_planner.py --self-test
+          python3 verification/adaptive_batch_gatekeeper.py --self-test
+          python3 scripts/audit-release-e2e-gaps.py --self-test
           bash -n scripts/sync-xcode.sh scripts/install-on-iphone.sh scripts/mac-real-env-verify.sh .githooks/post-merge .githooks/post-checkout
           bash scripts/sync-xcode.sh --self-test
 
       - name: "[Gate 2] Live Connect-RPC Flow, v2.33 Capabilities & 3-Version Compat Matrix (Legacy/Current/Future)"
         if: steps.plan.outputs.run_gate2_live_rpc == 'true' || steps.plan.outputs.run_gate2_v233 == 'true' || steps.plan.outputs.is_release == 'true'
+        env:
+          RUN_LIVE_RPC: ${{ steps.plan.outputs.run_gate2_live_rpc }}
+          RUN_V233: ${{ steps.plan.outputs.run_gate2_v233 }}
+          IS_RELEASE: ${{ steps.plan.outputs.is_release }}
         run: |
           set -euo pipefail
           mkdir -p verification/output/fast-gates
-          if [ "${{ steps.plan.outputs.run_gate2_live_rpc }}" = "true" ] || [ "${{ steps.plan.outputs.is_release }}" = "true" ]; then
+          if [ "${RUN_LIVE_RPC}" = "true" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 verification/verify-live-rpc-flow.py 2>&1 | tee verification/output/fast-gates/live-rpc-flow.log
             python3 verification/verify-compat-matrix.py 2>&1 | tee verification/output/fast-gates/compat-matrix.log
           fi
-          if [ "${{ steps.plan.outputs.run_gate2_v233 }}" = "true" ] || [ "${{ steps.plan.outputs.is_release }}" = "true" ]; then
+          if [ "${RUN_V233}" = "true" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 verification/verify-v233-capabilities.py 2>&1 | tee verification/output/fast-gates/v233-capabilities.log
           fi
 
@@ -130,31 +145,41 @@ jobs:
         run: |
           python3 -m pip install --break-system-packages --quiet pillow wsproto || pip3 install --quiet pillow wsproto
 
-      - name: "[Gate 0b] ESDD Spec-DAG, Secret Hygiene & Impact-Scoped / Release Headless E2E"
+      - name: "[Gate 0b] ESDD Spec-DAG, Secret Hygiene & Headless Verification"
         run: |
           set -euo pipefail
           python3 verification/esdd-verify.py --plan verification/output/e2e-plan.json
 
+      - name: "[Release Audit] Incremental MR -> E2E Coverage Gap Audit"
+        if: steps.plan.outputs.is_release == 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/audit-release-e2e-gaps.py --github-step-summary "$GITHUB_STEP_SUMMARY"
+
       - name: Upload E2E Verification Plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-verification-plan
           path: verification/output/e2e-plan.json
           retention-days: 7
 
   macos-simulator-e2e:
-    name: Swift 6 XCTest + Real Simulator XCUITest & Native Screens
+    name: Swift 6 XCTest + iOS Build (PR Fast Compile / Opt-in Full Simulator E2E)
     needs: plan-and-fast-gates
     if: needs.plan-and-fast-gates.outputs.needs_macos == 'true'
     runs-on: macos-26
     timeout-minutes: 75
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download E2E Verification Plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: e2e-verification-plan
           path: verification/output
@@ -210,15 +235,18 @@ jobs:
 
       - name: Install XcodeGen & Pillow (when iOS build / screenshots needed)
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true'
+        env:
+          SIM_SCREENS_CSV: ${{ needs.plan-and-fast-gates.outputs.simulator_screens_csv }}
+          IS_RELEASE: ${{ needs.plan-and-fast-gates.outputs.is_release }}
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-          if [ -n "${{ needs.plan-and-fast-gates.outputs.simulator_screens_csv }}" ] || [ "${{ needs.plan-and-fast-gates.outputs.is_release }}" = "true" ]; then
+          if [ -n "${SIM_SCREENS_CSV}" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
           fi
 
-      - name: "[Gate 3-5] Real Simulator XCUITest UI Taps + Live App RPC + Native Screenshots"
+      - name: "[Gate 3-5] iOS Pure Compile (PR Fast) or Full Simulator XCUITest + Live App RPC + Screenshots"
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true'
         run: |
           set -euo pipefail
@@ -227,8 +255,8 @@ jobs:
           PYTHONUNBUFFERED=1 python3 verification/ios-simulator-runner.py \
             --plan verification/output/e2e-plan.json 2>&1 | tee verification/output/real-simulator/simulator-runner.log
 
-      - name: "[Gate 3b] Verify iOS Device (iphoneos arm64) Compile & Link (CODE_SIGNING_ALLOWED=NO)"
-        if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true'
+      - name: "[Gate 3b] Verify iOS Device (iphoneos arm64) Compile & Link (Full/Release only)"
+        if: needs.plan-and-fast-gates.outputs.run_ios_device_build == 'true'
         run: |
           set -euo pipefail
           xcodebuild build \
@@ -242,9 +270,9 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             2>&1 | tee verification/output/real-simulator/xcodebuild-iphoneos.log
 
-      - name: Upload Real iOS Simulator Screenshots & Verification Logs
+      - name: Upload iOS Verification Logs & Screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: real-ios-simulator-verification
           path: verification/output/real-simulator/
@@ -256,10 +284,14 @@ jobs:
     if: needs.plan-and-fast-gates.outputs.is_release == 'true'
     runs-on: macos-26
     timeout-minutes: 25
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -276,3 +308,20 @@ jobs:
           chmod +x ./gradlew
           ./gradlew jvmTest iosSimulatorArm64Test :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon
           ls -la shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
+
+      - name: "[Release Perf Baseline] Run KMP & Static Performance Verification"
+        run: |
+          set -euo pipefail
+          python3 verification/perf_verify.py \
+            --mode ci \
+            --only static,kmp \
+            --report-out verification/output/perf/macos-release-perf.json
+
+      - name: Upload Release Performance Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-perf-report-macos
+          path: verification/output/perf/macos-release-perf.json
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,22 @@
+<!--
+  Pocket AGY — Monochrome Brand Silhouette Master (Single Source of Truth)
+  Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
+  Drives iOS Tinted AppIcon, shared iOS/Watch/Extension SwiftUI brand marks,
+  Android 13+ Material You monochrome adaptive icon, and Android 24dp status-bar notification icon.
+  Tag inner inline-safe elements with data-role="core" so tiny badges (e.g., inside progress rings)
+  automatically stay in sync when you replace this icon.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <!-- Continuous 324-Degree Orbital Arc -->
+  <path data-role="ring"
+    d="M795.53 703.24 A342 342 0 1 1 853.79 500.06"
+    stroke="#FFFFFF" stroke-width="58" stroke-linecap="round" />
+
+  <!-- Central Terminal Core (`>_`) -->
+  <path data-role="core"
+    d="M392 434 L480 510 L392 586"
+    stroke="#FFFFFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
+  <line data-role="core"
+    x1="516" y1="588" x2="636" y2="588"
+    stroke="#FFFFFF" stroke-width="38" stroke-linecap="round" />
+</svg>

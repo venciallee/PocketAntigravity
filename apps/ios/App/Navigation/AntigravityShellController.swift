@@ -209,6 +209,7 @@ public struct AntigravityRootContainerView: View {
     @State private var isDraggingDrawer: Bool = false
     @State private var shellWidth: CGFloat = 393.0
     @State private var drawerAnimationGeneration: Int = 0
+    @State private var drawerDragSignpost: AntigravityPerfSignpost.IntervalState?
     #if canImport(UIKit)
     @State private var popGestureHandler = InteractivePopGestureHandler()
     @State private var sidebarGestureHandler = SidebarDrawerGestureHandler()
@@ -343,22 +344,30 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     },
                     onNewConversation: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.activeRoute = .tabRoot
                     },
                     onOpenAutomations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .automations
                         store.activeRoute = .tabRoot
                     },
                     onOpenCustomizations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openGlobalCustomizations()
                     },
                     onOpenSettings: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.activeRoute = .pairingSettings
                     },
@@ -375,6 +384,8 @@ public struct AntigravityRootContainerView: View {
                         store.selectProject(slug)
                     },
                     onOpenProjectCustomizations: { slug in
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openProjectCustomizations(projectId: slug)
                     },
@@ -492,7 +503,10 @@ public struct AntigravityRootContainerView: View {
                 animateDrawerClosed()
             }
         }
-        .onChange(of: navigationPath) { _, newPath in
+        .onChange(of: navigationPath) { oldPath, newPath in
+            if oldPath != newPath {
+                dismissKeyboard()
+            }
             syncActiveRoute(from: newPath)
         }
         .background {
@@ -651,7 +665,7 @@ public struct AntigravityRootContainerView: View {
 
     private func dismissKeyboard() {
         #if canImport(UIKit)
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        dismissActiveKeyboard()
         #endif
     }
 
@@ -754,6 +768,9 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragBegan(_ startProgress: CGFloat) {
+        if drawerDragSignpost == nil {
+            drawerDragSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.drawerDragSession)
+        }
         dismissKeyboard()
         drawerAnimationGeneration &+= 1
         isDraggingDrawer = true
@@ -773,6 +790,10 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragEnded(shouldOpen: Bool, normalizedVelocity: CGFloat) {
+        if let activeSignpost = drawerDragSignpost {
+            AntigravityPerfSignpost.end(AntigravityPerfSignpost.drawerDragSession, activeSignpost)
+            drawerDragSignpost = nil
+        }
         isDraggingDrawer = false
         if shouldOpen {
             AntigravityHaptics.softImpact()
@@ -877,6 +898,7 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func popTopDestination() {
+        dismissKeyboard()
         if !navigationPath.isEmpty {
             navigationPath.removeLast()
         } else {
@@ -949,8 +971,11 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func syncActiveRoute(from path: [ShellPushDestination]) {
-        if !path.contains(.cascadeChat), store.activeCascadeId.isEmpty {
-            store.discardPendingDraftConversation()
+        if !path.contains(.cascadeChat) {
+            if store.activeCascadeId.isEmpty {
+                store.discardPendingDraftConversation()
+            }
+            store.discardUnsentEmptyLocalDrafts()
         }
         switch path.last {
         case .none:
@@ -1103,6 +1128,28 @@ public struct AntigravityRootContainerView: View {
 }
 
 #if canImport(UIKit)
+/// Resigns the active first responder and ends editing across windows; shared by shell gestures and
+/// `InteractivePopGestureSupport` so every pop/drawer path dismisses the keyboard.
+@MainActor
+func dismissActiveKeyboard(in window: UIWindow? = nil) {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
+    if let window {
+        _ = window.endEditing(true)
+    } else {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for sceneWindow in windowScene.windows {
+                _ = sceneWindow.endEditing(true)
+            }
+        }
+    }
+}
+
 /// Native UIKit `UIPanGestureRecognizer` coordinator enabling 1:1 interactive left-to-right
 /// swipe-to-open and right-to-left swipe-to-close for the Left Sidebar Drawer (`UE01B`) across
 /// all top-level sidebar screens without interfering with vertical scrolling, horizontal code
@@ -1176,6 +1223,7 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
         case .began:
             cancelTrackedScrollPans()
             _ = containerView.endEditing(true)
+            dismissActiveKeyboard(in: containerView.window)
             let baseline = currentProgress?() ?? (isDrawerOpen ? 1.0 : 0.0)
             dragStartProgress = min(max(baseline, 0.0), 1.0)
             onDragBegan?(dragStartProgress)

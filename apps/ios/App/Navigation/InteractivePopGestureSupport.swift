@@ -13,6 +13,8 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
     private static let leadingEdgeBandPt: CGFloat = 36.0
 
     private weak var navigationController: UINavigationController?
+    private weak var observedInteractivePopGesture: UIGestureRecognizer?
+    private weak var observedContentPopGesture: UIGestureRecognizer?
     private var gestureStartStackCount: Int = 0
     private var gestureStartedInLeadingEdge: Bool = false
     private var gestureMaxAbsDy: CGFloat = 0.0
@@ -47,6 +49,10 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
             if let previousView = swipePopFallbackRecognizer.view {
                 previousView.removeGestureRecognizer(swipePopFallbackRecognizer)
             }
+            observedInteractivePopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            observedInteractivePopGesture = nil
+            observedContentPopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            observedContentPopGesture = nil
             self.navigationController = navController
             navController.view.backgroundColor = AntigravityTheme.canvasObsidianUIColor
         }
@@ -55,9 +61,51 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
         }
         if let popGesture = navController.interactivePopGestureRecognizer {
             configureNativePopGesture(popGesture)
+            if observedInteractivePopGesture !== popGesture {
+                observedInteractivePopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                popGesture.addTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                observedInteractivePopGesture = popGesture
+            }
         }
         if let contentPop = contentPopGesture(for: navController) {
             configureNativePopGesture(contentPop)
+            if observedContentPopGesture !== contentPop {
+                observedContentPopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                contentPop.addTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                observedContentPopGesture = contentPop
+            }
+        }
+    }
+
+    @objc
+    private func handleInteractivePopGesture(_ gesture: UIGestureRecognizer) {
+        guard let nav = navigationController else { return }
+
+        switch gesture.state {
+        case .began:
+            _ = nav.view.endEditing(true)
+            dismissActiveKeyboard(in: nav.view.window)
+            if let coordinator = nav.transitionCoordinator {
+                coordinator.notifyWhenInteractionChanges { [weak nav] context in
+                    guard !context.isCancelled, let nav else { return }
+                    _ = nav.view.endEditing(true)
+                    dismissActiveKeyboard(in: nav.view.window)
+                }
+                coordinator.animate(alongsideTransition: nil) { [weak nav] context in
+                    guard !context.isCancelled, let nav else { return }
+                    _ = nav.view.endEditing(true)
+                    dismissActiveKeyboard(in: nav.view.window)
+                }
+            }
+
+        case .ended:
+            if nav.transitionCoordinator == nil {
+                _ = nav.view.endEditing(true)
+                dismissActiveKeyboard(in: nav.view.window)
+            }
+
+        default:
+            break
         }
     }
 
@@ -80,19 +128,6 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
         nativeInteractivePopObservedInCurrentGesture = false
     }
 
-    private func scheduleKeyboardDismissIfActive(
-        in nav: UINavigationController,
-        for gestureRecognizer: UIGestureRecognizer
-    ) {
-        Task { @MainActor [weak nav, weak gestureRecognizer] in
-            guard let gestureRecognizer,
-                  gestureRecognizer.state == .began || gestureRecognizer.state == .changed else {
-                return
-            }
-            _ = nav?.view.endEditing(true)
-        }
-    }
-
     @objc
     private func handleSwipePopFallback(_ pan: UIPanGestureRecognizer) {
         guard allowsInteractivePop, let nav = navigationController else { return }
@@ -111,6 +146,7 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
             nativeInteractivePopObservedInCurrentGesture = (nav.transitionCoordinator != nil)
             if !nativeInteractivePopObservedInCurrentGesture && nav.viewControllers.count > 1 && gestureStartedInLeadingEdge {
                 _ = nav.view.endEditing(true)
+                dismissActiveKeyboard(in: nav.view.window)
             }
             return
 
@@ -157,6 +193,7 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
             guard passedThreshold else { return }
 
             _ = nav.view.endEditing(true)
+            dismissActiveKeyboard(in: nav.view.window)
             if let onPopFallback {
                 onPopFallback()
             } else {
@@ -231,9 +268,6 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
                 return false
             }
 
-            if isContentPop {
-                scheduleKeyboardDismissIfActive(in: nav, for: gestureRecognizer)
-            }
             return true
         }
 
@@ -250,7 +284,6 @@ final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate 
             }
         }
 
-        scheduleKeyboardDismissIfActive(in: nav, for: gestureRecognizer)
         return true
     }
 
@@ -432,6 +465,18 @@ final class InteractivePopGestureAnchorViewController: UIViewController {
         configureNavigationController()
         Task { @MainActor [weak self] in
             self?.configureNavigationController()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard isMovingFromParent || (parent?.isMovingFromParent ?? false) else { return }
+        dismissActiveKeyboard(in: view.window)
+        if let coordinator = resolveNavigationController()?.transitionCoordinator {
+            coordinator.notifyWhenInteractionChanges { [weak self] context in
+                guard !context.isCancelled, let self else { return }
+                dismissActiveKeyboard(in: self.view.window)
+            }
         }
     }
 

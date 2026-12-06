@@ -109,9 +109,7 @@ public struct AntigravityWelcomeView: View {
                 Spacer(minLength: 32)
 
                 VStack(spacing: 0) {
-                    welcomeIconBadge
-                        .frame(width: 84, height: 84)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    AntigravityBrandAppIconView(size: 84, cornerRadius: 22)
                         .overlay(
                             RoundedRectangle(cornerRadius: 22, style: .continuous)
                                 .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.24), lineWidth: 1)
@@ -573,31 +571,6 @@ public struct AntigravityWelcomeView: View {
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
-    }
-
-    @ViewBuilder
-    private var welcomeIconBadge: some View {
-        #if canImport(UIKit)
-        if let uiImage = UIImage(named: "AntigravityAppIconPreview") {
-            Image(uiImage: uiImage)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFill()
-        } else {
-            fallbackWelcomeBadge
-        }
-        #else
-        fallbackWelcomeBadge
-        #endif
-    }
-
-    private var fallbackWelcomeBadge: some View {
-        ZStack {
-            AntigravityTheme.surfaceCard
-            Image(systemName: "terminal")
-                .font(.system(size: 32, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-        }
     }
 
     private func handleScannedQRValue(_ raw: String) {

@@ -302,7 +302,7 @@ class CoreProtocolParityTest {
         assertEquals("photo-1.jpg", (mediaObj["description"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertNull(mediaObj["uri"], "Device-local file:// URI must not leak to Cloud Relay media entry")
 
-        // Verify JSON step decoder extracts userInput.media labels into attachedMentions
+        // Verify JSON step decoder extracts userInput.media labels into attachedMentions & attachedMedia
         val stepJson = kotlinx.serialization.json.buildJsonObject {
             put("stepIndex", kotlinx.serialization.json.JsonPrimitive(0))
             put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_USER_INPUT"))
@@ -312,6 +312,7 @@ class CoreProtocolParityTest {
                 put("media", kotlinx.serialization.json.buildJsonArray {
                     add(kotlinx.serialization.json.buildJsonObject {
                         put("mimeType", kotlinx.serialization.json.JsonPrimitive("image/jpeg"))
+                        put("inlineData", kotlinx.serialization.json.JsonPrimitive("iVBORw0KGgo="))
                         put("description", kotlinx.serialization.json.JsonPrimitive("photo-1.jpg"))
                     })
                 })
@@ -320,6 +321,113 @@ class CoreProtocolParityTest {
         val decoded = JsonStepAndSummaryDecoder.decodeJsonStep(stepJson, "cas-media", 0)
         assertNotNull(decoded)
         assertTrue("photo-1.jpg" in decoded.attachedMentions)
+        assertEquals(1, decoded.attachedMedia.size)
+        assertEquals("photo-1.jpg", decoded.attachedMedia.first().label)
+        assertEquals("image/jpeg", decoded.attachedMedia.first().mimeType)
+        assertEquals("iVBORw0KGgo=", decoded.attachedMedia.first().inlineBase64Data)
+        assertTrue(decoded.attachedMedia.first().isImage)
+
+        // Verify Protobuf step decoder extracts CortexStepUserInput field 6 media with inline bytes
+        fun pbTag(field: Int, wire: Int): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or wire.toULong()))
+        fun pbVarint(field: Int, value: ULong): ByteArray =
+            pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value)
+        fun pbLd(field: Int, payload: ByteArray): ByteArray =
+            pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val mediaMsg = pbLd(1, "image/png".encodeToByteArray()) +
+            pbLd(2, pngBytes) +
+            pbLd(4, "proto-shot.png".encodeToByteArray())
+        val userInputMsg = pbLd(2, "Inspect proto shot".encodeToByteArray()) +
+            pbLd(6, mediaMsg)
+        val protoStepBytes = pbVarint(1, 14UL) +
+            pbVarint(4, 3UL) +
+            pbLd(19, userInputMsg)
+        val decodedProto = ProtobufStepCodec.decodeStepsResponse(
+            pbLd(1, protoStepBytes),
+            cascadeId = "cas-proto-media",
+        )
+        assertEquals(1, decodedProto.size)
+        assertEquals("proto-shot.png", decodedProto.first().attachedMedia.firstOrNull()?.label)
+        assertEquals("image/png", decodedProto.first().attachedMedia.firstOrNull()?.mimeType)
+        assertEquals("iVBORw0KGgo=", decodedProto.first().attachedMedia.firstOrNull()?.inlineBase64Data)
+        assertTrue("proto-shot.png" in decodedProto.first().attachedMentions)
+
+        // Verify preserveLocalMediaAcrossSync retains inline image bytes when remote strips inlineData
+        val remoteStripped = decoded.copy(
+            attachedMedia = listOf(
+                dev.antigravity.shared.model.StepMediaAttachment(
+                    id = "remote-0",
+                    label = "photo-1.jpg",
+                    mimeType = "image/jpeg",
+                    inlineBase64Data = null,
+                )
+            )
+        )
+        val preserved = dev.antigravity.shared.model.StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous = listOf(decoded),
+            incoming = listOf(remoteStripped),
+        )
+        assertEquals("iVBORw0KGgo=", preserved.first().attachedMedia.first().inlineBase64Data)
+
+        // Verify upstream CortexStepUserInput field 9 Media (`5 = uri`, `6 = thumbnail`, `9 = display_name`)
+        val upstreamMediaMsg = pbLd(1, "image/jpeg".encodeToByteArray()) +
+            pbLd(3, pbLd(1, "blob-123".encodeToByteArray())) +
+            pbLd(5, "file:///Users/dev/brain/uploaded_media.jpg".encodeToByteArray()) +
+            pbLd(6, pngBytes) +
+            pbLd(9, "model-picker.jpg".encodeToByteArray())
+        val upstreamUiMsg = pbLd(2, "Check attachment".encodeToByteArray()) +
+            pbLd(9, upstreamMediaMsg)
+        val upstreamStepBytes = pbVarint(1, 14UL) +
+            pbVarint(4, 3UL) +
+            pbLd(19, upstreamUiMsg)
+        val decodedUpstream = ProtobufStepCodec.decodeStepsResponse(
+            pbLd(1, upstreamStepBytes),
+            cascadeId = "cas-upstream-media",
+        )
+        assertEquals(1, decodedUpstream.size)
+        val upstreamMedia = decodedUpstream.first().attachedMedia.firstOrNull()
+        assertNotNull(upstreamMedia)
+        assertEquals("model-picker.jpg", upstreamMedia.label)
+        assertEquals("file:///Users/dev/brain/uploaded_media.jpg", upstreamMedia.uri)
+        assertEquals("iVBORw0KGgo=", upstreamMedia.thumbnailBase64Data)
+
+        // Verify ReadFile protobuf codec & GetArtifactSnapshots `artifactAbsoluteUri` parsing
+        val encodedReadReq = DirectOnePlatformCodec.encodeReadFileRequest(
+            uri = "file:///Users/dev/brain/model_picker_redesign.html",
+            conversationId = "cas-html-1",
+            userInitiated = true,
+            offset = 1024L,
+        )
+        assertTrue(encodedReadReq.isNotEmpty())
+        val htmlBytes = "<html><body><h1>Model Picker</h1></body></html>".encodeToByteArray()
+        val encodedReadResp = pbLd(1, htmlBytes) + pbVarint(3, 1UL)
+        val decodedReadResp = DirectOnePlatformCodec.decodeReadFileResponse(encodedReadResp)
+        assertEquals("<html><body><h1>Model Picker</h1></body></html>", decodedReadResp.content.decodeToString())
+        assertTrue(decodedReadResp.truncated)
+
+        val snapJson = kotlinx.serialization.json.buildJsonObject {
+            put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactName", kotlinx.serialization.json.JsonPrimitive("model_picker_redesign.html"))
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/brain/model_picker_redesign.html"))
+                    put("content", kotlinx.serialization.json.JsonPrimitive("<html><body>OK</body></html>"))
+                })
+            })
+        }
+        val parsedSnaps = V233RpcPayloadCodec.parseArtifactSnapshots(snapJson)
+        assertEquals(1, parsedSnaps.size)
+        assertEquals("file:///Users/dev/brain/model_picker_redesign.html", parsedSnaps.first().artifactPath)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.GENERATIVE_UI_HTML, parsedSnaps.first().kind)
+        assertTrue(dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/demo.mp4"))
+        assertTrue(dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/spec.pdf"))
+        assertEquals("video/mp4", dev.antigravity.shared.model.ResolvedEmbedResource.inferredMimeType("/Users/dev/demo.mp4"))
+        assertEquals("application/pdf", dev.antigravity.shared.model.ResolvedEmbedResource.inferredMimeType("/Users/dev/spec.pdf"))
+        assertEquals(
+            "file:///Users/dev/brain/model_picker_redesign.html",
+            dev.antigravity.shared.model.ResolvedEmbedResource.toFileUriIfLocalPath("/Users/dev/brain/model_picker_redesign.html"),
+        )
     }
 
     @Test
@@ -976,6 +1084,138 @@ class CoreProtocolParityTest {
         val unsupportedCached = client.searchWorkspaceFiles(query = "auth2", workspaceUri = "file:///Users/dev/app")
         assertTrue(unsupportedCached.isHostUnsupported)
         assertEquals(callsAfterUnsupported, searchHitCount, "Negative-cached SearchWorkspaceFiles must not re-hit unsupported host")
+        client.close()
+    }
+
+    @Test
+    fun testProtobufCodeActionDeepUriDiffDecodingAndTargetedJsonRepair() = runTest {
+        fun pbVarint(v: Long): ByteArray {
+            val out = mutableListOf<Byte>()
+            var n = v.toULong()
+            while (n >= 0x80UL) {
+                out.add(((n and 0x7FUL) or 0x80UL).toByte())
+                n = n shr 7
+            }
+            out.add(n.toByte())
+            return out.toByteArray()
+        }
+        fun pbLd(field: Int, bytes: ByteArray): ByteArray =
+            pbVarint(((field shl 3) or 2).toLong()) + pbVarint(bytes.size.toLong()) + bytes
+        fun pbStr(field: Int, text: String): ByteArray = pbLd(field, text.encodeToByteArray())
+        fun pbVar(field: Int, value: Long): ByteArray =
+            pbVarint((field shl 3).toLong()) + pbVarint(value)
+
+        // 1. Nested 4-level CortexStepCodeAction (`actionSpec -> editFile -> path -> absoluteUri`) + unified diff
+        val pathMsg = pbStr(1, "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        val editFileMsg = pbLd(1, pathMsg)
+        val actionSpecMsg = pbLd(3, editFileMsg)
+        val diffStr = "@@ -10,2 +10,3 @@ func route()\n-    let old = 1\n+    let next = 2\n+    log(next)"
+        val actionResultMsg = pbLd(1, pbLd(2, pbStr(1, diffStr)))
+        val codeActionMsg = pbLd(1, actionSpecMsg) + pbLd(2, actionResultMsg)
+        val nestedStep = pbVar(1, 5) + pbVar(4, 3) + pbLd(10, codeActionMsg)
+
+        // 2. Opaque CODE_ACTION without URI/diff (must produce empty URI, NEVER "workspace/file" or "Modified file")
+        val opaqueCodeAction = pbVar(1, 5) + pbVar(4, 3) + pbLd(10, pbVar(3, 1))
+
+        // 3. Unknown future step carrying field 23 with non-file text (must NOT be misclassified as CODE_ACTION)
+        val nonFileField23 = pbVar(1, 149) + pbVar(4, 3) + pbLd(23, pbStr(1, "telemetry ping"))
+
+        val protoResp = pbLd(1, nestedStep) + pbLd(1, opaqueCodeAction) + pbLd(1, nonFileField23)
+        val decoded = ProtobufStepCodec.decodeStepsResponse(protoResp, cascadeId = "cas-ca-proto")
+        assertEquals(3, decoded.size)
+
+        val ca0 = assertNotNull(decoded[0].codeAction)
+        assertEquals(CortexStepType.CODE_ACTION, decoded[0].type)
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift", ca0.targetFileUri)
+        assertEquals("Router.swift", ca0.fileName)
+        assertEquals(2, ca0.additions)
+        assertEquals(1, ca0.deletions)
+        assertEquals(4, ca0.diffPreviewLines.size)
+
+        val ca1 = assertNotNull(decoded[1].codeAction)
+        assertEquals(CortexStepType.CODE_ACTION, decoded[1].type)
+        assertFalse(ca1.hasResolvedFilePath, "Opaque codeAction must never synthesize workspace/file")
+        assertEquals("", ca1.targetFileUri)
+        assertEquals("", ca1.description)
+
+        assertEquals(CortexStepType.UNSPECIFIED, decoded[2].type)
+        assertNull(decoded[2].codeAction)
+
+        // 4. fetchTrajectoryStepsProtobuf repairs opaque tail CODE_ACTION via targeted JSON probe & fetchSingleStepDetailJson works on demand
+        var jsonCalls = 0
+        val repairedJsonBody = """
+            {
+              "steps": [
+                {
+                  "stepIndex": 1,
+                  "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+                  "status": "CORTEX_STEP_STATUS_DONE",
+                  "codeAction": {
+                    "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/android/Main.kt",
+                    "description": "Wire navigation state",
+                    "actionResult": {
+                      "edit": {
+                        "diff": {
+                          "unifiedDiff": {
+                            "lines": [
+                              {"text": "@@ -4,1 +4,2 @@", "type": "UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER"},
+                              {"text": "val a = 1", "type": "UNIFIED_DIFF_LINE_TYPE_DELETE"},
+                              {"text": "val a = 2", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                              {"text": "val b = 3", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val repairProtoResp = pbLd(1, nestedStep) + pbLd(1, opaqueCodeAction)
+        val mockEngine = MockEngine { req ->
+            val ct = req.headers[HttpHeaders.ContentType] ?: req.body.contentType?.toString().orEmpty()
+            if (ct.contains("application/proto")) {
+                respond(
+                    content = repairProtoResp,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                )
+            } else {
+                jsonCalls += 1
+                respond(
+                    content = repairedJsonBody,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "ca-repair-host",
+            hostname = "Repair Mac",
+            endpointUrl = "http://127.0.0.1:18791",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "csrf-test",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+        val repairedSteps = client.fetchTrajectoryStepsProtobuf(cascadeId = "cas-ca-repair", startIndex = 0, endIndex = 2)
+        assertEquals(2, repairedSteps.size)
+        assertEquals(1, jsonCalls)
+        val repairedCa1 = assertNotNull(repairedSteps[1].codeAction)
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/android/Main.kt", repairedCa1.targetFileUri)
+        assertEquals("Main.kt", repairedCa1.fileName)
+        assertEquals("Wire navigation state", repairedCa1.description)
+        assertEquals(2, repairedCa1.additions)
+        assertEquals(1, repairedCa1.deletions)
+        assertEquals(4, repairedCa1.diffPreviewLines.size)
+
+        // Cached on-demand single-step fetch reuses repairedStepCache without another RPC
+        val cachedSingle = client.fetchSingleStepDetailJson(cascadeId = "cas-ca-repair", stepIndex = 1)
+        assertEquals("Main.kt", cachedSingle?.codeAction?.fileName)
+        assertEquals(1, jsonCalls)
         client.close()
     }
 }

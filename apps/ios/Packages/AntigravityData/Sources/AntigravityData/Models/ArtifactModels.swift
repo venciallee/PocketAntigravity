@@ -119,7 +119,29 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
     }
 
     public var isImage: Bool {
-        mimeType.lowercased().hasPrefix("image/")
+        let lowerPath = normalizedPath.lowercased()
+        return (mimeType.lowercased().hasPrefix("image/") && !isSVG)
+            || lowerPath.hasSuffix(".png")
+            || lowerPath.hasSuffix(".jpg")
+            || lowerPath.hasSuffix(".jpeg")
+            || lowerPath.hasSuffix(".webp")
+            || lowerPath.hasSuffix(".gif")
+            || lowerPath.hasSuffix(".heic")
+            || lowerPath.hasSuffix(".bmp")
+            || lowerPath.hasSuffix(".ico")
+    }
+
+    public var isVideo: Bool {
+        let lowerPath = normalizedPath.lowercased()
+        return mimeType.lowercased().hasPrefix("video/")
+            || lowerPath.hasSuffix(".mp4")
+            || lowerPath.hasSuffix(".mov")
+            || lowerPath.hasSuffix(".webm")
+            || lowerPath.hasSuffix(".m4v")
+    }
+
+    public var isPDF: Bool {
+        mimeType.lowercased().contains("pdf") || normalizedPath.lowercased().hasSuffix(".pdf")
     }
 
     public static func normalizePath(_ raw: String) -> String {
@@ -139,6 +161,17 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         return s
     }
 
+    public static func toFileURIIfLocalPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let noFrag = trimmed.split(separator: "#", maxSplits: 1).first.map(String.init) ?? trimmed
+        let cleaned = noFrag.split(separator: "?", maxSplits: 1).first.map(String.init) ?? noFrag
+        if cleaned.contains("://") {
+            return cleaned
+        }
+        return cleaned.hasPrefix("/") ? "file://\(cleaned)" : "file:///\(cleaned)"
+    }
+
     public static func inferredMimeType(for rawPathOrURI: String) -> String {
         let lower = normalizePath(rawPathOrURI).lowercased()
         if lower.hasSuffix(".html") || lower.hasSuffix(".htm") { return "text/html" }
@@ -147,6 +180,17 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         if lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") { return "image/jpeg" }
         if lower.hasSuffix(".webp") { return "image/webp" }
         if lower.hasSuffix(".gif") { return "image/gif" }
+        if lower.hasSuffix(".heic") { return "image/heic" }
+        if lower.hasSuffix(".bmp") { return "image/bmp" }
+        if lower.hasSuffix(".ico") { return "image/x-icon" }
+        if lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") { return "video/mp4" }
+        if lower.hasSuffix(".mov") { return "video/quicktime" }
+        if lower.hasSuffix(".webm") { return "video/webm" }
+        if lower.hasSuffix(".pdf") { return "application/pdf" }
+        if lower.hasSuffix(".mp3") { return "audio/mpeg" }
+        if lower.hasSuffix(".wav") { return "audio/wav" }
+        if lower.hasSuffix(".m4a") { return "audio/mp4" }
+        if lower.hasSuffix(".ogg") { return "audio/ogg" }
         if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") { return "text/markdown" }
         if lower.hasSuffix(".json") { return "application/json" }
         if lower.hasSuffix(".css") { return "text/css" }
@@ -164,6 +208,24 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
             || lower.hasSuffix(".mmd")
             || lower.hasSuffix(".mermaid")
             || lower.hasSuffix(".json")
+    }
+
+    public static func isPreviewableArtifactPath(_ rawPathOrURI: String) -> Bool {
+        let lower = normalizePath(rawPathOrURI).lowercased()
+        return isEmbeddableTextArtifactPath(rawPathOrURI)
+            || lower.hasSuffix(".png")
+            || lower.hasSuffix(".jpg")
+            || lower.hasSuffix(".jpeg")
+            || lower.hasSuffix(".webp")
+            || lower.hasSuffix(".gif")
+            || lower.hasSuffix(".heic")
+            || lower.hasSuffix(".bmp")
+            || lower.hasSuffix(".ico")
+            || lower.hasSuffix(".mp4")
+            || lower.hasSuffix(".mov")
+            || lower.hasSuffix(".webm")
+            || lower.hasSuffix(".m4v")
+            || lower.hasSuffix(".pdf")
     }
 
     /// Decodes a `data:<mime>[;base64],<payload>` URI directly into a `ResolvedEmbedResource`.
@@ -464,7 +526,7 @@ public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
                 currentTurn += 1
                 continue
             }
-            guard let ca = step.codeAction, !ca.isArtifactFile else { continue }
+            guard let ca = step.codeAction, !ca.isArtifactFile, ca.hasResolvedFilePath else { continue }
 
             let turn = max(1, currentTurn)
             let displayPath = cleanDisplayFilePath(ca.targetFileUri)

@@ -412,6 +412,7 @@ public struct TurnDiffReviewViewController: View {
                         selectFileIndex(index)
                     } label: {
                         HStack(spacing: 6) {
+                            AntigravityFileIconView(path: item.filePath, size: 16)
                             Text(item.shortName)
                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium, design: .monospaced))
                                 .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
@@ -536,9 +537,7 @@ public struct TurnDiffReviewViewController: View {
 
                 if liveDiff.lines.isEmpty {
                     VStack(spacing: 10) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 24))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
+                        AntigravityFileIconView(path: displayPath, size: 32)
                         Text(
                             lang.t(
                                 "Patch lines were not returned by this host for \(displayPath).",
