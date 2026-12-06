@@ -3199,6 +3199,113 @@ final class KmpEnginePortTests: XCTestCase {
     }
 
     @MainActor
+    func testUnansweredCachedUserTurnBypassesZeroRttShowsLoadingAndSurvivesPartialSlice() async throws {
+        let cid = "kmp-unanswered-cache-ios"
+        let userOnly: [CascadeStep] = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Investigate layout adaptation"
+            )
+        ]
+        let userWithCheckpoint = userOnly + [
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .checkpoint, status: .done)
+        ]
+        let answeredSteps = userOnly + [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Here is the adaptation plan.")
+            )
+        ]
+
+        XCTAssertTrue(CascadeStep.hasUnansweredLatestUserTurn(in: userOnly))
+        XCTAssertTrue(CascadeStep.hasUnansweredLatestUserTurn(in: userWithCheckpoint))
+        XCTAssertFalse(CascadeStep.hasUnansweredLatestUserTurn(in: answeredSteps))
+        XCTAssertFalse(
+            CascadeStep.hasUnansweredLatestUserTurn(
+                in: [CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .pending, userInput: "Offline queued", isQueuedInOutbox: true)]
+            )
+        )
+
+        let engine = SlowStepKmpEngineDouble()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-unanswered-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        await projection.saveProjectedSteps(userOnly, for: cid)
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18794",
+            csrfToken: "csrf-unanswered-test",
+            hostName: "demo-mac"
+        )
+        XCTAssertTrue(connected)
+
+        let staleIdleSummary = CascadeSummary(
+            cascadeId: cid,
+            title: "Investigate layout adaptation",
+            projectSlug: "demo-svc",
+            workspaceUri: "file:///Users/dev/demo-svc",
+            status: .unspecified,
+            stepCount: 1,
+            hasResolvedTitle: true
+        )
+        store.summaries.append(staleIdleSummary)
+
+        // 1. 0-RTT freshness check must reject unanswered cached user turn even when stepCount == 1
+        XCTAssertFalse(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: userOnly, summary: staleIdleSummary),
+            "Cached trajectory ending on unanswered userInput must never hit 0-RTT skip"
+        )
+
+        // 2. Entering the conversation with only 1-step disk cache must show loading immediately and fetch remote steps
+        store.selectCascade(cid)
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Entering unanswered 1-step cached conversation must show loading indicator while fetching reply"
+        )
+        // Even right after disk cache hydrates step 0, isLoadingSteps must remain true while RPC is in flight
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Disk hydration of unanswered userInput must not prematurely clear isLoadingSteps"
+        )
+
+        // 3. Partial live update with isSnapshotComplete == false and only userInput must not clear isLoadingSteps
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: userOnly,
+                totalLength: 2,
+                runStatus: nil,
+                isSnapshotComplete: false
+            )
+        )
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Incomplete partial slice containing only userInput must keep isLoadingSteps alive"
+        )
+
+        // 4. Wait for SlowStepKmpEngineDouble (~90ms) to finish returning remote steps
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        let calls = await engine.syncStepsCalls.filter { $0 == cid }.count
+        XCTAssertGreaterThanOrEqual(calls, 1, "Unanswered 1-step cache must invoke remote syncSteps instead of skipping")
+        XCTAssertFalse(store.isLoadingSteps, "isLoadingSteps must clear once remote sync finishes")
+        XCTAssertGreaterThanOrEqual(store.stepsByCascadeId[cid]?.count ?? 0, 2)
+    }
+
+    @MainActor
     func testOfflineAutomationDraftSendReturnsFalsePreservesDraftAndKmpAutomationsAndOutboxMigrate() async throws {
         let engine = AutomationAndOutboxMigrationKmpEngineDouble()
         let offlineHost = RemoteHostInstance(

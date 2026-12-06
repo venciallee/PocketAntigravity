@@ -335,7 +335,7 @@ public struct CascadeChatViewController: View {
                 "chat-syncing-latest-pill"
             )
         }
-        if store.displayItems.isEmpty {
+        if store.displayItems.isEmpty || CascadeStep.hasUnansweredLatestUserTurn(in: store.activeSteps) {
             return (
                 lang.t("Loading conversation...", "正在加载对话..."),
                 "chat-loading-steps"

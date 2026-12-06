@@ -2400,7 +2400,9 @@ public class AntigravityCoreCoordinator(
                     steps = cached,
                     persist = false,
                 )
-                chatStore.setLoadingSteps(cascadeId, false)
+                val stillConnectingForUnanswered = conn.isConnecting &&
+                    CascadeStep.hasUnansweredLatestUserTurn(cached)
+                chatStore.setLoadingSteps(cascadeId, stillConnectingForUnanswered)
                 if (!conn.isConnecting) {
                     chatStore.setSyncingLatestSteps(cascadeId, false)
                 }

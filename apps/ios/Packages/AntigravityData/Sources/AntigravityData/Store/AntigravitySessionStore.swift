@@ -1218,9 +1218,11 @@ public final class AntigravitySessionStore {
                 let hasUserTurnOrOrigin = (normalizedMergedSteps.first?.stepIndex ?? 0) == 0
                     || normalizedMergedSteps.contains(where: { $0.type == .userInput })
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
-                let isTailFirstPartialSlice = !update.isSnapshotComplete
-                    && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice {
+                let isIncompletePartialSlice = !update.isSnapshotComplete
+                    && (!hasRenderable
+                        || !hasUserTurnOrOrigin
+                        || CascadeStep.hasUnansweredLatestUserTurn(in: normalizedMergedSteps))
+                if !isIncompletePartialSlice {
                     if self.isLoadingSteps {
                         self.isLoadingSteps = false
                     }
