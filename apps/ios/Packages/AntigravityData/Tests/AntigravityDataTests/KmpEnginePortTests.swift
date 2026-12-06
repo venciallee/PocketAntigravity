@@ -24,6 +24,7 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
     var cloudRelayCalls: [(relayURL: String, cookie: String)] = []
     var refreshCalls: Int = 0
     var syncStepsCalls: [String] = []
+    var syncStepsInstanceOverrides: [String?] = []
     var sentMessages: [(cascadeId: String, message: String)] = []
     var sentInstanceOverrides: [String?] = []
     var resolvedInteractions: [(cascadeId: String, stepIndex: Int)] = []
@@ -132,6 +133,7 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
         instanceUuidOverride: String?
     ) async throws -> [CascadeStep] {
         syncStepsCalls.append(cascadeId)
+        syncStepsInstanceOverrides.append(instanceUuidOverride)
         return [
             CascadeStep(
                 cascadeId: cascadeId,
@@ -2720,6 +2722,74 @@ final class KmpEnginePortTests: XCTestCase {
     }
 
     @MainActor
+    func testSyncStepsLoadsOnlinePeerMacWhenActiveHostIsOfflineAndResolvesRotatedUuid() async throws {
+        let engine = RecordingKmpEngineDouble()
+        let offlinePrimary = RemoteHostInstance(
+            instanceId: "inst-primary-offline",
+            hostname: "offline-mac-a",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-primary-offline")!,
+            isOnline: false
+        )
+        let onlinePeer = RemoteHostInstance(
+            instanceId: "inst-peer-live",
+            hostname: "mbp01a2b3c-dark-ray",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-peer-live")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [offlinePrimary, onlinePeer],
+            activeHost: offlinePrimary,
+            kmpEngine: engine,
+            createInitialRPCClient: false
+        )
+        store.rpcClient = nil
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = false // Active Mac is offline
+        store.isDeviceNetworkReachable = true
+        store.isConnectingToBackend = false
+        store.connectionLifecyclePhase = .offlineBackoff(attempt: 1, nextRetrySeconds: 6)
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "inst-primary-offline", name: "offline-mac-a", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: "inst-peer-live", name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .connected)
+        ]
+
+        let peerCid = "cid-online-peer-rotated"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: peerCid,
+                title: "Peer Mac chat with rotated UUID",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                branchName: "main",
+                status: .done,
+                stepCount: 2,
+                updatedAt: Date(),
+                isCloud: false,
+                originInstanceUuid: "inst-peer-stale-rotated",
+                originHostName: "mbp01a2b3c-dark-ray",
+                hasResolvedTitle: true
+            )
+        ]
+        store.activeCascadeId = peerCid
+        store.activeRoute = .cascadeChat(peerCid)
+
+        store.syncStepsForCascade(peerCid, pollUntilIdle: false, forceRefresh: false)
+        for _ in 0..<50 {
+            if !(store.stepsByCascadeId[peerCid] ?? []).isEmpty { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertEqual(store.stepsByCascadeId[peerCid]?.count, 2, "Must load steps from online peer Mac even when activeHost is offline and rpcClient is nil")
+        XCTAssertNil(store.stepLoadErrorText)
+        let recordedOverrides = await engine.syncStepsInstanceOverrides
+        XCTAssertEqual(recordedOverrides.first ?? nil, "inst-peer-live", "Must resolve stale rotated UUID to live same-family UUID")
+    }
+
+    @MainActor
     func testOfflineAutomationDraftSendReturnsFalsePreservesDraftAndKmpAutomationsAndOutboxMigrate() async throws {
         let engine = AutomationAndOutboxMigrationKmpEngineDouble()
         let offlineHost = RemoteHostInstance(
@@ -4215,6 +4285,7 @@ private actor StreamingKmpEngineDouble: AntigravityKmpEnginePort {
     nonisolated var lastHandshakeDiagnostic: String { "engine=StreamingKmpEngineDouble trace=mock" }
     private let hub = StreamHub()
     var syncStepsCalls: [String] = []
+    var syncStepsInstanceOverrides: [String?] = []
 
     nonisolated func emit(_ summaries: [CascadeSummary]) {
         hub.yield(summaries)
@@ -4278,6 +4349,7 @@ private actor StreamingKmpEngineDouble: AntigravityKmpEnginePort {
         instanceUuidOverride: String?
     ) async throws -> [CascadeStep] {
         syncStepsCalls.append(cascadeId)
+        syncStepsInstanceOverrides.append(instanceUuidOverride)
         return [
             CascadeStep(cascadeId: cascadeId, stepIndex: 0, type: .userInput, status: .done, userInput: "Hello"),
             CascadeStep(cascadeId: cascadeId, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "World"))
@@ -4334,6 +4406,7 @@ private actor SlowStepKmpEngineDouble: AntigravityKmpEnginePort {
     nonisolated var lastHandshakeDiagnostic: String { "engine=SlowStepKmpEngineDouble" }
 
     var syncStepsCalls: [String] = []
+    var syncStepsInstanceOverrides: [String?] = []
     var forceSyncStepsCalls: [String] = []
 
     func connectDirectLan(
@@ -4394,6 +4467,7 @@ private actor SlowStepKmpEngineDouble: AntigravityKmpEnginePort {
         instanceUuidOverride: String?
     ) async throws -> [CascadeStep] {
         syncStepsCalls.append(cascadeId)
+        syncStepsInstanceOverrides.append(instanceUuidOverride)
         try? await Task.sleep(nanoseconds: 90_000_000)
         return [
             CascadeStep(cascadeId: cascadeId, stepIndex: 0, type: .userInput, status: .done, userInput: "Hello"),
@@ -4709,6 +4783,7 @@ private actor EchoingSlowStepKmpEngineDouble: AntigravityKmpEnginePort {
     private let hub = StreamHub()
 
     var syncStepsCalls: [String] = []
+    var syncStepsInstanceOverrides: [String?] = []
     var forceSyncStepsCalls: [String] = []
 
     func connectDirectLan(
@@ -4769,6 +4844,7 @@ private actor EchoingSlowStepKmpEngineDouble: AntigravityKmpEnginePort {
         instanceUuidOverride: String?
     ) async throws -> [CascadeStep] {
         syncStepsCalls.append(cascadeId)
+        syncStepsInstanceOverrides.append(instanceUuidOverride)
         // Mimic KMP `applyHydratedStepsMetadata` emitting updated summary (stepCount 1 -> 2)
         // right before returning the fetched steps across SKIE!
         hub.yield([
