@@ -1658,6 +1658,8 @@ extension AntigravitySessionStore {
         lastBackendActivityAt = .distantPast
         lastRelayTopologyProbeAt = .distantPast
         lastFullSyncAt = .distantPast
+        lastCloudActiveSyncAt = .distantPast
+        lastBackgroundedAt = nil
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
         connectionLifecyclePhase = .disconnected
@@ -1746,6 +1748,7 @@ extension AntigravitySessionStore {
     public func suspendNetworkingForBackground() {
         guard !isVerificationMode else { return }
         guard !isNetworkingSuspended else { return }
+        lastBackgroundedAt = Date()
         flushPendingStepsPersistence()
         isNetworkingSuspended = true
         hostSwitchTask?.cancel()
@@ -1777,6 +1780,8 @@ extension AntigravitySessionStore {
     public func resumeNetworkingFromForeground() async {
         guard !isVerificationMode else { return }
         let wasSuspended = isNetworkingSuspended
+        let backgroundElapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+        lastBackgroundedAt = nil
         isNetworkingSuspended = false
         startNetworkPathMonitoringIfNeeded()
 
@@ -1805,7 +1810,16 @@ extension AntigravitySessionStore {
             }
         }
 
-        if wasSuspended && hasPairedBackend && isDeviceNetworkReachable {
+        // A brief (< 25s) resume that was still online keeps the warm pool, unless the user returns
+        // straight into a conversation, where the first step sync must not stall on a zombie socket.
+        let keepsWarmPoolOnBriefResume = wasSuspended
+            && backgroundElapsed < briefBackgroundResumeWindowSeconds
+            && isLiveBackendConnected
+            && activeHost.isOnline
+            && foregroundChatCascadeId == nil
+        let didResetPoolEarly = wasSuspended && hasPairedBackend && isDeviceNetworkReachable
+            && !keepsWarmPoolOnBriefResume
+        if didResetPoolEarly {
             await kmpEngine?.resetTransportConnectionPool(reason: "foreground", force: true)
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: true)
         }
@@ -1856,11 +1870,16 @@ extension AntigravitySessionStore {
 
         reconnectAttemptCount = 0
         nextReconnectAt = nil
-        if wasSuspended {
+        let isBriefOnlineResume = wasSuspended
+            && backgroundElapsed < briefBackgroundResumeWindowSeconds
+            && isLiveBackendConnected
+            && activeHost.isOnline
+            && isDeviceNetworkReachable
+        if wasSuspended && !isBriefOnlineResume {
             connectionLifecyclePhase = .connecting
         }
-        if !wasSuspended && !isLiveBackendConnected {
-            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: false)
+        if !didResetPoolEarly && ((wasSuspended && !isBriefOnlineResume) || !isLiveBackendConnected) {
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
         }
         if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
             Task { [weak self] in
@@ -1868,11 +1887,16 @@ extension AntigravitySessionStore {
             }
         }
 
-        await refreshWorkspacesAndSummaries(
-            forceFullSync: true,
-            includeAutomations: selectedTab == .automations,
-            verifyRelayEndToEnd: true
-        )
+        let shouldSkipBriefFullSync = isBriefOnlineResume
+            && selectedTab != .automations
+            && Date().timeIntervalSince(lastFullSyncAt) < briefResumeSkipFullSyncSeconds
+        if !shouldSkipBriefFullSync {
+            await refreshWorkspacesAndSummaries(
+                forceFullSync: !isBriefOnlineResume,
+                includeAutomations: selectedTab == .automations,
+                verifyRelayEndToEnd: !isBriefOnlineResume
+            )
+        }
         if userDisplayName == nil &&
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in

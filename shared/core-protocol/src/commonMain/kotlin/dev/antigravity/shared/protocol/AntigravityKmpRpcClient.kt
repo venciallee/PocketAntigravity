@@ -186,9 +186,9 @@ public class AntigravityKmpRpcClient(
         internal const val LIVENESS_PROBE_TIMEOUT_MS: Long = 10_000L
         internal const val TRANSIENT_PROBE_OFFLINE_THRESHOLD: Int = 2
         internal const val EXPLICIT_VERIFY_RETRY_DELAY_MS: Long = 1_000L
-        internal val DEAD_INSTANCE_COOLDOWN_SCHEDULE_MS: LongArray = longArrayOf(8_000L, 20_000L, 45_000L)
-        internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 8_000L
-        internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 20_000L
+        internal val DEAD_INSTANCE_COOLDOWN_SCHEDULE_MS: LongArray = longArrayOf(4_000L, 10_000L, 25_000L)
+        internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 4_000L
+        internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 10_000L
         internal const val CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX: String = "Cloud conversation stream timed out"
         internal val DIRECT_CLOUD_CONVERSATION_PREFIXES: List<String> = listOf(
             "v1/default/jetski_remote_agents_3p_devbox/",
@@ -736,6 +736,7 @@ public class AntigravityKmpRpcClient(
      */
     public var allowCloudDesktopRelayFallback: Boolean = false
     internal var directCloudRetryBaseDelayMs: Long = if (!ownsHttpClients) 10L else 500L
+    internal var transientTunnelRetryDelayMs: Long = if (!ownsHttpClients) 25L else 1_600L
     internal var directCloudEnsureEnvPollIntervalMs: Long = if (!ownsHttpClients) 15L else 1_000L
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
@@ -2493,7 +2494,12 @@ public class AntigravityKmpRpcClient(
                     toProbe.map { inst ->
                         async {
                             var outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
-                            if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE && verifyEndToEnd) {
+                            if (outcome == RelayLivenessOutcome.DEFINITELY_OFFLINE && inst.uuid in recentlyVerifiedIds) {
+                                // Ride out Desktop's ~1.2-1.5s WebChannel drain/reconnect window before
+                                // downgrading a host that was just verified online.
+                                delay(transientTunnelRetryDelayMs)
+                                outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
+                            } else if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE && verifyEndToEnd) {
                                 delay(EXPLICIT_VERIFY_RETRY_DELAY_MS)
                                 outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
                             }
@@ -3046,11 +3052,29 @@ public class AntigravityKmpRpcClient(
             } else {
                 throw e
             }
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
+        } catch (firstErr: Throwable) {
+            if (firstErr is CancellationException) throw firstErr
+            val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
+            val firstIsUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(firstErr)
+            val firstIsRelay502Or503 = firstErr is AntigravityRpcError.HttpError && firstErr.statusCode in setOf(502, 503)
+            val canGraceRetrySameHost = !ignoreCachedOfflineStatus &&
+                isRelayInstanceRecentlyVerified(initialTargetUuid) &&
+                (firstIsUnregistered || (!isHeavyInteractiveWrite && firstIsRelay502Or503))
+            val e: Throwable = if (canGraceRetrySameHost) {
+                // Absorb Desktop's ~1.2-1.5s WebChannel drain/reconnect gap transparently without
+                // poisoning a live host into dead-instance cooldown or flapping UI to Offline.
+                delay(transientTunnelRetryDelayMs)
+                try {
+                    return sendOnce(initialTargetUuid)
+                } catch (retryErr: Throwable) {
+                    if (retryErr is CancellationException) throw retryErr
+                    retryErr
+                }
+            } else {
+                firstErr
+            }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isTransportTimeout = isTransportTimeoutError(e)
-            val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
             val isNonCriticalMetadataRpc = method in NON_CRITICAL_METADATA_RPC_METHODS
             if (isInstanceUnregistered) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = true)

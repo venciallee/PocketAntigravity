@@ -782,6 +782,10 @@ public final class AntigravitySessionStore {
     internal var lastBackendActivityAt: Date = .distantPast
     internal var lastRelayTopologyProbeAt: Date = .distantPast
     internal var lastFullSyncAt: Date = .distantPast
+    internal var lastCloudActiveSyncAt: Date = .distantPast
+    internal var lastBackgroundedAt: Date? = nil
+    internal var briefBackgroundResumeWindowSeconds: TimeInterval = 25.0
+    internal var briefResumeSkipFullSyncSeconds: TimeInterval = 30.0
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
     @ObservationIgnored internal var outboxAutoReplayTask: Task<Void, Never>? = nil
@@ -1241,9 +1245,11 @@ public final class AntigravitySessionStore {
                 let hasUserTurnOrOrigin = (normalizedMergedSteps.first?.stepIndex ?? 0) == 0
                     || normalizedMergedSteps.contains(where: { $0.type == .userInput })
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
-                let isTailFirstPartialSlice = !update.isSnapshotComplete
-                    && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice {
+                let isIncompletePartialSlice = !update.isSnapshotComplete
+                    && (!hasRenderable
+                        || !hasUserTurnOrOrigin
+                        || CascadeStep.hasUnansweredLatestUserTurn(in: normalizedMergedSteps))
+                if !isIncompletePartialSlice {
                     if self.isLoadingSteps {
                         self.isLoadingSteps = false
                     }

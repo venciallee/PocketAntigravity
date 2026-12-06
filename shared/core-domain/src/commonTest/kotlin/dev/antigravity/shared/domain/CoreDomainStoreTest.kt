@@ -4740,6 +4740,7 @@ class CoreDomainStoreTest {
             val vencialCode = MutableStateFlow(2)
             val listInstancesCount = MutableStateFlow(0)
             val streamShouldFailUnregistered = MutableStateFlow(false)
+            val proxyShouldFailUnregistered = MutableStateFlow(false)
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
@@ -4769,13 +4770,21 @@ class CoreDomainStoreTest {
                         }
                     }
                     path.endsWith("/ProxyCommand") -> {
-                        val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
-                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
-                        respond(
-                            content = """["$b64",[["content-type","application/json"]]]""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                        )
+                        if (proxyShouldFailUnregistered.value) {
+                            respond(
+                                content = boqUnregistered,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                            val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
                     }
                     else -> respond("", HttpStatusCode.NotFound)
                 }
@@ -4830,9 +4839,11 @@ class CoreDomainStoreTest {
                 "Reconnected peer must flip Online immediately after stale ListInstances refresh",
             )
 
-            // 4. Even with enableForegroundHeartbeatLoop = false (iOS mode), a summary stream INSTANCE_NOT_REGISTERED
-            //    error MUST reconcile connectionStore immediately instead of being dropped.
+            // 4a. A transient summary stream INSTANCE_NOT_REGISTERED (Desktop 1.2s WebChannel reconnect)
+            //     must debounce & probe end-to-end instead of immediately flashing Offline while ProxyCommand is alive.
+            coordinator.streamErrorDebounceMs = 40L
             streamShouldFailUnregistered.value = true
+            proxyShouldFailUnregistered.value = false
             coordinator.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
@@ -4841,13 +4852,30 @@ class CoreDomainStoreTest {
                 hostName = "mbp01a2b3c-dark-ray",
                 startSummaryStream = true,
             )
-            for (i in 0 until 60) {
+            delay(200L)
+            assertTrue(
+                coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
+                "Transient stream INSTANCE_NOT_REGISTERED while ProxyCommand recovers must keep host Online",
+            )
+
+            // 4b. When the host is genuinely offline (both StreamProxyCommand and ProxyCommand return INSTANCE_NOT_REGISTERED),
+            //     debounce + end-to-end probe marks the host offline even with enableForegroundHeartbeatLoop=false.
+            proxyShouldFailUnregistered.value = true
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
+                hostName = "mbp01a2b3c-dark-ray",
+                startSummaryStream = true,
+            )
+            for (i in 0 until 80) {
                 if (!coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray")) break
                 delay(25L)
             }
             assertFalse(
                 coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
-                "Stream INSTANCE_NOT_REGISTERED error must mark host offline in connectionState even when enableForegroundHeartbeatLoop=false",
+                "Stream INSTANCE_NOT_REGISTERED error must mark host offline in connectionState when end-to-end probe also fails",
             )
             coordinator.close()
         }
@@ -7538,6 +7566,120 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testUnansweredUserTurnCacheNeverSkipsZeroRttAndShowsLoadingIndicator() = runTest {
+        val cid = "cas-unanswered-cache-1"
+        val bareUserStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Investigate layout adaptation",
+        )
+        val checkpointStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.CHECKPOINT,
+            status = CortexStepStatus.DONE,
+        )
+        val replyStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Here is the adaptation plan."),
+        )
+        val queuedStep = bareUserStep.copy(isQueuedInOutbox = true)
+
+        assertTrue(CascadeStep.hasUnansweredLatestUserTurn(listOf(bareUserStep)))
+        assertTrue(CascadeStep.hasUnansweredLatestUserTurn(listOf(bareUserStep, checkpointStep)))
+        assertFalse(CascadeStep.hasUnansweredLatestUserTurn(listOf(bareUserStep, replyStep)))
+        assertFalse(CascadeStep.hasUnansweredLatestUserTurn(listOf(queuedStep)))
+        assertFalse(CascadeStep.hasUnansweredLatestUserTurn(listOf(bareUserStep.copy(status = CortexStepStatus.CANCELLED))))
+        assertTrue(
+            CascadeStep.hasUnansweredLatestUserTurn(
+                listOf(
+                    bareUserStep,
+                    replyStep,
+                    bareUserStep.copy(stepIndex = 2, userInput = "Follow-up question"),
+                ),
+            ),
+        )
+
+        val storage = InMemoryProjectionStorage()
+        storage.saveSteps(cid, listOf(bareUserStep))
+        val store = CascadeChatDomainStore(projectionStorage = storage)
+        store.setActiveCascade(cid)
+
+        var networkCalls = 0
+        var observedLoadingDuringFetch = false
+        val engine = MockEngine { req ->
+            if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
+                val ct = req.body.contentType?.toString()
+                    ?: req.headers[HttpHeaders.ContentType].orEmpty()
+                if (ct.contains("application/proto")) {
+                    respond(
+                        content = "Unsupported Media Type",
+                        status = HttpStatusCode.UnsupportedMediaType,
+                        headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                    )
+                } else {
+                    networkCalls += 1
+                    observedLoadingDuringFetch = store.state.value.isLoadingSteps
+                    respond(
+                        content = """{
+                            "steps": [
+                                {"stepIndex": 0, "type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE", "userInput": {"userResponse": "Investigate layout adaptation"}},
+                                {"stepIndex": 1, "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": {"response": "Here is the adaptation plan."}}
+                            ]
+                        }""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            } else {
+                respond("""{}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = RemoteHostInstance(
+                instanceId = "local-unanswered-1",
+                hostname = "demo-mac",
+                endpointUrl = "https://127.0.0.1:42069",
+                channel = RemoteConnectionChannel.DIRECT_HOST,
+            ),
+            csrfToken = "csrf-test",
+            httpClientOverride = HttpClient(engine),
+        )
+
+        // Even when stale summary reports IDLE (UNSPECIFIED) and stepCount == 1 matching the 1-step disk cache,
+        // syncSteps must NOT short-circuit via 0-RTT and must keep isLoadingSteps == true while fetching.
+        val synced = store.syncSteps(
+            client = client,
+            cascadeId = cid,
+            knownStepCount = 1,
+            summaryStatus = CortexStepStatus.UNSPECIFIED,
+            forceRefresh = false,
+        )
+        assertEquals(1, networkCalls, "Unanswered 1-step cache must bypass 0-RTT fast-path and fetch remote steps")
+        assertTrue(observedLoadingDuringFetch, "isLoadingSteps must remain true while backfilling unanswered cached user turn")
+        assertEquals(2, synced.size)
+        assertEquals("Here is the adaptation plan.", synced[1].plannerResponse?.response)
+        assertFalse(store.state.value.isLoadingSteps, "isLoadingSteps must reset to false after sync completes")
+
+        // Once the reply is cached, re-entering an idle settled conversation DOES hit 0-RTT with 0 extra calls.
+        val cachedHit = store.syncSteps(
+            client = client,
+            cascadeId = cid,
+            knownStepCount = 2,
+            summaryStatus = CortexStepStatus.UNSPECIFIED,
+            forceRefresh = false,
+        )
+        assertEquals(1, networkCalls, "Settled answered conversation must still hit 0-RTT cache")
+        assertEquals(2, cachedHit.size)
+        assertFalse(store.state.value.isLoadingSteps)
+    }
+
+    @Test
     fun testSupersededHistoricalInProgressStepDoesNotLockIdleRunIntoWorkingState() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cas-superseded-bg-step"
@@ -7956,6 +8098,73 @@ class CoreDomainStoreTest {
             assertEquals(0, userStatusCalls, "enablePostConnectHydration=false must not duplicate post-connect metadata RPCs")
             coordinator.close()
         }
+    }
+
+    @Test
+    fun testHealthyCloudRelayStreamSkips10sLocalFullSyncPollingWhileKeepingCloudAndUnhealthyFallback() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = true
+        coordinator.conversationSyncStore.upsertSummary(
+            CascadeSummary(
+                cascadeId = "cas-local-running",
+                title = "Local build",
+                projectSlug = "demo-repo",
+                workspaceUri = "file:///Users/dev/demo-repo",
+                status = CortexStepStatus.IN_PROGRESS,
+                isCloud = false,
+                originInstanceUuid = "dev-workstation-v2",
+                originHostName = "dev-workstation",
+            ),
+        )
+        assertTrue(coordinator.hasActiveLiveTasks())
+        assertFalse(coordinator.hasActiveCloudLiveTasks())
+        assertFalse(
+            coordinator.needsActiveLocalFullSyncPolling(
+                isRelay = true,
+                streamHealthy = true,
+                reachableLocalCount = 1,
+            ),
+            "Healthy Cloud Relay push stream covering <=2 local hosts must not trigger 10s full local GetAllCascadeTrajectories polling",
+        )
+        assertTrue(
+            coordinator.needsActiveLocalFullSyncPolling(
+                isRelay = true,
+                streamHealthy = false,
+                reachableLocalCount = 1,
+            ),
+            "Unhealthy Cloud Relay stream must fall back to fast active polling",
+        )
+        assertTrue(
+            coordinator.needsActiveLocalFullSyncPolling(
+                isRelay = true,
+                streamHealthy = true,
+                reachableLocalCount = 3,
+            ),
+            "Multi-host Cloud Relay exceeding the 2-stream cap must keep fast active polling",
+        )
+        assertTrue(
+            coordinator.needsActiveLocalFullSyncPolling(
+                isRelay = false,
+                streamHealthy = true,
+                reachableLocalCount = 1,
+            ),
+            "Direct LAN host keeps fast active polling",
+        )
+
+        coordinator.conversationSyncStore.upsertSummary(
+            CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/cas-cloud-running",
+                title = "Cloud task",
+                projectSlug = "cloud:demo-repo",
+                workspaceUri = "cloud://demo-repo",
+                status = CortexStepStatus.IN_PROGRESS,
+                isCloud = true,
+            ),
+        )
+        assertTrue(coordinator.hasActiveCloudLiveTasks())
     }
 }
 

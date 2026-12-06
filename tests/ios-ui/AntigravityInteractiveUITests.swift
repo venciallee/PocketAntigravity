@@ -1502,6 +1502,54 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         attachScreenshot(named: "03_Opened_Live_Conversation_From_Sidebar")
 
+        // 4. Verify simplified Antigravity Browser-aligned chat `...` menu (no redundant legacy actions)
+        let chatMoreButton = app.buttons["btn-chat-more"]
+        XCTAssertTrue(
+            chatMoreButton.waitForExistence(timeout: 5),
+            "Chat header must expose top-right overflow menu button"
+        )
+        chatMoreButton.tap()
+        let overviewMenuItem = app.buttons["Conversation Overview"]
+        XCTAssertTrue(
+            overviewMenuItem.waitForExistence(timeout: 4),
+            "Chat overflow menu must include Conversation Overview"
+        )
+        XCTAssertTrue(app.buttons["Rename"].exists, "Chat overflow menu must include Rename")
+        XCTAssertTrue(app.buttons["Pin"].exists || app.buttons["Unpin"].exists, "Chat overflow menu must include Pin/Unpin")
+        XCTAssertTrue(app.buttons["Archive"].exists || app.buttons["Unarchive"].exists, "Chat overflow menu must include Archive/Unarchive")
+        XCTAssertTrue(app.buttons["Copy Conversation ID"].exists, "Chat overflow menu must include Copy Conversation ID")
+        for removedTitle in [
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ] {
+            XCTAssertFalse(
+                app.buttons[removedTitle].exists,
+                "Simplified chat overflow menu must not contain legacy item '\(removedTitle)'"
+            )
+        }
+        // Toggle Pin -> reopen menu and verify it flips to Unpin, then open Overview sheet and close cleanly
+        if app.buttons["Pin"].exists {
+            app.buttons["Pin"].tap()
+            XCTAssertTrue(waitForNonExistence(overviewMenuItem, timeout: 3))
+            chatMoreButton.tap()
+            XCTAssertTrue(
+                app.buttons["Unpin"].waitForExistence(timeout: 4),
+                "Tapping Pin in chat overflow menu must flip the action to Unpin"
+            )
+        }
+        app.buttons["Conversation Overview"].tap()
+        let overviewSheet = app.descendants(matching: .any)["sheet_conversation_overview"].firstMatch
+        XCTAssertTrue(
+            overviewSheet.waitForExistence(timeout: 5),
+            "Tapping Conversation Overview in chat overflow menu must present Conversation Overview sheet"
+        )
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(overviewSheet, timeout: 4))
+
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             heroGreeting.waitForExistence(timeout: 5),
@@ -2291,11 +2339,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Restoring System appearance mode must mark appearance-mode-system as selected"
         )
 
-        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        // 9. Verify native iOS left-edge AND content-area right-swipe pop pushed Settings back to Home
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             sidebarButton.waitForExistence(timeout: 5),
             "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        sidebarButton.tap()
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
+        settingsNav.tap()
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Re-opening Settings from Sidebar must display pushed Settings screen"
+        )
+        performContentSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Content-area right-swipe on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        // 10. Verify Settings pushed from unpaired Welcome screen also supports both edge and content right-swipe back
+        let welcomeApp = XCUIApplication()
+        welcomeApp.launchArguments = ["--ui-showcase", "welcome"]
+        welcomeApp.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        welcomeApp.launch()
+
+        let welcomeSettingsBtn = welcomeApp.buttons["btn-welcome-settings"]
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 8),
+            "Welcome screen must render bottom-left Settings button"
+        )
+        welcomeSettingsBtn.tap()
+        let welcomePushedSettingsBack = welcomeApp.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            welcomePushedSettingsBack.waitForExistence(timeout: 5),
+            "Tapping Welcome Settings button must push Settings screen"
+        )
+        performEdgeSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Left-edge swipe-back on Settings pushed from Welcome must pop cleanly back to Welcome"
+        )
+
+        welcomeSettingsBtn.tap()
+        XCTAssertTrue(welcomePushedSettingsBack.waitForExistence(timeout: 5))
+        performContentSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Content-area right-swipe on Settings pushed from Welcome must pop cleanly back to Welcome"
         )
     }
 
@@ -2940,6 +3032,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
     private func performEdgeSwipeBack(in app: XCUIApplication) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.02, thenDragTo: end)
+    }
+
+    private func performContentSwipeBack(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
         start.press(forDuration: 0.02, thenDragTo: end)
     }
 
