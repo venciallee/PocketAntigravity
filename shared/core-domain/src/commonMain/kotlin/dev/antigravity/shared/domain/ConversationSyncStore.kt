@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.Throws
+import kotlin.Throws
 
 public data class ConversationSyncState(
     public val workspaces: List<WorkspaceInfo> = emptyList(),
@@ -1608,7 +1609,30 @@ public class ConversationSyncStore(
         if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
         return summary.stepCount <= 0 &&
             summary.status != CortexStepStatus.IN_PROGRESS &&
-            summary.status != CortexStepStatus.PENDING
+            summary.status != CortexStepStatus.PENDING &&
+            summary.status != CortexStepStatus.ERROR
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistSummaryShard(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val hostKey = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(hostKey),
+        )
     }
 
     private suspend fun persistShards(

@@ -2847,6 +2847,265 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertNil(store.stepsByCascadeId[optimisticId])
         XCTAssertEqual(store.stepsByCascadeId[serverId]?.first?.isQueuedInOutbox, false)
     }
+
+    @MainActor
+    func testKmpChatDeliveryStateStreamPropagatesRetryingFailureMigrationAndDismissal() async throws {
+        let engine = DeliveryStateKmpEngineDouble()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-kmp-delivery-state-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        defer { store.suspendNetworkingForBackground() }
+
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18799",
+            csrfToken: "csrf-delivery-state",
+            hostName: "dev-mac"
+        )
+        XCTAssertTrue(connected)
+
+        let failedCid = "cas-a1b2c3d4"
+        store.summaries.insert(
+            CascadeSummary(
+                cascadeId: failedCid,
+                title: "Check offline retry",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .pending,
+                stepCount: 1,
+                updatedAt: Date()
+            ),
+            at: 0
+        )
+        store.stepsByCascadeId[failedCid] = [
+            CascadeStep(
+                cascadeId: failedCid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Check offline retry",
+                isQueuedInOutbox: true
+            )
+        ]
+
+        // 1. Retrying progress snapshot surfaces retrying badge in drawer & chat
+        engine.emitDeliveryState(
+            KmpChatDeliveryStateSnapshot(
+                pendingOutboxCount: 1,
+                retryingByCascadeId: [
+                    failedCid: KmpOutboxRetryInfo(
+                        cascadeId: failedCid,
+                        stepIndex: 0,
+                        attemptCount: 2,
+                        maxAttempts: 4,
+                        nextRetryAt: Date().addingTimeInterval(12),
+                        isRetryingNow: true,
+                        lastErrorMessage: "Host offline"
+                    )
+                ]
+            )
+        )
+        for _ in 0..<40 where !store.isRetryingSend(for: failedCid) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(store.isRetryingSend(for: failedCid))
+        XCTAssertFalse(store.hasFailedSend(for: failedCid))
+        XCTAssertEqual(store.retryingOutboxByCascadeId[failedCid]?.attemptCount, 2)
+
+        // 2. Retry exhaustion promotes to persisted Send Failed (drawer red dot + summary ERROR)
+        engine.emitDeliveryState(
+            KmpChatDeliveryStateSnapshot(
+                pendingOutboxCount: 0,
+                failedSendsByCascadeId: [
+                    failedCid: PersistedFailedSendRecord(
+                        cascadeId: failedCid,
+                        stepIndex: 0,
+                        message: "Check offline retry",
+                        errorMessage: "dev-mac is offline",
+                        attemptCount: 4
+                    )
+                ]
+            )
+        )
+        for _ in 0..<40 where !store.hasFailedSend(for: failedCid) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(store.hasFailedSend(for: failedCid))
+        XCTAssertFalse(store.isRetryingSend(for: failedCid))
+        XCTAssertEqual(store.lastFailedSendByCascadeId[failedCid]?.attemptCount, 4)
+        XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == failedCid })?.status, .error)
+        XCTAssertFalse(store.isUnsentLocalNewConversation(failedCid))
+
+        // Opening the failed chat preserves red-dot state & restores error text
+        store.selectCascade(failedCid)
+        XCTAssertTrue(store.hasFailedSend(for: failedCid))
+        XCTAssertNotNil(store.stepLoadErrorText)
+
+        // 3. Dismissing/deleting failed send clears red dot, orphan draft, and calls KMP engine
+        store.dismissFailedSend(for: failedCid)
+        for _ in 0..<40 {
+            let dismissed = await engine.dismissedCascadeIds
+            if dismissed.contains(failedCid) { break }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(store.hasFailedSend(for: failedCid))
+        XCTAssertNil(store.summaries.first(where: { $0.cascadeId == failedCid }))
+
+        // 4. Background migration event migrates active cas-* draft to real server UUID
+        let draftCid = "cas-kmp-migrate-1"
+        let serverCid = "srv-kmp-migrated-99"
+        store.summaries.insert(
+            CascadeSummary(
+                cascadeId: draftCid,
+                title: "Migrating chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .pending,
+                stepCount: 1,
+                updatedAt: Date()
+            ),
+            at: 0
+        )
+        store.stepsByCascadeId[draftCid] = [
+            CascadeStep(cascadeId: draftCid, stepIndex: 0, type: .userInput, status: .done, userInput: "Migrating chat", isQueuedInOutbox: true)
+        ]
+        store.activeCascadeId = draftCid
+        store.activeRoute = .cascadeChat(draftCid)
+
+        engine.emitDeliveryState(
+            KmpChatDeliveryStateSnapshot(
+                pendingOutboxCount: 0,
+                migratedCascadeIds: [draftCid: serverCid]
+            )
+        )
+        for _ in 0..<40 where store.activeCascadeId != serverCid {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(store.activeCascadeId, serverCid)
+        XCTAssertEqual(store.activeRoute, .cascadeChat(serverCid))
+    }
+
+    @MainActor
+    func testSwiftFallbackOutboxExhaustionPersistsFailedSendAndHydratesDiskStepsForLocalDraft() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-swift-fallback-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projection1 = LocalProjectionStore(storageDirectory: tempDir)
+        let store1 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection1,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: nil
+        )
+        defer { store1.suspendNetworkingForBackground() }
+
+        store1.outboxBackoffDelaysSecondsForTesting = [0.015, 0.015, 0.015, 0.015]
+        let offlineHost = RemoteHostInstance(
+            instanceId: "inst-offline-swift-1",
+            hostname: "dev-mac",
+            version: "1.0.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:19991")!,
+            isOnline: false,
+            latencyMs: 0
+        )
+        store1.activeHost = offlineHost
+        store1.hasPairedBackend = true
+        store1.isLiveBackendConnected = false
+
+        let draftCid = "cas-deadbeef"
+        let userStep = CascadeStep(
+            cascadeId: draftCid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Verify offline retry exhaustion",
+            isQueuedInOutbox: true
+        )
+        store1.summaries = [
+            CascadeSummary(
+                cascadeId: draftCid,
+                title: "Verify offline retry exhaustion",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .pending,
+                stepCount: 1,
+                updatedAt: Date(),
+                originInstanceUuid: offlineHost.instanceId,
+                originHostName: offlineHost.hostname
+            )
+        ]
+        store1.stepsByCascadeId[draftCid] = [userStep]
+        store1.activeCascadeId = draftCid
+        store1.activeRoute = .cascadeChat(draftCid)
+
+        await projection1.saveProjectedSteps([userStep], for: draftCid)
+        await projection1.enqueueOutbox(
+            OutboxEntry(
+                cascadeId: draftCid,
+                kind: .userMessage,
+                messageText: "Verify offline retry exhaustion",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                isOptimisticDraft: true,
+                stepIndex: 0
+            )
+        )
+        store1.pendingOutboxCount = 1
+        store1.schedulePendingOutboxAutoReplay()
+
+        for _ in 0..<80 where store1.lastFailedSendByCascadeId[draftCid] == nil {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let failed = try XCTUnwrap(store1.lastFailedSendByCascadeId[draftCid])
+        XCTAssertEqual(failed.attemptCount, 4)
+        XCTAssertEqual(failed.message, "Verify offline retry exhaustion")
+        XCTAssertEqual(store1.pendingOutboxCount, 0)
+        XCTAssertTrue(store1.hasFailedSend(for: draftCid))
+
+        let persistedFailed = await projection1.loadFailedSends()
+        XCTAssertEqual(persistedFailed.first(where: { $0.cascadeId == draftCid })?.attemptCount, 4)
+
+        // Cold restart with fresh store & same projection directory
+        let projection2 = LocalProjectionStore(storageDirectory: tempDir)
+        let store2 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection2,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: nil
+        )
+        defer { store2.suspendNetworkingForBackground() }
+
+        store2.summaries = [
+            CascadeSummary(
+                cascadeId: draftCid,
+                title: "Verify offline retry exhaustion",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .error,
+                stepCount: 1,
+                updatedAt: Date(),
+                originInstanceUuid: offlineHost.instanceId,
+                originHostName: offlineHost.hostname
+            )
+        ]
+        await store2.hydratePersistedDeliveryState()
+        store2.selectCascade(draftCid)
+
+        XCTAssertTrue(store2.hasFailedSend(for: draftCid))
+        XCTAssertFalse(
+            (store2.stepsByCascadeId[draftCid] ?? []).isEmpty,
+            "Opening a persisted failed local cas-* draft must load disk steps instead of showing blank screen"
+        )
+        XCTAssertEqual(store2.stepsByCascadeId[draftCid]?.first?.userInput, "Verify offline retry exhaustion")
+        XCTAssertNotNil(store2.stepLoadErrorText)
+    }
 }
 
 private actor AutomationAndOutboxMigrationKmpEngineDouble: AntigravityKmpEnginePort {
@@ -4819,6 +5078,113 @@ private actor ConnectionRecoveryKmpEngineDouble: AntigravityKmpEnginePort {
         throw AntigravityRPCError.interactionRejected
     }
 
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+}
+
+private final class DeliveryStateStreamBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<KmpChatDeliveryStateSnapshot>.Continuation?
+    private var buffered: [KmpChatDeliveryStateSnapshot] = []
+
+    func makeStream() -> AsyncStream<KmpChatDeliveryStateSnapshot> {
+        AsyncStream { cont in
+            self.lock.lock()
+            self.continuation = cont
+            let pending = self.buffered
+            self.buffered.removeAll()
+            self.lock.unlock()
+            for item in pending {
+                cont.yield(item)
+            }
+        }
+    }
+
+    func emit(_ snapshot: KmpChatDeliveryStateSnapshot) {
+        lock.lock()
+        let cont = continuation
+        if cont == nil {
+            buffered.append(snapshot)
+        }
+        lock.unlock()
+        cont?.yield(snapshot)
+    }
+}
+
+private actor DeliveryStateKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "DeliveryStateKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=DeliveryStateKmpEngineDouble" }
+    nonisolated let streamBox = DeliveryStateStreamBox()
+    var dismissedCascadeIds: [String] = []
+
+    nonisolated func emitDeliveryState(_ snapshot: KmpChatDeliveryStateSnapshot) {
+        streamBox.emit(snapshot)
+    }
+
+    nonisolated func chatDeliveryStateUpdatesStream() -> AsyncStream<KmpChatDeliveryStateSnapshot> {
+        streamBox.makeStream()
+    }
+
+    func dismissFailedSend(cascadeId: String) async -> Bool {
+        dismissedCascadeIds.append(cascadeId)
+        return true
+    }
+
+    func hydratePersistedDeliveryState() async -> Bool {
+        false
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 10, workspaces: [], summaries: [], resolvedHostname: hostName, isSelectedHostOnline: true)
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 10, workspaces: [], summaries: [], resolvedHostname: hostName, isSelectedHostOnline: true)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 10, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [], succeededInstanceUuids: [], latencyMs: 10)
+    }
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func forceSyncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    nonisolated func startLiveChatStream(cascadeId: String, isCloud: Bool, instanceUuidOverride: String?) {}
+    nonisolated func stopLiveChatStream() {}
+    nonisolated func liveChatUpdatesStream() -> AsyncStream<KmpLiveChatUpdate> { AsyncStream { _ in } }
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { _ in } }
+    nonisolated func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> { AsyncStream { _ in } }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "srv-new" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
     func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
     func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
     func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}

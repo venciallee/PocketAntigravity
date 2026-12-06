@@ -48,6 +48,11 @@ public struct UserPromptContextBubbleView: View {
     public let isAnimatedRelativeTime: Bool
     public let isRevertEligible: Bool
     public let onRequestRevert: (() -> Void)?
+    public let failedSendError: String?
+    public let failedSendAttemptCount: Int
+    public let retryingStatus: KmpOutboxRetryInfo?
+    public let onRetryFailedSend: (() -> Void)?
+    public let onDismissFailedSend: (() -> Void)?
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
     @State private var isConfirmingRevert: Bool = false
@@ -64,7 +69,12 @@ public struct UserPromptContextBubbleView: View {
         showFooterActions: Bool = false,
         isAnimatedRelativeTime: Bool = true,
         isRevertEligible: Bool = true,
-        onRequestRevert: (() -> Void)? = nil
+        onRequestRevert: (() -> Void)? = nil,
+        failedSendError: String? = nil,
+        failedSendAttemptCount: Int = 0,
+        retryingStatus: KmpOutboxRetryInfo? = nil,
+        onRetryFailedSend: (() -> Void)? = nil,
+        onDismissFailedSend: (() -> Void)? = nil
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
@@ -78,81 +88,150 @@ public struct UserPromptContextBubbleView: View {
         self.isAnimatedRelativeTime = isAnimatedRelativeTime
         self.isRevertEligible = isRevertEligible
         self.onRequestRevert = onRequestRevert
+        self.failedSendError = failedSendError
+        self.failedSendAttemptCount = failedSendAttemptCount
+        self.retryingStatus = retryingStatus
+        self.onRetryFailedSend = onRetryFailedSend
+        self.onDismissFailedSend = onDismissFailedSend
+    }
+
+    private var isFailedSend: Bool {
+        failedSendError != nil
     }
 
     private var copyablePromptText: String {
         promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    private func queuedRetryStatusLabel(canSendNow: Bool) -> String {
+        if let retry = retryingStatus, retry.maxAttempts > 0 {
+            if retry.isRetryingNow {
+                let currentAttempt = min(retry.attemptCount + 1, retry.maxAttempts)
+                return lang.t(
+                    "Retrying (\(currentAttempt)/\(retry.maxAttempts))…",
+                    "正在重试 (\(currentAttempt)/\(retry.maxAttempts))…"
+                )
+            }
+            if retry.attemptCount > 0 {
+                return lang.t(
+                    "Retrying (\(retry.attemptCount)/\(retry.maxAttempts)) · Waiting…",
+                    "已重试 \(retry.attemptCount)/\(retry.maxAttempts) · 等待重连…"
+                )
+            }
+        }
+        return canSendNow
+            ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
+            : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
+    }
+
     public var body: some View {
         HStack {
-            Spacer(minLength: 48)
-            VStack(alignment: .trailing, spacing: 5) {
-                VStack(alignment: .leading, spacing: 7) {
-                    if let promptText, !promptText.isEmpty {
-                        AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+            Spacer(minLength: isFailedSend ? 16 : 48)
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    if isFailedSend {
+                        Button {
+                            onRetryFailedSend?()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(AntigravityTheme.statusError)
+                                    .frame(width: 24, height: 24)
+                                Image(systemName: "exclamationmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(lang.t("Retry sending message", "重试发送消息"))
+                        .accessibilityIdentifier("btn-user-failed-exclamation")
                     }
 
-                    if !contextChips.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(contextChips, id: \.self) { chip in
-                                    Text(chip)
-                                        .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
-                                        .foregroundStyle(AntigravityTheme.inkLabel)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(AntigravityTheme.surfacePopover)
-                                        .clipShape(Capsule())
+                    VStack(alignment: .leading, spacing: 7) {
+                        if let promptText, !promptText.isEmpty {
+                            AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                        }
+
+                        if !contextChips.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(contextChips, id: \.self) { chip in
+                                        Text(chip)
+                                            .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
+                                            .foregroundStyle(AntigravityTheme.inkLabel)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(AntigravityTheme.surfacePopover)
+                                            .clipShape(Capsule())
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if isQueuedInOutbox {
-                        let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
-                        HStack(spacing: 8) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "clock")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(
-                                    canSendNow
-                                        ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
-                                        : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
-                                )
-                                .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .foregroundStyle(AntigravityTheme.statusWaiting)
-
-                            if canSendNow, let store {
-                                Button {
-                                    Task { await store.replayPendingOutboxNow() }
-                                } label: {
-                                    Text(lang.t("Send now", "立即发送"))
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        if isQueuedInOutbox && !isFailedSend {
+                            let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
+                            HStack(spacing: 8) {
+                                HStack(spacing: 5) {
+                                    if retryingStatus?.isRetryingNow == true {
+                                        AntigravityThinSpinnerView(
+                                            isAnimated: true,
+                                            size: 11,
+                                            lineWidth: 1.6,
+                                            tint: AntigravityTheme.statusWaiting
+                                        )
+                                    } else {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(queuedRetryStatusLabel(canSendNow: canSendNow))
+                                        .font(.system(size: 11.5, weight: .medium))
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("btn-user-queued-send-now")
+                                .foregroundStyle(AntigravityTheme.statusWaiting)
+
+                                if canSendNow, let store {
+                                    Button {
+                                        Task { await store.replayPendingOutboxNow() }
+                                    } label: {
+                                        Text(lang.t("Send now", "立即发送"))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("btn-user-queued-send-now")
+                                }
                             }
+                            .accessibilityIdentifier("step-user-queued-badge")
                         }
-                        .accessibilityIdentifier("step-user-queued-badge")
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(AntigravityTheme.composerUserBubble)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(isFailedSend ? AntigravityTheme.surfaceErrorCardTint : Color.clear)
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(
+                                isFailedSend ? AntigravityTheme.borderErrorCard : AntigravityTheme.glassHairline,
+                                lineWidth: isFailedSend ? 1.0 : 0.75
+                            )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 10)
-                .background(AntigravityTheme.composerUserBubble)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                if showFooterActions && !isQueuedInOutbox {
+                if let failedReason = failedSendError {
+                    failedSendActionRow(reason: failedReason)
+                } else if showFooterActions && !isQueuedInOutbox {
                     userBubbleFooterRow
                 }
 
-                if deliveryStrategy == .nextInvocation && !isQueuedInOutbox {
+                if deliveryStrategy == .nextInvocation && !isQueuedInOutbox && !isFailedSend {
                     HStack(spacing: 4) {
                         Image(systemName: "bolt.fill")
                             .font(.system(size: 10, weight: .bold))
@@ -184,6 +263,65 @@ public struct UserPromptContextBubbleView: View {
                 "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
+    }
+
+    @ViewBuilder
+    private func failedSendActionRow(reason: String) -> some View {
+        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let retrySuffix: String = failedSendAttemptCount > 0
+            ? lang.t(" (retried \(failedSendAttemptCount)×)", "（已重试 \(failedSendAttemptCount) 次）")
+            : ""
+        let summaryLabel: String = trimmedReason.isEmpty
+            ? lang.t("Send failed\(retrySuffix)", "发送失败\(retrySuffix)")
+            : lang.t("Send failed · \(trimmedReason)\(retrySuffix)", "发送失败 · \(trimmedReason)\(retrySuffix)")
+
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(summaryLabel)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AntigravityTheme.statusError)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("step-user-failed-reason")
+
+            HStack(spacing: 10) {
+                if let onDismissFailedSend {
+                    Button {
+                        onDismissFailedSend()
+                    } label: {
+                        Text(lang.t("Delete", "删除"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-user-failed-dismiss")
+                }
+
+                if let onRetryFailedSend {
+                    Button {
+                        onRetryFailedSend()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(lang.t("Retry", "重试发送"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background(Capsule().fill(AntigravityTheme.statusError))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-user-failed-retry")
+                }
+            }
+        }
+        .padding(.trailing, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("step-user-failed-actions")
     }
 
     @ViewBuilder
@@ -1226,7 +1364,18 @@ public struct CascadeStepCellView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
-                let eligibleForRevert = RevertPreviewResult.canRevertUserStep(
+                let matchedFailedSend: PersistedFailedSendRecord? = {
+                    guard let failed = store.lastFailedSendByCascadeId[step.cascadeId] else { return nil }
+                    if step.stepIndex == failed.stepIndex { return failed }
+                    let trimmedStep = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let trimmedFailed = failed.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lastUserIdx = store.stepsByCascadeId[step.cascadeId]?.last(where: { $0.type == .userInput })?.stepIndex
+                    if step.stepIndex == lastUserIdx && !trimmedFailed.isEmpty && trimmedStep == trimmedFailed {
+                        return failed
+                    }
+                    return nil
+                }()
+                let eligibleForRevert = matchedFailedSend == nil && RevertPreviewResult.canRevertUserStep(
                     step,
                     isCloudConversation: isCloudConversation
                 )
@@ -1242,7 +1391,16 @@ public struct CascadeStepCellView: View {
                     showFooterActions: shouldAnimateLive,
                     isAnimatedRelativeTime: shouldAnimateLive,
                     isRevertEligible: eligibleForRevert,
-                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil
+                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil,
+                    failedSendError: matchedFailedSend?.errorMessage,
+                    failedSendAttemptCount: matchedFailedSend?.attemptCount ?? 0,
+                    retryingStatus: step.isQueuedInOutbox ? store.retryingOutboxByCascadeId[step.cascadeId] : nil,
+                    onRetryFailedSend: matchedFailedSend != nil ? {
+                        store.retryLastFailedSend(for: step.cascadeId)
+                    } : nil,
+                    onDismissFailedSend: matchedFailedSend != nil ? {
+                        store.dismissFailedSend(for: step.cascadeId)
+                    } : nil
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")

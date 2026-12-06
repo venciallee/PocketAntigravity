@@ -449,33 +449,27 @@ public final class AntigravitySessionStore {
             language: appearancePreferences.language
         )
     }
-    public struct FailedSendSnapshot: Sendable, Equatable {
-        public let cascadeId: String
-        public let stepIndex: Int
-        public let message: String
-        public let attachments: [ComposerAttachmentChip]
-        public let deliveryStrategy: MessageDeliveryStrategy
+    public typealias FailedSendSnapshot = PersistedFailedSendRecord
 
-        public init(
-            cascadeId: String,
-            stepIndex: Int,
-            message: String,
-            attachments: [ComposerAttachmentChip] = [],
-            deliveryStrategy: MessageDeliveryStrategy = .unspecified
-        ) {
-            self.cascadeId = cascadeId
-            self.stepIndex = stepIndex
-            self.message = message
-            self.attachments = attachments
-            self.deliveryStrategy = deliveryStrategy
-        }
-    }
+    public static let defaultOutboxBackoffDelaysSeconds: [TimeInterval] = [2.0, 5.0, 12.0, 25.0]
+    public static let maxOutboxAutoRetries: Int = 4
+    public static let staleOutboxTTLSeconds: TimeInterval = 120.0
 
     public var isLoadingSteps: Bool = false
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
+    public var retryingOutboxByCascadeId: [String: KmpOutboxRetryInfo] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
         lastFailedSendByCascadeId[activeCascadeId]
+    }
+    public var activeRetryingOutbox: KmpOutboxRetryInfo? {
+        retryingOutboxByCascadeId[activeCascadeId]
+    }
+    public func hasFailedSend(for cascadeId: String) -> Bool {
+        lastFailedSendByCascadeId[cascadeId] != nil
+    }
+    public func isRetryingSend(for cascadeId: String) -> Bool {
+        retryingOutboxByCascadeId[cascadeId] != nil
     }
     public var cloudAgentWarmingUp: Bool = false
     public var connectionLifecyclePhase: ConnectionLifecyclePhase = .disconnected
@@ -671,6 +665,9 @@ public final class AntigravitySessionStore {
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
+    internal var kmpChatDeliveryStateTask: Task<Void, Never>? = nil
+    internal var kmpTrackedFailedSendCascadeIds: Set<String> = []
+    internal var kmpPendingOutboxCount: Int = 0
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
@@ -704,6 +701,7 @@ public final class AntigravitySessionStore {
         if let expiry = recentlyCreatedCascadeExpiryById[cid], expiry > now { return true }
         if let optimisticUntil = optimisticActiveUntilByCascadeId[cid], optimisticUntil > now { return true }
         if lastFailedSendByCascadeId[cid] != nil { return true }
+        if retryingOutboxByCascadeId[cid] != nil { return true }
         if !activeCascadeId.isEmpty,
            AntigravityCloudDetector.matchesCascadeIdentifier(cid, activeCascadeId),
            case .cascadeChat(let routeCid) = activeRoute,
@@ -744,6 +742,7 @@ public final class AntigravitySessionStore {
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
     @ObservationIgnored internal var outboxAutoReplayTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var outboxBackoffDelaysSecondsForTesting: [TimeInterval]? = nil
     internal var lowPowerModeOverrideForTesting: Bool? = nil
     internal var hostRefreshExecutorOverrideForTesting: ((AgentsHostFilterScope) async throws -> ScopedWorkspaceSyncResult)? = nil
 
@@ -902,6 +901,7 @@ public final class AntigravitySessionStore {
     }
 
     internal func startKmpConnectionStateSubscriptionIfNeeded() {
+        startKmpChatDeliveryStateSubscriptionIfNeeded()
         guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
         if kmpConnectionStateTask != nil { return }
         let stream = engine.connectionStateUpdatesStream()
@@ -914,6 +914,138 @@ public final class AntigravitySessionStore {
             for await snapshot in stream {
                 guard let self, !Task.isCancelled, !self.isNetworkingSuspended else { break }
                 self.applyKmpConnectionStateSnapshot(snapshot)
+            }
+        }
+    }
+
+    internal func startKmpChatDeliveryStateSubscriptionIfNeeded() {
+        guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        if kmpChatDeliveryStateTask != nil { return }
+        let stream = engine.chatDeliveryStateUpdatesStream()
+        kmpChatDeliveryStateTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.kmpChatDeliveryStateTask = nil
+                }
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled else { break }
+                self.applyKmpChatDeliveryState(snapshot)
+            }
+        }
+    }
+
+    internal func applyKmpChatDeliveryState(_ snapshot: KmpChatDeliveryStateSnapshot) {
+        guard !isVerificationMode else { return }
+
+        // 1. Apply any optimistic cas-* -> real server UUID migrations performed by background KMP replay
+        for (oldId, newId) in snapshot.migratedCascadeIds where !oldId.isEmpty && !newId.isEmpty && oldId != newId {
+            let hasOldLocally = activeCascadeId == oldId
+                || summaries.contains(where: { $0.cascadeId == oldId })
+                || stepsByCascadeId[oldId] != nil
+                || lastFailedSendByCascadeId[oldId] != nil
+                || retryingOutboxByCascadeId[oldId] != nil
+            if hasOldLocally {
+                migrateCascadeSession(from: oldId, to: newId)
+            }
+        }
+
+        let previousRetryingCids = Set(retryingOutboxByCascadeId.keys)
+        kmpPendingOutboxCount = snapshot.pendingOutboxCount
+        retryingOutboxByCascadeId = snapshot.retryingByCascadeId
+        pendingOutboxCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+
+        // 2. Sync permanent failed-send records from KMP (including after 4x backoff exhaustion)
+        let incomingFailedIds = Set(snapshot.failedSendsByCascadeId.keys)
+        for staleCid in kmpTrackedFailedSendCascadeIds where !incomingFailedIds.contains(staleCid) {
+            if lastFailedSendByCascadeId.removeValue(forKey: staleCid) != nil, activeCascadeId == staleCid {
+                stepLoadErrorText = nil
+            }
+        }
+        kmpTrackedFailedSendCascadeIds = incomingFailedIds
+
+        let storeRef = projectionStore
+        for (cid, failed) in snapshot.failedSendsByCascadeId {
+            let isNewlyFailed = lastFailedSendByCascadeId[cid] != failed
+            lastFailedSendByCascadeId[cid] = failed
+            if var steps = stepsByCascadeId[cid] {
+                var didChange = false
+                for idx in steps.indices where steps[idx].isQueuedInOutbox && (steps[idx].stepIndex == failed.stepIndex || steps[idx].userInput == failed.message) {
+                    steps[idx].isQueuedInOutbox = false
+                    didChange = true
+                }
+                if !steps.contains(where: { $0.type == .userInput && ($0.stepIndex == failed.stepIndex || $0.userInput == failed.message) }) {
+                    let synthesized = CascadeStep(
+                        cascadeId: cid,
+                        stepIndex: max(failed.stepIndex, (steps.map(\.stepIndex).max() ?? -1) + 1),
+                        type: .userInput,
+                        status: .done,
+                        createdAt: failed.failedAt,
+                        userInput: failed.message,
+                        attachedMentions: failed.attachments.map(\.label),
+                        isQueuedInOutbox: false,
+                        deliveryStrategy: failed.deliveryStrategy
+                    )
+                    steps.append(synthesized)
+                    didChange = true
+                }
+                if didChange {
+                    stepsByCascadeId[cid] = steps
+                    let snapshotSteps = steps
+                    Task { await storeRef.saveProjectedSteps(snapshotSteps, for: cid) }
+                }
+            } else {
+                let synthesized = CascadeStep(
+                    cascadeId: cid,
+                    stepIndex: failed.stepIndex,
+                    type: .userInput,
+                    status: .done,
+                    createdAt: failed.failedAt,
+                    userInput: failed.message,
+                    attachedMentions: failed.attachments.map(\.label),
+                    isQueuedInOutbox: false,
+                    deliveryStrategy: failed.deliveryStrategy
+                )
+                stepsByCascadeId[cid] = [synthesized]
+                Task { await storeRef.saveProjectedSteps([synthesized], for: cid) }
+            }
+            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == cid }) {
+                if summaries[sumIdx].status != .error || summaries[sumIdx].statusSubtitle != "Send failed · Tap to retry" {
+                    summaries[sumIdx].status = .error
+                    summaries[sumIdx].statusSubtitle = "Send failed · Tap to retry"
+                    summaries[sumIdx].updatedAt = max(summaries[sumIdx].updatedAt, failed.failedAt)
+                    scheduleDebouncedHostProjectionPersist(for: summaries[sumIdx])
+                }
+            }
+            if isNewlyFailed && activeCascadeId == cid {
+                stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+            }
+        }
+
+        // 3. Detect cascades whose background KMP outbox retry succeeded (left retrying without failing)
+        let currentRetryingCids = Set(snapshot.retryingByCascadeId.keys)
+        for resolvedOldCid in previousRetryingCids where !currentRetryingCids.contains(resolvedOldCid) {
+            let effectiveCid = snapshot.migratedCascadeIds[resolvedOldCid] ?? resolvedOldCid
+            guard !incomingFailedIds.contains(effectiveCid) && !incomingFailedIds.contains(resolvedOldCid) else {
+                continue
+            }
+            if var steps = stepsByCascadeId[effectiveCid], steps.contains(where: \.isQueuedInOutbox) {
+                for idx in steps.indices where steps[idx].isQueuedInOutbox {
+                    steps[idx].isQueuedInOutbox = false
+                }
+                stepsByCascadeId[effectiveCid] = steps
+                let saved = steps
+                Task { await storeRef.saveProjectedSteps(saved, for: effectiveCid) }
+            }
+            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == effectiveCid }),
+               summaries[sumIdx].status == .pending || summaries[sumIdx].status == .error {
+                summaries[sumIdx].status = .inProgress
+                summaries[sumIdx].statusSubtitle = "Running"
+            }
+            if activeCascadeId == effectiveCid && !effectiveCid.hasPrefix("cas-") && !effectiveCid.hasPrefix("cascade-new-") {
+                syncedStepsMarkerByCascadeId.removeValue(forKey: effectiveCid)
+                optimisticActiveUntilByCascadeId[effectiveCid] = Date().addingTimeInterval(60)
+                syncStepsForCascade(effectiveCid, pollUntilIdle: true, forceRefresh: true)
             }
         }
     }

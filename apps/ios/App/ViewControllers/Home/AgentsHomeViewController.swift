@@ -705,6 +705,15 @@ public struct AgentsHomeViewController: View {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(AntigravityTheme.textPrimary)
+                    .overlay(alignment: .topTrailing) {
+                        if !store.lastFailedSendByCascadeId.isEmpty {
+                            Circle()
+                                .fill(AntigravityTheme.statusError)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 3, y: -2)
+                                .accessibilityIdentifier("sidebar-trigger-failed-dot")
+                        }
+                    }
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -1392,6 +1401,8 @@ public struct AgentsSidebarDrawerPanelView: View {
         let isArchived: Bool
         let timestampLabel: String
         let isSelected: Bool
+        var hasFailedSend: Bool = false
+        var isRetryingSend: Bool = false
 
         var isActive: Bool {
             status == .inProgress || status == .pending || status == .waiting
@@ -1545,7 +1556,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 guard summary.status == .inProgress
                     || summary.status == .pending
                     || summary.status == .waiting
-                    || summary.status == .blocked else { return false }
+                    || summary.status == .blocked
+                    || store.hasFailedSend(for: summary.cascadeId)
+                    || store.isRetryingSend(for: summary.cascadeId) else { return false }
             }
             return true
         }
@@ -1664,7 +1677,9 @@ public struct AgentsSidebarDrawerPanelView: View {
             isSelected: summary.cascadeId == store.activeCascadeId && {
                 if case .cascadeChat = store.activeRoute { return true }
                 return false
-            }()
+            }(),
+            hasFailedSend: store.hasFailedSend(for: summary.cascadeId),
+            isRetryingSend: store.isRetryingSend(for: summary.cascadeId)
         )
     }
 
@@ -2571,7 +2586,29 @@ public struct AgentsSidebarDrawerPanelView: View {
 
     @ViewBuilder
     private func trailingIndicator(for row: DrawerConversationRow) -> some View {
-        if row.status == .waiting {
+        if row.hasFailedSend {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 18, height: 18)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("drawer-failed-dot-\(row.id)")
+        } else if row.isRetryingSend {
+            AntigravityThinSpinnerView(
+                isAnimated: isVisible && (!store.isVerificationMode || store.isLiveBackendConnected),
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Retrying send", "正在重试发送"))
+            .accessibilityIdentifier("drawer-retrying-\(row.id)")
+        } else if row.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)
@@ -2758,7 +2795,26 @@ private struct GlobalConversationSearchSheet: View {
 
     @ViewBuilder
     private func searchStatusIndicator(for summary: CascadeSummary) -> some View {
-        if summary.status == .waiting {
+        if store.hasFailedSend(for: summary.cascadeId) {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("search-failed-dot-\(summary.cascadeId)")
+        } else if store.isRetryingSend(for: summary.cascadeId) {
+            AntigravityThinSpinnerView(
+                isAnimated: !store.isVerificationMode || store.isLiveBackendConnected,
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+        } else if summary.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)

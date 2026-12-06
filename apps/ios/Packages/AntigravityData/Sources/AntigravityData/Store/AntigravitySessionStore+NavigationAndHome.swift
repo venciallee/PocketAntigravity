@@ -224,12 +224,13 @@ extension AntigravitySessionStore {
     }
 
     /// Returns `true` for a persisted summary that represents an unsent empty local draft
-    /// (zero steps and not actively running/pending).
+    /// (zero steps and not actively running/pending/failed).
     internal static func isUnsentPersistedLocalDraft(_ summary: CascadeSummary) -> Bool {
         guard isOptimisticLocalDraftId(summary.cascadeId) else { return false }
         return summary.stepCount <= 0
             && summary.status != .inProgress
             && summary.status != .pending
+            && summary.status != .error
     }
 
     /// Returns `true` ONLY for an unsent brand-new conversation created on this device
@@ -241,6 +242,9 @@ extension AntigravitySessionStore {
         if cascadeId.isEmpty {
             return true
         }
+        if lastFailedSendByCascadeId[cascadeId] != nil || retryingOutboxByCascadeId[cascadeId] != nil {
+            return false
+        }
         let withinOptimisticSend = optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false
         if withinOptimisticSend {
             return false
@@ -249,7 +253,7 @@ extension AntigravitySessionStore {
             return false
         }
         if let summary = summaries.first(where: { $0.cascadeId == cascadeId }),
-           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending {
+           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending || summary.status == .error {
             return false
         }
         if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
@@ -269,7 +273,11 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
         stepSyncGeneration &+= 1
         isLoadingSteps = false
-        stepLoadErrorText = nil
+        if let failed = lastFailedSendByCascadeId[activeCascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else {
+            stepLoadErrorText = nil
+        }
     }
 
     /// Returns `true` when `cascadeId` is a brand-new local/unsynced empty conversation (rather than an
@@ -1855,9 +1863,23 @@ extension AntigravitySessionStore {
         activeRoute = .cascadeChat(cascadeId)
         unreadStreamingStepCount = 0
         isAutoScrollPinnedToBottom = true
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        }
         if hasPairedBackend || isLiveBackendConnected {
             if isUnsentLocalNewConversation(cascadeId) {
                 cancelActiveStepSyncAndResetLoading()
+                if Self.isOptimisticLocalDraftId(cascadeId), (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                    let storeRef = projectionStore
+                    Task { [weak self] in
+                        let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                        guard !cached.isEmpty, let self else { return }
+                        if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                            self.stepsByCascadeId[cascadeId] = cached
+                            self.harvestEmbedResources(from: cached)
+                        }
+                    }
+                }
                 return
             }
             let selectedSummary = summaries.first(where: { $0.cascadeId == cascadeId })

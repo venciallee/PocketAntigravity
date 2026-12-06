@@ -398,14 +398,13 @@ extension AntigravitySessionStore {
                 let cachedAutomations = (await storeRef.loadAutomations()).filter {
                     !Self.esddFixtureAutomationIds.contains($0.id)
                 }
-                let outboxCount = await storeRef.loadPendingOutbox().count
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     if self.automations.isEmpty && !cachedAutomations.isEmpty {
                         self.automations = cachedAutomations
                     }
-                    self.pendingOutboxCount = outboxCount
                 }
+                await self?.hydratePersistedDeliveryState()
             }
         } else {
             let cachedAutomations = (await projectionStore.loadAutomations()).filter {
@@ -414,7 +413,7 @@ extension AntigravitySessionStore {
             if automations.isEmpty && !cachedAutomations.isEmpty {
                 automations = cachedAutomations
             }
-            pendingOutboxCount = await projectionStore.loadPendingOutbox().count
+            await hydratePersistedDeliveryState()
         }
 
         if let saved = savedCredentials {
@@ -1586,6 +1585,13 @@ extension AntigravitySessionStore {
         hostSwitchTask = nil
         kmpConnectionStateTask?.cancel()
         kmpConnectionStateTask = nil
+        kmpChatDeliveryStateTask?.cancel()
+        kmpChatDeliveryStateTask = nil
+        kmpTrackedFailedSendCascadeIds.removeAll()
+        kmpPendingOutboxCount = 0
+        retryingOutboxByCascadeId.removeAll()
+        outboxAutoReplayTask?.cancel()
+        outboxAutoReplayTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         preloadPersistDebounceTask?.cancel()
@@ -1730,6 +1736,10 @@ extension AntigravitySessionStore {
         refreshingHostScopeKeys.removeAll()
         kmpConnectionStateTask?.cancel()
         kmpConnectionStateTask = nil
+        kmpChatDeliveryStateTask?.cancel()
+        kmpChatDeliveryStateTask = nil
+        outboxAutoReplayTask?.cancel()
+        outboxAutoReplayTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         summaryPollingTask?.cancel()
@@ -1769,6 +1779,7 @@ extension AntigravitySessionStore {
         }
 
         await kmpEngine?.onForeground()
+        await hydratePersistedDeliveryState()
         refreshTrackedPullRequestStatuses(forceRefresh: false)
         if kmpEngine != nil && (hasPairedBackend || isLiveBackendConnected) {
             startKmpConnectionStateSubscriptionIfNeeded()
