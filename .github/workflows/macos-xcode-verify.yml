@@ -308,3 +308,20 @@ jobs:
           chmod +x ./gradlew
           ./gradlew jvmTest iosSimulatorArm64Test :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon
           ls -la shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
+
+      - name: "[Release Perf Baseline] Run KMP & Static Performance Verification"
+        run: |
+          set -euo pipefail
+          python3 verification/perf_verify.py \
+            --mode ci \
+            --only static,kmp \
+            --report-out verification/output/perf/macos-release-perf.json
+
+      - name: Upload Release Performance Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-perf-report-macos
+          path: verification/output/perf/macos-release-perf.json
+          if-no-files-found: warn
+          retention-days: 30

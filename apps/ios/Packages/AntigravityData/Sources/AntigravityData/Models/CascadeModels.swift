@@ -1449,6 +1449,62 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             && (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
     }
 
+    /// Canonicalizes a trajectory step list by deduplicating by `stepIndex` (preserving valid
+    /// timestamps when a newer update omits `createdAt`) and sorting strictly ascending by `stepIndex`.
+    public static func canonicalizeSteps(_ steps: [CascadeStep]) -> [CascadeStep] {
+        guard steps.count > 1 else { return steps }
+        var alreadyCanonical = true
+        for i in 1..<steps.count {
+            if steps[i].stepIndex <= steps[i - 1].stepIndex {
+                alreadyCanonical = false
+                break
+            }
+        }
+        if alreadyCanonical { return steps }
+        var byIndex: [Int: CascadeStep] = [:]
+        byIndex.reserveCapacity(steps.count)
+        for step in steps {
+            if var copy = Optional(step),
+               copy.createdAt.timeIntervalSince1970 <= 1.0,
+               let prev = byIndex[step.stepIndex],
+               prev.createdAt.timeIntervalSince1970 > 1.0 {
+                copy.createdAt = prev.createdAt
+                byIndex[step.stepIndex] = copy
+            } else {
+                byIndex[step.stepIndex] = step
+            }
+        }
+        return byIndex.values.sorted { $0.stepIndex < $1.stepIndex }
+    }
+
+    /// Detects corrupted or mis-indexed cached trajectories (duplicate/non-ascending `stepIndex`
+    /// or >5-minute backward timestamp regression across major user/assistant turns) so the sync
+    /// layer automatically self-heals with a clean full fetch instead of trusting stale disk cache.
+    public static func hasSuspiciousStepOrdering(in steps: [CascadeStep]) -> Bool {
+        guard steps.count > 1 else { return false }
+        for i in 1..<steps.count {
+            if steps[i].stepIndex <= steps[i - 1].stepIndex {
+                return true
+            }
+        }
+        var maxSeenTurnTs: TimeInterval = 0
+        for step in steps {
+            let ts = step.createdAt.timeIntervalSince1970
+            guard ts > 1_000_000_000 else { continue }
+            let isMajorTurnStep = step.type == .userInput
+                || ((step.type == .plannerResponse || step.type == .notifyUser)
+                    && !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            guard isMajorTurnStep else { continue }
+            if maxSeenTurnTs > 0 && ts + 300.0 < maxSeenTurnTs {
+                return true
+            }
+            if ts > maxSeenTurnTs {
+                maxSeenTurnTs = ts
+            }
+        }
+        return false
+    }
+
     /// Returns the 0-based array index of the earliest non-outbox step that is still in a
     /// non-terminal state (`.inProgress`, `.pending`, `.waiting`, or `.blocked`), or `nil` if all
     /// steps have settled. Incremental delta sync backtracks to this index so async/background
@@ -1464,12 +1520,11 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         })
     }
 
-    /// Returns `true` when the active trailing segment of the latest turn (non-housekeeping steps
-    /// after the last `.userInput` AND after the last completed assistant reply) still contains an
-    /// `.inProgress` or non-outbox `.pending` step. Superseded earlier/background steps before a
-    /// completed reply return `false` so they do not override an explicit server `IDLE` status.
-    public static func hasTrailingActiveStep(in steps: [CascadeStep]) -> Bool {
-        guard !steps.isEmpty else { return false }
+    /// Returns the genuinely active trailing step in the latest turn, if any.
+    /// Buried historical steps that retained `.inProgress`/`.pending` after subsequent tool calls or
+    /// completed assistant replies are ignored so stale server step statuses never hijack UI state.
+    public static func activeTrailingStep(in steps: [CascadeStep]) -> CascadeStep? {
+        guard !steps.isEmpty else { return nil }
         let turnTail: ArraySlice<CascadeStep> = {
             if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
                 return steps[(lastUserIdx + 1)...]
@@ -1477,20 +1532,57 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             return steps[...]
         }()
         let meaningfulTail = turnTail.filter { !$0.isInternalHousekeepingStep }
-        guard !meaningfulTail.isEmpty else { return false }
-        let activeSegment: ArraySlice<CascadeStep> = {
-            if let lastCompletedReplyIdx = meaningfulTail.lastIndex(where: { step in
-                (step.type == .plannerResponse || step.type == .notifyUser)
-                    && step.status == .done
-                    && !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }) {
-                return meaningfulTail[(lastCompletedReplyIdx + 1)...]
-            }
-            return meaningfulTail[...]
-        }()
-        return activeSegment.contains(where: {
-            $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox)
-        })
+        guard let lastMeaningful = meaningfulTail.last else { return nil }
+        if lastMeaningful.isErrorMessageStep
+            || lastMeaningful.status == .error
+            || lastMeaningful.status == .cancelled {
+            return nil
+        }
+        if (lastMeaningful.type == .plannerResponse || lastMeaningful.type == .notifyUser),
+           lastMeaningful.status == .done,
+           !(lastMeaningful.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        func isStepActive(_ step: CascadeStep) -> Bool {
+            step.status == .inProgress || (step.status == .pending && !step.isQueuedInOutbox)
+        }
+        if isStepActive(lastMeaningful) {
+            return lastMeaningful
+        }
+        let isTrailingEvidence = (lastMeaningful.type.isGroupableEvidenceStep || lastMeaningful.isGenericToolStep)
+            && !lastMeaningful.isWaitingForUser
+            && lastMeaningful.requestedInteraction == nil
+        guard isTrailingEvidence else { return nil }
+        for candidate in meaningfulTail.dropLast().reversed() {
+            let sameEvidenceBlock = (candidate.type.isGroupableEvidenceStep || candidate.isGenericToolStep)
+                && !candidate.isWaitingForUser
+                && candidate.requestedInteraction == nil
+            if !sameEvidenceBlock { break }
+            if isStepActive(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    public static func hasActiveTrailingStep(in steps: [CascadeStep]) -> Bool {
+        activeTrailingStep(in: steps) != nil
+    }
+
+    public static func hasTrailingActiveStep(in steps: [CascadeStep]) -> Bool {
+        hasActiveTrailingStep(in: steps)
+    }
+
+    /// Returns `true` when `steps` has an active trailing step that is not obviously stale
+    /// compared to `now` (default threshold 120s). Prevents a 90-minute-old zombie step from
+    /// flipping an already-settled idle summary back into `Running`.
+    public static func hasFreshActiveTrailingStep(
+        in steps: [CascadeStep],
+        now: Date = Date(),
+        maxStaleAgeSeconds: TimeInterval = 120.0
+    ) -> Bool {
+        guard let active = activeTrailingStep(in: steps) else { return false }
+        let ts = active.createdAt.timeIntervalSince1970
+        guard ts > 1_000_000_000 else { return true }
+        return now.timeIntervalSince(active.createdAt) <= maxStaleAgeSeconds
     }
 
     /// Detects Antigravity UI-control tools (`update_focus`, `update_steps`) whose raw payloads
@@ -1611,8 +1703,9 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
 
     /// Returns the terminal status (`.error`, `.cancelled`, or `.done`) of the latest turn
     /// (steps after the last `.userInput`), ignoring trailing internal housekeeping steps.
-    /// A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
-    /// step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `.inProgress`.
+    /// A trailing `ERROR_MESSAGE`, `CANCELLED`, or completed assistant reply terminates execution
+    /// even if an earlier buried step (such as a `TASK_BOUNDARY`, thinking step, or pre-restart
+    /// tool step) still carries `.inProgress`.
     public static func latestTurnTerminalStatus(in steps: [CascadeStep]) -> CortexStepStatus? {
         guard !steps.isEmpty else { return nil }
         let turnTail: ArraySlice<CascadeStep> = {
@@ -1630,10 +1723,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             return .cancelled
         }
         if meaningfulTail.contains(where: {
-            $0.status == .inProgress
-                || ($0.status == .pending && !$0.isQueuedInOutbox)
-                || $0.status == .waiting
-                || $0.status == .blocked
+            $0.status == .waiting || $0.status == .blocked
         }) {
             return nil
         }
@@ -1641,6 +1731,9 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
            lastMeaningful.status == .done,
            !(lastMeaningful.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .done
+        }
+        if hasActiveTrailingStep(in: steps) {
+            return nil
         }
         return nil
     }

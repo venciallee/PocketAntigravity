@@ -100,7 +100,7 @@ public struct ChatComposerView: View {
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
             self._attachedChipLabels = State(initialValue: isHomeComposer ? [] : store.composerAttachments.map(\.label))
-            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? (isHomeComposer ? "" : store.composerDraftText))
+            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? (isHomeComposer ? store.homeDraftText : store.composerDraftText))
         } else {
             self._attachedChipLabels = State(initialValue: ["@ratelimit.go"])
             self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? "Use 1000/s instead — staging is smaller than prod.")
@@ -694,7 +694,11 @@ public struct ChatComposerView: View {
                 .focused($isInputFocused)
                 .onChange(of: currentDraftText) { _, newValue in
                     voiceManager.handleDraftTextChanged(newValue)
-                    if !isHomeComposer && store.composerDraftText != newValue {
+                    if isHomeComposer {
+                        if store.homeDraftText != newValue {
+                            store.homeDraftText = newValue
+                        }
+                    } else if store.composerDraftText != newValue {
                         store.composerDraftText = newValue
                     }
                 }
@@ -738,7 +742,16 @@ public struct ChatComposerView: View {
             }
         }
         .onAppear {
-            if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
+            let isLiveSurface = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+            if isHomeComposer {
+                if currentDraftText != store.homeDraftText {
+                    setCurrentDraftText(store.homeDraftText)
+                }
+            } else if isLiveSurface {
+                if currentDraftText != store.composerDraftText {
+                    setCurrentDraftText(store.composerDraftText)
+                }
+            } else if !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
                 setCurrentDraftText(store.composerDraftText)
             }
             if !store.composerAttachments.isEmpty {
@@ -748,6 +761,14 @@ public struct ChatComposerView: View {
         .onChange(of: store.activeCascadeId) { _, _ in
             if !isHomeComposer {
                 voiceManager.stopRecording()
+            }
+        }
+        .onChange(of: store.homeDraftText) { _, newValue in
+            if isHomeComposer && currentDraftText != newValue {
+                draftMessageText = newValue
+                if let externalDraftText, externalDraftText.wrappedValue != newValue {
+                    externalDraftText.wrappedValue = newValue
+                }
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
