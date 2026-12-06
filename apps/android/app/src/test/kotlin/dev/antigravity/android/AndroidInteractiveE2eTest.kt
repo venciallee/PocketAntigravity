@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -5217,6 +5218,171 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc64_automationsPullToRefreshReloadsLiveAutomations() {
+        val getSidecarsCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnAutomation = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var prev3 = 0
+                            var prev2 = 0
+                            var prev1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                                    break
+                                }
+                                prev3 = prev2
+                                prev2 = prev1
+                                prev1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
+                            val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var remaining = contentLength
+                                val sink = ByteArray(minOf(remaining, 4096))
+                                while (remaining > 0) {
+                                    val read = input.read(sink, 0, minOf(remaining, sink.size))
+                                    if (read <= 0) break
+                                    remaining -= read
+                                }
+                            }
+
+                            val bodyText = when {
+                                path.endsWith("/GetSidecars") -> {
+                                    getSidecarsCalls.incrementAndGet()
+                                    if (returnAutomation.get()) {
+                                        """
+                                        {
+                                          "sidecars": [
+                                            {
+                                              "sidecarId": "auto-pull-digest",
+                                              "status": "RUNNING",
+                                              "config": {
+                                                "builtin": "schedule",
+                                                "displayName": "Morning PR digest",
+                                                "description": "Every weekday at 09:00: Summarize open pull requests",
+                                                "args": ["agentapi", "new-conversation", "--cron", "0 9 * * 1-5", "--prompt", "Summarize open pull requests"]
+                                              },
+                                              "userConfig": {
+                                                "enabled": true
+                                              }
+                                            }
+                                          ]
+                                        }
+                                        """.trimIndent()
+                                    } else {
+                                        """{"sidecars":[]}"""
+                                    }
+                                }
+                                path.endsWith("/GetSidecarEvents") -> """{"events":[]}"""
+                                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"}}"""
+                                path.endsWith("/ListProjects") -> """{"projects":[]}"""
+                                else -> """{}"""
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore transient socket close during test teardown
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.automations.AutomationsScreen(
+                        coordinator = coordinator,
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() >= 1 && !coordinator.workspaceStore.state.value.isLoadingAutomations
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automations-empty-card").assertIsDisplayed()
+            composeRule.onNodeWithText("Refresh Automations", substring = true).assertDoesNotExist()
+
+            val callsBeforePull = getSidecarsCalls.get()
+            returnAutomation.set(true)
+
+            composeRule.onNodeWithTag("automations-pull-refresh").performTouchInput {
+                swipeDown(startY = height * 0.55f, endY = height * 0.95f, durationMillis = 300L)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() > callsBeforePull &&
+                    coordinator.workspaceStore.state.value.automations.any { it.id == "auto-pull-digest" }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automation-card-auto-pull-digest").assertIsDisplayed()
+            composeRule.onNodeWithText("Morning PR digest", substring = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
     }
 }
 
