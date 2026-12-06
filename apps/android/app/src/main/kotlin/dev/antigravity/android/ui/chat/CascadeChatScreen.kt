@@ -534,9 +534,9 @@ fun CascadeChatScreen(
             }
             if (!approvalFailed) {
                 try {
-                    coordinator.syncSteps(
+                    coordinator.forceSyncSteps(
                         cascadeId = activeCascadeId,
-                        forceRefresh = true,
+                        isCloud = resolvedIsCloud,
                         instanceUuidOverride = activeSummary?.originInstanceUuid,
                     )
                 } catch (e: CancellationException) {
@@ -3282,9 +3282,11 @@ private fun CascadeStepItemView(
 ) {
     val effectiveInteraction = step.effectiveRequestedInteraction
     when {
-        // 1. Run Command Approval / Output Card (must take precedence over generic gate)
+        // 1. Run Command Approval / Output Card (must take precedence over generic gate,
+        // except when upstream 2.38 requests a scoped PERMISSION interaction such as unsandboxed/command)
         (step.type == CortexStepType.RUN_COMMAND &&
-            (step.runCommand != null || effectiveInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND)) -> {
+            (step.runCommand != null || effectiveInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND) &&
+            !(step.isWaitingForUser && effectiveInteraction?.kind == RequestedInteraction.MemberKind.PERMISSION)) -> {
             CommandApprovalCard(
                 step = step,
                 isVerificationMode = isVerificationMode,

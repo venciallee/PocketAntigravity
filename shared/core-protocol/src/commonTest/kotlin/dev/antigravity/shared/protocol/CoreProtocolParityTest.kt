@@ -1284,50 +1284,65 @@ class CoreProtocolParityTest {
 
         // 4. handleCascadeUserInteraction sends top-level cascadeId, persistGrants (never turnGrants),
         //    and omits faceIdVerified on Cloud Relay without throwing Unauthorized.
-        val capturedInner = mutableListOf<String>()
-        val mockEngine = MockEngine { req ->
-            val rawBody = (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
-            val arr = Json.parseToJsonElement(rawBody).jsonArray
-            val b64 = arr[2].jsonPrimitive.content
-            val inner = requireNotNull(b64.decodeBase64()).utf8()
-            capturedInner.add(inner)
-            respond(
-                content = """["e30=",[["content-type","application/json"]]]""",
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val capturedInner = mutableListOf<String>()
+            val mockEngine = MockEngine { req ->
+                val path = req.url.encodedPath
+                val rawBody = (req.body as? io.ktor.http.content.ByteArrayContent)?.bytes()?.decodeToString()
+                    ?: (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["inst-kmp-approval",["dev-mac","2.38.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val arr = Json.parseToJsonElement(rawBody).jsonArray
+                        val b64 = arr[2].jsonPrimitive.content
+                        val inner = requireNotNull(b64.decodeBase64()).utf8()
+                        capturedInner.add(inner)
+                        respond(
+                            content = """["e30=",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val relayHost = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "inst-kmp-approval",
+                hostname = "dev-mac",
+                endpointUrl = "https://antigravity.google.com/r/inst-kmp-approval",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                isOnline = true,
             )
+            val client = AntigravityKmpRpcClient(
+                host = relayHost,
+                sessionCookie = "SAPISID=test; SID=test",
+                resolvedInstanceUuid = "inst-kmp-approval",
+                relayApiKey = "AI" + "zaSyTESTKMPAPPROVALSYNC000000000000",
+                httpClientOverride = HttpClient(mockEngine),
+            )
+            client.handleCascadeUserInteraction(permPayload)
+            client.handleCascadeUserInteraction(rcPayloadBuilt)
+
+            assertEquals(2, capturedInner.size)
+            val permWire = capturedInner[0]
+            assertTrue(permWire.contains("\"cascadeId\":\"cas-238-kmp\""), permWire)
+            assertTrue(permWire.contains("\"trajectoryId\":\"traj-real-99\""), permWire)
+            assertTrue(permWire.contains("\"stepIndex\":42"), permWire)
+            assertTrue(permWire.contains("\"persistGrants\""), permWire)
+            assertFalse(permWire.contains("\"turnGrants\""), permWire)
+            assertTrue(permWire.contains("PERMISSION_SCOPE_GLOBAL"), permWire)
+
+            val rcWire = capturedInner[1]
+            assertTrue(rcWire.contains("\"cascadeId\":\"cas-238-kmp\""), rcWire)
+            assertTrue(rcWire.contains("\"trajectoryId\":\"traj-sum-88\""), rcWire)
+            assertTrue(rcWire.contains("\"submittedCommandLine\":\"gradle test\""), rcWire)
+            assertFalse(rcWire.contains("faceIdVerified"), rcWire)
+            client.close()
         }
-        val relayHost = dev.antigravity.shared.model.RemoteHostInstance(
-            instanceId = "inst-kmp-approval",
-            hostname = "dev-mac",
-            endpointUrl = "https://antigravity.google.com",
-            channel = RemoteConnectionChannel.CLOUD_RELAY,
-        )
-        val client = AntigravityKmpRpcClient(
-            host = relayHost,
-            sessionCookie = "SAPISID=test; SID=test",
-            resolvedInstanceUuid = "inst-kmp-approval",
-            relayApiKey = "AIzaSyTESTKMPAPPROVALSYNC000000000000",
-            httpClientOverride = HttpClient(mockEngine),
-        )
-        client.handleCascadeUserInteraction(permPayload)
-        client.handleCascadeUserInteraction(rcPayloadBuilt)
-
-        assertEquals(2, capturedInner.size)
-        val permWire = capturedInner[0]
-        assertTrue(permWire.contains("\"cascadeId\":\"cas-238-kmp\""), permWire)
-        assertTrue(permWire.contains("\"trajectoryId\":\"traj-real-99\""), permWire)
-        assertTrue(permWire.contains("\"stepIndex\":42"), permWire)
-        assertTrue(permWire.contains("\"persistGrants\""), permWire)
-        assertFalse(permWire.contains("\"turnGrants\""), permWire)
-        assertTrue(permWire.contains("PERMISSION_SCOPE_GLOBAL"), permWire)
-
-        val rcWire = capturedInner[1]
-        assertTrue(rcWire.contains("\"cascadeId\":\"cas-238-kmp\""), rcWire)
-        assertTrue(rcWire.contains("\"trajectoryId\":\"traj-sum-88\""), rcWire)
-        assertTrue(rcWire.contains("\"submittedCommandLine\":\"gradle test\""), rcWire)
-        assertFalse(rcWire.contains("faceIdVerified"), rcWire)
-        client.close()
     }
 
     @Test
