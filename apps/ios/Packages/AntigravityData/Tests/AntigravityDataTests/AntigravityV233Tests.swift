@@ -779,6 +779,37 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(consumed, share)
         let consumedAgain = await bridge.consumeSharePayload(id: "share-42")
         XCTAssertNil(consumedAgain)
+
+        // SharedAppGroupLanguageStore prioritizes explicit tag > App Group stored app language > system locale
+        let testSuite = "group.com.thousandtimes.pocketagy.lang.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: testSuite)?.removePersistentDomain(forName: testSuite) }
+        SharedAppGroupLanguageStore.save(.zhHans, suiteName: testSuite)
+        XCTAssertEqual(SharedAppGroupLanguageStore.loadLanguageTag(suiteName: testSuite), AppLanguage.zhHans.rawValue)
+        XCTAssertTrue(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: nil,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["en-US"]
+            ),
+            "Stored in-app Chinese preference must override English OS locale in Live Activity / Watch widgets"
+        )
+        XCTAssertFalse(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: AppLanguage.english.rawValue,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["zh-Hans-CN"]
+            ),
+            "Explicit ContentState/snapshot language tag must take highest priority"
+        )
+        SharedAppGroupLanguageStore.save(.english, suiteName: testSuite)
+        XCTAssertFalse(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: nil,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["zh-Hans-CN"]
+            ),
+            "Stored in-app English preference must override Chinese OS locale"
+        )
     }
 
     // MARK: - TC-25: Notification Policy Suppresses Manual Stop & Honors Toggle
