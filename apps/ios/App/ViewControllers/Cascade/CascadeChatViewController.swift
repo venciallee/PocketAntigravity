@@ -278,6 +278,7 @@ public struct CascadeChatViewController: View {
                 return false
             }
             return store.isLoadingSteps
+                || store.isCascadeStreaming
                 || (!store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting))
         }
         return store.isLoadingSteps && !store.isCascadeStreaming
@@ -1215,7 +1216,17 @@ public struct CascadeChatViewController: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-pending-draft-card")
         } else if isShowingHistoryLoadPill {
-            EmptyView()
+            if store.isCascadeStreaming {
+                AntigravityWorkingIndicatorView(
+                    title: lang.t("Working", "处理中"),
+                    isAnimated: shouldAnimateLive
+                )
+                .padding(.horizontal, 4)
+                .padding(.top, 52)
+                .accessibilityIdentifier("chat-inline-working-indicator")
+            } else {
+                EmptyView()
+            }
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)

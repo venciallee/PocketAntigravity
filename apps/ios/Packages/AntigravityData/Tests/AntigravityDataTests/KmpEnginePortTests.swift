@@ -2718,6 +2718,275 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(recentsSummary.originInstanceUuid, "inst-online-a")
         XCTAssertEqual(recentsSummary.originHostName, "online-mac")
     }
+
+    /// Regression: Sending a prompt from iPhone migrates `cas-<8hex>` -> real server UUID;
+    /// `migrateCascadeSession` MUST persist steps under the real UUID, clean up the orphan draft file,
+    /// deduplicate any early summary push, and survive cold restart so re-entering never shows blank.
+    @MainActor
+    func testMigrateCascadeSessionPersistsMigratedStepsCleansOrphanAndSurvivesColdRestart() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-migrate-cache-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projectionStore = LocalProjectionStore(storageDirectory: tempDir)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projectionStore,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = RemoteHostInstance(
+            instanceId: "inst-mac-demo",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-mac-demo")!,
+            isOnline: true
+        )
+
+        let oldDraftId = "cas-deadbeef"
+        let serverId = "11111111-2222-3333-4444-555555555555"
+        let userStep = CascadeStep(
+            cascadeId: oldDraftId,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            createdAt: Date(),
+            userInput: "Explain step type caching"
+        )
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: oldDraftId,
+                title: "Explain step type caching",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .inProgress,
+                stepCount: 1,
+                updatedAt: Date(),
+                lastMessagePreview: "Explain step type caching",
+                originInstanceUuid: "inst-mac-demo",
+                originHostName: "dev-mac"
+            ),
+            // Simulate JetboxSubscribeToSummaries pushing the real server summary BEFORE send returns
+            CascadeSummary(
+                cascadeId: serverId,
+                title: "Step Type Caching Consultation",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .inProgress,
+                stepCount: 2,
+                updatedAt: Date(),
+                originInstanceUuid: "inst-mac-demo",
+                originHostName: "dev-mac",
+                hasResolvedTitle: true
+            )
+        ]
+        store.stepsByCascadeId[oldDraftId] = [userStep]
+        store.activeCascadeId = oldDraftId
+        store.activeRoute = .cascadeChat(oldDraftId)
+        await projectionStore.saveProjectedSteps([userStep], for: oldDraftId)
+
+        // Perform migration
+        store.migrateCascadeSession(from: oldDraftId, to: serverId, fallbackSteps: [userStep])
+
+        // Allow async disk write & orphan cleanup task to finish
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        // 1. No duplicate summaries for `serverId`, and server title is preserved with preview carried over
+        let matchingSummaries = store.summaries.filter { $0.cascadeId == serverId }
+        XCTAssertEqual(matchingSummaries.count, 1, "migrateCascadeSession must deduplicate early pushed summary")
+        XCTAssertEqual(matchingSummaries.first?.title, "Step Type Caching Consultation")
+        XCTAssertEqual(matchingSummaries.first?.lastMessagePreview, "Explain step type caching")
+
+        // 2. Synchronous Frame-0 peek hits immediately under `serverId`
+        let peeked = projectionStore.peekCachedSteps(cascadeId: serverId)
+        XCTAssertEqual(peeked?.count, 1)
+        XCTAssertEqual(peeked?.first?.userInput, "Explain step type caching")
+        XCTAssertNil(projectionStore.peekCachedSteps(cascadeId: oldDraftId))
+
+        // 3. Cold restart with a fresh LocalProjectionStore recovers `serverId` steps from disk and orphan is deleted
+        let coldReader = LocalProjectionStore(storageDirectory: tempDir)
+        let persistedForServer = await coldReader.loadProjectedSteps(cascadeId: serverId)
+        XCTAssertEqual(persistedForServer.count, 1)
+        XCTAssertEqual(persistedForServer.first?.cascadeId, serverId)
+        XCTAssertEqual(persistedForServer.first?.userInput, "Explain step type caching")
+
+        let orphanSteps = await coldReader.loadProjectedSteps(cascadeId: oldDraftId)
+        XCTAssertTrue(orphanSteps.isEmpty, "Orphan draft step cache file must be removed after migration")
+    }
+
+    /// Regression: Rapid streaming updates must persist checkpoints without starvation,
+    /// `suspendNetworkingForBackground` must flush pending steps instead of cancelling them,
+    /// and `selectCascade` must synchronously hydrate from `LocalProjectionStore.peekCachedSteps`.
+    @MainActor
+    func testStreamingStepPersistFlushesOnBackgroundAndSelectCascadeHydratesSynchronously() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-stream-flush-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projectionStore = LocalProjectionStore(storageDirectory: tempDir)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projectionStore,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+
+        let cid = "22222222-3333-4444-5555-666666666666"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Active Streaming Chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .inProgress,
+                stepCount: 2,
+                updatedAt: Date(),
+                originInstanceUuid: "inst-mac-demo",
+                originHostName: "dev-mac"
+            )
+        ]
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+
+        let step0 = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            createdAt: Date(),
+            userInput: "Check streaming persistence"
+        )
+        let step1Partial = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .inProgress,
+            createdAt: Date(),
+            plannerResponse: PlannerResponsePayload(response: "Initial streaming tokens...")
+        )
+        let step1More = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .inProgress,
+            createdAt: Date(),
+            plannerResponse: PlannerResponsePayload(response: "Initial streaming tokens... plus latest delta before background!")
+        )
+
+        // First live frame persists immediately (no starvation)
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [step0, step1Partial],
+                totalLength: 2,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: false
+            )
+        )
+        // Second live frame arrives within debounce window (same step count, growing text)
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [step0, step1More],
+                totalLength: 2,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: false
+            )
+        )
+        // Immediately suspend for background (previously cancelled & dropped `step1More`!)
+        store.suspendNetworkingForBackground()
+
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        let coldReader = LocalProjectionStore(storageDirectory: tempDir)
+        let savedOnDisk = await coldReader.loadProjectedSteps(cascadeId: cid)
+        XCTAssertEqual(savedOnDisk.count, 2)
+        XCTAssertEqual(
+            savedOnDisk.last?.plannerResponse?.response,
+            "Initial streaming tokens... plus latest delta before background!",
+            "suspendNetworkingForBackground must flush pending debounced streaming steps to disk"
+        )
+
+        // Clear in-memory `stepsByCascadeId` and verify `selectCascade` hydrates synchronously from read mirror
+        store.stepsByCascadeId.removeAll()
+        store.activeCascadeId = ""
+        store.selectCascade(cid)
+        XCTAssertEqual(
+            store.stepsByCascadeId[cid]?.count,
+            2,
+            "selectCascade must hydrate immediately on Frame 0 from LocalProjectionStore.peekCachedSteps"
+        )
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.first?.userInput, "Check streaming persistence")
+    }
+
+    /// Regression: Cold-start projection hydration warms up to 24 conversations prioritizing active/running
+    /// and pinned chats instead of cutting off at 8.
+    @MainActor
+    func testColdStartHydrationWarmsUpTo24ConversationsPrioritizingActiveAndPinned() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-warm24-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let writer = LocalProjectionStore(storageDirectory: tempDir)
+        let now = Date()
+        var summaries: [CascadeSummary] = []
+        for idx in 0..<14 {
+            let cid = "cid-warm-\(idx)"
+            summaries.append(
+                CascadeSummary(
+                    cascadeId: cid,
+                    title: "Chat \(idx)",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    status: .done,
+                    stepCount: 1,
+                    updatedAt: now.addingTimeInterval(Double(-idx * 60)),
+                    isPinned: idx == 12,
+                    originInstanceUuid: "inst-mac-demo",
+                    originHostName: "dev-mac"
+                )
+            )
+            let step = CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                createdAt: now,
+                userInput: "Prompt \(idx)"
+            )
+            await writer.saveProjectedSteps([step], for: cid)
+        }
+        await writer.saveHostProjection(
+            HostProjectionSnapshot(
+                hostKey: "host:inst-mac-demo",
+                instanceId: "inst-mac-demo",
+                hostname: "dev-mac",
+                isCloud: false,
+                summaries: summaries,
+                projects: []
+            )
+        )
+
+        let coldProjection = LocalProjectionStore(storageDirectory: tempDir)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: coldProjection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.isVerificationMode = false
+        await store.hydratePersistedHostProjectionsIfNeeded(deferStepWarmup: false)
+
+        // All 14 cached conversations (well beyond the legacy 8 cap) must be warmed immediately
+        XCTAssertEqual(store.stepsByCascadeId["cid-warm-12"]?.first?.userInput, "Prompt 12")
+        XCTAssertEqual(store.stepsByCascadeId["cid-warm-13"]?.first?.userInput, "Prompt 13")
+        XCTAssertEqual(store.stepsByCascadeId.count, 14)
+    }
 }
 
 private actor ModelCatalogKmpEngineDouble: AntigravityKmpEnginePort {

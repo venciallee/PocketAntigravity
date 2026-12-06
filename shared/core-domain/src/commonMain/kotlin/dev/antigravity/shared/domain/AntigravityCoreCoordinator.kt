@@ -460,17 +460,34 @@ public class AntigravityCoreCoordinator(
         val summaries = conversationSyncStore.state.value.summaries
         if (summaries.isEmpty()) return
         val idsToWarm = buildList {
+            val maxWarmCount = 24
             val activeCid = chatStore.state.value.activeCascadeId
             if (activeCid.isNotBlank() && summaries.any { it.cascadeId == activeCid }) {
                 add(activeCid)
             }
             for (s in summaries) {
+                if (!s.isArchived &&
+                    (s.status == CortexStepStatus.IN_PROGRESS ||
+                        s.status == CortexStepStatus.PENDING ||
+                        s.status == CortexStepStatus.WAITING ||
+                        s.status == CortexStepStatus.BLOCKED) &&
+                    s.cascadeId !in this
+                ) {
+                    add(s.cascadeId)
+                }
+                if (size >= maxWarmCount) break
+            }
+            for (s in summaries) {
+                if (!s.isArchived && s.isPinned && s.cascadeId !in this) add(s.cascadeId)
+                if (size >= maxWarmCount) break
+            }
+            for (s in summaries) {
                 if (s.needsTitleHydration && s.cascadeId !in this) add(s.cascadeId)
-                if (size >= 8) break
+                if (size >= maxWarmCount) break
             }
             for (s in summaries) {
                 if (!s.isArchived && s.cascadeId !in this) add(s.cascadeId)
-                if (size >= 8) break
+                if (size >= maxWarmCount) break
             }
         }
         val warmed = chatStore.warmCachedSteps(idsToWarm)
@@ -1661,6 +1678,7 @@ public class AntigravityCoreCoordinator(
             try {
                 preemptNonTargetPreloads(keepCascadeId = cascadeId)
                 var consecutiveStreamFailures = 0
+                var lastPersistedSteps: List<CascadeStep>? = null
                 var lastPersistedCount = chatStore.state.value.stepsByCascadeId[cascadeId]?.size ?: 0
                 var lastPersistMs = currentTimeMillis()
 
@@ -1771,9 +1789,11 @@ public class AntigravityCoreCoordinator(
 
                                         if (effectiveSteps.isNotEmpty() &&
                                             (emittedUpdate.isSnapshotComplete ||
+                                                lastPersistedSteps == null ||
                                                 effectiveSteps.size != lastPersistedCount ||
                                                 (nowMs - lastPersistMs) >= 2_500L)
                                         ) {
+                                            lastPersistedSteps = effectiveSteps
                                             lastPersistedCount = effectiveSteps.size
                                             lastPersistMs = nowMs
                                             val updatedSummary = conversationSyncStore.state.value.summaries
@@ -1824,6 +1844,7 @@ public class AntigravityCoreCoordinator(
                                                     runStatus = derivedTerminalRunStatus(caughtUp) ?: update.runStatus,
                                                 )
                                                 monitor.lastMeaningfulUpdateMs = currentTimeMillis()
+                                                lastPersistedSteps = caughtUp
                                                 lastPersistedCount = caughtUp.size
                                                 lastPersistMs = monitor.lastMeaningfulUpdateMs
                                                 _liveChatUpdates.tryEmit(
@@ -1881,6 +1902,7 @@ public class AntigravityCoreCoordinator(
                                                     steps = resolvedSteps,
                                                     runStatus = derivedRun,
                                                 )
+                                                lastPersistedSteps = resolvedSteps
                                                 lastPersistedCount = resolvedSteps.size
                                                 lastPersistMs = currentTimeMillis()
                                                 _liveChatUpdates.tryEmit(
@@ -1920,7 +1942,8 @@ public class AntigravityCoreCoordinator(
 
                             // Clean EOF or watchdog reconnect: persist latest snapshot and wait briefly before reconnect if still active
                             val latestSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
-                            if (latestSteps.isNotEmpty() && latestSteps.size != lastPersistedCount) {
+                            if (latestSteps.isNotEmpty() && latestSteps != lastPersistedSteps) {
+                                lastPersistedSteps = latestSteps
                                 lastPersistedCount = latestSteps.size
                                 runCatching { chatStore.persistLiveStepsSnapshot(cascadeId, latestSteps) }
                             }
@@ -2021,6 +2044,21 @@ public class AntigravityCoreCoordinator(
                 throw e
             } catch (_: Throwable) {
                 // Never propagate background live-stream exceptions across Kotlin/Native boundaries.
+            } finally {
+                withContext(NonCancellable) {
+                    val finalSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                    if (finalSteps.isNotEmpty() && finalSteps != lastPersistedSteps) {
+                        val updatedSummary = conversationSyncStore.state.value.summaries
+                            .firstOrNull { it.cascadeId == cascadeId }
+                        runCatching {
+                            chatStore.persistLiveStepsSnapshot(
+                                cascadeId = cascadeId,
+                                steps = finalSteps,
+                                summaryUpdatedAtEpochMs = updatedSummary?.updatedAtEpochMs ?: currentTimeMillis(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -3257,6 +3295,34 @@ public class AntigravityCoreCoordinator(
             knownStepCount = existingSummary?.stepCount ?: 0,
             deliveryStrategy = deliveryStrategy,
             preserveDraftInput = preserveDraftInput,
+            onCascadeIdAllocated = { oldId, newId ->
+                if (newId.isNotBlank() && newId != oldId) {
+                    conversationSyncStore.replaceCascadeId(oldId, newId)
+                    optimisticSendActiveUntilMsByCascadeId.update { prev ->
+                        val carried = prev[oldId] ?: (currentTimeMillis() + optimisticWindowMs)
+                        (prev - oldId) + (newId to carried)
+                    }
+                    if (effectiveIsCloud || oldId in knownCloudCascadeIds.value) {
+                        knownCloudCascadeIds.update { (it - oldId) + newId }
+                    }
+                    val migratedSummary = conversationSyncStore.state.value.summaries
+                        .firstOrNull { it.cascadeId == newId }
+                    if (migratedSummary != null && !isVerificationMode) {
+                        scope.launch {
+                            try {
+                                conversationSyncStore.persistHostShardForSummary(
+                                    host = connectionStore.state.value.activeHost,
+                                    summary = migratedSummary,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Best-effort host shard persistence after cascade ID allocation.
+                            }
+                        }
+                    }
+                }
+            },
             onInFlightSendReadyForStream = { readyCid ->
                 optimisticSendActiveUntilMsByCascadeId.update { it + (readyCid to (currentTimeMillis() + 60_000L)) }
                 conversationSyncStore.protectSummaryTemporarily(readyCid)
@@ -3589,6 +3655,20 @@ public class AntigravityCoreCoordinator(
             }
             if (updatedSummary != existingSummary) {
                 conversationSyncStore.upsertSummary(updatedSummary)
+            }
+            if (!isVerificationMode && (outcome.dispatchedLive || outcome.queuedInOutbox)) {
+                scope.launch {
+                    try {
+                        conversationSyncStore.persistHostShardForSummary(
+                            host = connectionStore.state.value.activeHost,
+                            summary = updatedSummary,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort host shard persistence after send dispatch.
+                    }
+                }
             }
         }
         if (draftPermissionOverrideToSync != null &&
@@ -5064,6 +5144,28 @@ public class AntigravityCoreCoordinator(
         val activeStreamTarget = liveChatStreamCascadeId
             ?.takeIf { it.isNotBlank() && liveChatStreamJob?.isActive == true }
             ?.let { Triple(it, liveChatStreamIsCloud, liveChatStreamInstanceUuidOverride) }
+        val activeChatIdToFlush = chatStore.state.value.activeCascadeId
+            .takeIf { it.isNotBlank() && !isOptimisticLocalDraftId(it) }
+        val activeStepsToFlush = activeChatIdToFlush?.let {
+            chatStore.state.value.stepsByCascadeId[it]?.takeIf { s -> s.isNotEmpty() }
+        }
+        if (activeChatIdToFlush != null && activeStepsToFlush != null && !isVerificationMode) {
+            val summaryTs = conversationSyncStore.state.value.summaries
+                .firstOrNull { it.cascadeId == activeChatIdToFlush }?.updatedAtEpochMs ?: currentTimeMillis()
+            scope.launch {
+                try {
+                    chatStore.persistLiveStepsSnapshot(
+                        cascadeId = activeChatIdToFlush,
+                        steps = activeStepsToFlush,
+                        summaryUpdatedAtEpochMs = summaryTs,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort background step cache flush.
+                }
+            }
+        }
         stopForegroundConnectivityLoop()
         stopConversationPreload()
         stopLiveChatStream()

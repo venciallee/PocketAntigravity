@@ -2042,10 +2042,6 @@ extension AntigravitySessionStore {
                     } else if self.lastFailedSendByCascadeId[cascadeId] == nil {
                         self.stepLoadErrorText = nil
                     }
-                    if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
-                        self.isLoadingSteps = false
-                    }
-
                     let withinOptimisticWindow = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                     var stepsToPersist: [CascadeStep]? = nil
                     if !effectiveRemoteSteps.isEmpty {
@@ -2163,6 +2159,12 @@ extension AntigravitySessionStore {
                             self.stepLoadErrorText = "Could not load trajectory steps. Tap Retry to reload."
                         }
                     }
+                    if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
+                        let storedNow = self.stepsByCascadeId[cascadeId] ?? []
+                        let hasRenderableNow = storedNow.contains(where: \.hasRenderableChatContent)
+                        let waitingForFirstVisibleStep = !hasRenderableNow && stillActive
+                        self.isLoadingSteps = waitingForFirstVisibleStep
+                    }
                     if belongsToActiveHost {
                         self.connectionLifecyclePhase = stillActive ? .onlineStreaming : .onlineIdle
                     }
@@ -2170,6 +2172,7 @@ extension AntigravitySessionStore {
                         self.flushNextQueuedMessageIfIdle()
                     }
                     if let stepsToPersist {
+                        self.markStepsPersistedToDisk(stepsToPersist, for: cascadeId)
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)
                     }
                 } catch {
