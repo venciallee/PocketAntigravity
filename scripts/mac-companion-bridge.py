@@ -1066,6 +1066,8 @@ def read_disk_project_configs() -> dict[str, dict]:
     return out
 
 
+# Mirrors the app-side `EmbedFileCategory` table (KMP `ArtifactModels.kt` / Swift `ArtifactModels.swift`).
+# Never add secret-bearing types (`.env`, `.pem`, `.key`, `.p12`).
 ARTIFACT_MIME_TYPES = {
     ".html": "text/html",
     ".htm": "text/html",
@@ -1086,14 +1088,58 @@ ARTIFACT_MIME_TYPES = {
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
     ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
     ".ogg": "audio/ogg",
     ".md": "text/markdown",
     ".markdown": "text/markdown",
-    ".json": "application/json",
-    ".txt": "text/plain",
     ".mmd": "text/plain",
     ".mermaid": "text/plain",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".cjs": "application/javascript",
+    ".css": "text/css",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
 }
+ARTIFACT_MIME_TYPES.update(
+    {
+        f".{ext}": "text/plain"
+        for ext in (
+            "txt log yaml yml toml ini cfg conf properties gradle kts kt java swift m mm h hpp c cc cpp cs go rs "
+            "py rb php dart lua r scala ts tsx jsx vue svelte scss less sh bash zsh fish ps1 sql graphql proto diff patch"
+        ).split()
+    }
+)
+# Office / iWork documents (iOS QuickLook, Android "Open with"). Keynote `.key` is deliberately absent:
+# the extension is shared with private-key files.
+DOCUMENT_ARTIFACT_MIME_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".pages": "application/vnd.apple.pages",
+    ".numbers": "application/vnd.apple.numbers",
+}
+ARTIFACT_MIME_TYPES.update(DOCUMENT_ARTIFACT_MIME_TYPES)
+TEXT_ARTIFACT_MIME_TYPES = {"image/svg+xml", "application/json", "application/xml", "application/javascript"}
+
+
+def _is_media_artifact_mime(mime: str) -> bool:
+    """Binary previews (images, video, audio, PDF, Office documents) get the larger 16 MB ceiling."""
+    return (
+        mime.startswith(("image/", "video/", "audio/"))
+        or mime == "application/pdf"
+        or mime in DOCUMENT_ARTIFACT_MIME_TYPES.values()
+    )
+
 
 FORBIDDEN_ARTIFACT_BASENAMES = {
     ".env",
@@ -1106,7 +1152,7 @@ FORBIDDEN_ARTIFACT_BASENAMES = {
 }
 
 MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling for text artifacts
-MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, and videos
+MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, video, audio, and documents
 READ_FILE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MB per chunk for upstream-compatible offset paging
 
 
@@ -1213,14 +1259,13 @@ def read_trusted_artifact_file(
 
     ext = Path(resolved).suffix.lower()
     mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
-    is_media = mime.startswith("image/") or mime.startswith("video/") or mime == "application/pdf"
-    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if is_media else MAX_ARTIFACT_FILE_BYTES
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
     size_bytes = os.path.getsize(resolved)
     if size_bytes > max_bytes:
         return 413, {"ok": False, "error": f"Artifact file exceeds {max_bytes} byte limit"}
 
     data = Path(resolved).read_bytes()
-    is_text = mime.startswith("text/") or mime in ("image/svg+xml", "application/json")
+    is_text = mime.startswith("text/") or mime in TEXT_ARTIFACT_MIME_TYPES
     if is_text:
         try:
             text_val = data.decode("utf-8")
@@ -1264,8 +1309,7 @@ def read_trusted_upstream_read_file(
 
     ext = Path(resolved).suffix.lower()
     mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
-    is_media = mime.startswith("image/") or mime.startswith("video/") or mime == "application/pdf"
-    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if is_media else MAX_ARTIFACT_FILE_BYTES
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
     size_bytes = os.path.getsize(resolved)
     if size_bytes > max_bytes:
         return 413, {"code": "resource_exhausted", "message": f"File exceeds {max_bytes} byte limit"}
@@ -1279,6 +1323,101 @@ def read_trusted_upstream_read_file(
         "content": base64.b64encode(chunk).decode("ascii"),
         "truncated": truncated,
     }
+
+
+def _normalize_workspace_uri_key(raw_uri: str) -> str:
+    if not raw_uri:
+        return ""
+    return urllib.parse.unquote(str(raw_uri)).strip().rstrip("/").lower()
+
+
+def _workspace_uri_to_ws_id_token(raw_uri: str) -> str:
+    norm = _normalize_workspace_uri_key(raw_uri)
+    if not norm:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+
+
+def select_backend_for_request(
+    backends: list[dict],
+    method: str,
+    req_obj: dict,
+    cascade_to_backend: dict[str, dict],
+    workspace_to_backend: dict[str, dict],
+    project_to_backend: dict[str, dict],
+    projects_by_id: dict[str, dict],
+) -> dict:
+    """Routes Connect-RPC requests to the matching local backend window.
+
+    - Follow-up RPCs carrying `cascadeId` / `interaction.trajectoryId` stay pinned to the
+      backend owning that cascade.
+    - `StartCascade` routes by `projectEnvConfig.projectId` or `workspaceUris` (using
+      federated project/workspace maps and `--workspace_id` tokens) rather than always
+      defaulting to `backends[0]`, preferring a hub backend when no window matches.
+    """
+    active_by_url = {
+        str(b.get("upstream_url") or ""): b
+        for b in backends
+        if b.get("upstream_url")
+    }
+
+    def _resolve_active(candidate: dict | None) -> dict | None:
+        if not isinstance(candidate, dict):
+            return None
+        url = str(candidate.get("upstream_url") or "")
+        if url and url in active_by_url:
+            return active_by_url[url]
+        return candidate if candidate in backends else None
+
+    cid = (
+        req_obj.get("cascadeId")
+        or (req_obj.get("interaction") or {}).get("trajectoryId")
+        or ""
+    )
+    if cid:
+        mapped = cascade_to_backend.get(cid)
+        if mapped:
+            return _resolve_active(mapped) or mapped
+
+    proj_env = req_obj.get("projectEnvConfig") if isinstance(req_obj.get("projectEnvConfig"), dict) else {}
+    proj_id = str(proj_env.get("projectId") or "").strip()
+    raw_uris = req_obj.get("workspaceUris")
+    candidate_uris: list[str] = [
+        str(u).strip() for u in raw_uris if isinstance(u, str) and str(u).strip()
+    ] if isinstance(raw_uris, list) else []
+
+    if method == "StartCascade" or proj_id or candidate_uris:
+        if proj_id:
+            by_proj = _resolve_active(project_to_backend.get(proj_id))
+            if by_proj is not None:
+                return by_proj
+            proj_entry = projects_by_id.get(proj_id)
+            if isinstance(proj_entry, dict):
+                proj_uri = str(proj_entry.get("workspaceUri") or "").strip()
+                if proj_uri and proj_uri not in candidate_uris:
+                    candidate_uris.append(proj_uri)
+
+        for uri in candidate_uris:
+            ws_key = _normalize_workspace_uri_key(uri)
+            if ws_key:
+                by_ws = _resolve_active(workspace_to_backend.get(ws_key))
+                if by_ws is not None:
+                    return by_ws
+
+            uri_token = _workspace_uri_to_ws_id_token(uri)
+            if uri_token:
+                for b in backends:
+                    ws_id_token = _workspace_uri_to_ws_id_token(str(b.get("ws_id") or ""))
+                    if not ws_id_token:
+                        continue
+                    if ws_id_token == uri_token or uri_token.endswith("_" + ws_id_token) or ws_id_token.endswith("_" + uri_token):
+                        return b
+
+        hub_backend = next((b for b in backends if b.get("is_hub")), None)
+        if hub_backend is not None:
+            return hub_backend
+
+    return backends[0]
 
 
 class CompanionState:
@@ -1356,6 +1495,8 @@ class CompanionState:
         self.jetbox_summaries: dict[str, dict] = {}
         self.projects_by_id: dict[str, dict] = read_disk_project_configs() if is_live_proxy else {}
         self.cascade_to_backend: dict[str, dict] = {}
+        self.workspace_to_backend: dict[str, dict] = {}
+        self.project_to_backend: dict[str, dict] = {}
         self.loaded_trajectories: set[str] = set()
 
     def build_binary_steps(self, cascade_id: str, count: int = 605) -> bytes:
@@ -2774,6 +2915,9 @@ def create_bridge_server(
                         enriched["displayName"] = item.get("displayName") or default_name
                         enriched["activeBranch"] = item.get("gitBranch") or item.get("activeBranch") or "main"
                         enriched["isCloud"] = is_cloud
+                        if not is_cloud and final_uri:
+                            with state.lock:
+                                state.workspace_to_backend[_normalize_workspace_uri_key(final_uri)] = b
                         if not is_cloud and not enriched.get("indexedFiles"):
                             rec, oth = _scan_workspace_files(final_uri, query="", limit=24)
                             enriched["indexedFiles"] = [e["path"] for e in (rec + oth)]
@@ -2887,6 +3031,14 @@ def create_bridge_server(
                                 merged_summaries[cid] = enriched
                         with state.lock:
                             state.cascade_to_backend[cid] = b
+                            if not enriched.get("isCloud"):
+                                if proj_id:
+                                    state.project_to_backend[str(proj_id).strip()] = b
+                                enriched_ws_uri = str(enriched.get("workspaceUri") or "").strip()
+                                if enriched_ws_uri.startswith("file://"):
+                                    ws_key = _normalize_workspace_uri_key(enriched_ws_uri)
+                                    if ws_key:
+                                        state.workspace_to_backend.setdefault(ws_key, b)
 
             # 3. Merge any optimistic iOS-created sessions not yet reported by upstream
             with state.lock:
@@ -3033,17 +3185,20 @@ def create_bridge_server(
             return 200, req_obj
 
         def _select_backend_for_request(self, backends: list[dict], method: str, req_obj: dict) -> dict:
-            cid = (
-                req_obj.get("cascadeId")
-                or (req_obj.get("interaction") or {}).get("trajectoryId")
-                or ""
+            with state.lock:
+                cascade_map = dict(state.cascade_to_backend)
+                workspace_map = dict(state.workspace_to_backend)
+                project_map = dict(state.project_to_backend)
+                projects_map = dict(state.projects_by_id)
+            return select_backend_for_request(
+                backends=backends,
+                method=method,
+                req_obj=req_obj,
+                cascade_to_backend=cascade_map,
+                workspace_to_backend=workspace_map,
+                project_to_backend=project_map,
+                projects_by_id=projects_map,
             )
-            if cid:
-                with state.lock:
-                    mapped = state.cascade_to_backend.get(cid)
-                if mapped:
-                    return mapped
-            return backends[0]
 
         def _proxy_to_upstream(self, backends: list[dict], method: str, raw_body: bytes, content_type: str):
             is_json = "json" in content_type.lower() and "connect+" not in content_type.lower()
@@ -3098,12 +3253,12 @@ def create_bridge_server(
                                 ws_uri = (
                                     uris[0]
                                     if uris
-                                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else state.workspaces[0]["workspaceUri"])
+                                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else "")
                                 )
                                 slug = (
                                     (proj_entry.get("name") if isinstance(proj_entry, dict) and proj_entry.get("name") else "")
-                                    or Path(ws_uri.replace("file://", "")).name
-                                    or "workspace"
+                                    or (Path(ws_uri.replace("file://", "")).name if ws_uri else "")
+                                    or "Recents"
                                 )
                                 entry_obj = {
                                     "cascadeId": new_cid,

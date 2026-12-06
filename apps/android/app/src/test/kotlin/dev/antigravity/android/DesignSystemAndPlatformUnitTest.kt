@@ -19,6 +19,7 @@ import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.ui.chat.formatPlanQuotaLabel
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppLanguage
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
@@ -199,7 +200,7 @@ class DesignSystemAndPlatformUnitTest {
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
-        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        // Stale snapshot stops timer/actions and shows calm task count + non-live hint (EN + ZH)
         val staleRunning = running.copy(
             startedAtEpochMs = 1_700_000_000_000L,
             lastUpdatedAtEpochMs = 1_700_000_000_000L,
@@ -210,18 +211,34 @@ class DesignSystemAndPlatformUnitTest {
             nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
         )
         assertTrue(staleSpecEn.isStale)
-        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertEquals("1 task", staleSpecEn.shortCriticalText)
+        assertEquals("Not live in background · Tap to check", staleSpecEn.subtitle)
         assertFalse(staleSpecEn.hasStopAction)
         assertFalse(staleSpecEn.requestPromotedOngoing)
 
+        val staleMultiEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true, runningTaskCount = 2, waitingTaskCount = 1),
+            isChinese = false,
+        )
+        assertEquals("3 tasks", staleMultiEn.shortCriticalText)
+
         val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
-            staleRunning.copy(isStale = true),
+            staleRunning.copy(isStale = true, runningTaskCount = 2),
             isChinese = true,
         )
         assertTrue(staleSpecZh.isStale)
-        assertEquals("未同步", staleSpecZh.shortCriticalText)
-        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
-        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+        assertEquals("2 任务", staleSpecZh.shortCriticalText)
+        assertEquals("后台未实时同步 · 点击查看最新进度", staleSpecZh.subtitle)
+        val staleNotificationZh = AndroidLiveUpdateBuilder.buildNotification(
+            context,
+            staleRunning.copy(isStale = true),
+            isChineseOverride = true,
+        )
+        assertNotNull(staleNotificationZh)
+        assertEquals(
+            "后台未实时同步 · 点击查看最新进度",
+            staleNotificationZh.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString(),
+        )
 
         // Active live sync interval stays strictly faster than idle full sync on both channels
         assertEquals(
@@ -263,6 +280,89 @@ class DesignSystemAndPlatformUnitTest {
                 wasManuallyCancelled = false,
             )
         )
+    }
+
+    @Test
+    fun statusAlertNotificationSpecAndActionsMatchPlatformPolicy() {
+        // Standalone status alert specs & deterministic per-cascade notification IDs
+        val approvalEvent = ConversationNotificationEvent(
+            id = "notif-cas-1-1",
+            cascadeId = "cas-approval-1",
+            title = "Merge release PR",
+            previousStatus = CortexStepStatus.IN_PROGRESS,
+            newStatus = CortexStepStatus.WAITING,
+            stepIndex = 5,
+            totalSteps = 7,
+            pendingActionPreview = "gh pr merge 42 --squash",
+            isApproval = true,
+        )
+        val approvalSpecEn = AndroidLiveUpdateBuilder.buildStatusAlertSpec(approvalEvent, isChinese = false)
+        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_WAITING_ALERTS, approvalSpecEn.channelId)
+        assertTrue(approvalSpecEn.isApproval)
+        assertTrue(approvalSpecEn.requiresBiometricApprovalAction)
+        assertTrue(approvalSpecEn.hasDenyAction)
+        assertTrue(approvalSpecEn.body.contains("gh pr merge 42 --squash"))
+        assertTrue(approvalSpecEn.notificationId >= 50_000)
+        assertTrue(approvalSpecEn.notificationId != 4091)
+
+        val approvalSpecZh = AndroidLiveUpdateBuilder.buildStatusAlertSpec(approvalEvent, isChinese = true)
+        assertTrue(approvalSpecZh.body.contains("需要你确认"))
+
+        val doneEvent = ConversationNotificationEvent(
+            id = "notif-cas-2-2",
+            cascadeId = "cas-done-2",
+            title = "Refactor parser",
+            previousStatus = CortexStepStatus.IN_PROGRESS,
+            newStatus = CortexStepStatus.DONE,
+            isApproval = false,
+        )
+        val doneAlertSpec = AndroidLiveUpdateBuilder.buildStatusAlertSpec(doneEvent, isChinese = false)
+        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_STATUS_ALERTS, doneAlertSpec.channelId)
+        assertFalse(doneAlertSpec.requiresBiometricApprovalAction)
+        assertFalse(doneAlertSpec.hasDenyAction)
+        assertTrue(doneAlertSpec.notificationId != approvalSpecEn.notificationId)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val contentPi = android.app.PendingIntent.getActivity(
+            context,
+            1,
+            Intent("test.open"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val approvePi = android.app.PendingIntent.getActivity(
+            context,
+            2,
+            Intent("test.approve"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val denyPi = android.app.PendingIntent.getBroadcast(
+            context,
+            3,
+            Intent("test.deny"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builtApproval = AndroidLiveUpdateBuilder.buildStatusAlertNotification(
+            context = context,
+            event = approvalEvent,
+            contentIntent = contentPi,
+            approveIntent = approvePi,
+            denyIntent = denyPi,
+            isChinese = false,
+        )
+        assertEquals(2, builtApproval.actions?.size ?: 0)
+        assertEquals(
+            dev.antigravity.android.core.platform.R.drawable.ic_stat_brand,
+            builtApproval.smallIcon?.resId,
+        )
+        val builtDone = AndroidLiveUpdateBuilder.buildStatusAlertNotification(
+            context = context,
+            event = doneEvent,
+            contentIntent = contentPi,
+            approveIntent = null,
+            denyIntent = null,
+            isChinese = false,
+        )
+        assertEquals(0, builtDone.actions?.size ?: 0)
     }
 
     @Test

@@ -1,12 +1,17 @@
 package dev.antigravity.android.core.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.text.format.Formatter
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -58,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -85,7 +92,10 @@ import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownEmbedKind
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ResolvedEmbedResource
+import dev.antigravity.shared.model.SemanticIcon
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -303,7 +313,7 @@ fun SandboxedVideoPreviewPlayer(
         }
         val file = withContext(Dispatchers.IO) {
             val ext = fileNameHint.substringAfterLast('.', "mp4").lowercase()
-            val safeExt = if (ext in setOf("mp4", "mov", "m4v", "webm")) ext else "mp4"
+            val safeExt = if (ext in setOf("mp4", "mov", "m4v", "webm", "mp3", "wav", "m4a", "aac", "ogg")) ext else "mp4"
             val f = File(context.cacheDir, "agy-video-${UUID.randomUUID()}.$safeExt")
             f.writeBytes(bytes)
             f
@@ -468,6 +478,109 @@ fun SandboxedPdfPreviewView(
 }
 
 /**
+ * Hands an Office / iWork document to another app through a read-only, single-file
+ * [ArtifactPreviewFileProvider] grant. Android has no built-in Office renderer, so the user explicitly
+ * picks the viewer in the system chooser (parity with iOS `QuickLookDocumentLauncher`).
+ */
+@Composable
+fun DocumentOpenWithCard(
+    documentBytes: ByteArray,
+    fileName: String,
+    mimeType: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val colors = LocalAntigravityColors.current
+    val scope = rememberCoroutineScope()
+    var errorText by remember(documentBytes) { mutableStateOf<String?>(null) }
+    val chooserTitle = tr("Open with", "打开方式")
+    val noAppText = tr("No installed app can open this document.", "没有可打开此文档的已安装应用。")
+    val failedText = tr("Couldn't prepare the document.", "无法准备该文档。")
+    val sizeLabel = remember(documentBytes.size) { Formatter.formatShortFileSize(context, documentBytes.size.toLong()) }
+
+    Column(
+        modifier = modifier.fillMaxWidth().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = SemanticIcon.EMBED_DOCUMENT.toMaterialIcon(),
+                contentDescription = null,
+                tint = colors.accentPeriwinkle,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkReading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = sizeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkSecondary,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .testTag("button-open-document-with")
+                    .clickable {
+                        scope.launch {
+                            errorText = try {
+                                val file = withContext(Dispatchers.IO) {
+                                    ArtifactPreviewFileProvider.writeShareableFile(context, fileName, documentBytes)
+                                }
+                                val uri = FileProvider.getUriForFile(context, ArtifactPreviewFileProvider.authority(context), file)
+                                val viewIntent = Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(uri, mimeType)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                val chooser = Intent.createChooser(viewIntent, chooserTitle)
+                                val activity = context.findActivity()
+                                if (activity == null) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                (activity ?: context).startActivity(chooser)
+                                null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: ActivityNotFoundException) {
+                                noAppText
+                            } catch (_: Exception) {
+                                failedText
+                            }
+                        }
+                    },
+            ) {
+                Text(
+                    text = tr("Open with…", "用其他应用打开…"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accentPeriwinkle,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
+        errorText?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+            )
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
  * Interactive `<agent-embed>` & host-artifact preview card supporting HTML/SVG widgets,
  * images, videos, PDFs, Markdown, and source-code inspection.
  */
@@ -531,7 +644,8 @@ fun MarkdownAgentEmbedCard(
             res.source == EmbedResourceSource.DIRECT_NETWORK ||
             (res.isImage && res.binaryData != null) ||
             (res.isVideo && (res.binaryData != null || res.source == EmbedResourceSource.DIRECT_NETWORK)) ||
-            (res.isPdf && res.binaryData != null)
+            (res.isPdf && res.binaryData != null) ||
+            !res.textContent.isNullOrEmpty()
         )
 
     if (showFullScreen) {
@@ -727,7 +841,7 @@ fun MarkdownAgentEmbedCard(
                     )
                 }
 
-                res != null && res.source == EmbedResourceSource.DIRECT_NETWORK && !res.isVideo -> {
+                res != null && res.source == EmbedResourceSource.DIRECT_NETWORK && !res.isVideo && !res.isAudio -> {
                     SandboxedHtmlWidgetWebView(
                         htmlContent = null,
                         remoteUrl = res.uri,
@@ -782,12 +896,30 @@ fun MarkdownAgentEmbedCard(
                     )
                 }
 
+                res != null && res.isAudio && (res.binaryData != null || res.source == EmbedResourceSource.DIRECT_NETWORK) -> {
+                    SandboxedVideoPreviewPlayer(
+                        binaryData = res.binaryData,
+                        remoteUrl = if (res.source == EmbedResourceSource.DIRECT_NETWORK) res.uri else null,
+                        fileNameHint = shortName.ifEmpty { "audio.m4a" },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                    )
+                }
+
                 res != null && res.isPdf && res.binaryData != null -> {
                     SandboxedPdfPreviewView(
                         pdfBytes = res.binaryData!!,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(10.dp),
+                    )
+                }
+
+                res != null && !res.textContent.isNullOrEmpty() && res.isMermaid -> {
+                    MarkdownContentView(
+                        markdown = "```mermaid\n${res.textContent}\n```",
+                        modifier = Modifier.padding(12.dp),
                     )
                 }
 
@@ -802,14 +934,14 @@ fun MarkdownAgentEmbedCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .heightIn(max = if (expandedHeightMode) 640.dp else 320.dp)
                             .background(colors.surfaceCodeBlock)
                             .verticalScroll(rememberScrollState())
                             .horizontalScroll(rememberScrollState())
                             .padding(12.dp),
                     ) {
                         Text(
-                            text = res.textContent.orEmpty().take(12_000),
+                            text = res.textContent.orEmpty().take(if (expandedHeightMode) 60_000 else 12_000),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.5.sp,
@@ -817,6 +949,30 @@ fun MarkdownAgentEmbedCard(
                             color = colors.inkLabel,
                         )
                     }
+                }
+
+                res != null && res.isDocument && res.binaryData?.isNotEmpty() == true -> {
+                    DocumentOpenWithCard(
+                        documentBytes = res.binaryData!!,
+                        fileName = shortName.ifEmpty { "document" },
+                        mimeType = res.mimeType,
+                    )
+                }
+
+                // Fetched successfully, but no in-app renderer for this format: say so instead of a misleading retry.
+                res?.binaryData?.isNotEmpty() == true -> {
+                    EmbedUnavailableFooter(
+                        src = src,
+                        reason = tr(
+                            "Preview isn't available for this file type. Copy the path to open it on your computer.",
+                            "暂不支持预览此文件类型。可复制路径后在电脑上打开。",
+                        ),
+                        canRetry = false,
+                        onRetry = {},
+                        onCopyPath = {
+                            clipboard.setText(AnnotatedString(ResolvedEmbedResource.normalizePath(src)))
+                        },
+                    )
                 }
 
                 else -> {

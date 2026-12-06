@@ -37,15 +37,12 @@ extension AntigravityRPCClient {
                 if urlPayload != nil { return (.urlBookmark, nil) }
                 let lower = path.lowercased()
                 let ext = (path as NSString).pathExtension.lowercased()
-                if lower.hasSuffix(".pdf") { return (.pdfDocument, nil) }
+                let category = ResolvedEmbedResource.fileCategory(for: path)
+                if category == .pdf { return (.pdfDocument, nil) }
                 if lower.hasSuffix(".ipynb") { return (.jupyterNotebook, nil) }
-                if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".webp") || lower.hasSuffix(".gif") || lower.hasSuffix(".heic") || lower.hasSuffix(".bmp") {
-                    return (.imageAsset, nil)
-                }
-                if lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".webm") || lower.hasSuffix(".m4v") {
-                    return (.videoAsset, nil)
-                }
-                if lower.hasSuffix(".html") || lower.hasSuffix(".htm") { return (.generativeUIHTML, nil) }
+                if category == .image { return (.imageAsset, nil) }
+                if category == .video { return (.videoAsset, nil) }
+                if category == .html { return (.generativeUIHTML, nil) }
                 if lower.hasSuffix(".url.json") { return (.urlBookmark, nil) }
                 if lower.contains("walkthrough") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
                     return (.walkthrough, nil)
@@ -99,15 +96,9 @@ extension AntigravityRPCClient {
             || lower.contains("svg")
             || lower.contains("json")
             || lower.contains("javascript")
-            || lower.contains("xml")
-    }
-
-    private static func maxEmbedFileBytes(for uri: String, mime: String) -> Int {
-        let lower = mime.lowercased()
-        if lower.hasPrefix("video/") || lower.contains("pdf") || lower.hasPrefix("image/") {
-            return 16 * 1024 * 1024
-        }
-        return 4 * 1024 * 1024
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            || lower.hasSuffix("/xml")
+            || lower.hasSuffix("+xml")
     }
 
     private static func buildResolvedEmbedResource(
@@ -117,7 +108,7 @@ extension AntigravityRPCClient {
         bytes: Data,
         source: EmbedResourceSource
     ) -> ResolvedEmbedResource {
-        let text: String? = isTextualEmbedMime(mime) ? String(data: bytes, encoding: .utf8) : nil
+        let text: String? = isTextualEmbedMime(mime) ? ResolvedEmbedResource.decodePreviewText(bytes) : nil
         return ResolvedEmbedResource(
             uri: uri,
             normalizedPath: normalizedTarget,
@@ -250,7 +241,7 @@ extension AntigravityRPCClient {
         guard !normalizedTarget.isEmpty else { return nil }
         let fileUri = ResolvedEmbedResource.toFileURIIfLocalPath(uri)
         let mime = ResolvedEmbedResource.inferredMimeType(for: uri)
-        let maxBytes = Self.maxEmbedFileBytes(for: uri, mime: mime)
+        let maxBytes = ResolvedEmbedResource.maxPreviewBytes(for: uri)
         let isKnownCloud = channel == .cloudRelay
             && !cascadeId.isEmpty
             && isKnownCloudCascade(cascadeId, isCloudHint: false)
@@ -795,9 +786,7 @@ extension AntigravityRPCClient {
             )
         } catch {
             let localFallback = RevertPreviewResult.deriveLocally(from: cachedSteps, targetStepIndex: stepIndex)
-            let errMsg = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
-                ? nil
-                : ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            let errMsg = Self.formatRevertPreviewFallbackError(error, hasLocalFiles: !localFallback.isEmpty)
             return RevertPreviewResult(
                 files: localFallback,
                 errorMessage: errMsg,
@@ -805,6 +794,35 @@ extension AntigravityRPCClient {
                 isDerivedLocally: true
             )
         }
+    }
+
+    private static func formatRevertPreviewFallbackError(
+        _ error: Error,
+        hasLocalFiles: Bool
+    ) -> String? {
+        if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+            return nil
+        }
+        let raw = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        let lower = raw.lowercased()
+        if lower.contains("step_index out of bounds") || lower.contains("out of bounds") {
+            return hasLocalFiles ? nil : "Preview unavailable while this turn is syncing."
+        }
+        var cleaned = raw
+        if let errIdRegex = try? NSRegularExpression(pattern: #"\s*\(error ID:[^)]*\)"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = errIdRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        if let httpRegex = try? NSRegularExpression(pattern: #"^HTTP\s+\d+:\s*"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = httpRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        if let prefixRegex = try? NSRegularExpression(pattern: #"^failed to get revert preview:\s*"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = prefixRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Preview unavailable." : cleaned
     }
 
     /// Rewinds a conversation so `stepIndex` is the last kept step index (passing

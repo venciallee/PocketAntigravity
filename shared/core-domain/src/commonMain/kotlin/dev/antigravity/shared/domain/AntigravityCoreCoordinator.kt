@@ -13,6 +13,7 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeSummaryTitleResolver
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
 import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
@@ -25,6 +26,7 @@ import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.NotificationTransitionPolicy
 import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.PermissionPresetWriteResult
 import dev.antigravity.shared.model.ProjectRuntimeTarget
@@ -86,6 +88,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -191,6 +194,17 @@ public class AntigravityCoreCoordinator(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     public val liveChatUpdates: SharedFlow<AgentStateLiveUpdate> = _liveChatUpdates.asSharedFlow()
+
+    private val _notificationEvents = MutableSharedFlow<ConversationNotificationEvent>(
+        replay = 0,
+        extraBufferCapacity = 32,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    public val notificationEvents: SharedFlow<ConversationNotificationEvent> = _notificationEvents.asSharedFlow()
+    private val isAppInForegroundState = MutableStateFlow(true)
+    private val manuallyCancelledCascadeIds = MutableStateFlow<Set<String>>(emptySet())
+    private val lastNotifiedSignatureByCascadeId = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val notificationEventSeq = MutableStateFlow(0L)
     private var liveChatStreamJob: Job? = null
     private var liveChatStreamCascadeId: String? = null
     private var liveChatStreamIsCloud: Boolean = false
@@ -230,6 +244,7 @@ public class AntigravityCoreCoordinator(
     public val conversationSyncStore: ConversationSyncStore = ConversationSyncStore(
         scope = scope,
         projectionStorage = projectionStorage,
+        onSummaryTransitions = ::handleSummaryTransitions,
     )
 
     public val chatStore: CascadeChatDomainStore = CascadeChatDomainStore(
@@ -296,6 +311,7 @@ public class AntigravityCoreCoordinator(
         isVerificationMode = false
         conversationSyncStore.clear()
         chatStore.clear()
+        workspaceStore.exitFixtureMode()
         settingsStore.resetLiveCustomizationsCatalog()
         connectionStore.clearDemoState()
     }
@@ -774,15 +790,28 @@ public class AntigravityCoreCoordinator(
             originInstanceUuid = originInstanceUuid,
             originHostName = originHostName,
         )
-        val scopedBlankFallback = if (trimmedSlug.isBlank() && directMatched == null) {
+        val selectedProjectIdInStore = workspaceStore.state.value.selectedProjectId.trim()
+        val isBlankExplicitNoProject = trimmedSlug.isBlank() &&
+            directMatched == null &&
+            AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectIdInStore)
+        val scopedBlankFallback = if (trimmedSlug.isBlank() && directMatched == null && !isBlankExplicitNoProject) {
             val scopedNamed = allProjects.filter { proj ->
                 !proj.isNoProject &&
                     (isCloud == null || (proj.runtime == ProjectRuntimeTarget.CLOUD) == isCloud) &&
                     projectMatchesHostScope(proj, hostScope)
             }
-            scopedNamed.firstOrNull {
-                it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
-            } ?: scopedNamed.firstOrNull()
+            val matchedSelected = selectedProjectIdInStore.takeIf { it.isNotEmpty() }?.let { selId ->
+                scopedNamed.firstOrNull { it.id == selId }
+                    ?: scopedNamed.firstOrNull {
+                        val strippedSel = AntigravityCloudDetector.stripProjectScopePrefix(selId)
+                        it.name.equals(strippedSel, ignoreCase = true)
+                    }
+            }
+            matchedSelected
+                ?: scopedNamed.firstOrNull {
+                    it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+                }
+                ?: scopedNamed.firstOrNull()
         } else {
             null
         }
@@ -3380,6 +3409,9 @@ public class AntigravityCoreCoordinator(
         deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
         preserveDraftInput: Boolean = false,
     ): SendMessageOutcome {
+        if (cascadeId.isNotBlank()) {
+            clearNotificationStateForCascade(cascadeId)
+        }
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
         val optimisticWindowMs = if (effectiveIsCloud) 150_000L else 60_000L
         val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
@@ -3580,23 +3612,39 @@ public class AntigravityCoreCoordinator(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
-        return sendMessage(
-            cascadeId = targetCid,
-            message = queued.text,
-            workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
-            attachments = queued.attachments,
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            agentPersona = agentPersona,
-            isCloud = resolvedCloud,
-            cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
-            permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
-            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
-            isOptimisticDraft = false,
-            deliveryStrategy = strategy,
-            preserveDraftInput = true,
-        )
+        return try {
+            sendMessage(
+                cascadeId = targetCid,
+                message = queued.text,
+                workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
+                attachments = queued.attachments,
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                agentPersona = agentPersona,
+                isCloud = resolvedCloud,
+                cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
+                permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
+                instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+                isOptimisticDraft = false,
+                deliveryStrategy = strategy,
+                preserveDraftInput = true,
+            )
+        } catch (c: CancellationException) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw c
+        } catch (e: Throwable) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw e
+        }
     }
 
     /**
@@ -3951,15 +3999,56 @@ public class AntigravityCoreCoordinator(
         instanceUuidOverride: String? = null,
         stepOverride: CascadeStep? = null,
     ): CascadeUserInteractionPayload {
+        val targetCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        if (targetCid.isNotBlank()) {
+            clearNotificationStateForCascade(targetCid)
+        }
+        var resolvedStepIndex = stepIndex
+        var resolvedStepOverride = stepOverride
+        if (resolvedStepOverride == null && targetCid.isNotBlank()) {
+            val cached = chatStore.state.value.stepsByCascadeId[targetCid].orEmpty()
+            val exactCached = cached.firstOrNull {
+                it.stepIndex == resolvedStepIndex && it.requestedInteraction != null
+            }
+            if (exactCached == null) {
+                val summary = syncState.value.summaries.firstOrNull {
+                    it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+                }
+                val resolvedCloud = isSummaryCloudRuntime(targetCid, summary)
+                val resolvedOrigin = instanceUuidOverride ?: summary?.originInstanceUuid
+                val refreshed = try {
+                    forceSyncSteps(
+                        cascadeId = targetCid,
+                        knownStepCount = summary?.stepCount ?: 0,
+                        isCloud = resolvedCloud,
+                        instanceUuidOverride = resolvedOrigin,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    cached
+                }
+                val matched = refreshed.firstOrNull {
+                    it.stepIndex == resolvedStepIndex && it.requestedInteraction != null
+                } ?: refreshed.lastOrNull {
+                    (it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED) &&
+                        it.requestedInteraction != null
+                } ?: refreshed.lastOrNull { it.requestedInteraction != null }
+                if (matched != null) {
+                    resolvedStepIndex = matched.stepIndex
+                    resolvedStepOverride = matched
+                }
+            }
+        }
         val client = connectionStore.activeClient()
         return chatStore.resolveWaitingInteraction(
             client = client,
             cascadeId = cascadeId,
-            stepIndex = stepIndex,
+            stepIndex = resolvedStepIndex,
             decision = decision,
             workspaceUri = workspaceUri,
             instanceUuidOverride = instanceUuidOverride,
-            stepOverride = stepOverride,
+            stepOverride = resolvedStepOverride,
         )
     }
 
@@ -3968,12 +4057,127 @@ public class AntigravityCoreCoordinator(
         cascadeId: String,
         instanceUuidOverride: String? = null,
     ) {
+        if (cascadeId.isNotBlank()) {
+            manuallyCancelledCascadeIds.update { it + cascadeId }
+            lastNotifiedSignatureByCascadeId.update { prev ->
+                prev.filterKeys { k -> k != cascadeId && !AntigravityCloudDetector.matchesCascadeIdentifier(k, cascadeId) }
+            }
+        }
         optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
         chatStore.cancelActiveTurn(
             client = connectionStore.activeClient(),
             cascadeId = cascadeId,
             instanceUuidOverride = instanceUuidOverride,
         )
+    }
+
+    public fun setAppForeground(isForeground: Boolean) {
+        isAppInForegroundState.value = isForeground
+    }
+
+    public fun clearNotificationStateForCascade(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        manuallyCancelledCascadeIds.update { prev ->
+            prev.filterNot { it == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it, cascadeId) }.toSet()
+        }
+        lastNotifiedSignatureByCascadeId.update { prev ->
+            prev.filterKeys { k -> k != cascadeId && !AntigravityCloudDetector.matchesCascadeIdentifier(k, cascadeId) }
+        }
+    }
+
+    private fun handleSummaryTransitions(
+        transitions: List<SummaryStatusTransition>,
+        isInitialSync: Boolean,
+    ) {
+        if (isVerificationMode || isInitialSync || transitions.isEmpty()) return
+        val appearance = settingsStore.state.value.appearance
+        if (!appearance.notificationsEnabled) return
+        val inForeground = isAppInForegroundState.value
+        val activeCid = chatStore.state.value.activeCascadeId
+
+        for ((previous, updated) in transitions) {
+            if (updated.isArchived) continue
+            val cid = updated.cascadeId
+            if (cid.isBlank()) continue
+            val effectivePrevStatus = previous?.status ?: if (
+                updated.status == CortexStepStatus.WAITING || updated.status == CortexStepStatus.BLOCKED
+            ) {
+                CortexStepStatus.IN_PROGRESS
+            } else {
+                continue
+            }
+
+            val wasManual = manuallyCancelledCascadeIds.value.any {
+                it == cid || AntigravityCloudDetector.matchesCascadeIdentifier(it, cid)
+            }
+            if (wasManual && (
+                updated.status == CortexStepStatus.CANCELLED ||
+                    updated.status == CortexStepStatus.DONE ||
+                    updated.status == CortexStepStatus.UNSPECIFIED
+                )
+            ) {
+                manuallyCancelledCascadeIds.update { prev ->
+                    prev.filterNot { it == cid || AntigravityCloudDetector.matchesCascadeIdentifier(it, cid) }.toSet()
+                }
+            }
+
+            val shouldNotify = NotificationTransitionPolicy.shouldNotify(
+                previousStatus = effectivePrevStatus,
+                newStatus = updated.status,
+                wasManuallyCancelled = wasManual,
+                notificationsEnabled = appearance.notificationsEnabled,
+                suppressManualStopNotification = appearance.suppressManualStopNotification,
+            )
+            if (!shouldNotify) {
+                if (updated.status != CortexStepStatus.WAITING && updated.status != CortexStepStatus.BLOCKED) {
+                    lastNotifiedSignatureByCascadeId.update { prev ->
+                        prev.filterKeys { k -> k != cid && !AntigravityCloudDetector.matchesCascadeIdentifier(k, cid) }
+                    }
+                }
+                continue
+            }
+
+            val isViewingThisChat = inForeground &&
+                activeCid.isNotBlank() &&
+                (activeCid == cid || AntigravityCloudDetector.matchesCascadeIdentifier(activeCid, cid))
+            if (isViewingThisChat) continue
+
+            val cachedSteps = chatStore.state.value.stepsByCascadeId[cid].orEmpty()
+            val waitingStep = cachedSteps.lastOrNull {
+                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+            }
+            val pendingPreview = waitingStep?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.runCommand?.commandLine?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.requestedInteraction?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.requestedInteraction?.askQuestion?.question?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.requestedInteraction?.permission?.let { "${it.action}(${it.target})" }
+                ?: waitingStep?.requestedInteraction?.filePermission?.absolutePathUri?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.requestedInteraction?.mcpToolName?.takeIf { it.isNotBlank() }
+                ?: waitingStep?.requestedInteraction?.rawSummary?.takeIf { it.isNotBlank() }
+                ?: updated.pendingInteractionTitle?.takeIf { it.isNotBlank() }
+
+            val signature = "${updated.status.name}|${updated.stepCount}|${pendingPreview.orEmpty()}"
+            if (lastNotifiedSignatureByCascadeId.value[cid] == signature) {
+                continue
+            }
+            lastNotifiedSignatureByCascadeId.update { it + (cid to signature) }
+
+            val resolvedStepIndex = waitingStep?.stepIndex ?: maxOf(1, updated.currentStepIndex)
+            val resolvedTotalSteps = maxOf(updated.totalSteps, resolvedStepIndex)
+            val seq = notificationEventSeq.updateAndGet { it + 1L }
+            val event = ConversationNotificationEvent(
+                id = "notif-$cid-$seq",
+                cascadeId = cid,
+                title = updated.title.ifBlank { "Agent task" },
+                previousStatus = effectivePrevStatus,
+                newStatus = updated.status,
+                stepIndex = resolvedStepIndex,
+                totalSteps = resolvedTotalSteps,
+                pendingActionPreview = pendingPreview,
+                isApproval = updated.status == CortexStepStatus.WAITING || updated.status == CortexStepStatus.BLOCKED,
+            )
+            _notificationEvents.tryEmit(event)
+        }
     }
 
     /**
@@ -4401,11 +4605,35 @@ public class AntigravityCoreCoordinator(
         awaitBackgroundSyncJobsForTesting()
     }
 
-    private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
+    /**
+     * Records an explicit user project selection for the active host scope and persists it across
+     * cold launches, offline restores, and Cloud Relay reconnects.
+     */
+    public fun selectProjectForCurrentScope(projectId: String) {
+        val trimmed = projectId.trim()
+        val normalized = if (AntigravityCloudDetector.isExplicitNoProjectSelection(trimmed)) {
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        } else {
+            trimmed
+        }
+        workspaceStore.selectProject(
+            projectId = normalized,
+            hostScope = connectionStore.state.value.selectedHostScope,
+            persist = true,
+            isFallback = false,
+        )
+    }
+
+    public fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
         val currentId = workspaceStore.state.value.selectedProjectId
         if (AntigravityCloudDetector.isExplicitNoProjectSelection(currentId)) {
             if (currentId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return
         }
@@ -4420,11 +4648,82 @@ public class AntigravityCoreCoordinator(
                 activeHost = connState.activeHost,
             )
         }
-        if (scopedNonEmpty.any { it.id == currentId }) {
+
+        fun findMatchingProject(rawId: String): ProjectWorkspace? {
+            val trimmed = rawId.trim()
+            if (trimmed.isEmpty() || AntigravityCloudDetector.isNoProjectSlug(trimmed)) return null
+            scopedNonEmpty.firstOrNull { it.id == trimmed }?.let { return it }
+            val wantCloud = trimmed.lowercase().startsWith("cloud:")
+            val stripped = AntigravityCloudDetector.stripProjectScopePrefix(trimmed)
+            if (stripped.isEmpty()) return null
+            val runtimeMatches = scopedNonEmpty.filter {
+                (it.runtime == ProjectRuntimeTarget.CLOUD) == wantCloud &&
+                    it.name.equals(stripped, ignoreCase = true)
+            }
+            if (runtimeMatches.size == 1) return runtimeMatches[0]
+            if (!trimmed.lowercase().startsWith("host:") && !wantCloud) {
+                val nameMatches = scopedNonEmpty.filter { it.name.equals(stripped, ignoreCase = true) }
+                if (nameMatches.size == 1) return nameMatches[0]
+            }
+            return null
+        }
+
+        val currentMatched = findMatchingProject(currentId)
+        val isFallback = workspaceStore.isUsingFallbackProjectSelection()
+        if (!isFallback && currentMatched != null) {
+            if (currentMatched.id != currentId) {
+                workspaceStore.selectProject(
+                    projectId = currentMatched.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+            }
             return
         }
+
+        val persistedId = workspaceStore.persistedProjectIdForScope(targetScope)
+        if (!persistedId.isNullOrBlank()) {
+            if (AntigravityCloudDetector.isExplicitNoProjectSelection(persistedId)) {
+                workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+                return
+            }
+            val persistedMatch = findMatchingProject(persistedId)
+            if (persistedMatch != null) {
+                workspaceStore.selectProject(
+                    projectId = persistedMatch.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+                return
+            }
+        }
+
+        if (currentMatched != null) {
+            if (currentMatched.id != currentId) {
+                workspaceStore.selectProject(
+                    projectId = currentMatched.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = isFallback,
+                )
+            }
+            return
+        }
+
         val preferred = scopedNonEmpty.firstOrNull()
-        workspaceStore.selectProject(preferred?.id.orEmpty())
+        workspaceStore.selectProject(
+            projectId = preferred?.id.orEmpty(),
+            hostScope = targetScope,
+            persist = false,
+            isFallback = true,
+        )
     }
 
     public fun markAllConversationsRead() {
@@ -5376,6 +5675,7 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun onBackground() {
+        isAppInForegroundState.value = false
         lastBackgroundedAtMs = currentTimeMillis()
         val activeStreamTarget = liveChatStreamCascadeId
             ?.takeIf { it.isNotBlank() && liveChatStreamJob?.isActive == true }
@@ -5413,6 +5713,7 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun onForeground() {
+        isAppInForegroundState.value = true
         val backgroundedAt = lastBackgroundedAtMs
         lastBackgroundedAtMs = null
         val backgroundElapsedMs = backgroundedAt?.let { (currentTimeMillis() - it).coerceAtLeast(0L) } ?: Long.MAX_VALUE
@@ -5658,6 +5959,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear(clearPersistedDrafts = true)
+        workspaceStore.clearPersistedSelectedProjects()
         dismissCapabilityError()
         settingsStore.resetModelCatalogForSignOut()
         settingsStore.resetCustomizations()
@@ -5877,15 +6179,186 @@ public class AntigravityCoreCoordinator(
         )
     }
 
+    private sealed interface CustomizationsDesktopTarget {
+        data class Online(
+            val instanceUuid: String?,
+            val hostName: String,
+        ) : CustomizationsDesktopTarget
+
+        data class Connecting(
+            val hostName: String?,
+        ) : CustomizationsDesktopTarget
+
+        data class Offline(
+            val hostName: String?,
+            val message: String,
+            val canProbe: Boolean = true,
+        ) : CustomizationsDesktopTarget
+    }
+
+    private fun resolveCustomizationsDesktopTarget(
+        conn: ConnectionState,
+        client: AntigravityKmpRpcClient?,
+        explicitInstanceUuid: String?,
+    ): CustomizationsDesktopTarget {
+        if (!conn.hasPairedBackend) {
+            return CustomizationsDesktopTarget.Offline(
+                hostName = null,
+                message = "Connect to Antigravity Desktop to view installed plugins.",
+                canProbe = false,
+            )
+        }
+        if (!conn.isDeviceNetworkReachable) {
+            return CustomizationsDesktopTarget.Offline(
+                hostName = null,
+                message = "No internet connection. Reconnect to view installed plugins.",
+                canProbe = false,
+            )
+        }
+        val activeChannel = client?.channel ?: conn.activeHost?.channel
+        if (activeChannel == RemoteConnectionChannel.CLOUD_RELAY && conn.requiresCloudSignIn) {
+            return CustomizationsDesktopTarget.Offline(
+                hostName = null,
+                message = "Google sign-in expired. Sign in again to view installed plugins.",
+                canProbe = false,
+            )
+        }
+        if (client == null) {
+            if (conn.isConnecting) {
+                return CustomizationsDesktopTarget.Connecting(
+                    hostName = conn.activeHost?.hostname?.takeIf { it.isNotBlank() },
+                )
+            }
+            return CustomizationsDesktopTarget.Offline(
+                hostName = conn.activeHost?.hostname?.takeIf { it.isNotBlank() },
+                message = "Connect to Antigravity Desktop to view installed plugins.",
+                canProbe = true,
+            )
+        }
+
+        val fallbackHostName = conn.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: client.host.hostname
+        if (activeChannel != RemoteConnectionChannel.CLOUD_RELAY) {
+            if (conn.isConnected && (conn.activeHost?.isOnline != false)) {
+                return CustomizationsDesktopTarget.Online(
+                    instanceUuid = explicitInstanceUuid,
+                    hostName = fallbackHostName,
+                )
+            }
+            if (conn.isConnecting) {
+                return CustomizationsDesktopTarget.Connecting(hostName = fallbackHostName)
+            }
+            return CustomizationsDesktopTarget.Offline(
+                hostName = fallbackHostName,
+                message = "$fallbackHostName is currently offline. Bring Antigravity Desktop online to view installed plugins.",
+                canProbe = true,
+            )
+        }
+
+        val allInstances = conn.availableRelayInstances
+        val activeIsSyntheticCloud = conn.activeHost?.instanceId?.startsWith("cloud-") == true
+
+        if (explicitInstanceUuid != null) {
+            val matchedById = allInstances.firstOrNull { it.uuid == explicitInstanceUuid }
+            val knownHostName = matchedById?.name?.takeIf { it.isNotBlank() }
+                ?: conn.knownHosts.firstOrNull { it.instanceId == explicitInstanceUuid }?.hostname?.takeIf { it.isNotBlank() }
+                ?: fallbackHostName
+            val reachable = conn.resolveReachableRelayInstance(explicitInstanceUuid, knownHostName)
+            if (reachable != null) {
+                return CustomizationsDesktopTarget.Online(
+                    instanceUuid = reachable.uuid,
+                    hostName = reachable.name.ifBlank { knownHostName },
+                )
+            }
+            if (allInstances.isEmpty() && conn.isLocalHostOnline(explicitInstanceUuid, knownHostName)) {
+                return CustomizationsDesktopTarget.Online(
+                    instanceUuid = explicitInstanceUuid,
+                    hostName = knownHostName,
+                )
+            }
+            if (conn.isConnecting) {
+                return CustomizationsDesktopTarget.Connecting(hostName = knownHostName)
+            }
+            return CustomizationsDesktopTarget.Offline(
+                hostName = knownHostName,
+                message = "$knownHostName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                canProbe = true,
+            )
+        }
+
+        return when (val scope = conn.selectedHostScope) {
+            is AgentsHostFilterScope.LocalHost -> {
+                val matchedById = allInstances.firstOrNull { it.uuid == scope.id }
+                val displayName = matchedById?.name?.takeIf { it.isNotBlank() } ?: scope.name
+                val reachable = conn.resolveReachableRelayInstance(scope.id, displayName)
+                if (reachable != null) {
+                    CustomizationsDesktopTarget.Online(
+                        instanceUuid = reachable.uuid,
+                        hostName = reachable.name.ifBlank { displayName },
+                    )
+                } else if (allInstances.isEmpty() && conn.isLocalHostOnline(scope.id, displayName) && !activeIsSyntheticCloud) {
+                    CustomizationsDesktopTarget.Online(
+                        instanceUuid = scope.id,
+                        hostName = displayName,
+                    )
+                } else if (conn.isConnecting) {
+                    CustomizationsDesktopTarget.Connecting(hostName = displayName)
+                } else {
+                    CustomizationsDesktopTarget.Offline(
+                        hostName = displayName,
+                        message = "$displayName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                        canProbe = true,
+                    )
+                }
+            }
+            else -> {
+                val preferredReachable = conn.resolveReachableRelayInstance(
+                    instanceId = conn.activeHost?.instanceId?.takeIf { !activeIsSyntheticCloud },
+                    hostname = conn.activeHost?.hostname?.takeIf { !activeIsSyntheticCloud },
+                ) ?: allInstances.firstOrNull { it.status.isReachable }
+                if (preferredReachable != null) {
+                    CustomizationsDesktopTarget.Online(
+                        instanceUuid = preferredReachable.uuid,
+                        hostName = preferredReachable.name.ifBlank { fallbackHostName },
+                    )
+                } else if (conn.hasAnyOnlineLocalHost && !activeIsSyntheticCloud) {
+                    val onlineHost = conn.activeHost?.takeIf {
+                        it.isOnline && it.instanceId != "unpaired" && !it.instanceId.startsWith("cloud-")
+                    } ?: conn.knownHosts.firstOrNull {
+                        it.isOnline && it.instanceId != "unpaired" &&
+                            it.instanceId != "antigravity-cloud" && !it.instanceId.startsWith("cloud-")
+                    }
+                    CustomizationsDesktopTarget.Online(
+                        instanceUuid = onlineHost?.instanceId?.takeIf { it.isNotBlank() },
+                        hostName = onlineHost?.hostname?.takeIf { it.isNotBlank() } ?: fallbackHostName,
+                    )
+                } else if (conn.isConnecting) {
+                    CustomizationsDesktopTarget.Connecting(
+                        hostName = if (activeIsSyntheticCloud) null else fallbackHostName,
+                    )
+                } else {
+                    CustomizationsDesktopTarget.Offline(
+                        hostName = null,
+                        message = "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins.",
+                        canProbe = true,
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * Resolves the target Desktop host and loads real remote installed plugins / custom agents
      * for either global Customizations (`workspaceUri == null`) or a single project (`workspaceUri != null`).
+     *
+     * When `probeIfOffline` is `true` (e.g. user tapped Retry / Refresh), probes live host reachability
+     * before giving up with a disconnected card so stale cached host status cannot block plugin loading.
      */
     @Throws(Throwable::class)
     public suspend fun refreshCustomizations(
         workspaceUri: String? = null,
         instanceUuidOverride: String? = null,
         isCloudProject: Boolean = false,
+        probeIfOffline: Boolean = false,
     ): CustomizationsCatalog {
         val cleanedUri = workspaceUri?.trim()?.takeIf { it.isNotEmpty() }
         val scopeKey = if (cleanedUri == null) "global" else "project:$cleanedUri"
@@ -5903,92 +6376,72 @@ public class AntigravityCoreCoordinator(
             return CustomizationsCatalog.empty
         }
 
-        val conn = connectionStore.state.value
-        val client = connectionStore.activeClient()
-        if (client == null || !conn.hasPairedBackend) {
-            settingsStore.setCustomizationsDisconnected(
+        val explicitInstanceUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        var conn = connectionStore.state.value
+        var client = connectionStore.activeClient()
+        var target = resolveCustomizationsDesktopTarget(conn, client, explicitInstanceUuid)
+
+        if (target is CustomizationsDesktopTarget.Offline && target.canProbe && probeIfOffline) {
+            settingsStore.setCustomizationsLoading(
                 scopeKey = scopeKey,
-                hostName = null,
-                message = "Connect to Antigravity Desktop to view installed plugins.",
+                hostName = target.hostName,
             )
-            return CustomizationsCatalog.empty
+            try {
+                if (client == null) {
+                    reconnectNow()
+                } else {
+                    val allowCrossHost = explicitInstanceUuid == null &&
+                        conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
+                    probeHostReachability(
+                        allowCrossHostFallback = allowCrossHost,
+                        verifyEndToEnd = true,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // Fall through to re-evaluate live state after probe failure.
+            }
+            conn = connectionStore.state.value
+            client = connectionStore.activeClient()
+            target = resolveCustomizationsDesktopTarget(conn, client, explicitInstanceUuid)
         }
 
-        var targetInstanceUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
-        var targetHostName: String = conn.activeHost?.hostname ?: client.host.hostname
-
-        if (client.channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            val allInstances = conn.availableRelayInstances
-            val reachableInstances = allInstances.filter { it.status.isReachable }
-            val activeIsSyntheticCloud = conn.activeHost?.instanceId?.startsWith("cloud-") == true
-            val explicitTarget = targetInstanceUuid?.let { targetId ->
-                allInstances.firstOrNull { it.uuid == targetId }
+        when (val resolved = target) {
+            is CustomizationsDesktopTarget.Connecting -> {
+                settingsStore.setCustomizationsLoading(
+                    scopeKey = scopeKey,
+                    hostName = resolved.hostName,
+                )
+                return settingsStore.state.value.customizations
             }
-            if (explicitTarget != null) {
-                targetHostName = explicitTarget.name.ifBlank { targetHostName }
-                if (!explicitTarget.status.isReachable) {
+            is CustomizationsDesktopTarget.Offline -> {
+                settingsStore.setCustomizationsDisconnected(
+                    scopeKey = scopeKey,
+                    hostName = resolved.hostName,
+                    message = resolved.message,
+                )
+                return CustomizationsCatalog.empty
+            }
+            is CustomizationsDesktopTarget.Online -> {
+                val activeClient = client ?: run {
                     settingsStore.setCustomizationsDisconnected(
                         scopeKey = scopeKey,
-                        hostName = targetHostName,
-                        message = "$targetHostName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                        hostName = resolved.hostName,
+                        message = "Connect to Antigravity Desktop to view installed plugins.",
                     )
                     return CustomizationsCatalog.empty
                 }
-            } else if (targetInstanceUuid == null) {
-                when (val scope = conn.selectedHostScope) {
-                    is AgentsHostFilterScope.LocalHost -> {
-                        val matched = allInstances.firstOrNull { it.uuid == scope.id }
-                        if (matched != null) {
-                            targetHostName = matched.name.ifBlank { scope.name }
-                            if (!matched.status.isReachable) {
-                                settingsStore.setCustomizationsDisconnected(
-                                    scopeKey = scopeKey,
-                                    hostName = targetHostName,
-                                    message = "$targetHostName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
-                                )
-                                return CustomizationsCatalog.empty
-                            }
-                            targetInstanceUuid = matched.uuid
-                        } else if (conn.isConnected && !activeIsSyntheticCloud) {
-                            targetInstanceUuid = scope.id
-                            targetHostName = scope.name
-                        } else {
-                            settingsStore.setCustomizationsDisconnected(
-                                scopeKey = scopeKey,
-                                hostName = scope.name,
-                                message = "${scope.name} is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
-                            )
-                            return CustomizationsCatalog.empty
-                        }
-                    }
-                    else -> {
-                        val preferredReachable = conn.activeHost?.instanceId?.let { activeId ->
-                            reachableInstances.firstOrNull { it.uuid == activeId }
-                        } ?: reachableInstances.firstOrNull()
-                        if (preferredReachable != null) {
-                            targetInstanceUuid = preferredReachable.uuid
-                            targetHostName = preferredReachable.name.ifBlank { targetHostName }
-                        } else if (!conn.isConnected || activeIsSyntheticCloud) {
-                            settingsStore.setCustomizationsDisconnected(
-                                scopeKey = scopeKey,
-                                hostName = null,
-                                message = "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins.",
-                            )
-                            return CustomizationsCatalog.empty
-                        }
-                    }
-                }
+                val workspaceUris = cleanedUri?.let { listOf(it) } ?: emptyList()
+                return settingsStore.refreshCustomizations(
+                    client = activeClient,
+                    workspaceUris = workspaceUris,
+                    scopeKey = scopeKey,
+                    hostName = resolved.hostName,
+                    instanceUuidOverride = resolved.instanceUuid,
+                )
             }
         }
-
-        val workspaceUris = cleanedUri?.let { listOf(it) } ?: emptyList()
-        return settingsStore.refreshCustomizations(
-            client = client,
-            workspaceUris = workspaceUris,
-            scopeKey = scopeKey,
-            hostName = targetHostName,
-            instanceUuidOverride = targetInstanceUuid,
-        )
     }
 
     @Throws(Throwable::class)

@@ -6956,6 +6956,248 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun homeProjectPickerPersistsPerScopeAndSidebarNewConversationReturnsHomePreservingSelectedProject() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = sharedPrefs,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val alphaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "alpha-repo",
+            name = "alpha-repo",
+            pathDisplay = "~/code/alpha-repo",
+            workspaceUri = "file:///Users/dev/code/alpha-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-alpha",
+            activeBranch = "main",
+        )
+        val betaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "beta-repo",
+            name = "beta-repo",
+            pathDisplay = "~/code/beta-repo",
+            workspaceUri = "file:///Users/dev/code/beta-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-beta",
+            activeBranch = "main",
+        )
+        val alphaSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "conv-alpha-existing",
+            title = "Alpha Existing Thread",
+            projectSlug = alphaProject.id,
+            workspaceUri = alphaProject.workspaceUri,
+            branchName = "main",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+            isCloud = false,
+            localProjectId = "lp-alpha",
+            originInstanceUuid = "uuid-dev-mac",
+            originHostName = "MacBook-Dev",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(alphaProject, betaProject),
+            summaries = listOf(alphaSummary),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Explicitly select beta-repo from Home project picker -> persisted for current scope
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-beta-repo").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+            assertEquals(
+                "beta-repo",
+                coordinator.workspaceStore.persistedProjectIdForScope(coordinator.connectionState.value.selectedHostScope),
+            )
+
+            // 2. Open existing conversation in alpha-repo -> Home selectedProjectId remains beta-repo
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-conv-alpha-existing").performClick()
+            composeRule.waitForIdle()
+            assertEquals("conv-alpha-existing", coordinator.chatState.value.activeCascadeId)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+
+            // 3. Tapping sidebar "+ New Conversation" returns to Home with beta-repo preserved (never jumps into alpha-repo draft)
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("beta-repo", substring = true)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun pluginsScreenAutomaticallyReloadsWhenHostTransitionsFromOfflineToOnline() {
+        val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty()
+                                .split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    rem -= r
+                                }
+                            }
+                            val bodyText = when {
+                                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                                path.endsWith("/GetAllPlugins") ->
+                                    """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                                path.endsWith("/GetAllCustomAgentConfigs") -> """{"configs":[]}"""
+                                else -> "{}"
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore teardown socket errors
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            kotlinx.coroutines.runBlocking {
+                val handshake = coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
+            }
+            // Start in offline state so Plugins screen initially displays Desktop Host Unavailable
+            coordinator.connectionStore.markAllChannelHostsOffline(
+                errorMessage = "Mac Studio offline",
+                preserveCloudOnline = false,
+            )
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.projects.ProjectRulesAndSkillsScreen(
+                        coordinator = coordinator,
+                        isGlobalCustomizations = true,
+                        onBack = {},
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("customizations-status-card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("customizations-status-card").assertIsDisplayed()
+
+            // Host comes back online without leaving Plugins screen -> reactively reloads and renders GitHub plugin
+            val onlineHost = coordinator.connectionState.value.activeHost!!.copy(isOnline = true)
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = onlineHost,
+                knownHosts = listOf(onlineHost),
+                statusText = "Connected · Mac Studio · 12ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
+                composeRule.onAllNodesWithText("GitHub", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("GitHub", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            serverRunning.set(false)
+            runCatching { server.close() }
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
     fun atc73_liveUpdateDeepLinkToCachedWorkingChatNavigatesAndShowsSyncingLatestPill() {
         val cid = "live-update-resume-1"
         val stepGate = java.util.concurrent.CountDownLatch(1)
@@ -7206,6 +7448,102 @@ class AndroidInteractiveE2eTest {
         } finally {
             kotlinx.coroutines.runBlocking { restartedSession.close() }
         }
+    }
+
+    @Test
+    fun atc73_singleTapBlankAreaDismissesKeyboardOnHomeAndChatWithoutBlockingClicks() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val hideCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val spyKeyboardController = object : androidx.compose.ui.platform.SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() {
+                hideCalls.incrementAndGet()
+            }
+        }
+        try {
+            composeRule.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalSoftwareKeyboardController provides spyKeyboardController,
+                ) {
+                    AntigravityAppRoot(
+                        coordinator = coordinator,
+                        initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Home: focus composer, then single-tap blank hero area -> clears focus & hides keyboard on first tap
+            composeRule.onNodeWithTag("home-composer-input").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
+
+            val hidesBeforeHomeTap = hideCalls.get()
+            composeRule.onNodeWithTag("home-hero-canvas").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Home blank hero area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeHomeTap,
+            )
+
+            // 2. Navigate to Chat via Sidebar and verify single-tap dismissal on Chat transcript
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
+
+            val hidesBeforeChatTap = hideCalls.get()
+            composeRule.onNodeWithTag("chat-steps-list").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Chat transcript area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeChatTap,
+            )
+
+            // 3. Interactive controls in Chat remain immediately responsive on first tap
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun pairingAutoTransitionDismissesOpenQrDialogAndKeepsHomeInteractive() {
+        val coordinator = AntigravityCoreCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+
+        // 1. Fresh install opens on Welcome -> open Connect sheet -> open QR scanner overlay
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
+
+        // 2. Background session restoration marks the coordinator paired/populated
+        coordinator.enterInteractiveDemoMode()
+        composeRule.waitForIdle()
+
+        // 3. Auto-transition to Home must also dismiss the QR overlay so Home remains fully tappable
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertDoesNotExist()
+        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-composer-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
     }
 
     @Test
@@ -7623,101 +7961,5 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-pin").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-archive").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-copy-id").fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun atc73_singleTapBlankAreaDismissesKeyboardOnHomeAndChatWithoutBlockingClicks() {
-        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
-        val hideCalls = java.util.concurrent.atomic.AtomicInteger(0)
-        val spyKeyboardController = object : androidx.compose.ui.platform.SoftwareKeyboardController {
-            override fun show() = Unit
-            override fun hide() {
-                hideCalls.incrementAndGet()
-            }
-        }
-        try {
-            composeRule.setContent {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.ui.platform.LocalSoftwareKeyboardController provides spyKeyboardController,
-                ) {
-                    AntigravityAppRoot(
-                        coordinator = coordinator,
-                        initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
-                    )
-                }
-            }
-            composeRule.waitForIdle()
-
-            // 1. Home: focus composer, then single-tap blank hero area -> clears focus & hides keyboard on first tap
-            composeRule.onNodeWithTag("home-composer-input").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
-
-            val hidesBeforeHomeTap = hideCalls.get()
-            composeRule.onNodeWithTag("home-hero-canvas").performTouchInput { click() }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("home-composer-input").assertIsNotFocused()
-            assertTrue(
-                "Single tap on Home blank hero area must invoke keyboard hide",
-                hideCalls.get() > hidesBeforeHomeTap,
-            )
-
-            // 2. Navigate to Chat via Sidebar and verify single-tap dismissal on Chat transcript
-            composeRule.onNodeWithTag("btn-sidebar").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed().performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
-
-            val hidesBeforeChatTap = hideCalls.get()
-            composeRule.onNodeWithTag("chat-steps-list").performTouchInput { click() }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-text-input").assertIsNotFocused()
-            assertTrue(
-                "Single tap on Chat transcript area must invoke keyboard hide",
-                hideCalls.get() > hidesBeforeChatTap,
-            )
-
-            // 3. Interactive controls in Chat remain immediately responsive on first tap
-            composeRule.onNodeWithTag("btn-chat-back").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
-        } finally {
-            kotlinx.coroutines.runBlocking { coordinator.close() }
-        }
-    }
-
-    @Test
-    fun pairingAutoTransitionDismissesOpenQrDialogAndKeepsHomeInteractive() {
-        val coordinator = AntigravityCoreCoordinator()
-        composeRule.setContent {
-            AntigravityAppRoot(
-                coordinator = coordinator,
-                initialVerifyScene = null,
-            )
-        }
-
-        // 1. Fresh install opens on Welcome -> open Connect sheet -> open QR scanner overlay
-        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
-
-        // 2. Background session restoration marks the coordinator paired/populated
-        coordinator.enterInteractiveDemoMode()
-        composeRule.waitForIdle()
-
-        // 3. Auto-transition to Home must also dismiss the QR overlay so Home remains fully tappable
-        composeRule.onNodeWithTag("dialog-remote-control-link").assertDoesNotExist()
-        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed()
-        composeRule.onNodeWithTag("home-composer-card").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
     }
 }

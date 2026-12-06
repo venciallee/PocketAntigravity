@@ -347,6 +347,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     var isVisible: Bool
     var scrollProxy: ScrollViewProxy
     var bottomAnchorId: AnchorID
+    var tailItemId: AnchorID? = nil
     var isUserScrolling: Bool
     var bottomPadding: CGFloat
     var systemImage: String
@@ -390,15 +391,21 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
 
     @MainActor
     private func scrollToAnchor(animated: Bool, duration: Double) {
+        func performScroll() {
+            if let tailItemId, tailItemId != bottomAnchorId {
+                scrollProxy.scrollTo(tailItemId, anchor: .bottom)
+            }
+            scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
+        }
         if animated {
             withAnimation(.easeOut(duration: duration)) {
-                scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
+                performScroll()
             }
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
+                performScroll()
             }
         }
     }
@@ -553,6 +560,7 @@ public extension View {
         isVisible: Bool,
         scrollProxy: ScrollViewProxy,
         bottomAnchorId: AnchorID,
+        tailItemId: AnchorID? = nil,
         isUserScrolling: Bool = false,
         bottomPadding: CGFloat = 12,
         systemImage: String = "arrow.down",
@@ -566,6 +574,7 @@ public extension View {
                 isVisible: isVisible,
                 scrollProxy: scrollProxy,
                 bottomAnchorId: bottomAnchorId,
+                tailItemId: tailItemId,
                 isUserScrolling: isUserScrolling,
                 bottomPadding: bottomPadding,
                 systemImage: systemImage,

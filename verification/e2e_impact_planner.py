@@ -35,6 +35,7 @@ ALL_XCUITESTS: list[str] = [
     "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
     "testDisplayOptionsPopoverDismissAndStoreSync",
     "testComposerSlashAndMentionEndToEndOnHomeAndChat",
+    "testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive",
     "testSingleTapBlankAreaDismissesKeyboardOnHomeAndChat",
     "testLiveAddContextWebParityEndToEnd",
 ]
@@ -635,8 +636,8 @@ def classify_file(path: str) -> dict[str, Any]:
             "testComposeFABStartCascadeAndStreamedReply",
             "testAutomationsCreateWithPromptDraftFlow",
             "testComposerSlashAndMentionEndToEndOnHomeAndChat",
-            "testLiveAddContextWebParityEndToEnd",
             "testSingleTapBlankAreaDismissesKeyboardOnHomeAndChat",
+            "testLiveAddContextWebParityEndToEnd",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]
@@ -668,6 +669,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testOfflineHostRecoveryAndSettingsAttribution",
             "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
+            "testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive",
         ]
         res["run_live_app_rpc"] = True
         return res
@@ -1507,6 +1509,7 @@ def run_self_tests() -> None:
     assert p16["xcuitests"] == [
         "testOfflineHostRecoveryAndSettingsAttribution",
         "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
+        "testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive",
     ]
 
     p16b = build_verification_plan(

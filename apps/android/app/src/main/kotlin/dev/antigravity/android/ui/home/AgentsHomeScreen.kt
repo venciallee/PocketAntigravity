@@ -288,13 +288,23 @@ fun AgentsHomeScreen(
     LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
         if (isExplicitNoProjectSelected) {
             if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                coordinator.workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = hostScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return@LaunchedEffect
         }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
-            coordinator.workspaceStore.selectProject(targetProject.id)
+            coordinator.workspaceStore.selectProject(
+                projectId = targetProject.id,
+                hostScope = hostScope,
+                persist = false,
+                isFallback = true,
+            )
         }
     }
     val isConnectingToHost = !coordinator.isVerificationMode &&
@@ -1287,7 +1297,7 @@ fun AgentsHomeScreen(
                                         },
                                         onClick = {
                                             projectMenuExpanded = false
-                                            coordinator.workspaceStore.selectProject(
+                                            coordinator.selectProjectForCurrentScope(
                                                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
                                             )
                                         },
@@ -1392,7 +1402,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1457,7 +1467,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
