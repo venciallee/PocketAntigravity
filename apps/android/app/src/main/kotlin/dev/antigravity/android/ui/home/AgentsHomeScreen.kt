@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -109,6 +110,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,6 +145,7 @@ import dev.antigravity.shared.model.ConversationSortField
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
@@ -791,11 +794,44 @@ fun AgentsHomeScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             val stateLabel = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
-                                            Text(
-                                                text = "$stateLabel · ${host.version}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (hostOnline) colors.statusDone else colors.statusError,
-                                            )
+                                            val versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, lang)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Text(
+                                                    text = stateLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (hostOnline) colors.statusDone else colors.statusError,
+                                                    maxLines = 1,
+                                                )
+                                                if (versionBadge != null) {
+                                                    Text(
+                                                        text = "·",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.inkMuted,
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Sell,
+                                                            contentDescription = null,
+                                                            tint = colors.inkMuted,
+                                                            modifier = Modifier.size(11.dp),
+                                                        )
+                                                        Text(
+                                                            text = versionBadge,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontFamily = FontFamily.Monospace,
+                                                            ),
+                                                            color = colors.inkSecondary,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     },
                                     leadingIcon = {

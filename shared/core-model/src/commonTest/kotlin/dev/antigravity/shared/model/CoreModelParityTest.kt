@@ -460,5 +460,41 @@ class CoreModelParityTest {
         )
         assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
     }
+
+    @Test
+    fun testHostVersionBadgeNormalizationAndLocalization() {
+        assertEquals("2.38.0-2", RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"))
+        assertEquals("2.38.0", RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"))
+        assertEquals("2.38.0-dev", RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(null))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(""))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        assertEquals(
+            "Ver 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+        assertEquals(
+            "Ver 2.38.0-dev",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", AppLanguage.ENGLISH),
+        )
+        assertNull(RemoteHostInstance.formatHostVersionBadge("", AppLanguage.ENGLISH))
+        assertEquals(
+            "Antigravity Desktop version 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity 桌面端版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+    }
 }
 

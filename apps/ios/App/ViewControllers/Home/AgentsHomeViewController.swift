@@ -791,16 +791,25 @@ public struct AgentsHomeViewController: View {
                             let target = HostFilterTarget.localHost(id: host.instanceId, name: host.hostname)
                             let online = isLocalHostOnline(host)
                             let selected = isHostSelected(target)
+                            let statusLabel = online ? lang.t("Online", "在线") : lang.t("Offline", "离线")
+                            let versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, language: lang)
+                            let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, language: lang)
+                            let subtitleText = versionBadge.map { "\(statusLabel) · \($0)" } ?? statusLabel
                             Button {
                                 store.selectHostScope(target)
                             } label: {
                                 Label {
                                     Text(host.hostname)
+                                    Text(subtitleText)
                                 } icon: {
                                     deviceStatusMenuIcon(isOnline: online, isSelected: selected)
                                 }
                             }
-                            .accessibilityLabel("\(host.hostname), \(online ? lang.t("Online", "在线") : lang.t("Offline", "离线"))")
+                            .accessibilityLabel(
+                                [host.hostname, statusLabel, versionA11y]
+                                    .compactMap { $0 }
+                                    .joined(separator: ", ")
+                            )
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     } else {
