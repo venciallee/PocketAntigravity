@@ -1168,8 +1168,7 @@ class AndroidInteractiveE2eTest {
         val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
         coordinator.chatStore.setActiveCascade(cascadeId)
         coordinator.chatStore.injectDebugSteps(
-            cascadeId = cascadeId,
-            steps = listOf(
+            listOf(
                 CascadeStep(
                     cascadeId = cascadeId,
                     stepIndex = 0,
@@ -5143,7 +5142,7 @@ class AndroidInteractiveE2eTest {
             autoPreloadConversations = false,
             enableForegroundHeartbeatLoop = false,
         )
-        coordinator.applyEsddVerifyScene(EsddVerifySceneCase.CREATE_PROJECT)
+        dev.antigravity.shared.domain.EsddVerificationFixtures.configureCoordinatorForVerifyScene(coordinator, EsddVerifySceneCase.CREATE_PROJECT)
         coordinator.isVerificationMode = false
         kotlinx.coroutines.runBlocking {
             coordinator.connectionStore.syncRelayInstances(
