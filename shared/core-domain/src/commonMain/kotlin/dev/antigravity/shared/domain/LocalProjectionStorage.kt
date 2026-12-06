@@ -10,8 +10,11 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.protocol.currentTimeMillis
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -248,6 +251,7 @@ public interface SyncFileBlobStore {
  */
 public class FileBackedProjectionStorage(
     private val blobStore: SyncFileBlobStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ProjectionStoragePort {
     private val mutex = Mutex()
     private val json = Json {
@@ -329,109 +333,131 @@ public class FileBackedProjectionStorage(
         mutex.withLock { this.hosts = hosts }
     }
 
-    override suspend fun loadSteps(cascadeId: String): List<CascadeStep> = mutex.withLock {
-        stepsByCascade[cascadeId]?.let { return@withLock it }
-        if (cascadeId.isBlank()) return@withLock emptyList()
-        val raw = runCatching { blobStore.readTextSync(sanitizedStepsFileName(cascadeId)) }.getOrNull()
-            ?: return@withLock emptyList()
-        val decoded = runCatching { json.decodeFromString<List<CascadeStep>>(raw) }.getOrNull().orEmpty()
-        if (decoded.isNotEmpty()) {
-            stepsByCascade[cascadeId] = decoded
+    override suspend fun loadSteps(cascadeId: String): List<CascadeStep> = withContext(ioDispatcher) {
+        mutex.withLock {
+            stepsByCascade[cascadeId]?.let { return@withLock it }
+            if (cascadeId.isBlank()) return@withLock emptyList()
+            val raw = runCatching { blobStore.readTextSync(sanitizedStepsFileName(cascadeId)) }.getOrNull()
+                ?: return@withLock emptyList()
+            val decoded = runCatching { json.decodeFromString<List<CascadeStep>>(raw) }.getOrNull().orEmpty()
+            if (decoded.isNotEmpty()) {
+                stepsByCascade[cascadeId] = decoded
+            }
+            decoded
         }
-        decoded
     }
 
     override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
         if (cascadeId.isBlank()) return
-        mutex.withLock {
-            stepsByCascade[cascadeId] = steps
-            if (steps.isEmpty()) {
-                runCatching { blobStore.deleteSync(sanitizedStepsFileName(cascadeId)) }
-            } else {
-                runCatching { blobStore.writeTextSync(sanitizedStepsFileName(cascadeId), json.encodeToString(steps)) }
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                stepsByCascade[cascadeId] = steps
+                if (steps.isEmpty()) {
+                    runCatching { blobStore.deleteSync(sanitizedStepsFileName(cascadeId)) }
+                } else {
+                    runCatching { blobStore.writeTextSync(sanitizedStepsFileName(cascadeId), json.encodeToString(steps)) }
+                }
             }
         }
     }
 
     override suspend fun removeSteps(cascadeId: String) {
         if (cascadeId.isBlank()) return
-        mutex.withLock {
-            stepsByCascade.remove(cascadeId)
-            runCatching { blobStore.deleteSync(sanitizedStepsFileName(cascadeId)) }
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                stepsByCascade.remove(cascadeId)
+                runCatching { blobStore.deleteSync(sanitizedStepsFileName(cascadeId)) }
+            }
         }
     }
 
-    override suspend fun loadPendingOutbox(): List<DurableOutboxEntry> = mutex.withLock {
-        ensureOutboxLoadedLocked()
-        outbox.toList()
+    override suspend fun loadPendingOutbox(): List<DurableOutboxEntry> = withContext(ioDispatcher) {
+        mutex.withLock {
+            ensureOutboxLoadedLocked()
+            outbox.toList()
+        }
     }
 
     override suspend fun enqueueOutbox(entry: DurableOutboxEntry) {
-        mutex.withLock {
-            ensureOutboxLoadedLocked()
-            if (outbox.none { it.id == entry.id }) {
-                outbox.add(entry)
-                persistOutboxLocked()
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                ensureOutboxLoadedLocked()
+                if (outbox.none { it.id == entry.id }) {
+                    outbox.add(entry)
+                    persistOutboxLocked()
+                }
             }
         }
     }
 
     override suspend fun updateOutbox(entry: DurableOutboxEntry) {
-        mutex.withLock {
-            ensureOutboxLoadedLocked()
-            val idx = outbox.indexOfFirst { it.id == entry.id }
-            if (idx >= 0) {
-                outbox[idx] = entry
-            } else {
-                outbox.add(entry)
-            }
-            persistOutboxLocked()
-        }
-    }
-
-    override suspend fun removeOutbox(entryId: String) {
-        mutex.withLock {
-            ensureOutboxLoadedLocked()
-            if (outbox.removeAll { it.id == entryId }) {
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                ensureOutboxLoadedLocked()
+                val idx = outbox.indexOfFirst { it.id == entry.id }
+                if (idx >= 0) {
+                    outbox[idx] = entry
+                } else {
+                    outbox.add(entry)
+                }
                 persistOutboxLocked()
             }
         }
     }
 
-    override suspend fun loadFailedSends(): List<FailedSendRequest> = mutex.withLock {
-        ensureFailedLoadedLocked()
-        failedSendsByCascade.values.toList()
+    override suspend fun removeOutbox(entryId: String) {
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                ensureOutboxLoadedLocked()
+                if (outbox.removeAll { it.id == entryId }) {
+                    persistOutboxLocked()
+                }
+            }
+        }
+    }
+
+    override suspend fun loadFailedSends(): List<FailedSendRequest> = withContext(ioDispatcher) {
+        mutex.withLock {
+            ensureFailedLoadedLocked()
+            failedSendsByCascade.values.toList()
+        }
     }
 
     override suspend fun saveFailedSend(request: FailedSendRequest) {
         if (request.cascadeId.isBlank()) return
-        mutex.withLock {
-            ensureFailedLoadedLocked()
-            failedSendsByCascade[request.cascadeId] = request
-            persistFailedLocked()
-        }
-    }
-
-    override suspend fun removeFailedSend(cascadeId: String) {
-        if (cascadeId.isBlank()) return
-        mutex.withLock {
-            ensureFailedLoadedLocked()
-            if (failedSendsByCascade.remove(cascadeId) != null) {
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                ensureFailedLoadedLocked()
+                failedSendsByCascade[request.cascadeId] = request
                 persistFailedLocked()
             }
         }
     }
 
+    override suspend fun removeFailedSend(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                ensureFailedLoadedLocked()
+                if (failedSendsByCascade.remove(cascadeId) != null) {
+                    persistFailedLocked()
+                }
+            }
+        }
+    }
+
     override suspend fun clearAll() {
-        mutex.withLock {
-            shards.clear()
-            hosts = emptyList()
-            stepsByCascade.clear()
-            outbox.clear()
-            outboxLoaded = true
-            failedSendsByCascade.clear()
-            failedLoaded = true
-            runCatching { blobStore.clearAllSync() }
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                shards.clear()
+                hosts = emptyList()
+                stepsByCascade.clear()
+                outbox.clear()
+                outboxLoaded = true
+                failedSendsByCascade.clear()
+                failedLoaded = true
+                runCatching { blobStore.clearAllSync() }
+            }
         }
     }
 

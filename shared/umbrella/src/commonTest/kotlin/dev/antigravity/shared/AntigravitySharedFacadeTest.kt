@@ -1,7 +1,12 @@
 package dev.antigravity.shared
 
+import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.protocol.AntigravityRpcError
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -35,5 +40,43 @@ class AntigravitySharedFacadeTest {
         assertEquals("http:404", KmpBridgeHelpers.errorKindTag(err))
         assertEquals(rawBody, KmpBridgeHelpers.errorDetailMessage(err))
         assertFalse(KmpBridgeHelpers.errorDetailMessage(err).startsWith("HTTP 404:"))
+    }
+
+    @Test
+    fun testSyncSecretStoreAdapterOffloadsKeychainCallsToIoDispatcher() = runTest {
+        var dispatchCount = 0
+        val recordingDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatchCount += 1
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val secrets = linkedMapOf<String, String>()
+        var savedCreds: SavedBackendCredentials? = null
+        val syncStore = object : SyncSecretStore {
+            override fun storeSecretSync(value: String, key: String) {
+                secrets[key] = value
+            }
+            override fun readSecretSync(key: String): String? = secrets[key]
+            override fun removeSecretSync(key: String) {
+                secrets.remove(key)
+            }
+            override fun saveCredentialsSync(credentials: SavedBackendCredentials) {
+                savedCreds = credentials
+            }
+            override fun loadCredentialsSync(): SavedBackendCredentials? = savedCreds
+            override fun clearCredentialsSync() {
+                savedCreds = null
+            }
+        }
+        val adapter = SyncSecretStoreAdapter(
+            delegate = syncStore,
+            ioDispatcher = recordingDispatcher,
+        )
+        adapter.storeSecret("tok-1", "k1")
+        assertEquals("tok-1", adapter.readSecret("k1"))
+        adapter.removeSecret("k1")
+        assertEquals(null, adapter.readSecret("k1"))
+        assertTrue(dispatchCount >= 4, "All SyncSecretStoreAdapter calls must dispatch onto ioDispatcher")
     }
 }

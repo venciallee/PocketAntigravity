@@ -31,6 +31,8 @@ import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -173,6 +175,7 @@ public class CascadeChatDomainStore(
     private val preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
     private val onCapabilityError: (String) -> Unit = {},
     private val onActiveCascadeChanged: ((String) -> Unit)? = null,
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val _state: MutableStateFlow<CascadeChatState> = run {
         val (persistedHome, persistedConversations) = loadPersistedDrafts(preferencesStore)
@@ -299,7 +302,8 @@ public class CascadeChatDomainStore(
      * Returns `true` if fresh pending outbox entries remain and should resume exponential backoff.
      */
     @Throws(Throwable::class)
-    public suspend fun hydratePersistedDeliveryState(nowMs: Long = currentTimeMillis()): Boolean {
+    public suspend fun hydratePersistedDeliveryState(nowMs: Long = currentTimeMillis()): Boolean =
+        withContext(workDispatcher) {
         val persistedFailed = projectionStorage.loadFailedSends()
         val failedMap = linkedMapOf<String, FailedSendRequest>()
         for (req in persistedFailed) {
@@ -432,7 +436,7 @@ public class CascadeChatDomainStore(
                 },
             )
         }
-        return freshPendingCount > 0
+        return@withContext freshPendingCount > 0
     }
 
     public fun setSyncingLatestSteps(cascadeId: String, isSyncing: Boolean) {
@@ -1829,91 +1833,92 @@ public class CascadeChatDomainStore(
                 retryingOutboxByCascadeId = prev.retryingOutboxByCascadeId - targetCascadeId,
             )
         }
-        projectionStorage.removeFailedSend(targetCascadeId)
-        if (shouldPersistClearedDraft && !isVerificationMode) {
-            persistDrafts(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
-        }
-        // NOTE: #246's synchronous projectionStorage.saveSteps(...) here is intentionally
-        // dropped. Every send path below persists the optimistic steps itself — the offline
-        // verification return, the outbox/offline return, and (for the live path) the
-        // concurrent preSendPersistJob — so a blocking pre-send write would only re-introduce
-        // the disk-serialization latency this change removes.
-        // When sending while history is still loading (no steps in memory yet but the server
-        // reports earlier steps), none of those paths may persist the optimistic-only list:
-        // it would later hydrate as the whole conversation and hide the historical prefix.
-        val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
-            knownStepCount > 0 &&
-            !isOptimisticDraft &&
-            !isOptimisticLocalDraftId(targetCascadeId)
-        if (isOfflineVerification) {
-            if (!hasMissingHistoricalPrefix) {
-                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+        return withContext(workDispatcher) {
+            projectionStorage.removeFailedSend(targetCascadeId)
+            if (shouldPersistClearedDraft && !isVerificationMode) {
+                persistDrafts(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
             }
-            return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
-        }
+            // NOTE: #246's synchronous projectionStorage.saveSteps(...) here is intentionally
+            // dropped. Every send path below persists the optimistic steps itself — the offline
+            // verification return, the outbox/offline return, and (for the live path) the
+            // concurrent preSendPersistJob — so a blocking pre-send write would only re-introduce
+            // the disk-serialization latency this change removes.
+            // When sending while history is still loading (no steps in memory yet but the server
+            // reports earlier steps), none of those paths may persist the optimistic-only list:
+            // it would later hydrate as the whole conversation and hide the historical prefix.
+            val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
+                knownStepCount > 0 &&
+                !isOptimisticDraft &&
+                !isOptimisticLocalDraftId(targetCascadeId)
+            if (isOfflineVerification) {
+                if (!hasMissingHistoricalPrefix) {
+                    projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+                }
+                return@withContext SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
+            }
 
-        val attemptingOnlineNow = client != null && isDeviceNetworkReachable
-        var currentOutboxEntry = DurableOutboxEntry(
-            id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
-            cascadeId = targetCascadeId,
-            kind = OutboxPayloadKind.USER_MESSAGE,
-            messageText = effectiveMessage,
-            stepIndex = nextStepIndex,
-            workspaceUri = workspaceUri,
-            attachments = attachments,
-            isCloud = isCloud,
-            cloudProjectId = cloudProjectId,
-            localProjectId = if (isCloud) null else localProjectId,
-            permissionPreset = permissionPreset,
-            instanceUuidOverride = instanceUuidOverride,
-            isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
-                isOptimisticLocalDraftId(targetCascadeId),
-            agentPersona = agentPersona,
-            deliveryStrategy = deliveryStrategy,
-            retryCount = 0,
-            nextRetryAtEpochMs = nowMs + OutboxRetryPolicy.BACKOFF_DELAYS_MS.first(),
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            isModelAlias = isModelAlias,
-            knownStepCount = knownStepCount,
-            clientMessageId = resolvedClientMessageId,
-            baselineMaxStepIndex = baselineMaxStepIndex,
-            wasDispatchedOnline = attemptingOnlineNow,
-        )
-        if (client == null || !isDeviceNetworkReachable) {
-            val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
-            currentOutboxEntry = currentOutboxEntry.copy(lastErrorMessage = offlineReason)
-            if (!hasMissingHistoricalPrefix) {
-                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
-            }
-            projectionStorage.enqueueOutbox(currentOutboxEntry)
-            updateRetryingOutboxStatus(
-                OutboxRetryStatus(
-                    cascadeId = targetCascadeId,
-                    stepIndex = nextStepIndex,
-                    attemptCount = 0,
-                    maxAttempts = OutboxRetryPolicy.MAX_AUTO_RETRIES,
-                    nextRetryAtEpochMs = currentOutboxEntry.nextRetryAtEpochMs,
-                    isRetryingNow = false,
-                    lastErrorMessage = offlineReason,
+            val attemptingOnlineNow = client != null && isDeviceNetworkReachable
+            var currentOutboxEntry = DurableOutboxEntry(
+                id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
+                cascadeId = targetCascadeId,
+                kind = OutboxPayloadKind.USER_MESSAGE,
+                messageText = effectiveMessage,
+                stepIndex = nextStepIndex,
+                workspaceUri = workspaceUri,
+                attachments = attachments,
+                isCloud = isCloud,
+                cloudProjectId = cloudProjectId,
+                localProjectId = if (isCloud) null else localProjectId,
+                permissionPreset = permissionPreset,
+                instanceUuidOverride = instanceUuidOverride,
+                isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
+                    isOptimisticLocalDraftId(targetCascadeId),
+                agentPersona = agentPersona,
+                deliveryStrategy = deliveryStrategy,
+                retryCount = 0,
+                nextRetryAtEpochMs = nowMs + OutboxRetryPolicy.BACKOFF_DELAYS_MS.first(),
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                isModelAlias = isModelAlias,
+                knownStepCount = knownStepCount,
+                clientMessageId = resolvedClientMessageId,
+                baselineMaxStepIndex = baselineMaxStepIndex,
+                wasDispatchedOnline = attemptingOnlineNow,
+            )
+            if (client == null || !isDeviceNetworkReachable) {
+                val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
+                currentOutboxEntry = currentOutboxEntry.copy(lastErrorMessage = offlineReason)
+                if (!hasMissingHistoricalPrefix) {
+                    projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+                }
+                projectionStorage.enqueueOutbox(currentOutboxEntry)
+                updateRetryingOutboxStatus(
+                    OutboxRetryStatus(
+                        cascadeId = targetCascadeId,
+                        stepIndex = nextStepIndex,
+                        attemptCount = 0,
+                        maxAttempts = OutboxRetryPolicy.MAX_AUTO_RETRIES,
+                        nextRetryAtEpochMs = currentOutboxEntry.nextRetryAtEpochMs,
+                        isRetryingNow = false,
+                        lastErrorMessage = offlineReason,
+                    )
                 )
-            )
-            refreshOutboxCount()
-            return SendMessageOutcome(
-                resolvedCascadeId = targetCascadeId,
-                dispatchedLive = false,
-                queuedInOutbox = true,
-                errorMessage = offlineReason,
-                hostOfflineDetected = isDeviceNetworkReachable && client == null,
-            )
-        }
+                refreshOutboxCount()
+                return@withContext SendMessageOutcome(
+                    resolvedCascadeId = targetCascadeId,
+                    dispatchedLive = false,
+                    queuedInOutbox = true,
+                    errorMessage = offlineReason,
+                    hostOfflineDetected = isDeviceNetworkReachable && client == null,
+                )
+            }
 
-        val initialTargetCascadeId = targetCascadeId
-        val initialOutboxEntry = currentOutboxEntry
-        outboxMutex.withLock { inFlightOutboxIds.add(initialOutboxEntry.id) }
+            val initialTargetCascadeId = targetCascadeId
+            val initialOutboxEntry = currentOutboxEntry
+            outboxMutex.withLock { inFlightOutboxIds.add(initialOutboxEntry.id) }
 
-        return coroutineScope {
+            coroutineScope {
             // Run optimistic step + durable outbox persistence concurrently with live RPC dispatch
             // so disk serialization/I/O never delays sending the message over the wire.
             val preSendPersistJob = launch {
@@ -2209,6 +2214,7 @@ public class CascadeChatDomainStore(
                 }
             }
         }
+        }
     }
 
     @Throws(Throwable::class)
@@ -2382,7 +2388,9 @@ public class CascadeChatDomainStore(
 
         try {
             if (client != null) {
-                client.handleCascadeUserInteraction(payload, instanceUuidOverride = instanceUuidOverride)
+                withContext(workDispatcher) {
+                    client.handleCascadeUserInteraction(payload, instanceUuidOverride = instanceUuidOverride)
+                }
             }
             val nextStatus = if (decision is InteractionDecision.Reject) {
                 CortexStepStatus.CANCELLED
@@ -2446,7 +2454,11 @@ public class CascadeChatDomainStore(
             }
             putSteps(cascadeId, updated)
         }
-        client?.cancelCascadeInvocation(cascadeId, instanceUuidOverride = instanceUuidOverride)
+        if (client != null) {
+            withContext(workDispatcher) {
+                client.cancelCascadeInvocation(cascadeId, instanceUuidOverride = instanceUuidOverride)
+            }
+        }
     }
 
     @Throws(Throwable::class)

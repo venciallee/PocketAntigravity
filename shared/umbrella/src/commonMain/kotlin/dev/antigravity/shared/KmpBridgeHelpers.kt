@@ -37,6 +37,9 @@ import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -54,13 +57,26 @@ public interface SyncSecretStore {
 
 public class SyncSecretStoreAdapter(
     private val delegate: SyncSecretStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : SecretStore {
-    override suspend fun storeSecret(value: String, key: String) = delegate.storeSecretSync(value, key)
-    override suspend fun readSecret(key: String): String? = delegate.readSecretSync(key)
-    override suspend fun removeSecret(key: String) = delegate.removeSecretSync(key)
-    override suspend fun saveCredentials(credentials: SavedBackendCredentials) = delegate.saveCredentialsSync(credentials)
-    override suspend fun loadCredentials(): SavedBackendCredentials? = delegate.loadCredentialsSync()
-    override suspend fun clearCredentials() = delegate.clearCredentialsSync()
+    override suspend fun storeSecret(value: String, key: String) = withContext(ioDispatcher) {
+        delegate.storeSecretSync(value, key)
+    }
+    override suspend fun readSecret(key: String): String? = withContext(ioDispatcher) {
+        delegate.readSecretSync(key)
+    }
+    override suspend fun removeSecret(key: String) = withContext(ioDispatcher) {
+        delegate.removeSecretSync(key)
+    }
+    override suspend fun saveCredentials(credentials: SavedBackendCredentials) = withContext(ioDispatcher) {
+        delegate.saveCredentialsSync(credentials)
+    }
+    override suspend fun loadCredentials(): SavedBackendCredentials? = withContext(ioDispatcher) {
+        delegate.loadCredentialsSync()
+    }
+    override suspend fun clearCredentials() = withContext(ioDispatcher) {
+        delegate.clearCredentialsSync()
+    }
 }
 
 /**

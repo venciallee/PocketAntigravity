@@ -3120,6 +3120,49 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(store.summaries.first?.status, .done)
         XCTAssertNil(store.summaries.first?.pendingInteractionTitle)
     }
+
+    @MainActor
+    func testApplyKmpChatDeliveryStateIsIdempotentOnUnchangedSnapshots() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("delivery-idempotent-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: dir),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let retryInfo = KmpOutboxRetryInfo(
+            cascadeId: "cas-retry-1",
+            stepIndex: 0,
+            attemptCount: 1,
+            maxAttempts: 4,
+            nextRetryAt: Date(timeIntervalSince1970: 1_750_000_100),
+            isRetryingNow: false,
+            lastErrorMessage: "Temporary timeout"
+        )
+        let snapshot = KmpChatDeliveryStateSnapshot(
+            pendingOutboxCount: 1,
+            failedSendsByCascadeId: [:],
+            retryingByCascadeId: ["cas-retry-1": retryInfo],
+            migratedCascadeIds: [:]
+        )
+
+        store.applyKmpChatDeliveryState(snapshot)
+        XCTAssertEqual(store.pendingOutboxCount, 1)
+        XCTAssertEqual(store.retryingOutboxByCascadeId["cas-retry-1"], retryInfo)
+
+        // Applying an identical snapshot keeps state stable without clobbering or mutating
+        store.applyKmpChatDeliveryState(snapshot)
+        XCTAssertEqual(store.pendingOutboxCount, 1)
+        XCTAssertEqual(store.retryingOutboxByCascadeId["cas-retry-1"], retryInfo)
+
+        // Clearing transitions cleanly back to 0
+        store.applyKmpChatDeliveryState(KmpChatDeliveryStateSnapshot())
+        XCTAssertEqual(store.pendingOutboxCount, 0)
+        XCTAssertTrue(store.retryingOutboxByCascadeId.isEmpty)
+    }
 }
 
 private final class PluginSyncMockURLProtocol: URLProtocol {

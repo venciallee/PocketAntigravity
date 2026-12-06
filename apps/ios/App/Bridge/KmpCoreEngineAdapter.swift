@@ -224,7 +224,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func liveChatUpdatesStream() -> AsyncStream<AntigravityData.KmpLiveChatUpdate> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
                 for await update in self.coordinator.liveChatUpdates {
                     if Task.isCancelled { break }
                     let mappedSteps = update.steps.map(KmpModelConverters.toSwiftStep)
@@ -512,7 +512,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                var lastYielded: AntigravityData.KmpChatDeliveryStateSnapshot? = nil
                 for await chatState in self.coordinator.chatState {
                     if Task.isCancelled { break }
                     var failedMap: [String: AntigravityData.PersistedFailedSendRecord] = [:]
@@ -523,14 +524,16 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                     for (cid, status) in chatState.retryingOutboxByCascadeId {
                         retryingMap[cid] = KmpModelConverters.toSwiftOutboxRetry(status)
                     }
-                    continuation.yield(
-                        AntigravityData.KmpChatDeliveryStateSnapshot(
-                            pendingOutboxCount: Int(chatState.pendingOutboxCount),
-                            failedSendsByCascadeId: failedMap,
-                            retryingByCascadeId: retryingMap,
-                            migratedCascadeIds: chatState.lastMigratedCascadeIds
-                        )
+                    let snapshot = AntigravityData.KmpChatDeliveryStateSnapshot(
+                        pendingOutboxCount: Int(chatState.pendingOutboxCount),
+                        failedSendsByCascadeId: failedMap,
+                        retryingByCascadeId: retryingMap,
+                        migratedCascadeIds: chatState.lastMigratedCascadeIds
                     )
+                    if snapshot != lastYielded {
+                        lastYielded = snapshot
+                        continuation.yield(snapshot)
+                    }
                 }
                 continuation.finish()
             }
@@ -584,7 +587,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
                 for await syncState in self.coordinator.syncState {
                     if Task.isCancelled { break }
                     let mapped = syncState.summaries.map(KmpModelConverters.toSwiftSummary)
@@ -602,30 +605,33 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func connectionStateUpdatesStream() -> AsyncStream<AntigravityData.KmpConnectionStateSnapshot> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                var lastYielded: AntigravityData.KmpConnectionStateSnapshot? = nil
                 for await connState in self.coordinator.connectionState {
                     if Task.isCancelled { break }
                     let activeHost = connState.activeHost
                     let isRelay = activeHost.map {
                         KmpBridgeHelpers.shared.isCloudRelayChannel(channel: $0.channel)
                     } ?? false
-                    continuation.yield(
-                        AntigravityData.KmpConnectionStateSnapshot(
-                            hasPairedBackend: connState.hasPairedBackend,
-                            isConnected: connState.isConnected,
-                            isCloudOnline: connState.isCloudOnline,
-                            isConnecting: connState.isConnecting,
-                            requiresCloudSignIn: connState.requiresCloudSignIn,
-                            statusText: connState.statusText,
-                            errorText: connState.errorText,
-                            activeHostInstanceId: activeHost?.instanceId,
-                            activeHostName: activeHost?.hostname,
-                            activeHostIsOnline: activeHost?.isOnline ?? false,
-                            isCloudRelay: isRelay,
-                            availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
-                            lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
-                        )
+                    let snapshot = AntigravityData.KmpConnectionStateSnapshot(
+                        hasPairedBackend: connState.hasPairedBackend,
+                        isConnected: connState.isConnected,
+                        isCloudOnline: connState.isCloudOnline,
+                        isConnecting: connState.isConnecting,
+                        requiresCloudSignIn: connState.requiresCloudSignIn,
+                        statusText: connState.statusText,
+                        errorText: connState.errorText,
+                        activeHostInstanceId: activeHost?.instanceId,
+                        activeHostName: activeHost?.hostname,
+                        activeHostIsOnline: activeHost?.isOnline ?? false,
+                        isCloudRelay: isRelay,
+                        availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
+                        lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
                     )
+                    if snapshot != lastYielded {
+                        lastYielded = snapshot
+                        continuation.yield(snapshot)
+                    }
                 }
                 continuation.finish()
             }

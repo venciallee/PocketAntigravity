@@ -116,15 +116,24 @@ public struct ChatComposerView: View {
 
     private func setCurrentDraftText(_ newValue: String) {
         let previous = currentDraftText
-        draftMessageText = newValue
-        if let externalDraftText, externalDraftText.wrappedValue != newValue {
-            externalDraftText.wrappedValue = newValue
+        if let externalDraftText {
+            if externalDraftText.wrappedValue != newValue {
+                externalDraftText.wrappedValue = newValue
+            }
+        } else if draftMessageText != newValue {
+            draftMessageText = newValue
         }
         if newValue != previous {
             voiceManager.handleDraftTextChanged(newValue)
-            store.isSlashPopupDismissedManually = false
-            isMentionPopupDismissed = false
-            isStandaloneSlashPopupForced = false
+            if store.isSlashPopupDismissedManually {
+                store.isSlashPopupDismissedManually = false
+            }
+            if isMentionPopupDismissed {
+                isMentionPopupDismissed = false
+            }
+            if isStandaloneSlashPopupForced {
+                isStandaloneSlashPopupForced = false
+            }
         }
     }
 
@@ -550,6 +559,10 @@ public struct ChatComposerView: View {
                 .focused($isInputFocused)
                 .onChange(of: currentDraftText) { _, newValue in
                     voiceManager.handleDraftTextChanged(newValue)
+                    // When `externalDraftText` is supplied (e.g. `CascadeComposerDockSection`), the parent
+                    // owns syncing to `store.composerDraftText` so two competing `.onChange` observers never
+                    // ping-pong during IME composition or Send commits.
+                    guard externalDraftText == nil else { return }
                     if isHomeComposer {
                         if store.homeDraftText != newValue {
                             store.homeDraftText = newValue
@@ -634,19 +647,15 @@ public struct ChatComposerView: View {
             }
         }
         .onChange(of: store.homeDraftText) { _, newValue in
-            if isHomeComposer && currentDraftText != newValue {
+            guard externalDraftText == nil else { return }
+            if isHomeComposer && draftMessageText != newValue {
                 draftMessageText = newValue
-                if let externalDraftText, externalDraftText.wrappedValue != newValue {
-                    externalDraftText.wrappedValue = newValue
-                }
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
-            if !isHomeComposer && currentDraftText != newValue {
+            guard externalDraftText == nil else { return }
+            if !isHomeComposer && draftMessageText != newValue {
                 draftMessageText = newValue
-                if let externalDraftText, externalDraftText.wrappedValue != newValue {
-                    externalDraftText.wrappedValue = newValue
-                }
             }
         }
         .onChange(of: store.composerAttachments.map(\.id)) { _, _ in
@@ -698,6 +707,27 @@ public struct ChatComposerView: View {
                         }
                     }
                 }
+            #if os(iOS)
+            Color.clear
+                .frame(width: 0, height: 0)
+                .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #else
+            Color.clear
+                .frame(width: 0, height: 0)
+                .sheet(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #endif
         }
         .sheet(item: $activeModalSheet, onDismiss: {
             presentPendingPostSheetActionIfNeeded()
@@ -800,23 +830,6 @@ public struct ChatComposerView: View {
                 .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
             }
         }
-        #if os(iOS)
-        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
-            FullScreenImagePreviewSheet(
-                items: presentation.items,
-                initialIndex: presentation.initialIndex,
-                store: store
-            )
-        }
-        #else
-        .sheet(item: $imagePreviewPresentation) { presentation in
-            FullScreenImagePreviewSheet(
-                items: presentation.items,
-                initialIndex: presentation.initialIndex,
-                store: store
-            )
-        }
-        #endif
     }
 
     // MARK: - Queued Follow-Up Tray (Single-Row Collapsed + Inline Expand + Bottom Sheet)
@@ -2046,13 +2059,17 @@ public struct ChatComposerView: View {
                 targetUri: targetUri
             )
         }
-        store.composerAttachments = resolvedAttachments
+        if store.composerAttachments != resolvedAttachments {
+            store.composerAttachments = resolvedAttachments
+        }
         let didDispatch: Bool
         if let onSubmitDraft {
             onSubmitDraft(trimmed)
             didDispatch = true
         } else {
-            store.composerDraftText = trimmed
+            if store.composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
+                store.composerDraftText = trimmed
+            }
             didDispatch = store.sendCurrentDraft(
                 bypassStreamingQueue: deliveryStrategyOverride == .nextInvocation,
                 deliveryStrategyOverride: deliveryStrategyOverride
@@ -2060,7 +2077,9 @@ public struct ChatComposerView: View {
         }
         if didDispatch {
             setCurrentDraftText("")
-            attachedChipLabels.removeAll()
+            if !attachedChipLabels.isEmpty {
+                attachedChipLabels.removeAll()
+            }
         }
     }
 }
