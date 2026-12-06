@@ -840,6 +840,8 @@ public enum ProtobufStepCodec {
         var mcpToolCallPayload: McpToolCallPayload?
         var unknownPayloadSummary: String? = nil
         var deferredCodeActionData: Data? = nil
+        var sourceTrajectoryId: String? = nil
+        var sourceStepIndex: Int? = nil
 
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -856,10 +858,19 @@ public enum ProtobufStepCodec {
                 if let raw = readVarint(from: data, offset: &offset) {
                     stepStatus = decodeStepStatus(Int(raw))
                 }
-            case (5, 2): // CortexStepMetadata (field 1 = created_at Timestamp)
-                if let nested = readLengthDelimited(from: data, offset: &offset),
-                   let ts = extractTimestampField(nested, targetField: 1) {
-                    createdAt = ts
+            case (5, 2): // CortexStepMetadata (field 1 = created_at Timestamp, field 20 = SourceTrajectoryStepInfo)
+                if let nested = readLengthDelimited(from: data, offset: &offset) {
+                    if let ts = extractTimestampField(nested, targetField: 1) {
+                        createdAt = ts
+                    }
+                    if let srcInfo = extractMessageField(nested, targetField: 20) {
+                        if let tid = nonEmpty(extractStringField(srcInfo, targetField: 1)) {
+                            sourceTrajectoryId = tid
+                        }
+                        if let sIdx = extractVarintField(srcInfo, targetField: 2) {
+                            sourceStepIndex = Int(sIdx)
+                        }
+                    }
                 }
             case (10, 2), (23, 2), (98, 2): // code_action (10), write_to_file (23), file_change (98)
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
@@ -941,21 +952,6 @@ public enum ProtobufStepCodec {
             case (56, 2): // RequestedInteraction oneof
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
                     requestedInteraction = decodeRequestedInteraction(nested, hintStepType: stepType)
-                    if requestedInteraction?.kind == .runCommand,
-                       let spec = requestedInteraction?.runCommand {
-                        if runCommandPayload == nil {
-                            runCommandPayload = RunCommandPayload(
-                                commandId: "cmd-\(defaultIndex)",
-                                commandLine: spec.proposedCommandLine,
-                                proposedCommandLine: spec.proposedCommandLine,
-                                cwd: spec.cwd
-                            )
-                        } else if runCommandPayload?.commandLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true,
-                                  !spec.proposedCommandLine.isEmpty {
-                            runCommandPayload?.commandLine = spec.proposedCommandLine
-                            runCommandPayload?.proposedCommandLine = spec.proposedCommandLine
-                        }
-                    }
                 }
             case (93, 2): // CortexStepTaskBoundary
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
@@ -1161,6 +1157,36 @@ public enum ProtobufStepCodec {
             ? unknownPayloadSummary
             : nil
 
+        // Reconcile `requestedInteraction` + `runCommandPayload` AFTER all step fields are parsed
+        // (field 56 can appear before or after field 28, and upstream `CascadeRunCommandInteractionSpec`
+        // is an empty message `{}` whose actual proposed command lives on `step.runCommand`).
+        if requestedInteraction?.kind == .runCommand {
+            let spec = requestedInteraction?.runCommand
+            let resolvedCmd = nonEmpty(runCommandPayload?.proposedCommandLine)
+                ?? nonEmpty(runCommandPayload?.commandLine)
+                ?? nonEmpty(spec?.proposedCommandLine)
+                ?? ""
+            let resolvedCwd = nonEmpty(runCommandPayload?.cwd)
+                ?? nonEmpty(spec?.cwd)
+                ?? ""
+            requestedInteraction?.runCommand = RunCommandInteractionSpec(
+                proposedCommandLine: resolvedCmd,
+                cwd: resolvedCwd,
+                isDaemon: spec?.isDaemon ?? false
+            )
+            if requestedInteraction?.rawMemberKey == nil {
+                requestedInteraction?.rawMemberKey = "runCommand"
+            }
+            if runCommandPayload == nil && !resolvedCmd.isEmpty {
+                runCommandPayload = RunCommandPayload(
+                    commandId: "cmd-\(defaultIndex)",
+                    commandLine: resolvedCmd,
+                    proposedCommandLine: resolvedCmd,
+                    cwd: resolvedCwd.isEmpty ? "~" : resolvedCwd
+                )
+            }
+        }
+
         return CascadeStep(
             cascadeId: cascadeId,
             stepIndex: defaultIndex,
@@ -1185,7 +1211,9 @@ public enum ProtobufStepCodec {
             swarmBoard: swarmBoardPayload,
             mcpToolCall: mcpToolCallPayload,
             rawTypeName: rawTypeName,
-            fallbackSummary: fallbackSummary
+            fallbackSummary: fallbackSummary,
+            sourceTrajectoryId: sourceTrajectoryId,
+            sourceStepIndex: sourceStepIndex
         )
     }
 
@@ -1628,28 +1656,29 @@ public enum ProtobufStepCodec {
             }
             switch fieldNumber {
             case 2:
-                return RequestedInteraction(kind: .deploy)
-            case 3: // CascadeRunCommandInteractionSpec
-                let cmd = nonEmpty(extractStringField(nested, targetField: 2))
-                    ?? nonEmpty(extractStringField(nested, targetField: 1))
-                    ?? ""
-                let cwd = nonEmpty(extractStringField(nested, targetField: 1)) ?? "/workspace"
+                return RequestedInteraction(kind: .deploy, rawMemberKey: "deploy")
+            case 3: // Upstream `CascadeRunCommandInteractionSpec` is empty `{}`; never fabricate "/workspace"
+                let cmd = nonEmpty(extractStringField(nested, targetField: 2)) ?? ""
+                let cwd = nonEmpty(extractStringField(nested, targetField: 1)) ?? ""
                 return RequestedInteraction(
                     kind: .runCommand,
                     runCommand: RunCommandInteractionSpec(
-                        proposedCommandLine: cmd.isEmpty ? cwd : cmd,
+                        proposedCommandLine: cmd,
                         cwd: cwd
-                    )
+                    ),
+                    rawMemberKey: "runCommand"
                 )
-            case 4, 10: // OpenBrowserUrl / ExecuteUrlInteractionSpec
+            case 4: // OpenBrowserUrlInteractionSpec
                 let url = nonEmpty(extractStringField(nested, targetField: 1)) ?? ""
                 let domain = nonEmpty(extractStringField(nested, targetField: 2))
                     ?? URL(string: url)?.host
                     ?? url
                 let isRedirect = (extractVarintField(nested, targetField: 3) ?? 0) != 0
                 return RequestedInteraction(
-                    kind: .executeUrl,
-                    executeUrl: ExecuteUrlInteractionSpec(url: url, domain: domain, isRedirect: isRedirect)
+                    kind: .openBrowserUrl,
+                    executeUrl: ExecuteUrlInteractionSpec(url: url, domain: domain, isRedirect: isRedirect),
+                    rawMemberKey: "openBrowserUrl",
+                    rawSummary: nonEmpty(url)
                 )
             case 5: // RunExtensionCode
                 let summary = nonEmpty(extractStringField(nested, targetField: 1))
@@ -1659,26 +1688,37 @@ public enum ProtobufStepCodec {
                     rawMemberKey: "runExtensionCode",
                     rawSummary: summary
                 )
-            case 6: // ExecuteBrowserJavascript
+            case 7: // ExecuteBrowserJavascript
                 let summary = nonEmpty(extractStringField(nested, targetField: 1))
                 return RequestedInteraction(
                     kind: .executeBrowserJavascript,
                     rawMemberKey: "executeBrowserJavascript",
                     rawSummary: summary
                 )
-            case 7: // CaptureBrowserScreenshot
+            case 8: // CaptureBrowserScreenshot
                 return RequestedInteraction(
                     kind: .captureBrowserScreenshot,
                     rawMemberKey: "captureBrowserScreenshot",
                     rawSummary: nonEmpty(extractStringField(nested, targetField: 1))
                 )
-            case 8: // ClickBrowserPixel
+            case 9: // ClickBrowserPixel
                 return RequestedInteraction(
                     kind: .clickBrowserPixel,
                     rawMemberKey: "clickBrowserPixel",
                     rawSummary: nonEmpty(extractStringField(nested, targetField: 1))
                 )
-            case 9: // BrowserAction
+            case 10: // ExecuteUrlInteractionSpec (legacy synthetic / companion)
+                let url = nonEmpty(extractStringField(nested, targetField: 1)) ?? ""
+                let domain = nonEmpty(extractStringField(nested, targetField: 2))
+                    ?? URL(string: url)?.host
+                    ?? url
+                let isRedirect = (extractVarintField(nested, targetField: 3) ?? 0) != 0
+                return RequestedInteraction(
+                    kind: .executeUrl,
+                    executeUrl: ExecuteUrlInteractionSpec(url: url, domain: domain, isRedirect: isRedirect),
+                    rawMemberKey: "executeUrl"
+                )
+            case 13: // BrowserAction
                 let url = nonEmpty(extractStringField(nested, targetField: 1)) ?? ""
                 return RequestedInteraction(
                     kind: .browserAction,
@@ -1689,21 +1729,27 @@ public enum ProtobufStepCodec {
                     rawMemberKey: "browserAction",
                     rawSummary: nonEmpty(url) ?? nonEmpty(extractStringField(nested, targetField: 2))
                 )
-            case 11: // ConfirmBrowserSetup
+            case 14: // OpenBrowserSetup
+                return RequestedInteraction(
+                    kind: .openBrowserSetup,
+                    rawMemberKey: "openBrowserSetup",
+                    rawSummary: nonEmpty(extractStringField(nested, targetField: 1))
+                )
+            case 15: // ConfirmBrowserSetup
                 return RequestedInteraction(
                     kind: .confirmBrowserSetup,
                     rawMemberKey: "confirmBrowserSetup",
                     rawSummary: nonEmpty(extractStringField(nested, targetField: 1))
                 )
-            case 12: // SendCommandInput
-                let input = nonEmpty(extractStringField(nested, targetField: 2))
-                    ?? nonEmpty(extractStringField(nested, targetField: 1))
+            case 16: // SendCommandInput
+                let input = nonEmpty(extractStringField(nested, targetField: 1))
+                    ?? nonEmpty(extractStringField(nested, targetField: 2))
                 return RequestedInteraction(
                     kind: .sendCommandInput,
                     rawMemberKey: "sendCommandInput",
                     rawSummary: input
                 )
-            case 13: // ReadUrlContent
+            case 17: // ReadUrlContent
                 let url = nonEmpty(extractStringField(nested, targetField: 1))
                 return RequestedInteraction(
                     kind: .readUrlContent,
@@ -1724,7 +1770,13 @@ public enum ProtobufStepCodec {
             case 19: // FilePermissionInteractionSpec
                 let uri = extractStringField(nested, targetField: 1) ?? ""
                 let isDir = (extractVarintField(nested, targetField: 2) ?? 0) != 0
-                let reason = nonEmpty(extractStringField(nested, targetField: 3))
+                let reason = nonEmpty(extractStringField(nested, targetField: 3)) ?? {
+                    switch extractVarintField(nested, targetField: 3) {
+                    case 1: return "Outside workspace"
+                    case 2: return "Gitignored path"
+                    default: return nil
+                    }
+                }()
                 return RequestedInteraction(
                     kind: .filePermission,
                     filePermission: FilePermissionInteractionSpec(
@@ -1735,41 +1787,85 @@ public enum ProtobufStepCodec {
                     rawMemberKey: "filePermission"
                 )
             case 20: // ElicitationInteractionSpec
-                let q = nonEmpty(extractStringField(nested, targetField: 1)) ?? "Input required"
+                let serverName = nonEmpty(extractStringField(nested, targetField: 1))
+                let q = nonEmpty(extractStringField(nested, targetField: 3))
+                    ?? nonEmpty(extractStringField(nested, targetField: 1))
+                    ?? "Input required"
                 let opts = extractRepeatedStringField(nested, targetField: 2)
                 return RequestedInteraction(
                     kind: .elicitation,
                     askQuestion: AskQuestionInteractionSpec(question: q, options: opts, isMultiSelect: false),
+                    mcpServerName: serverName,
                     rawMemberKey: "elicitation",
                     rawSummary: q
                 )
-            case 21: // PermissionInteractionSpec (action=1, target/pattern=2, reason=3, pluginName=4, persistType=5)
-                let action = nonEmpty(extractStringField(nested, targetField: 1)) ?? "read"
+            case 21: // Upstream `PermissionInteractionSpec` (1: PermissionResource{1:action,2:target}, 2: pattern, 3: persistType varint, 4: reason, 5: actionDesc, 7: shellName) + legacy synthetic fallback
+                let resourceData = extractMessageField(nested, targetField: 1)
+                let resAction = resourceData.flatMap { nonEmpty(extractStringField($0, targetField: 1)) }
+                let resTarget = resourceData.flatMap { nonEmpty(extractStringField($0, targetField: 2)) }
+                let upstreamPersistVarint = extractVarintField(nested, targetField: 3).map { Int($0) }
+                let isUpstreamLayout = (resAction != nil || resTarget != nil) || upstreamPersistVarint != nil
                 let pattern = nonEmpty(extractStringField(nested, targetField: 2))
-                let reason = nonEmpty(extractStringField(nested, targetField: 3))
-                let plugin = nonEmpty(extractStringField(nested, targetField: 4))
-                let persistRaw = Int(extractVarintField(nested, targetField: 5) ?? 1)
+                let action: String
+                let target: String
+                let persistRaw: Int
+                let reason: String?
+                let plugin: String?
+                let actionDesc: String?
+                let shellName: String?
+                if isUpstreamLayout {
+                    action = resAction ?? nonEmpty(extractStringField(nested, targetField: 1)) ?? "tool"
+                    target = resTarget ?? pattern ?? "*"
+                    persistRaw = upstreamPersistVarint ?? 1
+                    reason = nonEmpty(extractStringField(nested, targetField: 4))
+                    plugin = nil
+                    actionDesc = nonEmpty(extractStringField(nested, targetField: 5))
+                    shellName = nonEmpty(extractStringField(nested, targetField: 7))
+                } else {
+                    action = nonEmpty(extractStringField(nested, targetField: 1)) ?? "read"
+                    target = pattern ?? "*"
+                    persistRaw = Int(extractVarintField(nested, targetField: 5) ?? 1)
+                    reason = nonEmpty(extractStringField(nested, targetField: 3))
+                    plugin = nonEmpty(extractStringField(nested, targetField: 4))
+                    actionDesc = nil
+                    shellName = nil
+                }
                 let persistType = PersistSuggestionType(rawValue: persistRaw) ?? .suggested
                 return RequestedInteraction(
                     kind: .permission,
                     permission: PermissionInteractionSpec(
                         action: action,
-                        target: pattern ?? "*",
+                        target: target,
                         suggestedPersistPattern: pattern,
                         persistSuggestionType: persistType,
                         reason: reason,
-                        pluginName: plugin
+                        pluginName: plugin,
+                        actionDescription: actionDesc,
+                        shellName: shellName
                     ),
                     pluginName: plugin,
-                    rawMemberKey: "permission"
+                    rawMemberKey: "permission",
+                    rawSummary: actionDesc ?? reason ?? target
                 )
-            case 22, 24: // AskQuestionInteractionSpec (22 real, 24 mock_language_server)
-                let q = extractStringField(nested, targetField: 1) ?? "Clarification needed"
-                let opts = extractRepeatedStringField(nested, targetField: 2)
-                let multi = (extractVarintField(nested, targetField: 3) ?? 0) != 0
+            case 22, 24: // Upstream `AskQuestionInteractionSpec`: field 1 = repeated AskQuestionEntry { 1: question, 2: repeated Option{1:id,2:text}, 3: is_multi_select }
+                let spec: AskQuestionInteractionSpec
+                if let entryData = extractMessageField(nested, targetField: 1),
+                   let entryQuestion = nonEmpty(extractStringField(entryData, targetField: 1)) {
+                    let opts = extractRepeatedMessageField(entryData, targetField: 2).compactMap { optData in
+                        nonEmpty(extractStringField(optData, targetField: 2))
+                            ?? nonEmpty(extractStringField(optData, targetField: 1))
+                    }
+                    let multi = (extractVarintField(entryData, targetField: 3) ?? 0) != 0
+                    spec = AskQuestionInteractionSpec(question: entryQuestion, options: opts, isMultiSelect: multi)
+                } else {
+                    let q = extractStringField(nested, targetField: 1) ?? "Clarification needed"
+                    let opts = extractRepeatedStringField(nested, targetField: 2)
+                    let multi = (extractVarintField(nested, targetField: 3) ?? 0) != 0
+                    spec = AskQuestionInteractionSpec(question: q, options: opts, isMultiSelect: multi)
+                }
                 return RequestedInteraction(
                     kind: .askQuestion,
-                    askQuestion: AskQuestionInteractionSpec(question: q, options: opts, isMultiSelect: multi),
+                    askQuestion: spec,
                     rawMemberKey: "askQuestion"
                 )
             case 23: // ApprovalInteractionSpec (23 real) or mock_language_server runCommand (when stepType == .runCommand)
@@ -1777,7 +1873,8 @@ public enum ProtobufStepCodec {
                    let cmd = nonEmpty(extractStringField(nested, targetField: 1)) {
                     return RequestedInteraction(
                         kind: .runCommand,
-                        runCommand: RunCommandInteractionSpec(proposedCommandLine: cmd, cwd: "/workspace")
+                        runCommand: RunCommandInteractionSpec(proposedCommandLine: cmd, cwd: ""),
+                        rawMemberKey: "runCommand"
                     )
                 }
                 let summary = nonEmpty(extractStringField(nested, targetField: 1))
@@ -2567,6 +2664,24 @@ public enum ProtobufStepCodec {
             }
         }
         return nil
+    }
+
+    private static func extractRepeatedMessageField(_ data: Data, targetField: Int) -> [Data] {
+        var offset = 0
+        var results: [Data] = []
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if fieldNumber == targetField && wireType == 2 {
+                if let sub = readLengthDelimited(from: data, offset: &offset) {
+                    results.append(sub)
+                }
+            } else {
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+        return results
     }
 
     private static func extractVarintField(_ data: Data, targetField: Int) -> UInt64? {

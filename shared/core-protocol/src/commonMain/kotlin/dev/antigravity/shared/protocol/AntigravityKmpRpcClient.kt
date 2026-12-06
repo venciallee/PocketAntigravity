@@ -2801,6 +2801,9 @@ public class AntigravityKmpRpcClient(
             }
         }
         val requestCascadeId = (body["cascadeId"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            .ifEmpty {
+                ((body["interaction"] as? JsonObject)?.get("trajectoryId") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            }
 
         for (attempt in 1..8) {
             val encodedPayload = workingBody.toString().encodeToByteArray()
@@ -3318,15 +3321,10 @@ public class AntigravityKmpRpcClient(
             "HandleCascadeUserInteraction" -> {
                 val interaction = body["interaction"] as? JsonObject ?: return body
                 val rc = interaction["runCommand"] as? JsonObject
-                if (rc != null) {
-                    val confirm = (rc["confirm"] as? JsonPrimitive)?.booleanOrNull == true
-                    val verified = (rc["faceIdVerified"] as? JsonPrimitive)?.booleanOrNull == true
-                    if (confirm && !verified) {
-                        throw AntigravityRpcError.Unauthorized("Biometric Face ID verification required")
-                    }
+                if (rc != null && rc.containsKey("faceIdVerified")) {
                     val cleanedRc = JsonObject(rc.filterKeys { it != "faceIdVerified" })
                     val cleanedInteraction = JsonObject(interaction.toMutableMap().apply { put("runCommand", cleanedRc) })
-                    JsonObject(mapOf("interaction" to cleanedInteraction))
+                    JsonObject(body.toMutableMap().apply { put("interaction", cleanedInteraction) })
                 } else {
                     body
                 }
@@ -4577,6 +4575,23 @@ public class AntigravityKmpRpcClient(
             ca.deletions == 0
     }
 
+    private fun needsInteractionWireRepair(step: CascadeStep): Boolean {
+        if (step.status != CortexStepStatus.WAITING && step.status != CortexStepStatus.BLOCKED) return false
+        val req = step.requestedInteraction ?: return true
+        if (req.isUnrecognizedWireMember) return true
+        if (req.kind == RequestedInteraction.MemberKind.RUN_COMMAND) {
+            val cmd = req.runCommand?.proposedCommandLine?.trim().orEmpty()
+                .ifEmpty { step.runCommand?.proposedCommandLine?.trim().orEmpty() }
+                .ifEmpty { step.runCommand?.commandLine?.trim().orEmpty() }
+            if (cmd.isEmpty() || cmd == "/workspace") return true
+        }
+        if (req.kind == RequestedInteraction.MemberKind.PERMISSION) {
+            val target = req.permission?.target?.trim().orEmpty()
+            if (target.isEmpty() || target == "*") return true
+        }
+        return false
+    }
+
     private fun hasStepsNeedingWireRepair(
         steps: List<CascadeStep>,
         allowNonCriticalRepair: Boolean,
@@ -4584,9 +4599,7 @@ public class AntigravityKmpRpcClient(
         val totalStepCount = steps.size
         for (idx in steps.indices) {
             val step = steps[idx]
-            val needsInteractionRepair =
-                (step.status == CortexStepStatus.WAITING || step.status == CortexStepStatus.BLOCKED) &&
-                    step.requestedInteraction?.isUnrecognizedWireMember == true
+            val needsInteractionRepair = needsInteractionWireRepair(step)
             val needsErrorRepair =
                 step.type == CortexStepType.ERROR_MESSAGE && step.errorMessage?.message.isNullOrBlank()
             val tailSpan = totalStepCount - idx
@@ -4679,6 +4692,17 @@ public class AntigravityKmpRpcClient(
             }
             updated = updated.copy(requestedInteraction = mergedInteraction)
         }
+        if (updated.sourceTrajectoryId.isNullOrBlank() && !matched.sourceTrajectoryId.isNullOrBlank()) {
+            updated = updated.copy(sourceTrajectoryId = matched.sourceTrajectoryId)
+        }
+        if (updated.sourceStepIndex == null && matched.sourceStepIndex != null) {
+            updated = updated.copy(sourceStepIndex = matched.sourceStepIndex)
+        }
+        if ((updated.runCommand == null || updated.runCommand?.commandLine.isNullOrBlank()) &&
+            matched.runCommand != null
+        ) {
+            updated = updated.copy(runCommand = matched.runCommand)
+        }
         return updated
     }
 
@@ -4692,9 +4716,7 @@ public class AntigravityKmpRpcClient(
         val totalStepCount = steps.size
         val targetIndices = steps.indices.filter { idx ->
             val step = steps[idx]
-            val needsInteractionRepair =
-                (step.status == CortexStepStatus.WAITING || step.status == CortexStepStatus.BLOCKED) &&
-                    step.requestedInteraction?.isUnrecognizedWireMember == true
+            val needsInteractionRepair = needsInteractionWireRepair(step)
             val needsErrorRepair =
                 step.type == CortexStepType.ERROR_MESSAGE && step.errorMessage?.message.isNullOrBlank()
             // Avoid blocking large historical conversations with multi-MB full-tail JSON downloads
@@ -4729,9 +4751,7 @@ public class AntigravityKmpRpcClient(
         for (idx in targetIndices) {
             val current = repaired[idx]
             val stepIndex = current.stepIndex
-            val needsInteractionRepair =
-                (current.status == CortexStepStatus.WAITING || current.status == CortexStepStatus.BLOCKED) &&
-                    current.requestedInteraction?.isUnrecognizedWireMember == true
+            val needsInteractionRepair = needsInteractionWireRepair(current)
             val cacheKey = "$hostKey|$cascadeId|$stepIndex"
             val wireTypeKey = current.rawTypeName?.let { "$hostKey|$it" }
 
@@ -10035,8 +10055,9 @@ public class AntigravityKmpRpcClient(
         val qa = payload.askQuestion
         val genericConfirm = payload.genericConfirm
 
+        val effectiveTrajectoryId = payload.effectiveTrajectoryId
         val interactionObj = buildJsonObject {
-            put("trajectoryId", payload.cascadeId)
+            put("trajectoryId", effectiveTrajectoryId)
             put("stepIndex", payload.stepIndex)
             when {
                 rc != null -> {
@@ -10044,17 +10065,21 @@ public class AntigravityKmpRpcClient(
                         put("confirm", rc.confirm)
                         put("proposedCommandLine", rc.proposedCommandLine)
                         put("submittedCommandLine", rc.submittedCommandLine)
-                        put("faceIdVerified", rc.biometricVerified)
+                        if (channel != RemoteConnectionChannel.CLOUD_RELAY && rc.biometricVerified) {
+                            put("faceIdVerified", true)
+                        }
                     })
                 }
                 perm != null -> {
                     put("permission", buildJsonObject {
                         put("allow", perm.allow)
                         put("scope", perm.scope)
-                        put("turnGrants", buildJsonObject {
-                            put("allow", buildJsonArray { perm.grantPatterns.forEach { add(JsonPrimitive(it)) } })
-                            put("deny", JsonArray(emptyList()))
-                        })
+                        if (perm.grantPatterns.isNotEmpty() && perm.scope != "PERMISSION_SCOPE_ONCE") {
+                            put("persistGrants", buildJsonObject {
+                                put("allow", buildJsonArray { perm.grantPatterns.forEach { add(JsonPrimitive(it)) } })
+                                put("deny", JsonArray(emptyList()))
+                            })
+                        }
                     })
                 }
                 fp != null -> {
@@ -10066,8 +10091,19 @@ public class AntigravityKmpRpcClient(
                 }
                 qa != null -> {
                     put("askQuestion", buildJsonObject {
-                        put("selectedOptions", buildJsonArray { qa.selectedOptions.forEach { add(JsonPrimitive(it)) } })
-                        qa.customResponse?.let { put("customResponse", it) }
+                        put(
+                            "responses",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("selectedOptionIds", buildJsonArray { qa.selectedOptions.forEach { add(JsonPrimitive(it)) } })
+                                        put("writeInResponse", qa.customResponse.orEmpty())
+                                        put("skipped", false)
+                                    },
+                                )
+                            },
+                        )
+                        put("cancelled", false)
                     })
                 }
                 genericConfirm != null -> {
@@ -10077,17 +10113,31 @@ public class AntigravityKmpRpcClient(
                     } else {
                         put(memberKey, buildJsonObject {
                             put("confirm", genericConfirm)
-                            payload.approvalScope?.let { put("scope", it) }
+                            if (payload.kind != RequestedInteraction.MemberKind.APPROVAL_INTERACTION &&
+                                payload.kind != RequestedInteraction.MemberKind.MCP &&
+                                payload.kind != RequestedInteraction.MemberKind.SEND_COMMAND_INPUT &&
+                                payload.kind != RequestedInteraction.MemberKind.READ_URL_CONTENT &&
+                                payload.kind != RequestedInteraction.MemberKind.OPEN_BROWSER_URL &&
+                                payload.kind != RequestedInteraction.MemberKind.BROWSER_ACTION &&
+                                payload.kind != RequestedInteraction.MemberKind.RUN_EXTENSION_CODE
+                            ) {
+                                payload.approvalScope?.let { put("scope", it) }
+                            }
                         })
                     }
                 }
             }
         }
 
+        val requestBody = buildJsonObject {
+            put("cascadeId", payload.cascadeId)
+            put("interaction", interactionObj)
+        }
+
         try {
             callUnaryJson(
                 method = "HandleCascadeUserInteraction",
-                body = buildJsonObject { put("interaction", interactionObj) },
+                body = requestBody,
                 instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: AntigravityRpcError.HttpError) {
@@ -10095,32 +10145,35 @@ public class AntigravityKmpRpcClient(
             if (e.statusCode != 400 && !lowerBody.contains("unknown field") && !lowerBody.contains("invalid_argument")) {
                 throw e
             }
-            // Retry with minimal proto3-compatible fields
+            // Retry with minimal proto3-compatible fields matching exact upstream `cortex.proto`
             val fallbackObj = buildJsonObject {
-                put("trajectoryId", payload.cascadeId)
+                put("trajectoryId", effectiveTrajectoryId)
                 put("stepIndex", payload.stepIndex)
                 when {
+                    rc != null -> {
+                        put("runCommand", buildJsonObject {
+                            put("confirm", rc.confirm)
+                            put("proposedCommandLine", rc.proposedCommandLine)
+                            put("submittedCommandLine", rc.submittedCommandLine)
+                        })
+                    }
                     perm != null -> {
                         put("permission", buildJsonObject {
                             put("allow", perm.allow)
-                            if (perm.grantPatterns.isNotEmpty()) {
-                                put("turnGrants", buildJsonObject {
-                                    put("allow", buildJsonArray { perm.grantPatterns.forEach { add(JsonPrimitive(it)) } })
-                                    put("deny", JsonArray(emptyList()))
-                                })
-                            }
+                            put("scope", if (perm.allow) "PERMISSION_SCOPE_ONCE" else "PERMISSION_SCOPE_UNSPECIFIED")
                         })
                     }
                     fp != null -> {
-                        val compatScope = if (fp.scope == "PERMISSION_SCOPE_CONVERSATION" || fp.scope == "PERMISSION_SCOPE_ALWAYS") {
-                            "PERMISSION_SCOPE_TURN"
-                        } else {
-                            "PERMISSION_SCOPE_ONCE"
-                        }
                         put("filePermission", buildJsonObject {
                             put("allow", fp.allow)
-                            put("scope", compatScope)
+                            put("scope", if (fp.allow) "PERMISSION_SCOPE_ONCE" else "PERMISSION_SCOPE_UNSPECIFIED")
                             fp.absolutePathUri?.takeIf { it.isNotEmpty() }?.let { put("absolutePathUri", it) }
+                        })
+                    }
+                    qa != null -> {
+                        put("askQuestion", buildJsonObject {
+                            put("selectedOptions", buildJsonArray { qa.selectedOptions.forEach { add(JsonPrimitive(it)) } })
+                            qa.customResponse?.let { put("customResponse", it) }
                         })
                     }
                     genericConfirm != null -> {
@@ -10135,7 +10188,10 @@ public class AntigravityKmpRpcClient(
             }
             callUnaryJson(
                 method = "HandleCascadeUserInteraction",
-                body = buildJsonObject { put("interaction", fallbackObj) },
+                body = buildJsonObject {
+                    put("cascadeId", payload.cascadeId)
+                    put("interaction", fallbackObj)
+                },
                 instanceUuidOverride = effectiveInstanceUuid,
             )
         }

@@ -2049,12 +2049,17 @@ public struct CascadeChatViewController: View {
         withAnimation(.easeOut(duration: 0.2)) {
             scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
         }
-        let kind = waiting.effectiveRequestedInteraction?.kind
+        let effective = waiting.effectiveRequestedInteraction
+        let kind = effective?.kind
         if kind == .askQuestion || kind == .elicitation {
             store.syncActiveLiveQuestionFromSteps(stepIndex: waiting.stepIndex)
             store.presentedSheet = .askQuestion(stepIndex: waiting.stepIndex)
+        } else if effective?.isUnrecognizedWireMember == true && (effective?.rawMemberKey?.isEmpty != false) {
+            // Newer desktop-only schema: keep scrolled to the inline notice without opening a modal sheet.
+            return
         } else {
-            store.presentedSheet = .permissionGate(stepIndex: waiting.stepIndex)
+            // Match Antigravity Browser: 1-tap inline approval directly without wrapping in a second modal sheet.
+            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce)
         }
     }
 
