@@ -551,5 +551,57 @@ class CoreModelParityTest {
             RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
         )
     }
-}
 
+    @Test
+    fun testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        assertEquals("héllo ✓", ResolvedEmbedResource.decodePreviewTextOrNull("héllo ✓".encodeToByteArray()))
+        assertEquals("", ResolvedEmbedResource.decodePreviewTextOrNull(ByteArray(0)))
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00)
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(zipHeader))
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(byteArrayOf(0xC3.toByte(), 0x28)))
+        val binaryDataUri = ResolvedEmbedResource.decodeDataUri("data:text/plain;base64,UEsDBBQABgAIAA==")
+        assertNotNull(binaryDataUri)
+        assertNull(binaryDataUri.textContent)
+    }
+
+    @Test
+    fun testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("file:///Users/dev/demo-agent/main.py"))
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("/Users/dev/sample-svc/build.log?line=4#L4"))
+        assertEquals(EmbedFileCategory.AUDIO, ResolvedEmbedResource.fileCategory("/Users/dev/voice-note.M4A"))
+        assertEquals(EmbedFileCategory.MERMAID, ResolvedEmbedResource.fileCategory("/Users/dev/flow.mmd"))
+        assertNull(ResolvedEmbedResource.fileCategory("data:text/plain;base64,aGk="))
+        assertNull(ResolvedEmbedResource.fileCategory("/Users/dev/Makefile"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for (secret in listOf("/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12")) {
+            assertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        assertEquals("text/csv", ResolvedEmbedResource.inferredMimeType("/Users/dev/report.csv"))
+        assertEquals("audio/mpeg", ResolvedEmbedResource.inferredMimeType("/Users/dev/voice-note.mp3"))
+        assertEquals("text/plain", ResolvedEmbedResource.inferredMimeType("/Users/dev/unknown.bin"))
+        assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/voice-note.mp3"))
+        assertEquals(4 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        val audio = ResolvedEmbedResource(uri = "file:///Users/dev/voice-note.wav", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(audio.isAudio)
+        assertFalse(audio.isVideo)
+        val icon = ResolvedEmbedResource(uri = "/Users/dev/favicon.ico", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(icon.isImage)
+        val diagram = ResolvedEmbedResource(uri = "file:///Users/dev/flow.mermaid", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(diagram.isMermaid)
+        assertFalse(icon.isMermaid)
+        for (doc in listOf("report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers")) {
+            assertEquals(EmbedFileCategory.DOCUMENT, ResolvedEmbedResource.fileCategory("/Users/dev/$doc"), doc)
+            assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/$doc"), doc)
+        }
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ResolvedEmbedResource.inferredMimeType("file:///Users/dev/report.docx"),
+        )
+        val doc = ResolvedEmbedResource(uri = "/Users/dev/report.docx", mimeType = "application/msword", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(doc.isDocument)
+        assertFalse(doc.isImage)
+    }
+}
