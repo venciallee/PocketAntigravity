@@ -8795,6 +8795,201 @@ class CoreDomainStoreTest {
         )
         assertTrue(coordinator.hasActiveCloudLiveTasks())
     }
+
+    @Test
+    fun testPartialSyncWorkspaceOkTrajectoriesTimeoutPreservesCachedSummariesAndDrawerRefreshes() = runTest {
+        withContext(Dispatchers.Default) {
+        val instanceUuid = "inst-partial-sync-1"
+        val hostName = "dev-mac"
+        val storage = InMemoryProjectionStorage()
+        val cachedSummaries = listOf(
+            CascadeSummary(
+                cascadeId = "conv-hist-1",
+                title = "Historical Architecture Plan",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                status = CortexStepStatus.DONE,
+                stepCount = 12,
+                updatedAtEpochMs = 1_740_000_100_000L,
+                originInstanceUuid = instanceUuid,
+                originHostName = hostName,
+            ),
+            CascadeSummary(
+                cascadeId = "conv-hist-2",
+                title = "Historical Bug Fix",
+                projectSlug = "other-repo",
+                workspaceUri = "file:///Users/dev/other-repo",
+                status = CortexStepStatus.DONE,
+                stepCount = 8,
+                updatedAtEpochMs = 1_740_000_050_000L,
+                originInstanceUuid = instanceUuid,
+                originHostName = hostName,
+            ),
+            CascadeSummary(
+                cascadeId = "conv-active-3",
+                title = "Step Type Design",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 4,
+                updatedAtEpochMs = 1_740_000_200_000L,
+                originInstanceUuid = instanceUuid,
+                originHostName = hostName,
+            ),
+        )
+        storage.saveHostShards(
+            listOf(
+                HostProjectionShard(
+                    hostKey = "host:$instanceUuid",
+                    instanceId = instanceUuid,
+                    hostname = hostName,
+                    isCloud = false,
+                    summaries = cachedSummaries,
+                    projects = listOf(
+                        ProjectWorkspace(
+                            id = "sample-svc",
+                            name = "sample-svc",
+                            pathDisplay = "/Users/dev/sample-svc",
+                            workspaceUri = "file:///Users/dev/sample-svc",
+                            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                            hostName = hostName,
+                            originInstanceUuid = instanceUuid,
+                        ),
+                        ProjectWorkspace(
+                            id = "other-repo",
+                            name = "other-repo",
+                            pathDisplay = "/Users/dev/other-repo",
+                            workspaceUri = "file:///Users/dev/other-repo",
+                            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                            hostName = hostName,
+                            originInstanceUuid = instanceUuid,
+                        ),
+                    ),
+                    updatedAtEpochMs = 1_740_000_200_000L,
+                ),
+            ),
+        )
+
+        var failTrajectories = true
+        var trajectoriesCallCount = 0
+        val mockEngine = MockEngine { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/ListInstances") -> respond(
+                    content = """[[["$instanceUuid",["$hostName","2.36.0",true],1,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+                path.endsWith("/ProxyCommand") -> {
+                    val unique = request.url.parameters["\$unique"].orEmpty()
+                    val bodyText = request.body.toByteArray().decodeToString()
+                    val isTrajectories = unique == "GetAllCascadeTrajectories" || bodyText.contains("GetAllCascadeTrajectories")
+                    if (isTrajectories) {
+                        trajectoriesCallCount += 1
+                        if (failTrajectories) {
+                            return@MockEngine respond(
+                                content = """[4,"DEADLINE_EXCEEDED"]""",
+                                status = HttpStatusCode.GatewayTimeout,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                        val fullJson = """
+                            {
+                              "trajectorySummaries": {
+                                "conv-hist-1": {"summary":"Historical Architecture Plan","status":"CASCADE_RUN_STATUS_IDLE","stepCount":12,"lastModifiedTime":"2026-04-01T10:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]},
+                                "conv-hist-2": {"summary":"Historical Bug Fix","status":"CASCADE_RUN_STATUS_IDLE","stepCount":8,"lastModifiedTime":"2026-04-01T09:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/other-repo"}]},
+                                "conv-active-3": {"summary":"Step Type Design","status":"CASCADE_RUN_STATUS_RUNNING","stepCount":5,"lastModifiedTime":"2026-04-01T11:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]},
+                                "conv-new-4": {"summary":"Freshly Recovered Chat","status":"CASCADE_RUN_STATUS_IDLE","stepCount":2,"lastModifiedTime":"2026-04-01T12:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}
+                              }
+                            }
+                        """.trimIndent()
+                        val b64 = okio.ByteString.of(*fullJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    } else {
+                        val wsJson = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc"}]}"""
+                        val b64 = okio.ByteString.of(*wsJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            secretStore = InMemorySecretStore(),
+            projectionStorage = storage,
+            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                AntigravityKmpRpcClient(
+                    host = host,
+                    csrfToken = csrf,
+                    sessionCookie = cookie,
+                    authUser = authUser,
+                    resolvedInstanceUuid = resolvedUuid,
+                    relayApiKey = relayApiKey,
+                    tlsConfig = tlsConfig,
+                    httpClientOverride = HttpClient(mockEngine),
+                )
+            },
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.conversationSyncStore.hydrateFromCache()
+        assertEquals(3, coordinator.syncState.value.summaries.size)
+
+        // 1. Handshake when GetWorkspaceInfos succeeds (200) but GetAllCascadeTrajectories times out (504)
+        val handshake = coordinator.connectCloudRelay(
+            relayUrlString = "https://antigravity.google.com/r/$instanceUuid",
+            sessionCookie = "SAPISID=s1; SID=s2",
+            relayApiKey = "AI" + "zaSyPartialSyncTestKey012345678901234",
+            hostName = hostName,
+            startSummaryStream = false,
+        )
+        assertTrue(handshake.succeededInstanceUuids.contains(instanceUuid), "Host should still be considered reachable via GetWorkspaceInfos")
+        assertTrue(
+            handshake.effectiveAuthoritativeSummaryInstanceUuids().isEmpty(),
+            "Timed-out GetAllCascadeTrajectories must NOT be marked authoritative for summary eviction",
+        )
+        assertFalse(handshake.initialSyncCompleted, "Incomplete summary fetch must leave initialSyncCompleted=false")
+
+        // Wait for any background postConnectSyncJob launched for initialSyncCompleted=false to finish while still failing
+        val settleDeadline = dev.antigravity.shared.protocol.currentTimeMillis() + 5_000L
+        while (dev.antigravity.shared.protocol.currentTimeMillis() < settleDeadline &&
+            (trajectoriesCallCount < 2 || coordinator.syncState.value.isRefreshing)
+        ) {
+            delay(20L)
+        }
+
+        // All 3 cached historical conversations & disk shard must stay intact (zero wipe!)
+        val idsAfterPartial = coordinator.syncState.value.summaries.map { it.cascadeId }.toSet()
+        assertEquals(setOf("conv-hist-1", "conv-hist-2", "conv-active-3"), idsAfterPartial)
+        assertTrue(coordinator.syncState.value.hasIncompleteSummarySync)
+        val shardAfterPartial = storage.loadAllHostShards().first { it.hostKey == "host:$instanceUuid" }
+        assertEquals(3, shardAfterPartial.summaries.size, "Disk cache shard must never be overwritten with wiped list")
+
+        // 2. Opening the drawer immediately triggers a refresh (bypassing the 60s idle interval) once trajectories recover
+        val callsBeforeDrawer = trajectoriesCallCount
+        failTrajectories = false
+        val didRefresh = coordinator.refreshConversationsForDrawerIfNeeded(minIntervalMs = 60_000L)
+        assertTrue(didRefresh, "Opening drawer with hasIncompleteSummarySync=true must immediately refresh")
+        val idsAfterRecovery = coordinator.syncState.value.summaries.map { it.cascadeId }.toSet()
+        assertEquals(setOf("conv-hist-1", "conv-hist-2", "conv-active-3", "conv-new-4"), idsAfterRecovery)
+        assertFalse(coordinator.syncState.value.hasIncompleteSummarySync)
+
+        // 3. Re-opening drawer immediately after a complete sync is throttled
+        val secondRefresh = coordinator.refreshConversationsForDrawerIfNeeded(minIntervalMs = 60_000L)
+        assertFalse(secondRefresh, "Freshly synced drawer open within minIntervalMs should be throttled")
+        assertTrue(trajectoriesCallCount > callsBeforeDrawer)
+        coordinator.close()
+        }
+    }
 }
 
 

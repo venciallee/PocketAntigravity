@@ -208,7 +208,9 @@ enum KmpModelConverters {
             isCloudReachable: kmp.isCloudReachable,
             succeededInstanceUuids: Array(kmp.succeededInstanceUuids).sorted(),
             initialSyncCompleted: kmp.initialSyncCompleted,
-            hasMoreCloudPages: kmp.hasMoreCloudPages
+            hasMoreCloudPages: kmp.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids: kmp.authoritativeSummaryInstanceUuids.map { Array($0).sorted() },
+            cloudSummariesSucceeded: kmp.cloudSummariesSucceeded?.boolValue
         )
     }
 
@@ -238,7 +240,8 @@ enum KmpModelConverters {
             succeededInstanceUuids: kmp.succeededInstanceUuids,
             cloudSucceeded: kmp.cloudSucceeded,
             latencyMs: Int(kmp.latencyMs),
-            hasMoreCloudPages: kmp.hasMoreCloudPages
+            hasMoreCloudPages: kmp.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids: kmp.authoritativeSummaryInstanceUuids
         )
     }
 

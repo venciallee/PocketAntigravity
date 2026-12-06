@@ -468,6 +468,7 @@ extension AntigravitySessionStore {
                     let localFullSyncInterval = nowNeedsFastLocalSync ? activeSyncInterval : onlineFullSyncInterval
                     let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= localFullSyncInterval
                         || !streamHealthy
+                        || self.hasIncompleteSummarySync
                     let needsCloudOnlySync = !needsFullSync
                         && nowNeedsFastCloudSync
                         && Date().timeIntervalSince(max(self.lastFullSyncAt, self.lastCloudActiveSyncAt)) >= activeSyncInterval

@@ -1661,6 +1661,7 @@ extension AntigravitySessionStore {
         lastFullSyncAt = .distantPast
         lastCloudActiveSyncAt = .distantPast
         lastBackgroundedAt = nil
+        hasIncompleteSummarySync = false
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
         connectionLifecyclePhase = .disconnected
@@ -3170,7 +3171,6 @@ extension AntigravitySessionStore {
         reconnectAttemptCount = 0
         nextReconnectAt = nil
         lastBackendActivityAt = Date()
-        lastFullSyncAt = Date()
         lastStreamReopenAttemptAt = .distantPast
         isDeviceNetworkReachable = true
         isOptimisticInitialPairing = false
@@ -3206,42 +3206,69 @@ extension AntigravitySessionStore {
             : []
         let existingWorkspacesBeforeConnect = wasAlreadyPaired ? workspaces : []
 
-        var refreshedHostKeys = Set<String>()
+        let hasExplicitAuthoritative = handshake.authoritativeSummaryInstanceUuids != nil
+        let authoritativeLocalUuids = Set(handshake.effectiveAuthoritativeSummaryInstanceUuids)
+        var refreshedSummaryHostKeys = Set<String>()
+        var refreshedWorkspaceHostKeys = Set<String>()
         let hasLocalIncomingData = handshake.workspaces.contains(where: { !$0.isCloud })
             || handshake.summaries.contains(where: { !$0.isCloud })
         if handshake.initialSyncCompleted {
             if updatedHost.channel == .cloudRelay {
+                if !authoritativeLocalUuids.isEmpty {
+                    for uuid in authoritativeLocalUuids where !uuid.isEmpty && uuid != "unpaired" {
+                        refreshedSummaryHostKeys.insert("host:\(uuid)")
+                    }
+                } else if !hasExplicitAuthoritative && hasLocalIncomingData {
+                    for inst in handshake.availableRelayInstances where inst.status.isReachable {
+                        refreshedSummaryHostKeys.insert("host:\(inst.uuid)")
+                    }
+                    if hostOnline && !updatedHost.instanceId.isEmpty && updatedHost.instanceId != "unpaired" {
+                        refreshedSummaryHostKeys.insert("host:\(updatedHost.instanceId)")
+                    }
+                }
                 if !handshake.succeededInstanceUuids.isEmpty {
                     for uuid in handshake.succeededInstanceUuids where !uuid.isEmpty && uuid != "unpaired" {
-                        refreshedHostKeys.insert("host:\(uuid)")
+                        refreshedWorkspaceHostKeys.insert("host:\(uuid)")
                     }
                 } else if hasLocalIncomingData {
                     for inst in handshake.availableRelayInstances where inst.status.isReachable {
-                        refreshedHostKeys.insert("host:\(inst.uuid)")
+                        refreshedWorkspaceHostKeys.insert("host:\(inst.uuid)")
                     }
                     if hostOnline && !updatedHost.instanceId.isEmpty && updatedHost.instanceId != "unpaired" {
-                        refreshedHostKeys.insert("host:\(updatedHost.instanceId)")
+                        refreshedWorkspaceHostKeys.insert("host:\(updatedHost.instanceId)")
                     }
                 }
-                if handshake.summaries.contains(where: \.isCloud) {
-                    refreshedHostKeys.insert("cloud")
+                if handshake.effectiveCloudSummariesSucceeded {
+                    refreshedSummaryHostKeys.insert("cloud")
+                    refreshedWorkspaceHostKeys.insert("cloud")
+                } else if !handshake.cloudProjects.isEmpty {
+                    refreshedWorkspaceHostKeys.insert("cloud")
                 }
             } else {
                 if hostOnline || !handshake.succeededInstanceUuids.isEmpty || hasLocalIncomingData {
-                    refreshedHostKeys.insert(
-                        Self.projectionHostKey(
-                            isCloud: false,
-                            instanceId: updatedHost.instanceId,
-                            hostname: updatedHost.hostname,
-                            fallbackHostId: updatedHost.instanceId,
-                            fallbackHostName: updatedHost.hostname
-                        )
+                    let directKey = Self.projectionHostKey(
+                        isCloud: false,
+                        instanceId: updatedHost.instanceId,
+                        hostname: updatedHost.hostname,
+                        fallbackHostId: updatedHost.instanceId,
+                        fallbackHostName: updatedHost.hostname
                     )
+                    refreshedSummaryHostKeys.insert(directKey)
+                    refreshedWorkspaceHostKeys.insert(directKey)
                 }
-                if handshake.summaries.contains(where: \.isCloud) {
-                    refreshedHostKeys.insert("cloud")
+                if handshake.effectiveCloudSummariesSucceeded {
+                    refreshedSummaryHostKeys.insert("cloud")
+                    refreshedWorkspaceHostKeys.insert("cloud")
                 }
             }
+        }
+        let missingReachableSummaryHosts = updatedHost.channel == .cloudRelay && (
+            !handshake.initialSyncCompleted
+                || handshake.availableRelayInstances.contains(where: { $0.status.isReachable && !authoritativeLocalUuids.contains($0.uuid) })
+        )
+        hasIncompleteSummarySync = missingReachableSummaryHosts
+        if !missingReachableSummaryHosts {
+            lastFullSyncAt = Date()
         }
 
         let existingBeforeConnectById = Dictionary(
@@ -3338,7 +3365,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedSummaryHostKeys.contains(key)
         }
         let preservedOfflineProjects = existingProjectsBeforeConnect.filter { existing in
             let key = Self.projectionHostKey(
@@ -3348,7 +3375,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedWorkspaceHostKeys.contains(key)
         }
         let preservedOfflineWorkspaces = existingWorkspacesBeforeConnect.filter { existing in
             let key = Self.projectionHostKey(
@@ -3358,7 +3385,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedWorkspaceHostKeys.contains(key)
         }
 
         let mergedWorkspaces = handshake.workspaces + preservedOfflineWorkspaces
@@ -3446,7 +3473,7 @@ extension AntigravitySessionStore {
             automations = []
         }
 
-        let keysToPersist = refreshedHostKeys
+        let keysToPersist = refreshedSummaryHostKeys.union(refreshedWorkspaceHostKeys)
         let isCloudRelay = updatedHost.channel == .cloudRelay
         let shouldRefreshAutomations = (selectedTab == .automations)
         let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))

@@ -335,6 +335,23 @@ fun AntigravityAppRoot(
     LaunchedEffect(isDrawerOpen) {
         if (isDrawerOpen && !coordinator.isVerificationMode) {
             coordinator.scheduleConversationPreload()
+            try {
+                coordinator.refreshAvailableRelayHostsIfStale(
+                    minIntervalMs = 5_000L,
+                    verifyEndToEnd = false,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort live host status refresh on drawer open.
+            }
+            try {
+                coordinator.refreshConversationsForDrawerIfNeeded(minIntervalMs = 8_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort conversation list refresh on drawer open.
+            }
         }
     }
 

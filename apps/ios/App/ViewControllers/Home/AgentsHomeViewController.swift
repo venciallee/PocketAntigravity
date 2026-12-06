@@ -889,7 +889,7 @@ public struct AgentsHomeViewController: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if isConnectingToHost || store.isRefreshingSelectedHost || store.isSwitchingHost {
+                    if isConnectingToHost || store.isDrawerSyncing {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(AntigravityTheme.accentPeriwinkle)
@@ -2206,8 +2206,35 @@ public struct AgentsSidebarDrawerPanelView: View {
                             stickyTracker.removeSection(.recents)
                         }
                     }
+                    let hasAnyVisibleDrawerContent = !pinnedConversations.isEmpty
+                        || !pinnedProjectGroups.isEmpty
+                        || (groupBy == .none
+                            ? !sections.flat.isEmpty
+                            : (!unpinnedProjects.isEmpty || !sections.recents.isEmpty))
+
+                    if store.isDrawerSyncing && !hasAnyVisibleDrawerContent && searchQuery.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(AntigravityTheme.accentPeriwinkle)
+                            Text(lang.t("Loading conversations...", "正在加载对话..."))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("sidebar-loading-state")
+                    }
                 }
                 .padding(.bottom, 16)
+            }
+            .refreshable {
+                guard usesLiveData, store.hasPairedBackend else { return }
+                if store.isLiveBackendConnected || store.isCloudOnline {
+                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                } else {
+                    await store.reconnectNow(userInitiated: true)
+                }
             }
             .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
             .overlay(alignment: .top) {
@@ -2382,12 +2409,19 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
         .onAppear {
             store.scheduleConversationPreload()
+            if isVisible {
+                Task {
+                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+                }
+            }
         }
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
                 store.scheduleConversationPreload()
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
                 }
             } else {
                 stickyTracker.reset()
@@ -2464,6 +2498,19 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
+
+            if store.isDrawerSyncing {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.textSecondary)
+                    Text(lang.t("Syncing", "同步中"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
+            }
 
             Spacer()
 

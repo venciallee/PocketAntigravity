@@ -110,7 +110,15 @@ public data class BackendHandshakeResult(
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
     public val hasMoreCloudPages: Boolean = false,
-)
+    public val authoritativeSummaryInstanceUuids: List<String>? = null,
+    public val cloudSummariesSucceeded: Boolean? = null,
+) {
+    public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
+        authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+
+    public fun effectiveCloudSummariesSucceeded(): Boolean =
+        cloudSummariesSucceeded ?: summaries.any { it.isCloud }
+}
 
 @Serializable
 public data class HostReachabilityProbeResult(
@@ -134,7 +142,11 @@ public data class FederatedWorkspaceSyncResult(
     public val cloudSucceeded: Boolean = false,
     public val latencyMs: Int = 0,
     public val hasMoreCloudPages: Boolean = false,
-)
+    public val authoritativeSummaryInstanceUuids: List<String>? = null,
+) {
+    public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
+        authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+}
 
 @Serializable
 public data class RelayResolutionResult(
@@ -2365,10 +2377,10 @@ public class AntigravityKmpRpcClient(
                                 .map { it.uuid }
                                 .toSet()
                         }
-                        val succeededSet = synced.succeededInstanceUuids.toSet()
+                        val authoritativeSet = synced.effectiveAuthoritativeSummaryInstanceUuids().toSet()
                         val allTargetedReachableHydrated = expectedReachableUuids.isEmpty() ||
-                            expectedReachableUuids.all { it in succeededSet }
-                        initialSyncCompleted = (synced.succeededInstanceUuids.isNotEmpty() || synced.cloudSucceeded) &&
+                            expectedReachableUuids.all { it in authoritativeSet }
+                        initialSyncCompleted = (authoritativeSet.isNotEmpty() || synced.cloudSucceeded) &&
                             allTargetedReachableHydrated
                         recordHandshakeTrace("sync:ok(sum=${synced.summaries.size},ws=${synced.workspaces.size})")
                         val currentSelected = selectedUuid
@@ -2415,6 +2427,7 @@ public class AntigravityKmpRpcClient(
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
                             hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
+                            authoritativeSummaryInstanceUuids = emptyList(),
                         )
                     }
                 } finally {
@@ -2476,6 +2489,8 @@ public class AntigravityKmpRpcClient(
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
             hasMoreCloudPages = federated.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids = federated.effectiveAuthoritativeSummaryInstanceUuids(),
+            cloudSummariesSucceeded = federated.cloudSucceeded,
         )
     }
 
@@ -3462,6 +3477,7 @@ public class AntigravityKmpRpcClient(
                 succeededInstanceUuids = listOf(host.instanceId),
                 cloudSucceeded = summaries.any { it.isCloud },
                 latencyMs = elapsedMs,
+                authoritativeSummaryInstanceUuids = listOf(host.instanceId),
             )
         }
 
@@ -3540,6 +3556,7 @@ public class AntigravityKmpRpcClient(
         val mergedWorkspaces = linkedMapOf<String, WorkspaceInfo>()
         val mergedSummaries = linkedMapOf<String, CascadeSummary>()
         val succeededUuids = mutableListOf<String>()
+        val authoritativeSummaryUuids = mutableListOf<String>()
         var firstLocalError: Throwable? = null
         var authError: AntigravityRpcError.Unauthorized? = null
 
@@ -3554,6 +3571,7 @@ public class AntigravityKmpRpcClient(
 
         val boundedRelayCallTimeoutMs = minOf(perCallTimeoutMs ?: 8_000L, 8_000L)
         val secondaryPeerHandshakeBudgetMs = minOf(boundedRelayCallTimeoutMs, 2_500L)
+        val boundedTrajectoriesTimeoutMs = minOf(perCallTimeoutMs ?: 14_000L, 14_000L)
         val cloudProjectsBudgetMs = if (isInitialHandshake) {
             minOf(boundedRelayCallTimeoutMs, 3_500L)
         } else if (perCallTimeoutMs != null) {
@@ -3636,10 +3654,15 @@ public class AntigravityKmpRpcClient(
                 } else {
                     boundedRelayCallTimeoutMs
                 }
+                val instTrajectoriesTimeoutMs = if (isInitialHandshake && !isPrimaryTarget) {
+                    secondaryPeerHandshakeBudgetMs
+                } else {
+                    boundedTrajectoriesTimeoutMs
+                }
                 val shouldFetchLocalJetbox = includeJetboxSnapshot &&
                     (targets.size <= 1 || inst.uuid == primaryLocalUuid)
                 async {
-                    val fetchedOutcome = withSafeTimeoutOrNull(instCallTimeoutMs + 250L) {
+                    val fetchedOutcome = withSafeTimeoutOrNull(maxOf(instCallTimeoutMs, instTrajectoriesTimeoutMs) + 250L) {
                         coroutineScope {
                             val wsDeferred = async {
                                 try {
@@ -3674,7 +3697,7 @@ public class AntigravityKmpRpcClient(
                                         getAllCascadeTrajectories(
                                             instanceUuidOverride = inst.uuid,
                                             originHostName = inst.name,
-                                            perCallTimeoutMs = instCallTimeoutMs,
+                                            perCallTimeoutMs = instTrajectoriesTimeoutMs,
                                         )
                                     )
                                 } catch (e: CancellationException) {
@@ -3734,6 +3757,7 @@ public class AntigravityKmpRpcClient(
             }
 
             val trajList = outcome.trajResult.getOrNull()
+            val hasAuthoritativeSummaries = trajList != null && (trajList.isNotEmpty() || outcome.jbSummaries.isEmpty())
             val instOk = outcome.wsOk || trajList != null || outcome.jbSummaries.isNotEmpty()
             val originalMarkedOffline = latestAfterFetch.any { it.uuid == outcome.inst.uuid && !it.status.isReachable }
             val activeAfterFailover = if (originalMarkedOffline) {
@@ -3746,6 +3770,9 @@ public class AntigravityKmpRpcClient(
 
             if (instOk) {
                 succeededUuids.add(effectiveInstUuid)
+                if (hasAuthoritativeSummaries) {
+                    authoritativeSummaryUuids.add(effectiveInstUuid)
+                }
             } else {
                 val isDefinitelyUnregistered = originalMarkedOffline ||
                     (outcome.wsError != null && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(outcome.wsError)) ||
@@ -3830,8 +3857,7 @@ public class AntigravityKmpRpcClient(
             }
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
-        val resolvedCloudSucceeded = includeCloud &&
-            (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud })
+        val resolvedCloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty())
         return FederatedWorkspaceSyncResult(
             workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
@@ -3841,6 +3867,7 @@ public class AntigravityKmpRpcClient(
             cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
             hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
+            authoritativeSummaryInstanceUuids = authoritativeSummaryUuids,
         )
     }
 
