@@ -1533,7 +1533,7 @@ fun CascadeChatScreen(
                 tr("Syncing latest messages...", "正在同步最新消息...")
             isShowingHistoryLoadPill && !connectionState.isConnected && connectionState.isConnecting ->
                 tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
-            isShowingHistoryLoadPill && displayItems.isEmpty() ->
+            isShowingHistoryLoadPill && (displayItems.isEmpty() || CascadeStep.hasUnansweredLatestUserTurn(chatState.activeSteps)) ->
                 tr("Loading conversation...", "正在加载对话...")
             isShowingHistoryLoadPill -> tr("Loading older messages...", "正在加载历史消息...")
             else -> null
@@ -5849,8 +5849,9 @@ private fun ChatComposerCard(
                 ComposerMorphingToolbar(
                     isVoiceActive = isVoiceToolbarActive,
                     isVoiceStarting = isVoiceStarting,
+                    isVoiceRecording = voiceController.isRecording,
                     isFinishingForSend = isVoiceFinishing,
-                    waveformSamples = voiceController.waveformSamples,
+                    waveformFeed = voiceController.waveformFeed,
                     canSend = canSendNow,
                     showStreamingStop = showStopAction,
                     showSteerIcon = showSteerPrimaryIcon,
