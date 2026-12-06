@@ -9410,6 +9410,7 @@ class CoreDomainStoreTest {
 
             val engine = MockEngine { request ->
                 val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
                 when {
                     url.contains("ApiService/ListInstances") -> {
                         val code = relayStatusCode.value
@@ -9440,11 +9441,17 @@ class CoreDomainStoreTest {
                         )
                     }
                     url.contains("ApiService/ProxyCommand") -> {
-                        if (connectDone && url.contains("GetWorkspaceInfos")) {
+                        if (connectDone && body.contains("GetWorkspaceInfos")) {
                             proxyWorkspaceCallsAfterConnect += 1
                         }
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            else -> "{}"
+                        }
+                        val b64 = ByteString.of(*payload.encodeToByteArray()).base64()
                         respond(
-                            content = """[1,"{}"]""",
+                            content = """["$b64",[["content-type","application/json"]]]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
