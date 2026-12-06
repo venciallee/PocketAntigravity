@@ -1236,6 +1236,49 @@ class LiveMockServer:
                     self._send_json(200, {"ok": True, "method": method})
                     return
 
+                if method == "SearchWorkspaceFiles":
+                    outer_state.record(method, req)
+                    q = str(req.get("query") or "").strip().lower()
+                    ws_uri = str(req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").rstrip("/")
+                    recent_pool = [
+                        {
+                            "path": "internal/middleware/ratelimit.go",
+                            "displayName": "ratelimit.go",
+                            "uri": f"{ws_uri}/internal/middleware/ratelimit.go",
+                            "isDirectory": False,
+                            "isRecent": True,
+                        },
+                    ]
+                    other_pool = [
+                        {
+                            "path": "internal/middleware/",
+                            "displayName": "middleware/",
+                            "uri": f"{ws_uri}/internal/middleware/",
+                            "isDirectory": True,
+                            "isRecent": False,
+                        },
+                        {
+                            "path": "README.md",
+                            "displayName": "README.md",
+                            "uri": f"{ws_uri}/README.md",
+                            "isDirectory": False,
+                            "isRecent": False,
+                        },
+                    ]
+                    def _matches(entry: dict) -> bool:
+                        if not q:
+                            return True
+                        return q in entry["path"].lower() or q in entry["displayName"].lower()
+
+                    self._send_json(
+                        200,
+                        {
+                            "recentFiles": [e for e in recent_pool if _matches(e)],
+                            "files": [e for e in other_pool if _matches(e)],
+                        },
+                    )
+                    return
+
                 if method == "SearchAllConversations":
                     outer_state.record(method, req)
                     q = (req.get("query") or "").lower()

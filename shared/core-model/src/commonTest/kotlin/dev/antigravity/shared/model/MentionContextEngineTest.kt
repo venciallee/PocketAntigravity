@@ -140,4 +140,44 @@ class MentionContextEngineTest {
         assertEquals(ComposerAttachmentChip.Kind.PLUGIN_MENTION, pluginChip.kind)
         assertEquals("plugin://swarm", pluginChip.targetUri)
     }
+
+    @Test
+    fun addContextTriggersAndGoogleDrivePluginDetection() {
+        assertEquals("@", MentionContextEngine.appendMentionTrigger(""))
+        assertEquals("Fix bug @", MentionContextEngine.appendMentionTrigger("Fix bug"))
+        assertEquals("Fix bug @", MentionContextEngine.appendMentionTrigger("Fix bug "))
+        assertEquals("Fix bug @", MentionContextEngine.appendMentionTrigger("Fix bug @"))
+        assertEquals("@drive:", MentionContextEngine.appendMentionTrigger("", token = "@drive:"))
+        assertEquals("Check @drive:", MentionContextEngine.appendMentionTrigger("Check", token = "@drive:"))
+
+        assertEquals("/", MentionContextEngine.prepareSlashTriggerDraft(""))
+        assertEquals("/", MentionContextEngine.prepareSlashTriggerDraft("   "))
+        assertEquals("/pl", MentionContextEngine.prepareSlashTriggerDraft("/pl"))
+        assertEquals("/plan /", MentionContextEngine.prepareSlashTriggerDraft("/plan "))
+        assertNull(MentionContextEngine.prepareSlashTriggerDraft("Fix auth timeout"))
+
+        val disabledDrive = PluginCatalogItem(
+            id = "antigravity-plugins-official/plugin/gdrive",
+            name = "Google Drive",
+            summary = "Search, upload, download, and share files.",
+            isInstalled = true,
+            isEnabled = false,
+            directoryName = "gdrive",
+        )
+        assertTrue(MentionContextEngine.isGoogleDrivePlugin(disabledDrive))
+        assertFalse(MentionContextEngine.hasGoogleDrivePluginEnabled(listOf(disabledDrive)))
+
+        val enabledDrive = disabledDrive.copy(isEnabled = true)
+        assertTrue(MentionContextEngine.hasGoogleDrivePluginEnabled(listOf(enabledDrive)))
+
+        val unrelated = PluginCatalogItem(
+            id = "plugin-github",
+            name = "GitHub",
+            summary = "PRs and Issues",
+            isInstalled = true,
+            isEnabled = true,
+        )
+        assertFalse(MentionContextEngine.isGoogleDrivePlugin(unrelated))
+        assertFalse(MentionContextEngine.hasGoogleDrivePluginEnabled(listOf(unrelated)))
+    }
 }

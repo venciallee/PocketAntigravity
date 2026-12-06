@@ -5384,6 +5384,347 @@ class AndroidInteractiveE2eTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun atc65_addContextLiveWebParityDesktopAndCloudEndToEnd() {
+        val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val drivePluginEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sentPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var prev3 = 0
+                            var prev2 = 0
+                            var prev1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                                    break
+                                }
+                                prev3 = prev2
+                                prev2 = prev1
+                                prev1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
+                            val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            val bodyBuffer = java.io.ByteArrayOutputStream()
+                            if (contentLength > 0) {
+                                var remaining = contentLength
+                                val buf = ByteArray(minOf(remaining, 4096))
+                                while (remaining > 0) {
+                                    val read = input.read(buf, 0, minOf(remaining, buf.size))
+                                    if (read <= 0) break
+                                    bodyBuffer.write(buf, 0, read)
+                                    remaining -= read
+                                }
+                            }
+                            val reqBody = bodyBuffer.toString("UTF-8")
+
+                            val bodyText = when {
+                                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"}}"""
+                                path.endsWith("/GetWorkspaceInfos") -> """
+                                    {
+                                      "workspaceInfos": [
+                                        {
+                                          "workspaceUri": "file:///Users/dev/ledger-svc",
+                                          "gitBranch": "main",
+                                          "indexedFiles": ["internal/middleware/ratelimit.go", "internal/middleware/"]
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/GetAllCascadeTrajectories") -> """
+                                    {
+                                      "trajectorySummaries": {
+                                        "cas-existing-auth": {
+                                          "summary": "Idempotency keys for payouts",
+                                          "stepCount": 2,
+                                          "status": "CASCADE_RUN_STATUS_DONE",
+                                          "lastModifiedTime": "2026-11-11T09:00:00Z",
+                                          "workspaces": [
+                                            {"workspaceFolderAbsoluteUri": "file:///Users/dev/ledger-svc", "gitBranch": "main"}
+                                          ]
+                                        }
+                                      }
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/GetCascadeTrajectorySteps") -> """{"steps":[]}"""
+                                path.endsWith("/SearchWorkspaceFiles") -> {
+                                    searchCalls.incrementAndGet()
+                                    """
+                                    {
+                                      "recentFiles": [
+                                        {
+                                          "path": "internal/middleware/ratelimit.go",
+                                          "displayName": "ratelimit.go",
+                                          "uri": "file:///Users/dev/ledger-svc/internal/middleware/ratelimit.go",
+                                          "isDirectory": false,
+                                          "isRecent": true
+                                        }
+                                      ],
+                                      "files": [
+                                        {
+                                          "path": "internal/middleware/",
+                                          "displayName": "middleware/",
+                                          "uri": "file:///Users/dev/ledger-svc/internal/middleware/",
+                                          "isDirectory": true,
+                                          "isRecent": false
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                }
+                                path.endsWith("/GetAllPlugins") -> {
+                                    val driveEnabled = drivePluginEnabled.get()
+                                    """
+                                    {
+                                      "plugins": [
+                                        {
+                                          "id": "antigravity-plugins-official/plugin/github",
+                                          "name": "GitHub",
+                                          "path": "/Users/dev/.gemini/config/plugins/github",
+                                          "description": "PRs and Issues",
+                                          "isEnabled": true,
+                                          "disabled": false,
+                                          "isGlobal": true,
+                                          "rules": [{"name": "go-style.md", "description": "Use explicit errors"}],
+                                          "skills": [{"name": "go-testing", "description": "Table-driven Go tests"}]
+                                        },
+                                        {
+                                          "id": "antigravity-plugins-official/plugin/gdrive",
+                                          "name": "Google Drive",
+                                          "path": "/Users/dev/.gemini/config/plugins/gdrive",
+                                          "description": "Search, upload, download, and share files.",
+                                          "isEnabled": $driveEnabled,
+                                          "disabled": ${!driveEnabled},
+                                          "isGlobal": true
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                }
+                                path.endsWith("/StartCascade") -> """{"cascadeId":"cas-e2e-live-1"}"""
+                                path.endsWith("/SendUserCascadeMessage") -> {
+                                    sentPayloads.add(reqBody)
+                                    """{"ok":true}"""
+                                }
+                                path.endsWith("/ListProjects") -> """{"projects":[]}"""
+                                else -> """{}"""
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+            kotlinx.coroutines.runBlocking {
+                coordinator.refreshCustomizations(workspaceUri = null)
+            }
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Desktop Home: '+' opens Add Context overlay with Web-parity items (incl. Photos, Device Files, Files, Folder, Mentions, Actions, Browser, Drive [Set up])
+            composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-photos").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-device-file").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-files").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-folder").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-mentions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-actions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-browser").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed()
+
+            // 2. Drill into live Files picker -> SearchWorkspaceFiles RPC -> select file -> Add to message
+            composeRule.onNodeWithTag("ctx-menu-files").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                searchCalls.get() >= 1 &&
+                    composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/ratelimit.go")
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("context-candidate-file:internal/middleware/ratelimit.go").performClick()
+            composeRule.onNodeWithTag("btn-add-context-apply").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION &&
+                        it.targetUri?.contains("internal/middleware/ratelimit.go") == true
+                },
+            )
+
+            // 3. Drill into live Folder picker -> select directory -> Add to message
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-folder").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("context-candidate-file:internal/middleware/").performClick()
+            composeRule.onNodeWithTag("btn-add-context-apply").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER &&
+                        it.targetUri?.contains("internal/middleware/") == true
+                },
+            )
+
+            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup (with Google Drive row) -> select Conversation
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-mentions").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-row-conv:cas-existing-auth").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.CONVERSATION_MENTION &&
+                        it.targetUri == "cas-existing-auth"
+                },
+            )
+
+            // 5. Tap Actions -> closes popover, inserts '/', opens floating SlashCommandAutocompletePopup -> select /plan
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-actions").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            // 6. Tap Browser -> activates removable /browser workflow pill
+            composeRule.onNodeWithTag("btn-add-context").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-browser").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-workflow-chip").assertIsDisplayed()
+
+            // 7. Send -> verifies real SendUserCascadeMessage payload carries /browser + file + folder + conversation mention
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Inspect staging")
+            composeRule.onNodeWithTag("btn-home-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            val sentJson = sentPayloads.first()
+            assertTrue(sentJson.contains("/browser Inspect staging"), "Expected /browser prefix in payload: $sentJson")
+            assertTrue(sentJson.contains("internal/middleware/ratelimit.go"), "Expected @file URI in payload: $sentJson")
+            assertTrue(sentJson.contains("internal/middleware/"), "Expected @folder URI in payload: $sentJson")
+            assertTrue(sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"), "Expected typed conversation mention in payload: $sentJson")
+
+            // 8. Inside Chat: Drive [Set up] navigates directly to Global Customizations (never empty picker)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertDoesNotExist()
+            composeRule.onNodeWithTag("rules-skills-screen").assertIsDisplayed()
+            composeRule.onNodeWithTag("customizations-title").assertIsDisplayed()
+
+            // 8b. Navigate back to Chat, enable Google Drive plugin on host -> refresh -> tapping Drive inserts '@drive:' directly
+            composeRule.onNodeWithTag("btn-back").performClick()
+            composeRule.waitForIdle()
+            drivePluginEnabled.set(true)
+            kotlinx.coroutines.runBlocking {
+                coordinator.refreshCustomizations(workspaceUri = null)
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.chatState.value.draftInputText.contains("@drive:"),
+                "Enabled Google Drive plugin must insert @drive: into composer draft, got: ${coordinator.chatState.value.draftInputText}",
+            )
+
+            // 9. Cloud session parity: Files, Folder, and Drive are hidden in Cloud Add Context
+            coordinator.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+
+            // Navigate back to Home from Chat
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-photos").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-device-file").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-mentions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-actions").assertIsDisplayed()
+            composeRule.onNodeWithTag("ctx-menu-browser").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-files").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-folder").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-drive").fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
 }
 
 

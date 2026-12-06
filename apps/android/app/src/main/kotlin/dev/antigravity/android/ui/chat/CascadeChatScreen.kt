@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
@@ -215,6 +216,10 @@ fun CascadeChatScreen(
     onOpenSideQuestion: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
     onOpenVoiceMode: () -> Unit,
+    onOpenCustomizations: () -> Unit = {},
+    mentionTriggerNonce: Int = 0,
+    slashTriggerNonce: Int = 0,
+    forceSlashPopupNonce: Int = 0,
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit,
     onRetryLoadSteps: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -392,10 +397,34 @@ fun CascadeChatScreen(
     }
 
     var isSlashPopupDismissed by remember(activeCascadeId) { mutableStateOf(false) }
+    var isSlashPopupForced by remember(activeCascadeId) { mutableStateOf(false) }
     var isMentionPopupDismissed by remember(activeCascadeId) { mutableStateOf(false) }
     var mentionBrowseFilter by remember(activeCascadeId) { mutableStateOf<dev.antigravity.shared.model.MentionBrowseCategory?>(null) }
     var mentionHostSearchResult by remember(activeCascadeId) { mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty) }
     var isSearchingMentionHostFiles by remember(activeCascadeId) { mutableStateOf(false) }
+    val isGoogleDriveEnabled = remember(settingsState.customizations.plugins) {
+        dev.antigravity.shared.model.MentionContextEngine.hasGoogleDrivePluginEnabled(settingsState.customizations.plugins)
+    }
+
+    LaunchedEffect(mentionTriggerNonce) {
+        if (mentionTriggerNonce > 0) {
+            isMentionPopupDismissed = false
+            isSlashPopupForced = false
+        }
+    }
+    LaunchedEffect(slashTriggerNonce) {
+        if (slashTriggerNonce > 0) {
+            isSlashPopupDismissed = false
+            isMentionPopupDismissed = true
+        }
+    }
+    LaunchedEffect(forceSlashPopupNonce) {
+        if (forceSlashPopupNonce > 0) {
+            isSlashPopupDismissed = false
+            isMentionPopupDismissed = true
+            isSlashPopupForced = true
+        }
+    }
 
     fun handleChatClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
@@ -1108,6 +1137,7 @@ fun CascadeChatScreen(
                         voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
                         isSlashPopupDismissed = false
+                        isSlashPopupForced = false
                         isMentionPopupDismissed = false
                     },
                     chips = workspaceState.attachedComposerChips,
@@ -2114,6 +2144,7 @@ fun CascadeChatScreen(
             val chatSlashMatches = remember(
                 chatState.draftInputText,
                 isSlashPopupDismissed,
+                isSlashPopupForced,
                 resolvedIsCloud,
                 isBrandNewEmpty,
                 settingsState.customizations,
@@ -2123,6 +2154,12 @@ fun CascadeChatScreen(
             ) {
                 if (isSlashPopupDismissed) {
                     emptyList()
+                } else if (isSlashPopupForced) {
+                    coordinator.filteredSlashCommands(
+                        draft = "/",
+                        isRemoteAgent = resolvedIsCloud,
+                        isNewConversation = isBrandNewEmpty,
+                    )
                 } else {
                     coordinator.filteredSlashCommands(
                         draft = chatState.draftInputText,
@@ -2193,12 +2230,16 @@ fun CascadeChatScreen(
                 SlashCommandAutocompletePopup(
                     commands = chatSlashMatches,
                     onSelectCommand = { cmd ->
+                        isSlashPopupForced = false
                         if (!handleChatClientSlashAction(cmd)) {
                             val updated = SlashCommandItem.applySelection(cmd, chatState.draftInputText)
                             coordinator.chatStore.setDraftInputText(updated)
                         }
                     },
-                    onDismiss = { isSlashPopupDismissed = true },
+                    onDismiss = {
+                        isSlashPopupDismissed = true
+                        isSlashPopupForced = false
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -2220,6 +2261,22 @@ fun CascadeChatScreen(
                         coordinator.workspaceStore.addComposerChip(chip)
                         val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
                         coordinator.chatStore.setDraftInputText(updated)
+                    },
+                    isGoogleDriveEnabled = isGoogleDriveEnabled,
+                    onSelectGoogleDrive = {
+                        if (isGoogleDriveEnabled) {
+                            val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
+                            coordinator.chatStore.setDraftInputText(
+                                dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                    base,
+                                    token = "@drive:",
+                                ),
+                            )
+                            isMentionPopupDismissed = false
+                        } else {
+                            isMentionPopupDismissed = true
+                            onOpenCustomizations()
+                        }
                     },
                     onDismiss = { isMentionPopupDismissed = true },
                     modifier = Modifier
@@ -4867,10 +4924,10 @@ private fun ChatComposerCard(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (workflowName.equals("automation", ignoreCase = true)) {
-                                        Icons.Rounded.Schedule
-                                    } else {
-                                        Icons.Rounded.AutoAwesome
+                                    imageVector = when (workflowName.lowercase()) {
+                                        "automation" -> Icons.Rounded.Schedule
+                                        "browser" -> Icons.Rounded.Public
+                                        else -> Icons.Rounded.AutoAwesome
                                     },
                                     contentDescription = null,
                                     tint = colors.inkSecondary,

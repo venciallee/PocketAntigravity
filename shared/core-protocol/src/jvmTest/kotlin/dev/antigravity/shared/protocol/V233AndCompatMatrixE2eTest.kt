@@ -170,6 +170,14 @@ class V233AndCompatMatrixE2eTest {
             val hits = client.searchAllConversations("rate limiter")
             assertTrue(hits.isNotEmpty())
 
+            val fileSearch = client.searchWorkspaceFiles(
+                query = "",
+                workspaceUri = "file:///Users/dev/code/ledger-svc",
+            )
+            assertFalse(fileSearch.isHostUnsupported)
+            assertTrue(fileSearch.files.any { it.path == "internal/middleware/ratelimit.go" && !it.isDirectory && it.isRecent })
+            assertTrue(fileSearch.files.any { it.path == "internal/middleware/" && it.isDirectory })
+
             val createdAuto = client.createAutomation("Every weekday at 9, audit dependencies", "ledger-svc")
             assertTrue(createdAuto.id.isNotBlank())
             client.setAutomationPaused(createdAuto.id, paused = true)

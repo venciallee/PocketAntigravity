@@ -16,12 +16,26 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var summariesMap: [String: [String: Any]] = [:]
     private var createdCounter = 0
     private var recordedFeedbackEvents: [[String: String]] = []
+    private var recordedSentMessages: [[String: Any]] = []
     private var automationsRefreshCount = 0
+    private var searchWorkspaceFilesCount = 0
 
     func automationsRefreshRequestCount() -> Int {
         lock.lock()
         defer { lock.unlock() }
         return automationsRefreshCount
+    }
+
+    func searchWorkspaceFilesRequestCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return searchWorkspaceFilesCount
+    }
+
+    func sentMessagesSnapshot() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedSentMessages
     }
 
     func feedbackEventsSnapshot() -> [[String: String]] {
@@ -501,6 +515,71 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let endIdx = min(allSteps.count, max(startIdx, (jsonBody["endIndex"] as? Int) ?? allSteps.count))
             let slice = startIdx < endIdx ? Array(allSteps[startIdx..<endIdx]) : []
             responseDict = ["steps": slice]
+        } else if path.hasSuffix("/SearchWorkspaceFiles") {
+            searchWorkspaceFilesCount += 1
+            let q = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let baseUri = wsUri.hasPrefix("file://") ? wsUri : "file:///\(wsUri)"
+            let recentPool: [[String: Any]] = [
+                [
+                    "path": "internal/tag/manager.go",
+                    "displayName": "manager.go",
+                    "uri": "\(baseUri)/internal/tag/manager.go",
+                    "isDirectory": false,
+                    "isRecent": true
+                ]
+            ]
+            let otherPool: [[String: Any]] = [
+                [
+                    "path": "internal/tag/",
+                    "displayName": "tag/",
+                    "uri": "\(baseUri)/internal/tag/",
+                    "isDirectory": true,
+                    "isRecent": false
+                ],
+                [
+                    "path": "README.md",
+                    "displayName": "README.md",
+                    "uri": "\(baseUri)/README.md",
+                    "isDirectory": false,
+                    "isRecent": false
+                ]
+            ]
+            let matches: ([String: Any]) -> Bool = { entry in
+                if q.isEmpty { return true }
+                let p = ((entry["path"] as? String) ?? "").lowercased()
+                let d = ((entry["displayName"] as? String) ?? "").lowercased()
+                return p.contains(q) || d.contains(q)
+            }
+            responseDict = [
+                "recentFiles": recentPool.filter(matches),
+                "files": otherPool.filter(matches)
+            ]
+        } else if path.hasSuffix("/GetAllPlugins") {
+            responseDict = [
+                "plugins": [
+                    [
+                        "id": "antigravity-plugins-official/plugin/github",
+                        "name": "GitHub",
+                        "path": "/Users/dev/.gemini/config/plugins/github",
+                        "description": "PRs and Issues",
+                        "isEnabled": true,
+                        "disabled": false,
+                        "isGlobal": true,
+                        "rules": [["name": "swift-style.md", "description": "Strict Swift 6 concurrency"]],
+                        "skills": [["name": "go-testing", "description": "Table-driven Go tests"]]
+                    ],
+                    [
+                        "id": "antigravity-plugins-official/plugin/gdrive",
+                        "name": "Google Drive",
+                        "path": "/Users/dev/.gemini/config/plugins/gdrive",
+                        "description": "Search, upload, download, and share files.",
+                        "isEnabled": false,
+                        "disabled": true,
+                        "isGlobal": true
+                    ]
+                ]
+            ]
         } else if path.hasSuffix("/ListAutomations") {
             automationsRefreshCount += 1
             responseDict = ["automations": []]
@@ -529,6 +608,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             trajectoriesByCascadeId[newId] = []
             responseDict = ["cascadeId": newId]
         } else if path.hasSuffix("/SendUserCascadeMessage") {
+            recordedSentMessages.append(jsonBody)
             let cid = (jsonBody["cascadeId"] as? String) ?? ""
             var promptText = (jsonBody["userResponse"] as? String) ?? ""
             if promptText.isEmpty,
@@ -2335,5 +2415,113 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// End-to-end simulator test verifying Antigravity-Web-aligned `+ Add Context` across
+    /// Files (live `SearchWorkspaceFiles`), Folder, Mentions (`@`), Actions (`/`), Browser (`/browser`),
+    /// Drive (`Set up` -> Global Customizations), and real `SendUserCascadeMessage` wire payload.
+    @MainActor
+    func testLiveAddContextWebParityEndToEnd() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let heroGreeting = app.descendants(matching: .any)["home-hero-greeting"].firstMatch
+        XCTAssertTrue(heroGreeting.waitForExistence(timeout: 12))
+
+        // 1. Open '+' Add Context live menu and verify all Desktop Web-parity items
+        let addContextButton = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(addContextButton.waitForExistence(timeout: 5))
+        addContextButton.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-files"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-drive"].exists)
+
+        // 2. Drill into Files -> live SearchWorkspaceFiles -> select manager.go -> Add to message
+        app.buttons["ctx-menu-files"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-workspace-picker"].waitForExistence(timeout: 5))
+        let fileRow = app.buttons["ctx-row-file:internal/tag/manager.go"].firstMatch
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles file row must appear in Files picker")
+        fileRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+        XCTAssertGreaterThanOrEqual(server.searchWorkspaceFilesRequestCount(), 1)
+
+        // 3. Drill into Folder -> select internal/tag/ -> Add to message
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-folder"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-folder"].tap()
+        let folderRow = app.buttons["ctx-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Live SearchWorkspaceFiles directory row must appear in Folder picker")
+        folderRow.tap()
+        app.buttons["btn-add-to-message"].tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
+
+        // 4. Tap Mentions -> closes sheet & opens floating composer-mention-popup with Google Drive row -> select Conversation
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-mentions"].tap()
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 6), "Tapping Mentions must open live floating @ mention popup")
+        let convRow = app.buttons["mention-row-conv:cid-arch-research"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 5), "Live @ mention popup must list real conversation candidates")
+        convRow.tap()
+        XCTAssertTrue(waitForNonExistence(mentionPopup, timeout: 4))
+
+        // 4b. Tap Actions -> closes sheet & opens floating composer-slash-popup -> select /plan
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-actions"].tap()
+        let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 6), "Tapping Actions must open live floating / slash command popup")
+        let planItem = app.buttons["composer-slash-item-plan"].firstMatch
+        XCTAssertTrue(planItem.waitForExistence(timeout: 4))
+        planItem.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4))
+
+        // 5. Tap Browser -> attaches removable /browser workflow pill
+        addContextButton.tap()
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].waitForExistence(timeout: 5))
+        app.buttons["ctx-menu-browser"].tap()
+        XCTAssertTrue(app.buttons["composer-workflow-chip"].waitForExistence(timeout: 5), "Tapping Browser must attach /browser workflow pill")
+
+        // 6. Send message -> assert real SendUserCascadeMessage RPC received /browser + /plan + file + folder + conversation mention
+        let sendButton = app.buttons["composer-btn-send"].firstMatch
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
+        sendButton.tap()
+
+        let deadline = Date().addingTimeInterval(8.0)
+        while server.sentMessagesSnapshot().isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+        let sent = server.sentMessagesSnapshot()
+        XCTAssertFalse(sent.isEmpty, "Sending with attached Add Context chips must dispatch SendUserCascadeMessage")
+        if let firstBody = sent.first,
+           let jsonData = try? JSONSerialization.data(withJSONObject: firstBody),
+           let jsonText = String(data: jsonData, encoding: .utf8) {
+            XCTAssertTrue(jsonText.contains("/browser") && jsonText.contains("/plan"), "Payload must carry /browser + /plan: \(jsonText)")
+            XCTAssertTrue(jsonText.contains("internal/tag/manager.go"), "Payload must carry selected file URI: \(jsonText)")
+            XCTAssertTrue(jsonText.contains("internal/tag/"), "Payload must carry selected folder URI: \(jsonText)")
+            XCTAssertTrue(jsonText.contains("cid-arch-research"), "Payload must carry typed conversation mention: \(jsonText)")
+        }
+
+        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations
+        let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
+        XCTAssertTrue(chatAddContext.waitForExistence(timeout: 6))
+        chatAddContext.tap()
+        let driveRow = app.buttons["ctx-menu-drive"].firstMatch
+        XCTAssertTrue(driveRow.waitForExistence(timeout: 5))
+        driveRow.tap()
+        XCTAssertTrue(
+            waitForTextContaining("Customizations", in: app, timeout: 6) || waitForTextContaining("自定义", in: app, timeout: 6),
+            "Tapping Drive [Set up] must navigate to Global Customizations"
+        )
     }
 }

@@ -20,8 +20,10 @@ public struct MentionAutocompletePopupView: View {
     public var activeBrowseFilter: MentionBrowseCategory?
     public var language: AppLanguage
     public var maxHeight: CGFloat
+    public var isGoogleDriveEnabled: Bool
     public var onSelectBrowseFilter: (MentionBrowseCategory?) -> Void
     public var onSelectCandidate: (ContextCandidateItem) -> Void
+    public var onSelectGoogleDrive: (() -> Void)?
     public var onDismiss: () -> Void
 
     @State private var measuredChromeHeight: CGFloat = 0
@@ -36,8 +38,10 @@ public struct MentionAutocompletePopupView: View {
         activeBrowseFilter: MentionBrowseCategory?,
         language: AppLanguage,
         maxHeight: CGFloat = 300,
+        isGoogleDriveEnabled: Bool = false,
         onSelectBrowseFilter: @escaping (MentionBrowseCategory?) -> Void,
         onSelectCandidate: @escaping (ContextCandidateItem) -> Void,
+        onSelectGoogleDrive: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.query = query
@@ -48,8 +52,10 @@ public struct MentionAutocompletePopupView: View {
         self.activeBrowseFilter = activeBrowseFilter
         self.language = language
         self.maxHeight = maxHeight
+        self.isGoogleDriveEnabled = isGoogleDriveEnabled
         self.onSelectBrowseFilter = onSelectBrowseFilter
         self.onSelectCandidate = onSelectCandidate
+        self.onSelectGoogleDrive = onSelectGoogleDrive
         self.onDismiss = onDismiss
     }
 
@@ -95,15 +101,25 @@ public struct MentionAutocompletePopupView: View {
         return total
     }
 
+    private var showsGoogleDriveRow: Bool {
+        guard !isCloudSession, onSelectGoogleDrive != nil else { return false }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            return "drive".hasPrefix(q) || "gdrive".hasPrefix(q) || "google drive".contains(q)
+        }
+        return activeBrowseFilter == nil || activeBrowseFilter == .plugins
+    }
+
     private var estimatedContentHeight: CGFloat {
         let nonEmptySections = [
             !recentFiles.isEmpty,
             !otherFiles.isEmpty,
             !rules.isEmpty,
             !conversations.isEmpty,
-            !plugins.isEmpty
+            !plugins.isEmpty,
+            showsGoogleDriveRow
         ].filter { $0 }.count
-        let totalRows = recentFiles.count + otherFiles.count + rules.count + conversations.count + plugins.count
+        let totalRows = recentFiles.count + otherFiles.count + rules.count + conversations.count + plugins.count + (showsGoogleDriveRow ? 1 : 0)
         let total = 12 + CGFloat(nonEmptySections) * 24 + CGFloat(totalRows) * 52
         return max(60, total)
     }
@@ -215,7 +231,7 @@ public struct MentionAutocompletePopupView: View {
                 }
             }
 
-            if candidates.isEmpty {
+            if candidates.isEmpty && !showsGoogleDriveRow {
                 Text(
                     isSearchingHostFiles
                         ? language.t("Searching workspace files…", "正在搜索主机文件…")
@@ -259,6 +275,10 @@ public struct MentionAutocompletePopupView: View {
                             ForEach(plugins) { item in
                                 candidateRow(item)
                             }
+                        }
+                        if showsGoogleDriveRow, let onSelectGoogleDrive {
+                            sectionHeader(language.t("Integrations", "扩展集成"))
+                            googleDriveRow(action: onSelectGoogleDrive)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -362,6 +382,45 @@ public struct MentionAutocompletePopupView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("mention-row-\(item.id)")
     }
+
+    private func googleDriveRow(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "externaldrive")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(isGoogleDriveEnabled ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkMuted)
+                    .frame(width: 20)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(language.t("Google Drive", "Google Drive"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isGoogleDriveEnabled ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                    Text(
+                        isGoogleDriveEnabled
+                            ? language.t("Search files with @drive: or paste Drive links", "使用 @drive: 搜索文件或直接粘贴 Drive 链接")
+                            : language.t("Install or enable the Google Drive plugin in Customizations to search with @drive:", "在自定义中安装并启用 Google Drive 插件后即可使用 @drive:")
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                    .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                if !isGoogleDriveEnabled {
+                    Text(language.t("Set up", "去配置"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("mention-row-google-drive")
+    }
 }
 
 /// Self-contained floating `@` mention autocomplete host shared across `AgentsHomeViewController`,
@@ -375,6 +434,7 @@ public struct ComposerMentionAutocompleteHostView: View {
     public var language: AppLanguage
     public var maxHeight: CGFloat
     public var onSelectCandidate: (ContextCandidateItem) -> Void
+    public var onSelectGoogleDrive: (() -> Void)?
     public var onDismiss: () -> Void
 
     @State private var mentionBrowseFilter: MentionBrowseCategory? = nil
@@ -390,6 +450,7 @@ public struct ComposerMentionAutocompleteHostView: View {
         language: AppLanguage,
         maxHeight: CGFloat = 300,
         onSelectCandidate: @escaping (ContextCandidateItem) -> Void,
+        onSelectGoogleDrive: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
@@ -400,6 +461,7 @@ public struct ComposerMentionAutocompleteHostView: View {
         self.language = language
         self.maxHeight = maxHeight
         self.onSelectCandidate = onSelectCandidate
+        self.onSelectGoogleDrive = onSelectGoogleDrive
         self.onDismiss = onDismiss
     }
 
@@ -415,6 +477,7 @@ public struct ComposerMentionAutocompleteHostView: View {
             hostSearchFiles: mentionHostSearchResult.files,
             browseFilter: mentionContext.isBareTrigger ? mentionBrowseFilter : nil
         )
+        let driveEnabled = MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins)
         MentionAutocompletePopupView(
             query: mentionContext.query,
             candidates: matches,
@@ -424,8 +487,10 @@ public struct ComposerMentionAutocompleteHostView: View {
             activeBrowseFilter: mentionBrowseFilter,
             language: language,
             maxHeight: maxHeight,
+            isGoogleDriveEnabled: driveEnabled,
             onSelectBrowseFilter: { mentionBrowseFilter = $0 },
             onSelectCandidate: onSelectCandidate,
+            onSelectGoogleDrive: onSelectGoogleDrive,
             onDismiss: onDismiss
         )
         .task(id: searchTaskKey) {
