@@ -2780,6 +2780,72 @@ final class AntigravityInteractiveUITests: XCTestCase {
         return element.exists && (element.value as? String) == expected
     }
 
+    /// Verifies that a single tap on blank space outside the composer immediately dismisses
+    /// keyboard focus on both Home and Chat without interfering with navigation or controls.
+    func testSingleTapBlankAreaDismissesKeyboardOnHomeAndChat() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let hostPill = app.buttons["host-switcher-pill"].firstMatch
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 8), "Home must appear on launch")
+
+        func hasKeyboardFocus(_ element: XCUIElement) -> Bool {
+            (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+        }
+
+        // 1. Home: focus composer, then single-tap blank hero area above composer -> focus/keyboard dismisses immediately
+        let homeInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        XCTAssertTrue(homeInput.waitForExistence(timeout: 6), "Home composer input must exist")
+        homeInput.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 4.0) { hasKeyboardFocus(homeInput) || app.keyboards.count > 0 },
+            "Tapping Home composer must focus text input"
+        )
+        let homeHadSoftwareKeyboard = app.keyboards.count > 0
+
+        let homeBlankSpot = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+        homeBlankSpot.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) {
+                !hasKeyboardFocus(homeInput) && (!homeHadSoftwareKeyboard || app.keyboards.count == 0)
+            },
+            "A single tap on Home blank area must immediately dismiss keyboard focus"
+        )
+
+        // 2. Open a live conversation via Sidebar and verify single-tap dismissal in Chat
+        let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
+        XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 5))
+        sidebarBtn.tap()
+        let convRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 6), "Sidebar must list conversation row")
+        convRow.tap()
+
+        let chatInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        XCTAssertTrue(chatInput.waitForExistence(timeout: 6), "Chat composer input must exist")
+        chatInput.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 4.0) { hasKeyboardFocus(chatInput) || app.keyboards.count > 0 },
+            "Tapping Chat composer must focus text input"
+        )
+        let chatHadSoftwareKeyboard = app.keyboards.count > 0
+
+        let chatBlankSpot = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+        chatBlankSpot.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) {
+                !hasKeyboardFocus(chatInput) && (!chatHadSoftwareKeyboard || app.keyboards.count == 0)
+            },
+            "A single tap on Chat blank transcript area must immediately dismiss keyboard focus"
+        )
+
+        // 3. Interactive controls in Chat remain immediately responsive on first tap
+        let backBtn = app.buttons["btn-back-sessions"].firstMatch
+        XCTAssertTrue(backBtn.waitForExistence(timeout: 4))
+        backBtn.tap()
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 5), "Back button must navigate to Home on first tap")
+    }
+
     private func scrollUntilHittable(
         _ element: XCUIElement,
         in app: XCUIApplication,

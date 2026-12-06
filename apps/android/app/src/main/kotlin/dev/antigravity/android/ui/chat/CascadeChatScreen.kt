@@ -153,6 +153,7 @@ import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.animateScrollToBottom
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.components.rememberIsLazyListContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
@@ -605,7 +606,11 @@ fun CascadeChatScreen(
             .background(colors.canvasObsidian),
         containerColor = colors.canvasObsidian,
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1254,6 +1259,41 @@ fun CascadeChatScreen(
                 chatState.activeSteps.isEmpty() &&
                 !hasFailedSend
 
+            val chatSlashMatches = remember(
+                chatState.draftInputText,
+                isSlashPopupDismissed,
+                resolvedIsCloud,
+                isBrandNewEmpty,
+                settingsState.customizations,
+                settingsState.hasLiveCustomizationsCatalog,
+                connectionState.hasPairedBackend,
+                connectionState.isConnected,
+            ) {
+                if (isSlashPopupDismissed) {
+                    emptyList()
+                } else {
+                    coordinator.filteredSlashCommands(
+                        draft = chatState.draftInputText,
+                        isRemoteAgent = resolvedIsCloud,
+                        isNewConversation = isBrandNewEmpty,
+                    )
+                }
+            }
+
+            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
+                if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
+                    null
+                } else {
+                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
+                }
+            }
+            val isChatAutocompleteOpen = chatSlashMatches.isNotEmpty() || chatMentionContext != null
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .antigravityDismissKeyboardOnTap(enabled = !isChatAutocompleteOpen),
+            ) {
             if (activePendingDraft != null && displayItems.isEmpty()) {
                 val isAutomationDraft = activePendingDraft.workflowCommand.equals("/automation", ignoreCase = true)
                 val hasAnotherOnlineLocalHost = pairedLocalHosts.any { host ->
@@ -1724,9 +1764,17 @@ fun CascadeChatScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
+                val chatFocusManager = LocalFocusManager.current
+                val chatKeyboardController = LocalSoftwareKeyboardController.current
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+                LaunchedEffect(isUserDragging) {
+                    if (isUserDragging) {
+                        chatFocusManager.clearFocus(force = false)
+                        chatKeyboardController?.hide()
+                    }
+                }
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
@@ -2137,6 +2185,7 @@ fun CascadeChatScreen(
                     testTag = "btn-scroll-to-bottom",
                 )
             }
+            }
 
             AnimatedVisibility(
                 visible = activeFloatingPillTitle != null,
@@ -2157,39 +2206,12 @@ fun CascadeChatScreen(
                 )
             }
 
-            val chatSlashMatches = remember(
-                chatState.draftInputText,
-                isSlashPopupDismissed,
-                resolvedIsCloud,
-                isBrandNewEmpty,
-                settingsState.customizations,
-                settingsState.hasLiveCustomizationsCatalog,
-                connectionState.hasPairedBackend,
-                connectionState.isConnected,
-            ) {
-                if (isSlashPopupDismissed) {
-                    emptyList()
-                } else {
-                    coordinator.filteredSlashCommands(
-                        draft = chatState.draftInputText,
-                        isRemoteAgent = resolvedIsCloud,
-                        isNewConversation = isBrandNewEmpty,
-                    )
-                }
-            }
-
             val effectiveMentionWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
                 ?: activePendingDraft?.workspaceUri?.takeIf { it.isNotBlank() }
                 ?: ""
             val effectiveMentionOriginUuid = activeSummary?.originInstanceUuid
                 ?: activePendingDraft?.originInstanceUuid
-            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
-                if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
-                    null
-                } else {
-                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
-                }
-            }
+
             LaunchedEffect(chatMentionContext?.query, effectiveMentionWorkspaceUri, resolvedIsCloud, effectiveMentionOriginUuid) {
                 val ctx = chatMentionContext
                 if (ctx == null || resolvedIsCloud) {

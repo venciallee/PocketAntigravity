@@ -471,6 +471,7 @@ public struct AgentsHomeViewController: View {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
+                .antigravityDismissKeyboardOnTap()
 
             GeometryReader { proxy in
                 let bottomDockReserve = max(
@@ -558,6 +559,7 @@ public struct AgentsHomeViewController: View {
                         Spacer(minLength: 16)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .antigravityDismissKeyboardOnTap(isEnabled: !isAutocompleteOpen)
                     .padding(.bottom, bottomDockReserve)
 
                     // Foreground Layer: Floating `/` Slash or `@` Mention Popup (above composer) + Banner + Docked Composer

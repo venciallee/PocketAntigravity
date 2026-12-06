@@ -13,7 +13,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -6449,6 +6451,71 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-project-picker")
                 .assertTextContains("demo-service", substring = true)
             composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73_singleTapBlankAreaDismissesKeyboardOnHomeAndChatWithoutBlockingClicks() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val hideCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val spyKeyboardController = object : androidx.compose.ui.platform.SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() {
+                hideCalls.incrementAndGet()
+            }
+        }
+        try {
+            composeRule.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalSoftwareKeyboardController provides spyKeyboardController,
+                ) {
+                    AntigravityAppRoot(
+                        coordinator = coordinator,
+                        initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Home: focus composer, then single-tap blank hero area -> clears focus & hides keyboard on first tap
+            composeRule.onNodeWithTag("home-composer-input").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
+
+            val hidesBeforeHomeTap = hideCalls.get()
+            composeRule.onNodeWithTag("home-hero-canvas").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Home blank hero area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeHomeTap,
+            )
+
+            // 2. Navigate to Chat via Sidebar and verify single-tap dismissal on Chat transcript
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
+
+            val hidesBeforeChatTap = hideCalls.get()
+            composeRule.onNodeWithTag("chat-steps-list").performTouchInput { click() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsNotFocused()
+            assertTrue(
+                "Single tap on Chat transcript area must invoke keyboard hide",
+                hideCalls.get() > hidesBeforeChatTap,
+            )
+
+            // 3. Interactive controls in Chat remain immediately responsive on first tap
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
