@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -92,7 +93,9 @@ fun AntigravityFileIcon(
     val density = LocalDensity.current
 
     Surface(
-        modifier = modifier.size(size),
+        modifier = modifier
+            .size(size)
+            .clearAndSetSemantics {},
         shape = RoundedCornerShape(cornerRadius),
         color = accentColor.copy(alpha = fillAlpha),
         border = BorderStroke(0.75.dp, accentColor.copy(alpha = borderAlpha)),
