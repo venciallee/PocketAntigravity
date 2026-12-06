@@ -147,6 +147,31 @@ public enum AntigravityTheme {
         light: RGB(white: 0.0, alpha: 0.06)
     )
     public static let surfaceSegmentedSelection = dynamicColor(dark: RGB(0x343640), light: RGB(0xFFFFFF))
+    /// Focused floating card surface & subtle rim for active selections sitting directly on a sheet canvas.
+    public static let surfaceSheetFloatingCard = dynamicColor(dark: RGB(0x23252B), light: RGB(0xFFFFFF))
+    public static let borderSheetFloatingCard = dynamicColor(
+        dark: RGB(white: 1.0, alpha: 0.11),
+        light: RGB(white: 0.0, alpha: 0.07)
+    )
+    /// Subtle low-contrast tile fill for compact secondary metrics (e.g., 2-column quota cards) on sheets.
+    public static let surfaceSheetMutedTile = dynamicColor(
+        dark: RGB(white: 1.0, alpha: 0.045),
+        light: RGB(white: 0.0, alpha: 0.04)
+    )
+    /// Flat single-layer thinking-effort / preset segmented strip tokens inside focused floating cards.
+    public static let surfaceEffortTrack = dynamicColor(
+        dark: RGB(white: 1.0, alpha: 0.055),
+        light: RGB(white: 0.0, alpha: 0.05)
+    )
+    public static let surfaceEffortSelection = dynamicColor(
+        dark: RGB(0x8DB8FF, alpha: 0.20),
+        light: RGB(0x2F66E8, alpha: 0.12)
+    )
+    public static let borderEffortSelection = dynamicColor(
+        dark: RGB(0x8DB8FF, alpha: 0.36),
+        light: RGB(0x2F66E8, alpha: 0.28)
+    )
+    public static let inkEffortSelection = dynamicColor(dark: RGB(0xC6DCFF), light: RGB(0x1E52CC))
     /// Unfilled track for horizontal quota progress bars inside sheets (clearly elevated above `surfaceSheet`).
     public static let surfaceProgressTrack = dynamicColor(dark: RGB(0x2C2D34), light: RGB(0xDCE1EC))
     public static let surfaceAmberTint = dynamicColor(
