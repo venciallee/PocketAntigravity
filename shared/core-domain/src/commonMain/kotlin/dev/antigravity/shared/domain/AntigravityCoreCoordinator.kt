@@ -1770,7 +1770,7 @@ public class AntigravityCoreCoordinator(
                                         }
 
                                         if (effectiveSteps.isNotEmpty() &&
-                                            (emittedUpdate.isSnapshotComplete ||
+                                            ((emittedUpdate.isSnapshotComplete && !stillRunningAfterFrame) ||
                                                 effectiveSteps.size != lastPersistedCount ||
                                                 (nowMs - lastPersistMs) >= 2_500L)
                                         ) {

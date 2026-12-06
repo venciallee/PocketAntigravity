@@ -36,9 +36,7 @@ public struct CascadeChatViewController: View {
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
-    @State private var chatDraftText: String
-    @State private var chatComposerHeight: CGFloat = 116
-    @State private var isChatMentionPopupDismissed: Bool = false
+    @State private var draftState: ChatDraftUIState
 
     public init(
         store: AntigravitySessionStore,
@@ -46,35 +44,13 @@ public struct CascadeChatViewController: View {
     ) {
         self.store = store
         self.onBack = onBack
+        let initialDraft: String
         if !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
-            self._chatDraftText = State(initialValue: store.composerDraftText)
+            initialDraft = store.composerDraftText
         } else {
-            self._chatDraftText = State(initialValue: store.composerDraftText.isEmpty ? "Use 1000/s instead — staging is smaller than prod." : store.composerDraftText)
+            initialDraft = store.composerDraftText.isEmpty ? "Use 1000/s instead — staging is smaller than prod." : store.composerDraftText
         }
-    }
-
-    private var activeChatSlashCommands: [SlashCommandItem] {
-        guard !store.isSlashPopupDismissedManually else { return [] }
-        return store.filteredSlashCommands(
-            for: chatDraftText,
-            isRemoteOverride: isActiveSessionCloud,
-            isNewConversation: activePendingDraft != nil
-        )
-    }
-
-    private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
-        if cmd.executionKind == .clientAction {
-            chatDraftText = ""
-            store.composerDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
-            _ = store.executeImmediateSlashClientAction(cmd)
-            return
-        }
-        let updated = SlashCommandItem.applySelection(cmd, toDraft: chatDraftText)
-        chatDraftText = updated
-        store.composerDraftText = updated
+        self._draftState = State(initialValue: ChatDraftUIState(draftText: initialDraft))
     }
 
     private var activeChatMentionWorkspaceUri: String {
@@ -85,24 +61,6 @@ public struct CascadeChatViewController: View {
             return ws
         }
         return store.selectedWorkspaceUri
-    }
-
-    private var activeChatMentionContext: MentionMatchContext? {
-        guard !isChatMentionPopupDismissed, activeChatSlashCommands.isEmpty else { return nil }
-        return MentionAutocompleteEngine.activeMentionContext(in: chatDraftText)
-    }
-
-    private func handleChatMentionSelection(_ candidate: ContextCandidateItem) {
-        let chip = MentionAutocompleteEngine.toAttachmentChip(
-            candidate: candidate,
-            workspaceUri: activeChatMentionWorkspaceUri
-        )
-        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
-            store.composerAttachments.append(chip)
-        }
-        let updated = MentionAutocompleteEngine.applySelection(toDraft: chatDraftText)
-        chatDraftText = updated
-        store.composerDraftText = updated
     }
 
     private var isStaticESDDFixtureView: Bool {
@@ -482,9 +440,6 @@ public struct CascadeChatViewController: View {
             ? Array(allDisplayItems.suffix(visibleTailLimit))
             : allDisplayItems
         let floatingPill = floatingHistoryLoadingPillState
-        let chatSlashMatches = activeChatSlashCommands
-        let chatMentionContext = activeChatMentionContext
-        let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
 
         VStack(spacing: 0) {
             chatTopNavigationBar
@@ -501,11 +456,6 @@ public struct CascadeChatViewController: View {
             }
 
             GeometryReader { chatProxy in
-                let popupMaxHeight = min(
-                    340,
-                    max(120, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
-                )
-
                 ZStack(alignment: .bottom) {
                     VStack(spacing: 0) {
                         ScrollViewReader { scrollProxy in
@@ -901,84 +851,37 @@ public struct CascadeChatViewController: View {
                 }
             }
 
-                        // Docked Bottom Composer (optional Draft Project/Host Selector + Composer Card)
-                        VStack(spacing: 0) {
+                        // Docked Bottom Composer (isolated in child view so typing never invalidates the message list)
+                        CascadeComposerDockSection(
+                            store: store,
+                            draftState: draftState,
+                            isActiveSessionCloud: isActiveSessionCloud,
+                            isSendBlocked: isPendingDraftSendBlocked
+                        ) {
                             if let draft = activePendingDraft {
                                 draftTargetSelectorBar(draft: draft)
                                     .padding(.horizontal, 14)
                                     .padding(.top, 6)
                                     .padding(.bottom, 2)
                             }
-
-                            ChatComposerView(
-                                store: store,
-                                isRemoteSessionOverride: isActiveSessionCloud,
-                                externalDraftText: $chatDraftText,
-                                presentsInlineSlashPopup: false,
-                                presentsInlineMentionPopup: false,
-                                isSendBlocked: isPendingDraftSendBlocked
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.top, 4)
-                            .padding(.bottom, 8)
-                        }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                            if newHeight > 1, abs(chatComposerHeight - newHeight) > 1 {
-                                chatComposerHeight = newHeight
-                            }
                         }
                     }
 
-                    if !chatSlashMatches.isEmpty {
-                        SlashCommandAutocompletePopupView(
-                            commands: chatSlashMatches,
-                            language: lang,
-                            maxHeight: popupMaxHeight,
-                            onSelect: { cmd in
-                                handleChatSlashSelection(cmd)
-                            },
-                            onDismiss: {
-                                store.isSlashPopupDismissedManually = true
-                            }
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else if let mentionContext = chatMentionContext {
-                        ComposerMentionAutocompleteHostView(
-                            store: store,
-                            mentionContext: mentionContext,
-                            isCloudSession: isActiveSessionCloud,
-                            workspaceUri: activeChatMentionWorkspaceUri,
-                            instanceUuidOverride: activePendingDraft?.originInstanceUuid ?? store.activeSummary?.originInstanceUuid,
-                            language: lang,
-                            maxHeight: popupMaxHeight,
-                            onSelectCandidate: { candidate in
-                                handleChatMentionSelection(candidate)
-                            },
-                            onDismiss: {
-                                isChatMentionPopupDismissed = true
-                            }
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                    CascadeAutocompleteOverlay(
+                        store: store,
+                        draftState: draftState,
+                        isActiveSessionCloud: isActiveSessionCloud,
+                        isNewConversation: activePendingDraft != nil,
+                        workspaceUri: activeChatMentionWorkspaceUri,
+                        instanceUuidOverride: activePendingDraft?.originInstanceUuid ?? store.activeSummary?.originInstanceUuid,
+                        lang: lang,
+                        containerHeight: chatProxy.size.height
+                    )
                 }
                 .frame(width: chatProxy.size.width, height: chatProxy.size.height)
-                .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        .onChange(of: chatDraftText) { _, _ in
-            store.isSlashPopupDismissedManually = false
-            isChatMentionPopupDismissed = false
-        }
-        .onChange(of: store.composerDraftText) { _, newValue in
-            if chatDraftText != newValue {
-                chatDraftText = newValue
-            }
-        }
         .onChange(of: store.isCascadeStreaming) { _, streaming in
             if streaming {
                 isTurnStopped = false
@@ -1013,7 +916,7 @@ public struct CascadeChatViewController: View {
         }
         .task(id: store.activeCascadeId) {
             isTurnStopped = false
-            isChatMentionPopupDismissed = false
+            draftState.isMentionPopupDismissed = false
             pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
@@ -2205,5 +2108,161 @@ private struct RevertConfirmationSheetView: View {
         case .delete: return AntigravityTheme.statusError
         case .modify, .unspecified: return AntigravityTheme.accentPeriwinkle
         }
+    }
+}
+
+/// Isolated draft/composer UI state so typing and composer-height adjustments never invalidate
+/// `CascadeChatViewController.body` or trigger full message-list diffing.
+@MainActor
+@Observable
+private final class ChatDraftUIState {
+    var draftText: String
+    var composerHeight: CGFloat = 116
+    var isMentionPopupDismissed: Bool = false
+
+    init(draftText: String) {
+        self.draftText = draftText
+    }
+}
+
+private struct CascadeComposerDockSection<Header: View>: View {
+    @Bindable var store: AntigravitySessionStore
+    @Bindable var draftState: ChatDraftUIState
+    let isActiveSessionCloud: Bool
+    let isSendBlocked: Bool
+    @ViewBuilder let header: () -> Header
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header()
+
+            ChatComposerView(
+                store: store,
+                isRemoteSessionOverride: isActiveSessionCloud,
+                externalDraftText: $draftState.draftText,
+                presentsInlineSlashPopup: false,
+                presentsInlineMentionPopup: false,
+                isSendBlocked: isSendBlocked
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            if newHeight > 1, abs(draftState.composerHeight - newHeight) > 1 {
+                draftState.composerHeight = newHeight
+            }
+        }
+        .onChange(of: draftState.draftText) { _, _ in
+            store.isSlashPopupDismissedManually = false
+            draftState.isMentionPopupDismissed = false
+        }
+        .onChange(of: store.composerDraftText) { _, newValue in
+            if draftState.draftText != newValue {
+                draftState.draftText = newValue
+            }
+        }
+    }
+}
+
+private struct CascadeAutocompleteOverlay: View {
+    @Bindable var store: AntigravitySessionStore
+    let draftState: ChatDraftUIState
+    let isActiveSessionCloud: Bool
+    let isNewConversation: Bool
+    let workspaceUri: String
+    let instanceUuidOverride: String?
+    let lang: AppLanguage
+    let containerHeight: CGFloat
+
+    private var activeChatSlashCommands: [SlashCommandItem] {
+        guard !store.isSlashPopupDismissedManually else { return [] }
+        return store.filteredSlashCommands(
+            for: draftState.draftText,
+            isRemoteOverride: isActiveSessionCloud,
+            isNewConversation: isNewConversation
+        )
+    }
+
+    private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
+        if cmd.executionKind == .clientAction {
+            draftState.draftText = ""
+            store.composerDraftText = ""
+            #if canImport(UIKit)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+            _ = store.executeImmediateSlashClientAction(cmd)
+            return
+        }
+        let updated = SlashCommandItem.applySelection(cmd, toDraft: draftState.draftText)
+        draftState.draftText = updated
+        store.composerDraftText = updated
+    }
+
+    private func activeChatMentionContext(slashMatchesEmpty: Bool) -> MentionMatchContext? {
+        guard !draftState.isMentionPopupDismissed, slashMatchesEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: draftState.draftText)
+    }
+
+    private func handleChatMentionSelection(_ candidate: ContextCandidateItem) {
+        let chip = MentionAutocompleteEngine.toAttachmentChip(
+            candidate: candidate,
+            workspaceUri: workspaceUri
+        )
+        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+            store.composerAttachments.append(chip)
+        }
+        let updated = MentionAutocompleteEngine.applySelection(toDraft: draftState.draftText)
+        draftState.draftText = updated
+        store.composerDraftText = updated
+    }
+
+    var body: some View {
+        let chatSlashMatches = activeChatSlashCommands
+        let chatMentionContext = activeChatMentionContext(slashMatchesEmpty: chatSlashMatches.isEmpty)
+        let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
+        let popupMaxHeight = min(
+            340,
+            max(120, containerHeight - max(draftState.composerHeight, 104) - 24)
+        )
+
+        ZStack(alignment: .bottom) {
+            if !chatSlashMatches.isEmpty {
+                SlashCommandAutocompletePopupView(
+                    commands: chatSlashMatches,
+                    language: lang,
+                    maxHeight: popupMaxHeight,
+                    onSelect: { cmd in
+                        handleChatSlashSelection(cmd)
+                    },
+                    onDismiss: {
+                        store.isSlashPopupDismissedManually = true
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, max(draftState.composerHeight, 96) + 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let mentionContext = chatMentionContext {
+                ComposerMentionAutocompleteHostView(
+                    store: store,
+                    mentionContext: mentionContext,
+                    isCloudSession: isActiveSessionCloud,
+                    workspaceUri: workspaceUri,
+                    instanceUuidOverride: instanceUuidOverride,
+                    language: lang,
+                    maxHeight: popupMaxHeight,
+                    onSelectCandidate: { candidate in
+                        handleChatMentionSelection(candidate)
+                    },
+                    onDismiss: {
+                        draftState.isMentionPopupDismissed = true
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, max(draftState.composerHeight, 96) + 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
     }
 }

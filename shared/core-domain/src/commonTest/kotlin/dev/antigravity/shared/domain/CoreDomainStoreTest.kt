@@ -6780,6 +6780,206 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testConnectionDomainStorePersistsLearnedStrippedFieldsAcrossColdReconnect() = runTest {
+        withContext(Dispatchers.Default) {
+            val sharedPrefs = InMemoryPreferencesStore()
+            val lock = Mutex()
+            var badRequest400Count = 0
+            var totalSendCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaces":[{"workspaceUri":"file:///Users/dev/sample-svc","displayName":"sample-svc"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        lock.withLock { totalSendCount += 1 }
+                        if ("\"clientTypeGroup\"" in bodyText) {
+                            lock.withLock { badRequest400Count += 1 }
+                            respond(
+                                content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"clientTypeGroup\""}""",
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            fun makeCoordinator(): AntigravityCoreCoordinator = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // Launch 1: learns stripped field and persists it in preferencesStore
+            val coord1 = makeCoordinator()
+            coord1.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42491",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+            coord1.sendMessage(
+                cascadeId = "cas-persist-strip-1",
+                message = "Warm run",
+                workspaceUri = "file:///Users/dev/sample-svc",
+            )
+            assertEquals(1, lock.withLock { badRequest400Count })
+            assertEquals(2, lock.withLock { totalSendCount })
+            val savedJson = sharedPrefs.getString("antigravity.kmp.strippedFieldsByHost.v1")
+            assertNotNull(savedJson)
+            assertTrue("clientTypeGroup" in savedJson)
+            coord1.close()
+
+            // Launch 2 (fresh coordinator sharing preferencesStore): seeds stripped fields before first send -> 0 HTTP 400s!
+            lock.withLock {
+                badRequest400Count = 0
+                totalSendCount = 0
+            }
+            val coord2 = makeCoordinator()
+            coord2.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42491",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+            coord2.sendMessage(
+                cascadeId = "cas-persist-strip-2",
+                message = "Cold relaunch send",
+                workspaceUri = "file:///Users/dev/sample-svc",
+            )
+            assertEquals(0, lock.withLock { badRequest400Count }, "Cold relaunch must skip HTTP 400 retry using persisted stripped fields")
+            assertEquals(1, lock.withLock { totalSendCount })
+            coord2.close()
+        }
+    }
+
+    @Test
+    fun testLiveStreamPersistenceThrottlesRunningSnapshotsAndPersistsOnIdle() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-stream-throttle-1"
+            val backing = InMemoryProjectionStorage()
+            val saveLock = Mutex()
+            var saveCountForCid = 0
+            val countingStorage = object : ProjectionStoragePort by backing {
+                override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
+                    if (cascadeId == cid) {
+                        saveLock.withLock { saveCountForCid += 1 }
+                    }
+                    backing.saveSteps(cascadeId, steps)
+                }
+            }
+
+            // 3 rapid RUNNING frames (each with complete step indices) + 1 terminal IDLE frame
+            val running1 = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Hello"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_IN_PROGRESS","plannerResponse":{"response":"Chunk 1"}}]}}}}""".encodeToByteArray()
+            )
+            val running2 = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Hello"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_IN_PROGRESS","plannerResponse":{"response":"Chunk 1 2"}}]}}}}""".encodeToByteArray()
+            )
+            val running3 = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Hello"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_IN_PROGRESS","plannerResponse":{"response":"Chunk 1 2 3"}}]}}}}""".encodeToByteArray()
+            )
+            val idleFinal = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Hello"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Final answer"}}]}}}}""".encodeToByteArray()
+            )
+            val endFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                "{}".encodeToByteArray(),
+                flags = dev.antigravity.shared.protocol.ConnectEnvelopeFlags.END_STREAM,
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaces":[{"workspaceUri":"file:///Users/dev/sample-svc","displayName":"sample-svc"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"Throttle check","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StreamAgentStateUpdates") -> respond(
+                        content = running1 + running2 + running3 + idleFinal + endFrame,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                    )
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = countingStorage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42492",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+
+            coordinator.chatStore.setActiveCascade(cid)
+            coordinator.startLiveChatStream(cascadeId = cid)
+
+            for (i in 0 until 40) {
+                val persisted = backing.loadSteps(cid)
+                if (persisted.lastOrNull()?.plannerResponse?.response == "Final answer") break
+                delay(50L)
+            }
+            coordinator.stopLiveChatStream()
+
+            val persistedFinal = backing.loadSteps(cid)
+            assertEquals("Final answer", persistedFinal.lastOrNull()?.plannerResponse?.response)
+            val totalSaves = saveLock.withLock { saveCountForCid }
+            assertTrue(
+                totalSaves <= 2,
+                "Expected throttled persistence (at most 1 initial + 1 final save) across 4 rapid frames, got $totalSaves",
+            )
+            coordinator.close()
+        }
+    }
 }
 
 

@@ -1751,16 +1751,25 @@ extension AntigravitySessionStore {
             return
         }
 
-        // If user was actively viewing a conversation, resume step sync immediately in parallel
-        // so loading or live updates resume on Frame 0 without blocking behind full workspace sync.
+        let needsSessionRestore = hasPairedBackend
+            && !isConnectingToBackend
+            && (rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false))
+
+        // If user was actively viewing a conversation and a live client is already active,
+        // resume step sync immediately in parallel without blocking behind full workspace sync.
+        // When a full session restore is needed, wait for restore to finish so we don't fire
+        // a doomed sync only to cancel and restart it immediately.
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
             if isUnsentLocalNewConversation(cid) {
                 isLoadingSteps = false
             } else {
-                if (stepsByCascadeId[cid] ?? []).isEmpty {
+                let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
+                if isEmpty {
                     isLoadingSteps = true
                 }
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                if !needsSessionRestore {
+                    syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: isEmpty)
+                }
             }
         }
 
@@ -1776,8 +1785,9 @@ extension AntigravitySessionStore {
 
         if rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false) {
             _ = await restoreSavedBackendSession()
-            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty, !isUnsentLocalNewConversation(cid) {
+                let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: isEmpty)
             }
             return
         }

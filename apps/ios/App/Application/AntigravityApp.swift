@@ -243,15 +243,18 @@ public struct AntigravityApp: App {
             // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
-            if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
+            if !store.isNetworkingSuspended,
+               case .cascadeChat(let cid) = store.activeRoute,
+               !cid.isEmpty {
                 if store.isUnsentLocalNewConversation(cid) {
                     store.isLoadingSteps = false
                 } else {
-                    if (store.stepsByCascadeId[cid] ?? []).isEmpty {
+                    let isEmpty = (store.stepsByCascadeId[cid] ?? []).isEmpty
+                    if isEmpty {
                         store.isLoadingSteps = true
                     }
                     if !store.hasActiveStepSync(for: cid) {
-                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: isEmpty)
                     }
                 }
             }

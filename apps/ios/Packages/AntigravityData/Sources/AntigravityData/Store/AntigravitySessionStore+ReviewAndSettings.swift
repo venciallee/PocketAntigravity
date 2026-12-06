@@ -8,27 +8,31 @@ extension AntigravitySessionStore {
         for step in steps {
             if let ca = step.codeAction, let content = ca.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(ca.targetFileUri)
-                let res = ResolvedEmbedResource(
-                    uri: ca.targetFileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: ca.targetFileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
             if let vf = step.viewFile, let content = vf.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(vf.fileUri)
-                let res = ResolvedEmbedResource(
-                    uri: vf.fileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: vf.fileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
         }
     }

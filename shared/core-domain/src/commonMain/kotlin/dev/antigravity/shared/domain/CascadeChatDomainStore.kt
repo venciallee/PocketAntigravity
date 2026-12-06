@@ -1209,9 +1209,8 @@ public class CascadeChatDomainStore(
                 lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
             )
         }
-        projectionStorage.saveSteps(targetCascadeId, updatedSteps)
-
         if (isOfflineVerification) {
+            projectionStorage.saveSteps(targetCascadeId, updatedSteps)
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
         }
 
@@ -1234,19 +1233,28 @@ public class CascadeChatDomainStore(
             deliveryStrategy = deliveryStrategy,
         )
         if (client == null || !isDeviceNetworkReachable) {
+            projectionStorage.saveSteps(targetCascadeId, updatedSteps)
             projectionStorage.enqueueOutbox(currentOutboxEntry)
             refreshOutboxCount()
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = true)
         }
 
-        outboxMutex.withLock { inFlightOutboxIds.add(currentOutboxEntry.id) }
-        projectionStorage.enqueueOutbox(currentOutboxEntry)
-        refreshOutboxCount()
+        val initialTargetCascadeId = targetCascadeId
+        val initialOutboxEntry = currentOutboxEntry
+        outboxMutex.withLock { inFlightOutboxIds.add(initialOutboxEntry.id) }
 
-        var didCallStartCascade = false
-        var didAllocateServerCascade = false
-        var directCloudAtomicSent = false
-        return try {
+        return coroutineScope {
+            // Run optimistic step + durable outbox persistence concurrently with live RPC dispatch
+            // so disk serialization/I/O never delays sending the message over the wire.
+            val preSendPersistJob = launch {
+                projectionStorage.saveSteps(initialTargetCascadeId, updatedSteps)
+                projectionStorage.enqueueOutbox(initialOutboxEntry)
+                refreshOutboxCount()
+            }
+            var didCallStartCascade = false
+            var didAllocateServerCascade = false
+            var directCloudAtomicSent = false
+            try {
             if (targetCascadeId.isEmpty() || isOptimisticDraft) {
                 didCallStartCascade = true
                 val atomicCreatedId = if (isCloud) {
@@ -1280,6 +1288,7 @@ public class CascadeChatDomainStore(
                     didAllocateServerCascade = true
                 }
                 if (createdId.isNotEmpty() && createdId != targetCascadeId) {
+                    preSendPersistJob.join()
                     migrateLocalSteps(targetCascadeId, createdId)
                     targetCascadeId = createdId
                     projectionStorage.removeOutbox(currentOutboxEntry.id)
@@ -1371,6 +1380,7 @@ public class CascadeChatDomainStore(
                             didAllocateServerCascade = true
                         }
                         if (freshId.isNotEmpty() && freshId != targetCascadeId) {
+                            preSendPersistJob.join()
                             migrateLocalSteps(targetCascadeId, freshId)
                             targetCascadeId = freshId
                             projectionStorage.removeOutbox(currentOutboxEntry.id)
@@ -1389,6 +1399,7 @@ public class CascadeChatDomainStore(
                 }
             }
 
+            preSendPersistJob.join()
             projectionStorage.removeOutbox(currentOutboxEntry.id)
             markStepQueued(targetCascadeId, nextStepIndex, queued = false)
             refreshOutboxCount()
@@ -1402,6 +1413,7 @@ public class CascadeChatDomainStore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            preSendPersistJob.join()
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isOffline = if (isCloud && isDeviceNetworkReachable) {
                 false
@@ -1457,9 +1469,10 @@ public class CascadeChatDomainStore(
                     hostOfflineDetected = false,
                 )
             }
-        } finally {
-            withContext(NonCancellable) {
-                outboxMutex.withLock { inFlightOutboxIds.remove(currentOutboxEntry.id) }
+            } finally {
+                withContext(NonCancellable) {
+                    outboxMutex.withLock { inFlightOutboxIds.remove(currentOutboxEntry.id) }
+                }
             }
         }
     }
