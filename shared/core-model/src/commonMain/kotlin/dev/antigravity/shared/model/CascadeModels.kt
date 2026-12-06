@@ -892,6 +892,26 @@ public data class CascadeStep(
             latestTurnTerminalStatus(steps) != null
 
         /**
+         * Returns `true` when [steps] contains a non-queued `USER_INPUT` step with no subsequent
+         * non-housekeeping step (such as a reply, tool call, error, or cancellation).
+         * Cached trajectories ending on an unanswered user prompt must never skip remote refresh
+         * via the 0-RTT idle cache fast-path and must keep the loading indicator visible while
+         * fetching the missing assistant turn.
+         */
+        public fun hasUnansweredLatestUserTurn(steps: List<CascadeStep>): Boolean {
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            if (lastUserIdx < 0) return false
+            val lastUser = steps[lastUserIdx]
+            if (lastUser.isQueuedInOutbox ||
+                lastUser.status == CortexStepStatus.ERROR ||
+                lastUser.status == CortexStepStatus.CANCELLED
+            ) {
+                return false
+            }
+            return steps.subList(lastUserIdx + 1, steps.size).none { !it.isInternalHousekeepingStep }
+        }
+
+        /**
          * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
          * in [steps] and represents an error step — i.e., this error actually terminated the active
          * turn. Earlier, superseded, or auto-retried errors (such as `API error (attempt 1)` followed

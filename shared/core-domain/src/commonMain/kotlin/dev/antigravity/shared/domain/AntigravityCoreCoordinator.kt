@@ -2281,18 +2281,20 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient()
         if (client == null) {
+            val conn = connectionStore.state.value
             val cached = chatStore.loadCachedSteps(cascadeId)
             if (cached.isNotEmpty()) {
                 conversationSyncStore.applyHydratedStepsMetadata(
-                    host = connectionStore.state.value.activeHost,
+                    host = conn.activeHost,
                     cascadeId = cascadeId,
                     steps = cached,
                     persist = false,
                 )
-                chatStore.setLoadingSteps(cascadeId, false)
+                val stillConnectingForUnanswered = conn.isConnecting &&
+                    CascadeStep.hasUnansweredLatestUserTurn(cached)
+                chatStore.setLoadingSteps(cascadeId, stillConnectingForUnanswered)
                 return cached
             }
-            val conn = connectionStore.state.value
             if (conn.isConnecting) {
                 chatStore.setLoadingSteps(cascadeId, true)
                 return emptyList()
