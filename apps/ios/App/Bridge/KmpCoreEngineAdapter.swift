@@ -418,6 +418,15 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         effort: AntigravityData.ThinkingEffortLevel,
         mode: AntigravityData.CascadeExecutionMode
     ) async -> Int {
+        let outcome = await replayPendingOutboxWithMigrations(modelId: modelId, effort: effort, mode: mode)
+        return outcome.replayedCount
+    }
+
+    public func replayPendingOutboxWithMigrations(
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode
+    ) async -> AntigravityData.KmpOutboxReplayResult {
         let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
         let kmpMode = KmpBridgeHelpers.shared.executionModeFromIsPlanning(isPlanning: mode == .planning)
         let result = try? await coordinator.replayPendingOutbox(
@@ -425,7 +434,24 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
             effort: kmpEffort,
             mode: kmpMode
         )
-        return Int(result?.replayedCount ?? 0)
+        let migrated: [String: String] = result?.migratedCascadeIds ?? [:]
+        return AntigravityData.KmpOutboxReplayResult(
+            replayedCount: Int(result?.replayedCount ?? 0),
+            migratedCascadeIds: migrated
+        )
+    }
+
+    public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? {
+        do {
+            guard let kmpItems = try await coordinator.listAutomations(
+                includeAllOnlineLocalHosts: includeAllOnlineLocalHosts
+            ) else {
+                return nil
+            }
+            return kmpItems.map(KmpModelConverters.toSwiftAutomation)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
     }
 
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {
@@ -821,6 +847,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func resolveWaitingInteraction(step: AntigravityData.CascadeStep, decision: AntigravityData.InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> AntigravityData.CascadeUserInteractionPayload { throw AntigravityRPCError.interactionRejected }
     public func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
     public func replayPendingOutbox(modelId: String, effort: AntigravityData.ThinkingEffortLevel, mode: AntigravityData.CascadeExecutionMode) async -> Int { 0 }
+    public func replayPendingOutboxWithMigrations(modelId: String, effort: AntigravityData.ThinkingEffortLevel, mode: AntigravityData.CascadeExecutionMode) async -> AntigravityData.KmpOutboxReplayResult { KmpOutboxReplayResult(replayedCount: 0) }
+    public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? { nil }
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {}
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}

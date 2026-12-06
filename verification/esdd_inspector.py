@@ -214,8 +214,28 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
         except Exception as exc:
             warnings.append(f"Pillow AppIcon header check skipped: {exc}")
 
-    if (repo_root / "scripts" / "sync-app-icon.sh").exists() or list((repo_root / "scripts" / "assets").glob("*official*")):
+    if (
+        (repo_root / "scripts" / "sync-app-icon.sh").exists()
+        or list((repo_root / "scripts" / "assets").glob("*official*"))
+        or list((repo_root / "assets" / "brand").glob("*official*"))
+    ):
         errors.append("App Store 5.2.2 violation: official third-party brand icon files or .icns extractor must not exist")
+
+    # Verify single-source-of-truth brand icon outputs stay in sync with assets/brand/
+    import subprocess as _subprocess
+    import sys as _sys
+
+    ssot_proc = _subprocess.run(
+        [_sys.executable, str(repo_root / "scripts" / "render-brand-icons.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ssot_proc.returncode != 0:
+        detail = (ssot_proc.stderr or ssot_proc.stdout).strip()
+        errors.append(f"Brand icon SSOT drift detected (`scripts/render-brand-icons.py --check`): {detail}")
+    else:
+        checks.append("Single-source-of-truth brand icon assets (`assets/brand/`) verified in sync across iOS, Watch, Extensions & Android")
 
     project_yml = (repo_root / "project.yml").read_text(encoding="utf-8", errors="ignore")
     notice_file = repo_root / "NOTICE"

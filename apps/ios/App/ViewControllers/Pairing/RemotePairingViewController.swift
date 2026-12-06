@@ -1260,9 +1260,7 @@ public struct RemotePairingViewController: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    appIconBadgeView
-                        .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    AntigravityBrandAppIconView(size: 48, cornerRadius: 11)
                         .overlay(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
@@ -1337,31 +1335,6 @@ public struct RemotePairingViewController: View {
             .accessibilityIdentifier("card-about-copyright")
         }
         .padding(.top, 4)
-    }
-
-    @ViewBuilder
-    private var appIconBadgeView: some View {
-        #if canImport(UIKit)
-        if let uiImage = UIImage(named: "AntigravityAppIconPreview") {
-            Image(uiImage: uiImage)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFill()
-        } else {
-            fallbackBrandGlyphBadge
-        }
-        #else
-        fallbackBrandGlyphBadge
-        #endif
-    }
-
-    private var fallbackBrandGlyphBadge: some View {
-        ZStack {
-            AntigravityTheme.surfaceElevated
-            Image(systemName: "terminal")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-        }
     }
 
     private func handleScannedQRValue(_ raw: String) {

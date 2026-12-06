@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
 import dev.antigravity.shared.model.AntigravityCloudDetector
+import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
@@ -2108,8 +2109,15 @@ public class AntigravityCoreCoordinator(
             existing.first().stepIndex == 0 &&
             existing.last().stepIndex == existing.size - 1
         if (hasContiguousExisting && !client.isBinaryProtobufStepsUnsupported(targetUuid)) {
-            // Anchor 2 steps back so an optimistic local USER_INPUT at the very end never breaks anchor matching.
-            val anchorIndex = maxOf(0, existing.size - 2)
+            // Anchor 2 steps back (or back to the earliest non-terminal step) so both an optimistic
+            // local USER_INPUT at the tail AND any earlier async/background IN_PROGRESS step are refreshed.
+            val defaultAnchor = maxOf(0, existing.size - 2)
+            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existing)
+            val anchorIndex = if (earliestNonTerminal in 0 until defaultAnchor) {
+                earliestNonTerminal
+            } else {
+                defaultAnchor
+            }
             val delta = try {
                 client.fetchTrajectoryStepsProtobuf(
                     cascadeId = cascadeId,
@@ -2127,7 +2135,8 @@ public class AntigravityCoreCoordinator(
             }
             if (delta.isNotEmpty()) {
                 val firstDelta = delta.first()
-                val looksLikeFullUnfiltered = delta.size >= existing.size &&
+                val looksLikeFullUnfiltered = anchorIndex > 0 &&
+                    delta.size >= existing.size &&
                     isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
                     !isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)
                 if (looksLikeFullUnfiltered) {
@@ -2253,13 +2262,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary?.status == CortexStepStatus.ERROR ||
@@ -3158,13 +3161,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary != null) {
@@ -4037,6 +4034,7 @@ public class AntigravityCoreCoordinator(
         val resolvedIsAlias = matchedModel?.resolvedIsModelAlias(effort) ?: !resolvedModelId.startsWith("MODEL_")
         val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
         var migratedWasOfflineDraft = false
+        val migratedCascadeIds = LinkedHashMap<String, String>()
         val replayed = chatStore.replayPendingOutbox(
             client = client,
             modelId = resolvedModelId,
@@ -4053,16 +4051,17 @@ public class AntigravityCoreCoordinator(
                 } else {
                     if (!liveConn.hasPairedBackend) {
                         true
-                    } else if (!liveConn.isConnected) {
-                        false
-                    } else if (entry.instanceUuidOverride.isNullOrBlank()) {
-                        liveConn.activeHost?.isOnline != false
-                    } else {
+                    } else if (!entry.instanceUuidOverride.isNullOrBlank()) {
                         liveConn.isLocalHostOnline(instanceId = entry.instanceUuidOverride, hostname = null)
+                    } else {
+                        liveConn.isConnected && liveConn.activeHost?.isOnline != false
                     }
                 }
             },
             onCascadeMigrated = { oldId, newId, isCloud ->
+                if (oldId.isNotBlank() && newId.isNotBlank() && oldId != newId) {
+                    migratedCascadeIds[oldId] = newId
+                }
                 if (oldId.startsWith("cas-") || oldId.startsWith("cascade-new-")) {
                     migratedWasOfflineDraft = true
                 }
@@ -4123,7 +4122,31 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
-        return OutboxReplayResult(replayed)
+        return OutboxReplayResult(
+            replayedCount = replayed,
+            migratedCascadeIds = migratedCascadeIds.toMap(),
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = true): List<AutomationItem>? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        return client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshAutomations(
+        silent: Boolean = false,
+        includeAllOnlineLocalHosts: Boolean? = null,
+    ): List<AutomationItem> {
+        val client = awaitActiveClientIfConnecting() ?: return workspaceStore.state.value.automations
+        val effectiveAllHosts = includeAllOnlineLocalHosts
+            ?: (connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost)
+        return workspaceStore.refreshAutomations(
+            client = client,
+            silent = silent,
+            includeAllOnlineLocalHosts = effectiveAllHosts,
+        )
     }
 
     @Throws(Throwable::class)
@@ -4742,7 +4765,7 @@ public class AntigravityCoreCoordinator(
             }
         }
         try {
-            workspaceStore.refreshAutomations(client = rpc, silent = true)
+            refreshAutomations(silent = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

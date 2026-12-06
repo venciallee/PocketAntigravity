@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "name": "Pocket AGY",
+  "description": "Single source of truth for Pocket AGY brand icons across iOS, Live Activity, Share Extension, Apple Watch, Android Adaptive/Monochrome/Notification/Widget, and Store listings. Replace app-icon.svg (or drop app-icon.png) and app-icon-monochrome.svg, then run: python3 scripts/render-brand-icons.py",
+  "sources": {
+    "colorSvg": "app-icon.svg",
+    "colorPngOverride": "app-icon.png",
+    "darkSvgOverride": "app-icon-dark.svg",
+    "darkPngOverride": "app-icon-dark.png",
+    "monochromeSvg": "app-icon-monochrome.svg"
+  },
+  "canvas": {
+    "default": {
+      "gradientTop": "#182542",
+      "gradientMid": "#0F172D",
+      "gradientBottom": "#090D18",
+      "auraColor": "#5288FF",
+      "auraMidColor": "#315BE0",
+      "auraCenterY": 0.476,
+      "auraAlpha": 0.24,
+      "auraMidAlpha": 0.11,
+      "bloomWideRadius": 30.0,
+      "bloomWideAlpha": 0.56,
+      "bloomTightRadius": 10.0,
+      "bloomTightAlpha": 0.38
+    },
+    "dark": {
+      "gradientTop": "#121B31",
+      "gradientMid": "#0A0F1E",
+      "gradientBottom": "#06080F",
+      "auraColor": "#5B92FF",
+      "auraMidColor": "#2F5BE0",
+      "auraCenterY": 0.476,
+      "auraAlpha": 0.28,
+      "auraMidAlpha": 0.12,
+      "bloomWideRadius": 32.0,
+      "bloomWideAlpha": 0.64,
+      "bloomTightRadius": 11.0,
+      "bloomTightAlpha": 0.42
+    },
+    "androidSplashIconBackground": "#0E1526",
+    "androidAdaptiveSafeScale": 0.7373,
+    "androidForegroundHaloOuterColor": "#5D8EFF",
+    "androidForegroundHaloOuterAlpha": 0.16,
+    "androidForegroundHaloInnerColor": "#9BC2FF",
+    "androidForegroundHaloInnerAlpha": 0.24,
+    "vectorBadgeAccentColor": "#8EB4FF",
+    "launchLogoRimColor": "#C6DCFF",
+    "launchLogoRimAlpha": 0.22
+  }
+}

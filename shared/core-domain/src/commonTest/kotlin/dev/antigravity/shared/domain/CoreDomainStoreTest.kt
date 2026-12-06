@@ -9,6 +9,7 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -5984,6 +5985,102 @@ class CoreDomainStoreTest {
                 "listAutomations must skip local GetSidecars/ListProjects when cached relay roster knows host is offline",
             )
 
+            // 5. Verify includeAllOnlineLocalHosts=true queries online peer desktop hosts even when activeHost is offline.
+            listAutomationsLocalRpcCount = 0
+            offlineClient.listAutomations(includeAllOnlineLocalHosts = true)
+            assertTrue(
+                listAutomationsLocalRpcCount > 0,
+                "listAutomations(includeAllOnlineLocalHosts=true) must query reachable peer desktop hosts",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testReplayPendingOutboxMigratesOptimisticAutomationDraftAndTargetsOnlinePeerHost() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineHostId = "host-offline-primary"
+            val onlinePeerId = "host-online-peer"
+            val serverCascadeId = "srv-replayed-auto-1001"
+            val validKey = "AI" + "zaSyOUTBOXMIGRATE0000000000000000000"
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$offlineHostId",["Workstation-A","2.36.0",true],1,[1740000000,0]],["$onlinePeerId",["Workstation-B","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                        val respJson = when {
+                            bodyText.contains("StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
+                            bodyText.contains("GetWorkspaceInfos") -> """{"workspaces":[]}"""
+                            else -> """{"trajectorySummaries":{}}"""
+                        }
+                        val b64 = ByteString.of(*respJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineHostId",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            // Primary host goes offline while peer host remains online.
+            coordinator.connectionStore.markInstanceOffline(instanceUuid = offlineHostId)
+            assertFalse(coordinator.connectionState.value.activeHost?.isOnline == true)
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(onlinePeerId, null))
+
+            // Enqueue an optimistic Create-with-Prompt draft targeted at the online peer host while primary host is offline.
+            val optimisticCid = "cas-auto9911"
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-auto-1",
+                    cascadeId = optimisticCid,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "/automation Summarize daily updates",
+                    stepIndex = 0,
+                    workspaceUri = "",
+                    isCloud = false,
+                    instanceUuidOverride = onlinePeerId,
+                    isOptimisticDraft = true,
+                )
+            )
+            coordinator.chatStore.setActiveCascade(optimisticCid)
+
+            val replayResult = coordinator.replayPendingOutbox()
+            assertEquals(1, replayResult.replayedCount)
+            assertEquals(serverCascadeId, replayResult.migratedCascadeIds[optimisticCid])
+            assertEquals(serverCascadeId, coordinator.chatState.value.activeCascadeId)
+
             coordinator.close()
         }
     }
@@ -7130,6 +7227,72 @@ class CoreDomainStoreTest {
                 coordinator.syncState.value.summaries.any { it.cascadeId == sentDraftId },
                 "Draft with sent user step must NOT be discarded",
             )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testSupersededHistoricalInProgressStepDoesNotLockIdleRunIntoWorkingState() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-superseded-bg-step"
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val steps = listOf(
+                CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Watch CI"),
+                CascadeStep(
+                    cid,
+                    1,
+                    CortexStepType.RUN_COMMAND,
+                    CortexStepStatus.IN_PROGRESS,
+                    runCommand = RunCommandPayload("cmd-bg", "gh run watch 101", cwd = "~", durationMs = 27_000),
+                ),
+                CascadeStep(
+                    cid,
+                    2,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "First CI update."),
+                ),
+                CascadeStep(
+                    cid,
+                    3,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "Second CI update."),
+                ),
+            )
+            coordinator.chatStore.applyLiveSteps(cid, steps)
+
+            // 1. When server explicitly reports CASCADE_RUN_STATUS_IDLE, superseded historical IN_PROGRESS
+            //    must NOT override IDLE into IN_PROGRESS or lock isCascadeActivelyStreaming=true.
+            val runningWhenIdle = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_IDLE",
+            )
+            assertFalse(runningWhenIdle)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 2. When server explicitly reports CASCADE_RUN_STATUS_RUNNING (background task genuinely active),
+            //    reconcileLiveRunStatus preserves IN_PROGRESS and isCascadeActivelyStreaming=true.
+            val runningWhenActive = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_RUNNING",
+            )
+            assertTrue(runningWhenActive)
+            assertEquals(
+                CortexStepStatus.IN_PROGRESS,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid))
 
             coordinator.close()
         }

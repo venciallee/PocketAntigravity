@@ -558,7 +558,14 @@ public struct CascadeChatViewController: View {
                                                 }
                                             }
 
+                                            let lastRenderedItemId = renderedItems.last?.id
+                                            let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
+                                                isTrailingItem: true,
+                                                isSessionStreaming: store.isCascadeStreaming
+                                            ) ?? false
+
                                             ForEach(renderedItems) { item in
+                                                let isTrailingItem = item.id == lastRenderedItemId
                                                 Group {
                                                     switch item {
                                                     case .single(let step):
@@ -569,6 +576,7 @@ public struct CascadeChatViewController: View {
                                                                 && isActiveSessionHostOnline
                                                                 && (isActiveSessionCloud || store.isLiveBackendConnected),
                                                             isCloudConversation: isActiveSessionCloud,
+                                                            isTrailingItem: isTrailingItem,
                                                             onRequestRevert: {
                                                                 pendingRevertStep = step
                                                             }
@@ -620,14 +628,15 @@ public struct CascadeChatViewController: View {
                                                         CascadeEvidenceGroupCardView(
                                                             store: store,
                                                             groupId: groupId,
-                                                            steps: groupedSteps
+                                                            steps: groupedSteps,
+                                                            isTrailingItem: isTrailingItem
                                                         )
                                                     }
                                                 }
                                                 .id(item.id)
                                             }
 
-                                            if store.isCascadeStreaming {
+                                            if store.isCascadeStreaming && !lastItemShowsActiveProgress {
                                                 AntigravityWorkingIndicatorView(
                                                     title: lang.t("Working", "处理中"),
                                                     isAnimated: shouldAnimateLive
@@ -1049,6 +1058,16 @@ public struct CascadeChatViewController: View {
             }
             if !store.isCascadeStreaming && isActiveSessionHostOnline {
                 store.flushNextQueuedMessageIfIdle()
+            }
+            if activePendingDraft != nil,
+               !store.isVerificationMode,
+               store.hasPairedBackend,
+               store.isDeviceNetworkReachable,
+               store.activeHost.channel == .cloudRelay {
+                await store.refreshAvailableRelayHostsIfStale(
+                    minIntervalSeconds: 3.0,
+                    verifyEndToEnd: false
+                )
             }
         }
         .onDisappear {
