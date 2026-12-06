@@ -6859,18 +6859,30 @@ class CoreDomainStoreTest {
             }
 
             val coordinator = AntigravityCoreCoordinator(
-                rpcClientFactory = { cfg ->
-                    AntigravityKmpRpcClient(
-                        endpointUrl = cfg.endpointUrl,
-                        csrfToken = cfg.csrfToken,
-                        channel = cfg.channel,
-                        httpClient = HttpClient(engine),
-                    )
-                },
+                secretStore = InMemorySecretStore(),
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
                 autoPreloadConversations = false,
                 enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
             )
-            coordinator.connectDirectLan("http://127.0.0.1:42100", "csrf-tok", hostName = "Dev Mac")
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42100",
+                csrfToken = "csrf-tok",
+                hostName = "Dev Mac",
+                startSummaryStream = false,
+            )
             coordinator.chatStore.seedCachedSteps(cid, staleSteps)
             coordinator.chatStore.setActiveCascade(cid)
 

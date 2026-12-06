@@ -6137,10 +6137,9 @@ class AndroidInteractiveE2eTest {
                 deepLinkNonceState.intValue += 1
             }
 
-            assertTrue(
-                "Live Update deep link must trigger immediate step fetch",
-                fetchStarted.await(5, java.util.concurrent.TimeUnit.SECONDS),
-            )
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                fetchStarted.count == 0L
+            }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isNotEmpty()
             }
