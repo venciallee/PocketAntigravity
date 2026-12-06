@@ -6134,8 +6134,12 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan audit auth")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn-home-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.isNotEmpty()
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
                 coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
             }
             val firstPayload = sentPayloads.first()
@@ -6170,7 +6174,10 @@ class AndroidInteractiveE2eTest {
             assertEquals("", coordinator.chatState.value.draftInputText)
             val beforeAttachmentOnlySends = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > beforeAttachmentOnlySends }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.size > beforeAttachmentOnlySends
+            }
             val attachOnlyPayload = sentPayloads.last()
             assertTrue("Inspect attached context: @README.md" in attachOnlyPayload)
             assertTrue("README.md" in attachOnlyPayload)
