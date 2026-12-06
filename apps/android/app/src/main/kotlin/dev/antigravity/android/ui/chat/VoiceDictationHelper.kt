@@ -819,7 +819,6 @@ class VoiceDictationController(
             if (started) {
                 isStarting = false
                 isRecording = true
-                startWaveformTicker(generation)
             } else {
                 isStarting = false
                 isRecording = false
