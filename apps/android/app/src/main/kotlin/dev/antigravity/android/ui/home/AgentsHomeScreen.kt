@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
@@ -136,6 +137,7 @@ import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.WorkspaceAndAutomationStore
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AntigravityCloudDetector
@@ -234,32 +236,47 @@ fun AgentsHomeScreen(
                 !project.isNoProject && coordinator.projectMatchesHostScope(project, hostScope)
             }
     }
-    val selectedProject = remember(allProjects, workspaceState.selectedProjectId, hostScope) {
-        allProjects.firstOrNull { it.id == workspaceState.selectedProjectId }
-            ?: when (hostScope) {
-                AgentsHostFilterScope.AntigravityCloud ->
-                    allProjects.firstOrNull { it.runtime == ProjectRuntimeTarget.CLOUD }
-                        ?: allProjects.firstOrNull()
-                else ->
-                    allProjects.firstOrNull { it.runtime != ProjectRuntimeTarget.CLOUD }
-                        ?: allProjects.firstOrNull()
-            }
+    val isExplicitNoProjectSelected = AntigravityCloudDetector.isExplicitNoProjectSelection(
+        workspaceState.selectedProjectId,
+    )
+    val selectedProject = remember(allProjects, workspaceState.selectedProjectId, hostScope, isExplicitNoProjectSelected) {
+        if (isExplicitNoProjectSelected) {
+            null
+        } else {
+            allProjects.firstOrNull { it.id == workspaceState.selectedProjectId }
+                ?: when (hostScope) {
+                    AgentsHostFilterScope.AntigravityCloud ->
+                        allProjects.firstOrNull { it.runtime == ProjectRuntimeTarget.CLOUD }
+                            ?: allProjects.firstOrNull()
+                    else ->
+                        allProjects.firstOrNull { it.runtime != ProjectRuntimeTarget.CLOUD }
+                            ?: allProjects.firstOrNull()
+                }
+        }
     }
-    val selectedProjectName = selectedProject?.name ?: when {
+    val isCloudOnlyOnline = !coordinator.isVerificationMode && connectionState.isCloudOnlyOnline
+    val selectedProjectName = when {
+        isExplicitNoProjectSelected -> tr("No Project", "无项目")
+        selectedProject != null -> selectedProject.name
         !coordinator.isVerificationMode && syncState.isRefreshing -> tr("Loading...", "加载中…")
-        !coordinator.isVerificationMode -> tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近")
+        !coordinator.isVerificationMode -> tr("No Project", "无项目")
         else -> "ledger-svc"
     }
     val isSelectedProjectCloud = selectedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
-        ?: (hostScope is AgentsHostFilterScope.AntigravityCloud)
-    LaunchedEffect(selectedProject?.id, hostScope) {
+        ?: (hostScope is AgentsHostFilterScope.AntigravityCloud ||
+            (hostScope is AgentsHostFilterScope.AllHosts && isCloudOnlyOnline))
+    LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
+        if (isExplicitNoProjectSelected) {
+            if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
+                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+            }
+            return@LaunchedEffect
+        }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
             coordinator.workspaceStore.selectProject(targetProject.id)
         }
     }
-
-    val isCloudOnlyOnline = !coordinator.isVerificationMode && connectionState.isCloudOnlyOnline
     val isConnectingToHost = !coordinator.isVerificationMode &&
         connectionState.hasPairedBackend &&
         connectionState.isDeviceNetworkReachable &&
@@ -1132,6 +1149,8 @@ fun AgentsHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Box(modifier = Modifier.weight(1f, fill = false)) {
+                                val isNoProjectActive = isExplicitNoProjectSelected ||
+                                    (selectedProject == null && !coordinator.isVerificationMode && !syncState.isRefreshing)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -1142,13 +1161,17 @@ fun AgentsHomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (isSelectedProjectCloud) Icons.Rounded.Cloud else Icons.Rounded.Folder,
-                                        contentDescription = if (isSelectedProjectCloud) {
-                                            tr("Cloud project", "云端项目")
-                                        } else {
-                                            tr("Local project", "本地项目")
+                                        imageVector = when {
+                                            selectedProject == null -> Icons.Rounded.FolderOff
+                                            isSelectedProjectCloud -> Icons.Rounded.Cloud
+                                            else -> Icons.Rounded.Folder
                                         },
-                                        tint = if (isSelectedProjectCloud) colors.accentPeriwinkle else colors.inkSecondary,
+                                        contentDescription = when {
+                                            selectedProject == null -> tr("No Project", "无项目")
+                                            isSelectedProjectCloud -> tr("Cloud project", "云端项目")
+                                            else -> tr("Local project", "本地项目")
+                                        },
+                                        tint = if (selectedProject != null && isSelectedProjectCloud) colors.accentPeriwinkle else colors.inkSecondary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
@@ -1171,8 +1194,46 @@ fun AgentsHomeScreen(
                                     expanded = projectMenuExpanded,
                                     onDismissRequest = { projectMenuExpanded = false },
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                 ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FolderOff,
+                                                contentDescription = null,
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                tr("No Project", "无项目"),
+                                                color = colors.inkReading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            if (isNoProjectActive) {
+                                                Icon(
+                                                    Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = colors.accentPeriwinkle,
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            projectMenuExpanded = false
+                                            coordinator.workspaceStore.selectProject(
+                                                AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("home-project-option-no-project"),
+                                    )
+                                    HorizontalDivider(
+                                        color = colors.subtleDivider,
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                    )
                                     if (allProjects.isEmpty() && !coordinator.isVerificationMode) {
                                         DropdownMenuItem(
                                             text = {
@@ -1343,59 +1404,61 @@ fun AgentsHomeScreen(
                                 }
                             }
 
-                            Box {
-                                val localizedBranchLabel = when (selectedBranchLabel) {
-                                    "Repo default" -> tr("Repo default", "仓库默认")
-                                    "New worktree" -> tr("New worktree", "新建工作树")
-                                    else -> selectedBranchLabel
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { branchMenuExpanded = true }
-                                        .padding(vertical = 2.dp)
-                                        .testTag("home-branch-picker"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountTree,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = localizedBranchLabel,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                        color = colors.inkLabel,
-                                        maxLines = 1,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-
-                                DropdownMenu(
-                                    expanded = branchMenuExpanded,
-                                    onDismissRequest = { branchMenuExpanded = false },
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(16.dp),
-                                ) {
-                                    listOf(
-                                        "Repo default" to tr("Repo default", "仓库默认"),
-                                        "main" to "main",
-                                        "New worktree" to tr("New worktree", "新建工作树"),
-                                    ).forEach { (branchKey, branchDisplay) ->
-                                        DropdownMenuItem(
-                                            text = { Text(branchDisplay, color = colors.inkReading) },
-                                            onClick = {
-                                                branchMenuExpanded = false
-                                                selectedBranchLabel = branchKey
-                                            },
+                            if (selectedProject != null) {
+                                Box {
+                                    val localizedBranchLabel = when (selectedBranchLabel) {
+                                        "Repo default" -> tr("Repo default", "仓库默认")
+                                        "New worktree" -> tr("New worktree", "新建工作树")
+                                        else -> selectedBranchLabel
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { branchMenuExpanded = true }
+                                            .padding(vertical = 2.dp)
+                                            .testTag("home-branch-picker"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountTree,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
                                         )
+                                        Text(
+                                            text = localizedBranchLabel,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                            color = colors.inkLabel,
+                                            maxLines = 1,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = branchMenuExpanded,
+                                        onDismissRequest = { branchMenuExpanded = false },
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(16.dp),
+                                    ) {
+                                        listOf(
+                                            "Repo default" to tr("Repo default", "仓库默认"),
+                                            "main" to "main",
+                                            "New worktree" to tr("New worktree", "新建工作树"),
+                                        ).forEach { (branchKey, branchDisplay) ->
+                                            DropdownMenuItem(
+                                                text = { Text(branchDisplay, color = colors.inkReading) },
+                                                onClick = {
+                                                    branchMenuExpanded = false
+                                                    selectedBranchLabel = branchKey
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2363,54 +2426,114 @@ fun AgentsSidebarDrawerContent(
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
             if (pinnedItems.isNotEmpty() || pinnedProjectGroups.isNotEmpty()) {
+                val isPinnedCollapsed =
+                    WorkspaceAndAutomationStore.PINNED_SECTION_COLLAPSE_ID in workspaceState.collapsedProjectIds
+                val pinnedEntryCount = pinnedItems.size + pinnedProjectGroups.size
                 item(key = "section-pinned") {
-                    Text(
-                        text = tr("Pinned", "已置顶"),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.inkSecondary,
+                    val view = LocalView.current
+                    val pinnedLabel = tr("Pinned", "已置顶")
+                    val togglePinned = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        coordinator.workspaceStore.togglePinnedSectionCollapsed(
+                            persist = !coordinator.isVerificationMode,
+                        )
+                    }
+                    Row(
                         modifier = Modifier
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .testTag("sidebar-section-pinned"),
-                    )
-                }
-                items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
-                    DrawerConversationRow(
-                        summary = summary,
-                        isSelected = summary.cascadeId == activeHighlightCascadeId,
-                        indentLevel = 0,
-                        displayTitle = coordinator.displayTitleForSummary(summary),
-                        onVisible = {
-                            if (!coordinator.isVerificationMode) {
-                                coordinator.prioritizeConversationPreload(summary.cascadeId)
+                            .fillMaxWidth()
+                            .clickable(onClick = togglePinned)
+                            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
+                            .semantics {
+                                stateDescription = if (isPinnedCollapsed) "collapsed" else "expanded"
                             }
-                        },
-                        onClick = { onOpenConversation(summary.cascadeId) },
-                        onLongClick = { onLongPressConversation(summary.cascadeId) },
-                    )
+                            .testTag("sidebar-section-pinned"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = pinnedLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isPinnedCollapsed) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceActiveTab,
+                                modifier = Modifier.testTag("sidebar-pinned-collapsed-count"),
+                            ) {
+                                Text(
+                                    text = "$pinnedEntryCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = togglePinned,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("btn-toggle-pinned"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPinnedCollapsed) Icons.Rounded.ChevronRight else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isPinnedCollapsed) {
+                                    tr("Expand $pinnedLabel", "展开 $pinnedLabel")
+                                } else {
+                                    tr("Collapse $pinnedLabel", "收起 $pinnedLabel")
+                                },
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
-                pinnedProjectGroups.forEach { (project, projectItems) ->
-                    drawerProjectGroupItems(
-                        project = project,
-                        projectItems = projectItems,
-                        isCollapsed = project.id in workspaceState.collapsedProjectIds,
-                        nestedUnderRuntime = false,
-                        isLastProjectInSection = false,
-                        isPinnedGroup = true,
-                        activeHighlightCascadeId = activeHighlightCascadeId,
-                        coordinator = coordinator,
-                        onSelectProject = onSelectProject,
-                        onNewConversation = onNewConversation,
-                        onOpenProjectCustomizations = onOpenProjectCustomizations,
-                        onRevealProjectInFinder = onRevealProjectInFinder,
-                        onOpenConversation = onOpenConversation,
-                        onLongPressConversation = onLongPressConversation,
-                        onCopyProjectName = { name ->
-                            clipboardManager.setText(AnnotatedString(name))
-                        },
-                    )
+                if (!isPinnedCollapsed) {
+                    items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
+                        DrawerConversationRow(
+                            summary = summary,
+                            isSelected = summary.cascadeId == activeHighlightCascadeId,
+                            indentLevel = 0,
+                            displayTitle = coordinator.displayTitleForSummary(summary),
+                            onVisible = {
+                                if (!coordinator.isVerificationMode) {
+                                    coordinator.prioritizeConversationPreload(summary.cascadeId)
+                                }
+                            },
+                            onClick = { onOpenConversation(summary.cascadeId) },
+                            onLongClick = { onLongPressConversation(summary.cascadeId) },
+                        )
+                    }
+                    pinnedProjectGroups.forEach { (project, projectItems) ->
+                        drawerProjectGroupItems(
+                            project = project,
+                            projectItems = projectItems,
+                            isCollapsed = project.id in workspaceState.collapsedProjectIds,
+                            nestedUnderRuntime = false,
+                            isLastProjectInSection = false,
+                            isPinnedGroup = true,
+                            activeHighlightCascadeId = activeHighlightCascadeId,
+                            coordinator = coordinator,
+                            onSelectProject = onSelectProject,
+                            onNewConversation = onNewConversation,
+                            onOpenProjectCustomizations = onOpenProjectCustomizations,
+                            onRevealProjectInFinder = onRevealProjectInFinder,
+                            onOpenConversation = onOpenConversation,
+                            onLongPressConversation = onLongPressConversation,
+                            onCopyProjectName = { name ->
+                                clipboardManager.setText(AnnotatedString(name))
+                            },
+                        )
+                    }
                 }
             }
 

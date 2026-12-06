@@ -123,17 +123,22 @@ fun AddContextSheetScreen(
 
     val activeCascadeId = chatState.activeCascadeId
     val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
-    val selectedProject = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }
+    val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
+        null
+    } else {
+        workspaceState.projects.firstOrNull { !it.isNoProject && it.id == workspaceState.selectedProjectId }
+    }
     val activeWorkspaceUri = workspaceUriOverride?.takeIf { it.isNotBlank() }
         ?: activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
-        ?: selectedProject?.workspaceUri
+        ?: selectedNamedProject?.workspaceUri
         ?: ""
     val isCloudSession = isCloudSessionOverride
         ?: activeSummary?.isCloud
-        ?: (selectedProject?.runtime == ProjectRuntimeTarget.CLOUD)
+        ?: selectedNamedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
+        ?: (connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
     val resolvedInstanceUuid = instanceUuidOverride
         ?: activeSummary?.originInstanceUuid
-        ?: selectedProject?.originInstanceUuid
+        ?: selectedNamedProject?.originInstanceUuid
     val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
     val isGoogleDriveEnabled = remember(settingsState.customizations.plugins) {
         MentionContextEngine.hasGoogleDrivePluginEnabled(settingsState.customizations.plugins)

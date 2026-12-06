@@ -42,7 +42,7 @@ You are reviewing Kotlin Multiplatform (`shared/`), Swift-KMP bridge (`apps/ios/
 - Flag Android 12+ background foreground-service launches without exception handling, or unclosed `Cursor` / `WakeLock` / streams outside `use {}` / `finally`.
 
 ### `CLI-AND-007` — R8 / ProGuard Obfuscation Safety (`P1`)
-- Flag new reflection/JNI/Gson/Moshi serialized models missing `@Keep` or consumer ProGuard keep rules.
+- Flag new reflection/JNI/`kotlinx-serialization` models missing `@Keep` or consumer ProGuard keep rules when needed for R8 release builds.
 
 ## Do-Not-Report List
 Omit pure style/naming nitpicks, pre-existing untouched code, speculative issues without concrete failure paths, and praise/summaries.

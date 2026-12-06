@@ -1762,7 +1762,13 @@ fun CascadeChatScreen(
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
-                val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode
+                val lastRenderedItemId = renderedItems.lastOrNull()?.id
+                val lastItemShowsActiveProgress = renderedItems.lastOrNull()
+                    ?.isActivelyShowingInlineProgress(
+                        isTrailingItem = true,
+                        isSessionStreaming = isCascadeStreaming,
+                    ) == true
+                val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -1978,11 +1984,14 @@ fun CascadeChatScreen(
                         items = renderedItems,
                         key = { it.id },
                     ) { item ->
+                        val isTrailingItem = item.id == lastRenderedItemId
                         when (item) {
                             is CascadeDisplayItem.EvidenceGroup -> {
                                 EvidenceGroupCompactRow(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
+                                    isTrailingItem = isTrailingItem,
+                                    isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenPlanReview = onOpenPlanReview,
@@ -1998,6 +2007,8 @@ fun CascadeChatScreen(
                                     onOpenPlanReview = onOpenPlanReview,
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
+                                    isTrailingItem = isTrailingItem,
+                                    isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                     onApproveCommand = {
                                         onBiometricPrompt("Approve command execution") {
                                             coordinator.chatStore.resolveWaitingInteractionLocally(
@@ -2623,6 +2634,8 @@ private fun CascadeStepItemView(
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isCloudConversation: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -2832,6 +2845,8 @@ private fun CascadeStepItemView(
                 selectedFeedback = selectedFeedback,
                 onSelectFeedback = onSelectFeedback,
                 isVerificationMode = isVerificationMode,
+                isTrailingItem = isTrailingItem,
+                isSessionStreaming = isSessionStreaming,
             )
         }
 
@@ -3064,12 +3079,16 @@ private fun UserInputStepView(
 private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
     onToggle: () -> Unit,
     onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
+    val isRunning = isTrailingItem &&
+        isSessionStreaming &&
+        item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
     val durationLabel = item.formatWorkedDuration()
     val summaryLabel = if (isRunning) {
         tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
@@ -3319,6 +3338,8 @@ private fun PlannerResponseStepView(
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isVerificationMode: Boolean = false,
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
@@ -3336,7 +3357,7 @@ private fun PlannerResponseStepView(
     }
     val planner = step.plannerResponse ?: return
     val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
-    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
+    val isStreamingThought = isTrailingItem && isSessionStreaming && isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -4987,7 +5008,7 @@ private fun DraftTargetSelectorBar(
 ) {
     val colors = LocalAntigravityColors.current
     val isNoProject = dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(draft.projectId)
-    val localizedNoProject = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近")
+    val localizedNoProject = tr("No Project", "无项目")
     val currentProjectLabel = if (isNoProject) {
         localizedNoProject
     } else {

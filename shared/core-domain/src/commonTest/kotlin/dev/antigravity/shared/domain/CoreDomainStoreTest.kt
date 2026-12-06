@@ -9,6 +9,7 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -909,12 +910,21 @@ class CoreDomainStoreTest {
             coordinator.workspaceStore.toggleProjectExpanded("sample_app_ai")
             assertTrue(coordinator.workspaceStore.isProjectCollapsed("sample_app_ai"))
 
+            // 5. Pinned section defaults expanded and persists collapsed state across restarts
+            assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+            coordinator.workspaceStore.togglePinnedSectionCollapsed()
+            assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+
             val restartedAfterCollapse = AntigravityCoreCoordinator(
                 preferencesStore = prefs,
                 projectionStorage = storage,
                 autoPreloadConversations = false,
             )
             assertTrue(restartedAfterCollapse.workspaceStore.isProjectCollapsed("sample_app_ai"))
+            assertTrue(restartedAfterCollapse.workspaceStore.isPinnedSectionCollapsed())
+
+            restartedAfterCollapse.workspaceStore.togglePinnedSectionCollapsed()
+            assertFalse(restartedAfterCollapse.workspaceStore.isPinnedSectionCollapsed())
 
             previewCoordinator.close()
             coldStarted.close()
@@ -6878,6 +6888,118 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testExplicitNoProjectSelectionPreservedAcrossHostScopeSwitches() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHostA = RemoteHostInstance(
+            instanceId = "uuid-host-a",
+            hostname = "MacBook-A",
+            endpointUrl = "https://antigravity.google.com/r/uuid-host-a",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val localHostB = RemoteHostInstance(
+            instanceId = "uuid-host-b",
+            hostname = "MacMini-B",
+            endpointUrl = "https://antigravity.google.com/r/uuid-host-b",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val repoA = ProjectWorkspace(
+            id = "repo-a",
+            name = "repo-a",
+            pathDisplay = "~/code/repo-a",
+            workspaceUri = "file:///Users/dev/code/repo-a",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-A",
+            originInstanceUuid = "uuid-host-a",
+            activeBranch = "main",
+        )
+        val repoB = ProjectWorkspace(
+            id = "repo-b",
+            name = "repo-b",
+            pathDisplay = "~/code/repo-b",
+            workspaceUri = "file:///Users/dev/code/repo-b",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacMini-B",
+            originInstanceUuid = "uuid-host-b",
+            activeBranch = "main",
+        )
+        val cloudRepo = ProjectWorkspace(
+            id = "cloud:sample-org/cloud-app",
+            name = "sample-org/cloud-app",
+            pathDisplay = "Cloud · sample-org/cloud-app",
+            workspaceUri = "cloud://sample-org/cloud-app",
+            runtime = ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            cloudProjectId = "cloud-app-id",
+            activeBranch = "main",
+        )
+        val cloudRecents = ProjectWorkspace(
+            id = "cloud:Recents",
+            name = "Recents",
+            pathDisplay = "Cloud · Recents",
+            workspaceUri = "",
+            runtime = ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            activeBranch = "",
+        )
+        val seededProjects = listOf(repoA, repoB, cloudRepo, cloudRecents)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHostA,
+            knownHosts = listOf(localHostA, localHostB),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = seededProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = repoA.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = seededProjects,
+            summaries = emptyList(),
+        )
+
+        // 1. Named project on Host A switches to Host B's named project when host scope changes
+        coordinator.selectHostScope(AgentsHostFilterScope.LocalHost("uuid-host-b", "MacMini-B"))
+        assertEquals(repoB.id, coordinator.workspaceStore.state.value.selectedProjectId)
+
+        // 2. Explicit No Project selection survives host scope switches & normalizes cloud:Recents -> Recents
+        coordinator.workspaceStore.selectProject("cloud:Recents")
+        coordinator.selectHostScope(AgentsHostFilterScope.LocalHost("uuid-host-a", "MacBook-A"))
+        assertEquals(
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+            coordinator.workspaceStore.state.value.selectedProjectId,
+        )
+        assertFalse(
+            coordinator.isSummaryCloudRuntime(cascadeId = "", summary = null),
+            "Explicit No Project under a Local host scope must not be misclassified as Cloud",
+        )
+
+        coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
+        assertEquals(
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+            coordinator.workspaceStore.state.value.selectedProjectId,
+        )
+        assertTrue(
+            coordinator.isSummaryCloudRuntime(cascadeId = "", summary = null),
+            "Explicit No Project under Antigravity Cloud host scope must route to Cloud",
+        )
+
+        // 3. Unset empty selectedProjectId still auto-defaults to a scoped named repo on host switch
+        coordinator.workspaceStore.selectProject("")
+        coordinator.selectHostScope(AgentsHostFilterScope.LocalHost("uuid-host-a", "MacBook-A"))
+        assertEquals(repoA.id, coordinator.workspaceStore.state.value.selectedProjectId)
+
+        coordinator.close()
+    }
+
+    @Test
     fun unsentEmptyLocalDraftsAreExcludedFromMentionsCachePersistenceAndDiscardedOnLeave() = runTest {
         withContext(Dispatchers.Default) {
             val storage = InMemoryProjectionStorage()
@@ -7034,6 +7156,72 @@ class CoreDomainStoreTest {
                 coordinator.syncState.value.summaries.any { it.cascadeId == sentDraftId },
                 "Draft with sent user step must NOT be discarded",
             )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testSupersededHistoricalInProgressStepDoesNotLockIdleRunIntoWorkingState() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-superseded-bg-step"
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val steps = listOf(
+                CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Watch CI"),
+                CascadeStep(
+                    cid,
+                    1,
+                    CortexStepType.RUN_COMMAND,
+                    CortexStepStatus.IN_PROGRESS,
+                    runCommand = RunCommandPayload("cmd-bg", "gh run watch 101", cwd = "~", durationMs = 27_000),
+                ),
+                CascadeStep(
+                    cid,
+                    2,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "First CI update."),
+                ),
+                CascadeStep(
+                    cid,
+                    3,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "Second CI update."),
+                ),
+            )
+            coordinator.chatStore.applyLiveSteps(cid, steps)
+
+            // 1. When server explicitly reports CASCADE_RUN_STATUS_IDLE, superseded historical IN_PROGRESS
+            //    must NOT override IDLE into IN_PROGRESS or lock isCascadeActivelyStreaming=true.
+            val runningWhenIdle = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_IDLE",
+            )
+            assertFalse(runningWhenIdle)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 2. When server explicitly reports CASCADE_RUN_STATUS_RUNNING (background task genuinely active),
+            //    reconcileLiveRunStatus preserves IN_PROGRESS and isCascadeActivelyStreaming=true.
+            val runningWhenActive = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_RUNNING",
+            )
+            assertTrue(runningWhenActive)
+            assertEquals(
+                CortexStepStatus.IN_PROGRESS,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid))
 
             coordinator.close()
         }

@@ -1174,8 +1174,8 @@ public class AntigravityCoreCoordinator(
                 return true
             }
             val selectedProjId = workspaceStore.state.value.selectedProjectId
-            if (selectedProjId.isNotBlank()) {
-                allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }?.let {
+            if (selectedProjId.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(selectedProjId)) {
+                allProjects.firstOrNull { !it.isNoProject && (it.id == selectedProjId || it.name == selectedProjId) }?.let {
                     if (it.runtime == ProjectRuntimeTarget.CLOUD) return true
                 }
             }
@@ -2071,8 +2071,15 @@ public class AntigravityCoreCoordinator(
             existing.first().stepIndex == 0 &&
             existing.last().stepIndex == existing.size - 1
         if (hasContiguousExisting && !client.isBinaryProtobufStepsUnsupported(targetUuid)) {
-            // Anchor 2 steps back so an optimistic local USER_INPUT at the very end never breaks anchor matching.
-            val anchorIndex = maxOf(0, existing.size - 2)
+            // Anchor 2 steps back (or back to the earliest non-terminal step) so both an optimistic
+            // local USER_INPUT at the tail AND any earlier async/background IN_PROGRESS step are refreshed.
+            val defaultAnchor = maxOf(0, existing.size - 2)
+            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existing)
+            val anchorIndex = if (earliestNonTerminal in 0 until defaultAnchor) {
+                earliestNonTerminal
+            } else {
+                defaultAnchor
+            }
             val delta = try {
                 client.fetchTrajectoryStepsProtobuf(
                     cascadeId = cascadeId,
@@ -2090,7 +2097,8 @@ public class AntigravityCoreCoordinator(
             }
             if (delta.isNotEmpty()) {
                 val firstDelta = delta.first()
-                val looksLikeFullUnfiltered = delta.size >= existing.size &&
+                val looksLikeFullUnfiltered = anchorIndex > 0 &&
+                    delta.size >= existing.size &&
                     isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
                     !isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)
                 if (looksLikeFullUnfiltered) {
@@ -2216,13 +2224,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary?.status == CortexStepStatus.ERROR ||
@@ -2400,8 +2402,12 @@ public class AntigravityCoreCoordinator(
         val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
         val selectedProjId = workspaceStore.state.value.selectedProjectId
-        val fallbackProj = allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }
-            ?: allProjects.firstOrNull { !it.isNoProject && (it.runtime == ProjectRuntimeTarget.CLOUD) == resolvedCloud }
+        val fallbackProj = if (AntigravityCloudDetector.isNoProjectSlug(selectedProjId)) {
+            null
+        } else {
+            allProjects.firstOrNull { !it.isNoProject && (it.id == selectedProjId || it.name == selectedProjId) }
+                ?: allProjects.firstOrNull { !it.isNoProject && (it.runtime == ProjectRuntimeTarget.CLOUD) == resolvedCloud }
+        }
         val fallbackProjectSlug = summary?.projectSlug ?: fallbackProj?.id.orEmpty()
         val fallbackWorkspaceUri = summary?.workspaceUri ?: fallbackProj?.workspaceUri.orEmpty()
 
@@ -3121,13 +3127,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary != null) {
@@ -4199,6 +4199,13 @@ public class AntigravityCoreCoordinator(
     }
 
     private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
+        val currentId = workspaceStore.state.value.selectedProjectId
+        if (AntigravityCloudDetector.isExplicitNoProjectSelection(currentId)) {
+            if (currentId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
+                workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+            }
+            return
+        }
         val connState = connectionStore.state.value
         val combined = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
@@ -4210,7 +4217,6 @@ public class AntigravityCoreCoordinator(
                 activeHost = connState.activeHost,
             )
         }
-        val currentId = workspaceStore.state.value.selectedProjectId
         if (scopedNonEmpty.any { it.id == currentId }) {
             return
         }
