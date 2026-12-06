@@ -52,6 +52,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -6213,8 +6214,12 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan audit auth")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn-home-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.isNotEmpty()
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
                 coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
             }
             val firstPayload = sentPayloads.first()
@@ -6249,7 +6254,10 @@ class AndroidInteractiveE2eTest {
             assertEquals("", coordinator.chatState.value.draftInputText)
             val beforeAttachmentOnlySends = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > beforeAttachmentOnlySends }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                sentPayloads.size > beforeAttachmentOnlySends
+            }
             val attachOnlyPayload = sentPayloads.last()
             assertTrue("Inspect attached context: @README.md" in attachOnlyPayload)
             assertTrue("README.md" in attachOnlyPayload)
@@ -6479,6 +6487,178 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73_liveUpdateDeepLinkToCachedWorkingChatNavigatesAndShowsSyncingLatestPill() {
+        val cid = "live-update-resume-1"
+        val stepGate = java.util.concurrent.CountDownLatch(1)
+        val fetchStarted = java.util.concurrent.CountDownLatch(1)
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { s ->
+                        try {
+                            s.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(s.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty()
+                                .split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            var contentType = ""
+                            for (line in headerText.lineSequence().drop(1)) {
+                                val lower = line.lowercase()
+                                if (lower.startsWith("content-length:")) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                } else if (lower.startsWith("content-type:")) {
+                                    contentType = line.substringAfter(':').trim().lowercase()
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    rem -= r
+                                }
+                            }
+                            var statusLine = "HTTP/1.1 200 OK"
+                            val responseJson = when {
+                                path.endsWith("/GetWorkspaceInfos") ->
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") ->
+                                    """{"trajectorySummaries":{"$cid":{"summary":"Fix Step Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+                                path.endsWith("/GetCascadeTrajectorySteps") -> {
+                                    if (contentType.contains("application/proto")) {
+                                        statusLine = "HTTP/1.1 415 Unsupported Media Type"
+                                        """{"code":"invalid_argument","message":"unsupported media type application/proto"}"""
+                                    } else {
+                                        fetchStarted.countDown()
+                                        stepGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                        """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix divider"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Divider restored cleanly."}}]}"""
+                                    }
+                                }
+                                else -> "{}"
+                            }
+                            val bytes = responseJson.toByteArray(Charsets.UTF_8)
+                            val out = s.getOutputStream()
+                            out.write(
+                                ("$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                            out.write(bytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore transient close during teardown
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val deepLinkIdState = androidx.compose.runtime.mutableStateOf<String?>(null)
+        val deepLinkNonceState = androidx.compose.runtime.mutableIntStateOf(0)
+
+        try {
+            coordinator.isVerificationMode = false
+            kotlinx.coroutines.runBlocking {
+                val handshake = coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:$port",
+                    csrfToken = "csrf-tok",
+                    hostName = "Dev Mac",
+                    startSummaryStream = false,
+                )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
+            }
+            coordinator.chatStore.seedCachedSteps(
+                cid,
+                listOf(
+                    CascadeStep(
+                        stepIndex = 0,
+                        cascadeId = cid,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix divider",
+                    ),
+                    CascadeStep(
+                        stepIndex = 1,
+                        cascadeId = cid,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.IN_PROGRESS,
+                        plannerResponse = PlannerResponsePayload(thinking = "Inspecting...", response = ""),
+                    ),
+                ),
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    deepLinkCascadeId = deepLinkIdState.value,
+                    deepLinkNavigationNonce = deepLinkNonceState.intValue,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Simulate tapping the Android Live Update notification while currently on Home
+            composeRule.runOnIdle {
+                deepLinkIdState.value = cid
+                deepLinkNonceState.intValue += 1
+            }
+            composeRule.waitForIdle()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.waitForIdle()
+                fetchStarted.count == 0L
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("chat-syncing-latest-pill").assertIsDisplayed()
+            composeRule.onNodeWithText("Syncing latest messages...", useUnmergedTree = true).assertIsDisplayed()
+
+            // Release fresh server response -> pill clears and latest message appears
+            stepGate.countDown()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithText("Divider restored cleanly.", useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+            }
+            composeRule.onNodeWithText("Divider restored cleanly.", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            stepGate.countDown()
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
         }
     }
 }

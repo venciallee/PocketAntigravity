@@ -1574,6 +1574,22 @@ public class AntigravityCoreCoordinator(
         isCloud = isCloud,
         instanceUuidOverride = instanceUuidOverride,
         forceRefresh = true,
+        showLatestSyncIndicator = false,
+    )
+
+    @Throws(Throwable::class)
+    public suspend fun refreshLatestSteps(
+        cascadeId: String,
+        knownStepCount: Int = 0,
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): List<CascadeStep> = syncStepsInternal(
+        cascadeId = cascadeId,
+        knownStepCount = knownStepCount,
+        isCloud = isCloud,
+        instanceUuidOverride = instanceUuidOverride,
+        forceRefresh = true,
+        showLatestSyncIndicator = true,
     )
 
     public fun hasCachedSteps(cascadeId: String): Boolean =
@@ -2285,26 +2301,30 @@ public class AntigravityCoreCoordinator(
         isCloud: Boolean,
         instanceUuidOverride: String?,
         forceRefresh: Boolean,
+        showLatestSyncIndicator: Boolean = false,
     ): List<CascadeStep> {
-        chatStore.setActiveCascade(cascadeId)
+        chatStore.setActiveCascade(cascadeId, markSyncingLatest = showLatestSyncIndicator)
         if (cascadeId.isBlank() || isOptimisticLocalDraftId(cascadeId)) {
             chatStore.clearLoadingState(cascadeId)
             return chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
         }
         val client = connectionStore.activeClient()
         if (client == null) {
+            val conn = connectionStore.state.value
             val cached = chatStore.loadCachedSteps(cascadeId)
             if (cached.isNotEmpty()) {
                 conversationSyncStore.applyHydratedStepsMetadata(
-                    host = connectionStore.state.value.activeHost,
+                    host = conn.activeHost,
                     cascadeId = cascadeId,
                     steps = cached,
                     persist = false,
                 )
                 chatStore.setLoadingSteps(cascadeId, false)
+                if (!conn.isConnecting) {
+                    chatStore.setSyncingLatestSteps(cascadeId, false)
+                }
                 return cached
             }
-            val conn = connectionStore.state.value
             if (conn.isConnecting) {
                 chatStore.setLoadingSteps(cascadeId, true)
                 return emptyList()
@@ -2324,12 +2344,12 @@ public class AntigravityCoreCoordinator(
                             "$hostLabel is currently offline and this conversation has not been cached on this device yet."
                         }
                     }
-                    chatStore.setLoadingSteps(cascadeId, false)
+                    chatStore.clearLoadingState(cascadeId)
                     chatStore.setStepLoadError(offlineMsg)
                     throw AntigravityRpcError.HttpError(503, offlineMsg)
                 }
             }
-            chatStore.setLoadingSteps(cascadeId, false)
+            chatStore.clearLoadingState(cascadeId)
             return emptyList()
         }
         val summary = conversationSyncStore.state.value.summaries.firstOrNull {
@@ -2347,7 +2367,7 @@ public class AntigravityCoreCoordinator(
                         steps = cached,
                         persist = false,
                     )
-                    chatStore.setLoadingSteps(cascadeId, false)
+                    chatStore.clearLoadingState(cascadeId)
                     chatStore.clearStepLoadError()
                     return cached
                 }
@@ -2376,7 +2396,7 @@ public class AntigravityCoreCoordinator(
                             steps = cached,
                             persist = false,
                         )
-                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.clearLoadingState(cascadeId)
                         chatStore.clearStepLoadError()
                         return cached
                     }
@@ -2391,11 +2411,11 @@ public class AntigravityCoreCoordinator(
                                 ?: "Antigravity Desktop"
                             "$hostLabel is currently offline and this conversation has not been cached on this device yet."
                         }
-                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.clearLoadingState(cascadeId)
                         chatStore.setStepLoadError(offlineMsg)
                         throw AntigravityRpcError.HttpError(503, offlineMsg)
                     }
-                    chatStore.setLoadingSteps(cascadeId, false)
+                    chatStore.clearLoadingState(cascadeId)
                     return emptyList()
                 }
             }
@@ -2449,6 +2469,7 @@ public class AntigravityCoreCoordinator(
                 summaryStatus = summary?.status,
                 summaryUpdatedAtEpochMs = summary?.updatedAtEpochMs ?: 0L,
                 forceRefresh = forceRefresh || preemptedTarget,
+                showLatestSyncIndicator = showLatestSyncIndicator,
                 onPartialSteps = { partial ->
                     if (partial.isNotEmpty() && partial != lastEmittedPartialSteps) {
                         lastEmittedPartialSteps = partial
@@ -5176,6 +5197,7 @@ public class AntigravityCoreCoordinator(
         suspendedLiveChatTarget = activeStreamTarget
         conversationSyncStore.stopSummarySubscriptionStream()
         connectionStore.onBackground()
+        chatStore.clearLoadingState()
     }
 
     @Throws(Throwable::class)
@@ -5202,102 +5224,117 @@ public class AntigravityCoreCoordinator(
         val conn = connectionStore.state.value
         val client = connectionStore.activeClient()
         val host = conn.activeHost
-
-        if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
-            client.resetTransportConnectionPool(reason = "foreground", force = false)
-            scheduleProactiveCloudRenewalIfStale()
+        val foregroundCascadeId = chatStore.state.value.activeCascadeId
+            .ifBlank { suspendedLiveChatTarget?.first.orEmpty() }
+        val shouldShowForegroundSync = foregroundCascadeId.isNotBlank() &&
+            !isOptimisticLocalDraftId(foregroundCascadeId) &&
+            conn.hasPairedBackend &&
+            conn.isDeviceNetworkReachable
+        if (shouldShowForegroundSync) {
+            chatStore.setSyncingLatestSteps(foregroundCascadeId, true)
         }
 
-        if (!enableForegroundHeartbeatLoop) {
-            if (client != null && host != null && conn.isConnected) {
-                startManagedSummaryStream(client, host)
-                replayPendingOutbox()
-                scheduleConversationPreload()
-                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
-            } else if (client != null && host != null && conn.isCloudOnline) {
-                replayPendingOutbox()
-                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+        try {
+            if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
+                client.resetTransportConnectionPool(reason = "foreground", force = false)
+                scheduleProactiveCloudRenewalIfStale()
             }
-            return
-        }
 
-        if (!conn.hasPairedBackend || conn.isConnecting) {
-            return
-        }
-
-        if (client == null) {
-            if (conn.isDeviceNetworkReachable) {
-                try {
-                    restoreSavedSession(startSummaryStream = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    startForegroundConnectivityLoopIfNeeded()
+            if (!enableForegroundHeartbeatLoop) {
+                if (client != null && host != null && conn.isConnected) {
+                    startManagedSummaryStream(client, host)
+                    replayPendingOutbox()
+                    scheduleConversationPreload()
+                    resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+                } else if (client != null && host != null && conn.isCloudOnline) {
+                    replayPendingOutbox()
+                    resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
                 }
+                return
             }
-            return
-        }
 
-        if (!conn.isDeviceNetworkReachable) {
-            return
-        }
-
-        val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
-        val probe = try {
-            probeHostReachability(
-                allowCrossHostFallback = allowCrossHost,
-                verifyEndToEnd = true,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-
-        val updatedConn = connectionStore.state.value
-        val activeHost = updatedConn.activeHost
-        if (probe?.isSelectedHostOnline == true && activeHost != null && activeHost.isOnline) {
-            startManagedSummaryStream(client, activeHost)
-            try {
-                refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Keep live connection state; periodic loop will reconcile.
+            if (!conn.hasPairedBackend || conn.isConnecting) {
+                return
             }
-            try {
-                replayPendingOutbox()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Best-effort outbox replay on foreground resume.
+
+            if (client == null) {
+                if (conn.isDeviceNetworkReachable) {
+                    try {
+                        restoreSavedSession(startSummaryStream = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        startForegroundConnectivityLoopIfNeeded()
+                    }
+                }
+                return
             }
-            scheduleConversationPreload()
-            resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
-        } else if (probe?.isCloudReachable == true) {
-            conversationSyncStore.stopSummarySubscriptionStream()
-            try {
-                refreshWorkspacesAndSummaries(
-                    hostScope = AgentsHostFilterScope.AntigravityCloud,
-                    skipRelayListRefresh = true,
+
+            if (!conn.isDeviceNetworkReachable) {
+                return
+            }
+
+            val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
+            val probe = try {
+                probeHostReachability(
+                    allowCrossHostFallback = allowCrossHost,
+                    verifyEndToEnd = true,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                // Keep Cloud online state; periodic loop will reconcile.
+                null
             }
-            try {
-                replayPendingOutbox()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Best-effort Cloud outbox replay on foreground resume.
+
+            val updatedConn = connectionStore.state.value
+            val activeHost = updatedConn.activeHost
+            if (probe?.isSelectedHostOnline == true && activeHost != null && activeHost.isOnline) {
+                startManagedSummaryStream(client, activeHost)
+                try {
+                    refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Keep live connection state; periodic loop will reconcile.
+                }
+                try {
+                    replayPendingOutbox()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort outbox replay on foreground resume.
+                }
+                scheduleConversationPreload()
+                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+            } else if (probe?.isCloudReachable == true) {
+                conversationSyncStore.stopSummarySubscriptionStream()
+                try {
+                    refreshWorkspacesAndSummaries(
+                        hostScope = AgentsHostFilterScope.AntigravityCloud,
+                        skipRelayListRefresh = true,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Keep Cloud online state; periodic loop will reconcile.
+                }
+                try {
+                    replayPendingOutbox()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort Cloud outbox replay on foreground resume.
+                }
+                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+            } else {
+                conversationSyncStore.stopSummarySubscriptionStream()
             }
-            resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
-        } else {
-            conversationSyncStore.stopSummarySubscriptionStream()
+            startForegroundConnectivityLoopIfNeeded()
+        } finally {
+            if (shouldShowForegroundSync && !connectionStore.state.value.isConnecting) {
+                chatStore.setSyncingLatestSteps(foregroundCascadeId, false)
+            }
         }
-        startForegroundConnectivityLoopIfNeeded()
     }
 
     private suspend fun resyncActiveConversationAfterRecovery(forceLiveStreamRestart: Boolean) {
@@ -5324,7 +5361,7 @@ public class AntigravityCoreCoordinator(
             conn = connectionStore.state.value,
         )
         try {
-            val synced = forceSyncSteps(
+            val synced = refreshLatestSteps(
                 cascadeId = activeCid,
                 knownStepCount = summary?.stepCount ?: 0,
                 isCloud = resolvedIsCloud,
