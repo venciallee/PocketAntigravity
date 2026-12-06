@@ -293,17 +293,35 @@ extension AntigravitySessionStore {
         let existingSummaryBeforeSend = summaries.first(where: { $0.cascadeId == activeCascadeId })
         let knownStepCountBeforeSend = isBrandNewOptimisticSession ? 0 : (existingSummaryBeforeSend?.stepCount ?? 0)
         var currentSteps = stepsByCascadeId[activeCascadeId] ?? []
+        let confirmedSteps = confirmedServerSteps(for: activeCascadeId)
+        if !confirmedSteps.isEmpty && confirmedServerStepsByCascadeId[activeCascadeId] == nil {
+            confirmedServerStepsByCascadeId[activeCascadeId] = confirmedSteps
+        }
         let hasNoPriorServerTurns: Bool = {
-            if currentSteps.isEmpty {
+            if confirmedSteps.isEmpty {
                 return knownStepCountBeforeSend <= 0
             }
-            return currentSteps.allSatisfy { $0.type == .userInput } && knownStepCountBeforeSend <= currentSteps.count
+            return confirmedSteps.allSatisfy { $0.type == .userInput } && knownStepCountBeforeSend <= confirmedSteps.count
         }()
-        let baselineMaxStepIndex = max(
-            currentSteps.map(\.stepIndex).max() ?? -1,
-            knownStepCountBeforeSend - 1
+        let confirmedMaxIndex = confirmedSteps.map(\.stepIndex).max() ?? -1
+        let baselineMaxStepIndex: Int = {
+            if !confirmedSteps.isEmpty {
+                if knownStepCountBeforeSend > currentSteps.count {
+                    return max(confirmedMaxIndex, knownStepCountBeforeSend - 1)
+                }
+                return confirmedMaxIndex
+            }
+            return max(
+                currentSteps.map(\.stepIndex).max() ?? -1,
+                knownStepCountBeforeSend - 1
+            )
+        }()
+        let nextIndex = max(
+            baselineMaxStepIndex + 1,
+            (currentSteps.map(\.stepIndex).max() ?? -1) + 1
         )
-        let nextIndex = baselineMaxStepIndex + 1
+        let clientMessageId = "msg-\(UUID().uuidString.lowercased())"
+        let normalizedPrompt = Self.normalizeOptimisticPrompt(messageBody)
         stepLoadErrorText = nil
         lastFailedSendByCascadeId.removeValue(forKey: activeCascadeId)
 
@@ -329,7 +347,7 @@ extension AntigravitySessionStore {
             let pendingTurn = PendingOptimisticUserTurn(
                 id: UUID().uuidString,
                 baselineMaxStepIndex: baselineMaxStepIndex,
-                normalizedPrompt: Self.normalizeOptimisticPrompt(messageBody),
+                normalizedPrompt: normalizedPrompt,
                 isBrandNewSession: isBrandNewOptimisticSession,
                 step: userStep,
                 expiresAt: now.addingTimeInterval(90)
@@ -465,6 +483,7 @@ extension AntigravitySessionStore {
             }
         }
 
+        let attemptingOnlineNow = shouldSendLive && isDeviceNetworkReachable && (engineRef != nil || clientRef != nil)
         let outboxEntry = OutboxEntry(
             cascadeId: cid,
             kind: .userMessage,
@@ -477,7 +496,10 @@ extension AntigravitySessionStore {
             permissionPresetRaw: effectivePreset.rawValue,
             instanceUuidOverride: summaryOriginUuid,
             isOptimisticDraft: isOptimisticCid,
-            deliveryStrategy: resolvedDeliveryStrategy
+            deliveryStrategy: resolvedDeliveryStrategy,
+            clientMessageId: clientMessageId,
+            baselineMaxStepIndex: baselineMaxStepIndex,
+            wasDispatchedOnline: attemptingOnlineNow
         )
 
         Task { [weak self] in
@@ -510,9 +532,24 @@ extension AntigravitySessionStore {
                 return
             }
 
-            // Persist outbox + optimistic step concurrently so network dispatch starts with 0ms disk wait.
+            // When KMP `engineRef` is active online, KMP's `CascadeChatDomainStore` is the single durable
+            // outbox owner (with its own `inFlightOutboxIds` mutex). Avoid writing a duplicate shadow
+            // entry into Swift `outbox_queue.json`, which would otherwise race with concurrent
+            // `replayPendingOutbox()` triggers and double-dispatch the message.
+            let usesSwiftOutboxForInFlightSend = (engineRef == nil)
+            if usesSwiftOutboxForInFlightSend {
+                self?.inFlightSwiftOutboxIds.insert(outboxEntry.id)
+            }
+            defer {
+                if usesSwiftOutboxForInFlightSend {
+                    self?.inFlightSwiftOutboxIds.remove(outboxEntry.id)
+                }
+            }
+            // Persist outbox (pure-Swift path only) + optimistic step concurrently so network dispatch starts with 0ms disk wait.
             let preSendPersistTask = Task {
-                await storeRef.enqueueOutbox(outboxEntry)
+                if usesSwiftOutboxForInFlightSend {
+                    await storeRef.enqueueOutbox(outboxEntry)
+                }
                 await storeRef.saveProjectedSteps(currentSteps, for: cid)
             }
 
@@ -714,7 +751,8 @@ extension AntigravitySessionStore {
                                 isCloud: summaryIsCloud,
                                 permissionPreset: effectivePreset,
                                 instanceUuidOverride: summaryOriginUuid,
-                                deliveryStrategy: resolvedDeliveryStrategy
+                                deliveryStrategy: resolvedDeliveryStrategy,
+                                clientMessageId: outboxEntry.clientMessageId
                             )
                         } catch {
                             guard ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) else {
@@ -735,7 +773,8 @@ extension AntigravitySessionStore {
                                     isCloud: summaryIsCloud,
                                     permissionPreset: effectivePreset,
                                     instanceUuidOverride: summaryOriginUuid,
-                                    deliveryStrategy: resolvedDeliveryStrategy
+                                    deliveryStrategy: resolvedDeliveryStrategy,
+                                    clientMessageId: outboxEntry.clientMessageId
                                 )
                             } else if hasNoPriorServerTurns {
                                 // Conversation had 0 prior server-persisted assistant/tool turns (evicted empty draft or prior
@@ -784,7 +823,8 @@ extension AntigravitySessionStore {
                                         isCloud: summaryIsCloud,
                                         permissionPreset: effectivePreset,
                                         instanceUuidOverride: summaryOriginUuid,
-                                        deliveryStrategy: resolvedDeliveryStrategy
+                                        deliveryStrategy: resolvedDeliveryStrategy,
+                                        clientMessageId: outboxEntry.clientMessageId
                                     )
                                 }
                             } else {
@@ -837,7 +877,15 @@ extension AntigravitySessionStore {
                 await preSendPersistTask.value
                 if let self {
                     let stepsAdvanced = (self.stepsByCascadeId[targetCascadeId]?.count ?? 0) > currentSteps.count
-                    if stepsAdvanced && !targetCascadeId.isEmpty {
+                    let confirmedMatchingUser = !isOptimisticCid
+                        && !targetCascadeId.isEmpty
+                        && !targetCascadeId.hasPrefix("cas-")
+                        && self.hasConfirmedMatchingUserInput(
+                            cascadeId: targetCascadeId,
+                            baselineMaxStepIndex: baselineMaxStepIndex,
+                            normalizedPrompt: normalizedPrompt
+                        )
+                    if (stepsAdvanced || confirmedMatchingUser) && !targetCascadeId.isEmpty {
                         await storeRef.removeOutboxEntry(id: outboxEntry.id)
                         self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
@@ -848,6 +896,9 @@ extension AntigravitySessionStore {
                             error,
                             isDeviceNetworkReachable: self.isDeviceNetworkReachable
                         ) {
+                        if !usesSwiftOutboxForInFlightSend {
+                            await storeRef.enqueueOutbox(outboxEntry)
+                        }
                         // Keep entry persisted in Durable Outbox so it automatically replays once host reconnects
                         self.optimisticActiveUntilByCascadeId.removeValue(forKey: targetCascadeId)
                         self.markStepQueuedInOutbox(cascadeId: targetCascadeId, stepIndex: nextIndex)
@@ -1012,6 +1063,13 @@ extension AntigravitySessionStore {
         lastStepsPersistedAtByCascadeId.removeValue(forKey: oldId)
         lastPersistedStepCountByCascadeId.removeValue(forKey: oldId)
 
+        if let migratedConfirmed = confirmedServerStepsByCascadeId.removeValue(forKey: oldId) {
+            confirmedServerStepsByCascadeId[newId] = migratedConfirmed.map { step in
+                var copy = step
+                copy.cascadeId = newId
+                return copy
+            }
+        }
         let oldMigratedSteps = (stepsByCascadeId.removeValue(forKey: oldId) ?? fallbackSteps)?.map { step in
             var copy = step
             copy.cascadeId = newId
@@ -1214,6 +1272,7 @@ extension AntigravitySessionStore {
         guard !pending.isEmpty else { return }
 
         for entry in pending {
+            guard !inFlightSwiftOutboxIds.contains(entry.id) else { continue }
             let stillReachable = (isLiveBackendConnected && activeHost.isOnline)
                 || (isCloudOnline && !isCloudReauthRequired)
                 || hasAnyOnlineLocalHost
@@ -1224,6 +1283,9 @@ extension AntigravitySessionStore {
                 await projectionStore.removeOutboxEntry(id: entry.id)
                 continue
             }
+
+            inFlightSwiftOutboxIds.insert(entry.id)
+            defer { inFlightSwiftOutboxIds.remove(entry.id) }
 
             var targetCascadeId = entry.cascadeId
             let currentSummary = summaries.first(where: { $0.cascadeId == targetCascadeId })
@@ -1257,11 +1319,51 @@ extension AntigravitySessionStore {
             }()
             let entryAttachments = entry.attachments
 
+            let isOptimistic = entry.isOptimisticDraft
+                || targetCascadeId.isEmpty
+                || (targetCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(targetCascadeId))
+            let entryBaseline = entry.baselineMaxStepIndex
+            let entryPromptNorm = Self.normalizeOptimisticPrompt(messageBody)
+            var alreadyCommittedOnServer = !isOptimistic
+                && entryBaseline != nil
+                && !targetCascadeId.isEmpty
+                && !targetCascadeId.hasPrefix("cas-")
+                && hasConfirmedMatchingUserInput(
+                    cascadeId: targetCascadeId,
+                    baselineMaxStepIndex: entryBaseline!,
+                    normalizedPrompt: entryPromptNorm
+                )
+            if !alreadyCommittedOnServer,
+               !isOptimistic,
+               entry.wasDispatchedOnline,
+               !summaryIsCloud,
+               let baseline = entryBaseline,
+               !targetCascadeId.isEmpty,
+               !targetCascadeId.hasPrefix("cas-"),
+               let clientRef = rpcClient {
+                let probeSteps = (try? await clientRef.fetchTrajectoryStepsProtobuf(
+                    cascadeId: targetCascadeId,
+                    startIndex: max(0, baseline + 1),
+                    endIndex: baseline + 16,
+                    instanceUuidOverride: summaryOriginUuid,
+                    allowCrossHostFailover: false,
+                    allowNonCriticalRepair: false,
+                    repairUnknownSteps: false
+                )) ?? []
+                if probeSteps.contains(where: { step in
+                    step.stepIndex > baseline
+                        && step.type == .userInput
+                        && Self.optimisticPromptMatchesRemote(step.userInput, normalizedOptimistic: entryPromptNorm)
+                }) {
+                    alreadyCommittedOnServer = true
+                }
+            }
+
             do {
-                if let engine = kmpEngine {
-                    let isOptimistic = entry.isOptimisticDraft
-                        || targetCascadeId.isEmpty
-                        || (targetCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(targetCascadeId))
+                if alreadyCommittedOnServer {
+                    // Server already committed this turn (e.g., original send succeeded before response dropped);
+                    // drop the outbox entry without re-dispatching a duplicate turn.
+                } else if let engine = kmpEngine {
                     let outcome = try await engine.sendMessage(
                         cascadeId: targetCascadeId,
                         message: messageBody,
@@ -1365,7 +1467,8 @@ extension AntigravitySessionStore {
                             isCloud: summaryIsCloud,
                             permissionPreset: replayPreset,
                             instanceUuidOverride: summaryOriginUuid,
-                            deliveryStrategy: entry.deliveryStrategy
+                            deliveryStrategy: entry.deliveryStrategy,
+                            clientMessageId: entry.clientMessageId
                         )
                     }
                 }
@@ -2163,6 +2266,7 @@ extension AntigravitySessionStore {
         guard let previousSteps = stepsByCascadeId[activeCascadeId] else { return }
         let cid = activeCascadeId
         let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: cid)
+        let previousConfirmed = confirmedServerStepsByCascadeId[cid]
         let previousFeedback = stepFeedbackByStepId
         let previousDraft = composerDraftText
         let summaryIdx = summaries.firstIndex(where: {
@@ -2182,6 +2286,9 @@ extension AntigravitySessionStore {
         var steps = previousSteps
         steps.removeAll { $0.stepIndex > stepIndex }
         stepsByCascadeId[cid] = steps
+        if let previousConfirmed {
+            confirmedServerStepsByCascadeId[cid] = previousConfirmed.filter { $0.stepIndex <= stepIndex }
+        }
         if let restoredDraftText {
             composerDraftText = restoredDraftText
         }
@@ -2208,6 +2315,9 @@ extension AntigravitySessionStore {
                 guard let self, isLive else { return }
                 if let previousPending, !previousPending.isEmpty {
                     self.pendingOptimisticTurnsByCascadeId[cid] = previousPending
+                }
+                if let previousConfirmed {
+                    self.confirmedServerStepsByCascadeId[cid] = previousConfirmed
                 }
                 self.stepFeedbackByStepId = previousFeedback
                 self.stepsByCascadeId[cid] = previousSteps

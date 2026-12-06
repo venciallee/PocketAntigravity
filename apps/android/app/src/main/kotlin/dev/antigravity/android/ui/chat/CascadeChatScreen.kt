@@ -651,6 +651,8 @@ fun CascadeChatScreen(
                 return
             }
             if (shouldSteerMidTurn) {
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
                 isAutoScrollPinnedToBottom = true
                 effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
@@ -675,7 +677,6 @@ fun CascadeChatScreen(
                     }
                 }
                 userSendScrollNonce += 1
-                coordinator.workspaceStore.clearComposerChips()
                 return
             }
         }
@@ -685,6 +686,8 @@ fun CascadeChatScreen(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
+        coordinator.chatStore.setDraftInputText("")
+        coordinator.workspaceStore.clearComposerChips()
         isAutoScrollPinnedToBottom = true
         effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -712,7 +715,6 @@ fun CascadeChatScreen(
             }
         }
         userSendScrollNonce += 1
-        coordinator.workspaceStore.clearComposerChips()
     }
 
     Box(modifier = modifier.fillMaxSize()) {

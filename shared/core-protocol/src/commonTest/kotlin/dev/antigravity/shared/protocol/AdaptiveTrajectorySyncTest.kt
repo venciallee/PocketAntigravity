@@ -6557,4 +6557,153 @@ class AdaptiveTrajectorySyncTest {
             assertTrue(firstTarget.startsWith("$winB:"), "Expected follow-up fetch pinned to $winB, got $firstTarget")
         }
     }
+
+    @Test
+    fun testStreamAgentStateUpdatesPrunesSparseProdUiGapsFromInitialSteps() = runTest {
+        val cid = "cas-sparse-prod-ui-prune"
+        // Frame 1 (initial PROD_UI snapshot): index 2 was filtered by PROD_UI, index 3 is planner thought,
+        // index 4 is the real user input. Stale/phantom index 2 from initialSteps must be pruned!
+        val frame1 = ConnectEnvelope.encode(
+            """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1,3,4],"totalLength":5,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"First prompt"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"First reply"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"thinking":"Background thought","thinkingDuration":"16s","response":""}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"How to test these changes"}]}}]}}}}""".encodeToByteArray(),
+        )
+        // Frame 2 (incremental delta): appends step 5 without pruning earlier indices 0, 1, 3, 4.
+        val frame2 = ConnectEnvelope.encode(
+            """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[5],"totalLength":6,"steps":[{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Here is the test plan."}}]}}}}""".encodeToByteArray(),
+        )
+        val endFrame = ConnectEnvelope.encode("{}".encodeToByteArray(), flags = ConnectEnvelopeFlags.END_STREAM)
+        val combined = frame1 + frame2 + endFrame
+
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/StreamAgentStateUpdates")) {
+                respond(
+                    content = combined,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                )
+            } else {
+                respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = testHost("mac-sparse-prune"),
+            csrfToken = "test-csrf",
+            httpClientOverride = HttpClient(engine),
+        )
+        val initialWithPhantom = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "First prompt"),
+            CascadeStep(cid, 1, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload(response = "First reply")),
+            CascadeStep(cid, 2, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "How to test these changes"),
+        )
+
+        val updates = mutableListOf<AgentStateLiveUpdate>()
+        client.streamAgentStateUpdates(cascadeId = cid, initialSteps = initialWithPhantom).collect { updates.add(it) }
+
+        assertEquals(2, updates.size)
+        assertEquals(listOf(0, 1, 3, 4), updates[0].steps.map { it.stepIndex })
+        assertEquals(
+            1,
+            updates[0].steps.count { it.type == CortexStepType.USER_INPUT && it.userInput == "How to test these changes" },
+            "Stale phantom step at sparse PROD_UI gap index 2 must be pruned so user message never duplicates",
+        )
+        assertEquals(listOf(0, 1, 3, 4, 5), updates[1].steps.map { it.stepIndex })
+    }
+
+    @Test
+    fun testCloudRelayHeavyWriteDoesNotFailoverOn504TimeoutButStillFailsOverUnregistered() = runTest {
+        withContext(Dispatchers.Default) {
+            val winA = "inst-win-a-uuid"
+            val winB = "inst-win-b-uuid"
+            val cid = "cas-heavy-write-failover"
+            val mutex = Mutex()
+            val observedTargets = mutableListOf<String>()
+            var failMode = "timeout504"
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$winA",["demo-mac-win1","2.36.0",true],1,[1740000000,0]],["$winB",["demo-mac-win2","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val targetInst = (jspbArr[0] as JsonPrimitive).content
+                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
+                        if (rpcPath.endsWith("/SendUserCascadeMessage")) {
+                            mutex.withLock { observedTargets.add(targetInst) }
+                            when {
+                                targetInst == winA && failMode == "timeout504" -> respond(
+                                    content = "ProxyCommand/SendUserCascadeMessage timed out",
+                                    status = HttpStatusCode.GatewayTimeout,
+                                )
+                                targetInst == winA && failMode == "unregistered" -> respond(
+                                    content = "instance not registered",
+                                    status = HttpStatusCode.BadRequest,
+                                )
+                                else -> respond(
+                                    content = """[["e30=",[["content-type","application/json"]]],null]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                        } else {
+                            respond(
+                                content = """[["e30=",[["content-type","application/json"]]],null]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = winA,
+                    hostname = "demo-mac-win1",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$winA",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            // 1. Ambiguous 504 timeout on SendUserCascadeMessage must NOT fail over to sibling window winB
+            val err = assertFailsWith<AntigravityRpcError.HttpError> {
+                client.sendUserCascadeMessage(
+                    cascadeId = cid,
+                    message = "Test heavy write no failover",
+                    isCloud = false,
+                    instanceUuidOverride = winA,
+                )
+            }
+            assertEquals(504, err.statusCode)
+            assertEquals(
+                listOf(winA),
+                mutex.withLock { observedTargets.toList() },
+                "SendUserCascadeMessage must never cross-window failover on ambiguous 504 timeout",
+            )
+
+            // 2. Explicit `instance unregistered` error DOES fail over safely to sibling window winB
+            mutex.withLock { observedTargets.clear() }
+            failMode = "unregistered"
+            client.sendUserCascadeMessage(
+                cascadeId = cid,
+                message = "Test unregistered failover",
+                isCloud = false,
+                instanceUuidOverride = winA,
+            )
+            assertEquals(
+                listOf(winA, winB),
+                mutex.withLock { observedTargets.toList() },
+                "Explicit instance unregistered rejection must still fail over to healthy sibling window",
+            )
+        }
+    }
 }

@@ -1625,6 +1625,8 @@ extension AntigravitySessionStore {
         inFlightPreloadTasksByCascadeId.removeAll()
         syncedStepsMarkerByCascadeId.removeAll()
         pendingOptimisticTurnsByCascadeId.removeAll()
+        confirmedServerStepsByCascadeId.removeAll()
+        inFlightSwiftOutboxIds.removeAll()
         displayItemsCacheByCascadeId.removeAll()
         networkMonitor.stop()
         hasPairedBackend = false
@@ -2262,10 +2264,15 @@ extension AntigravitySessionStore {
 
     private static func isOnlineRequestTimeoutMessage(_ raw: String) -> Bool {
         let lower = raw.lowercased()
+        if lower.contains("connect timed out") || lower.contains("connection timed out") {
+            return false
+        }
         return lower.contains("antigravity cloud timed out")
             || lower.contains("the request timed out")
             || lower.contains("request timeout")
             || lower.contains("deadline exceeded")
+            || lower.contains("timed out")
+            || lower.contains("timeout")
     }
 
     /// Marks a specific local Desktop host offline (without clobbering other healthy peer hosts) and

@@ -25,6 +25,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var instanceUuidOverride: String?
     public var isOptimisticDraft: Bool
     public var deliveryStrategy: MessageDeliveryStrategy
+    public var clientMessageId: String?
+    public var baselineMaxStepIndex: Int?
+    public var wasDispatchedOnline: Bool
 
     public init(
         id: UUID = UUID(),
@@ -40,7 +43,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         permissionPresetRaw: String? = nil,
         instanceUuidOverride: String? = nil,
         isOptimisticDraft: Bool = false,
-        deliveryStrategy: MessageDeliveryStrategy = .unspecified
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        clientMessageId: String? = nil,
+        baselineMaxStepIndex: Int? = nil,
+        wasDispatchedOnline: Bool = false
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -56,12 +62,16 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = instanceUuidOverride
         self.isOptimisticDraft = isOptimisticDraft
         self.deliveryStrategy = deliveryStrategy
+        self.clientMessageId = clientMessageId
+        self.baselineMaxStepIndex = baselineMaxStepIndex
+        self.wasDispatchedOnline = wasDispatchedOnline
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, cascadeId, kind, messageText, createdAt
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
         case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
+        case clientMessageId, baselineMaxStepIndex, wasDispatchedOnline
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +90,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
         self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
         self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
+        self.clientMessageId = try c.decodeIfPresent(String.self, forKey: .clientMessageId)
+        self.baselineMaxStepIndex = try c.decodeIfPresent(Int.self, forKey: .baselineMaxStepIndex)
+        self.wasDispatchedOnline = try c.decodeIfPresent(Bool.self, forKey: .wasDispatchedOnline) ?? false
     }
 }
 

@@ -2023,6 +2023,10 @@ public actor AntigravityRPCClient {
             let shouldFailover: Bool = {
                 if isTrajectoryNotFound { return false }
                 if isInstanceUnregistered { return true }
+                // Never silently fail over non-idempotent heavy write RPCs (`SendUserCascadeMessage`, `StartCascade`)
+                // to a sibling Desktop window on ambiguous 502/503/504/URLError drops — the original window may
+                // already have accepted the prompt, and retrying elsewhere risks duplicate turns.
+                if isHeavyInteractiveWrite { return false }
                 if error is URLError { return true }
                 if case let AntigravityRPCError.httpError(code, _) = error {
                     return code == 404 || code == 502 || code == 503 || code == 504

@@ -1625,7 +1625,9 @@ extension AntigravitySessionStore {
         existing: [CascadeStep],
         incoming: [CascadeStep],
         totalLengthHint: Int? = nil,
-        isSnapshotComplete: Bool = true
+        isSnapshotComplete: Bool = true,
+        skipMissingSteerAppend: Bool = false,
+        steerSourceSteps: [CascadeStep]? = nil
     ) -> [CascadeStep] {
         guard !incoming.isEmpty else { return existing }
         let canonicalIncoming = CascadeStep.canonicalizeSteps(incoming)
@@ -1654,7 +1656,7 @@ extension AntigravitySessionStore {
             return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
         }()
 
-        let steeredExisting = existing.filter {
+        let steeredExisting = (steerSourceSteps ?? existing).filter {
             $0.type == .userInput
                 && $0.deliveryStrategy == .nextInvocation
                 && !($0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -1676,6 +1678,10 @@ extension AntigravitySessionStore {
             return copy
         }
 
+        // Keep recent optimistic mid-turn Steer steps visible while the active tool finishes before
+        // the server injects them at the next model invocation (skipped when `mergeRemoteStepsPreservingOptimisticTurn`
+        // owns pending optimistic turns so we never prematurely self-confirm a local steer step).
+        if skipMissingSteerAppend { return tagged }
         let now = Date()
         let taggedUserTexts = Set(
             tagged
@@ -1942,6 +1948,9 @@ extension AntigravitySessionStore {
                     let matchesActive = self.activeCascadeId == cascadeId
                         || AntigravityCloudDetector.matchesCascadeIdentifier(self.activeCascadeId, cascadeId)
                     if !cached.isEmpty {
+                        if self.confirmedServerStepsByCascadeId[cascadeId] == nil {
+                            self.confirmedServerStepsByCascadeId[cascadeId] = cached.filter { !$0.isQueuedInOutbox }
+                        }
                         if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
                             self.stepsByCascadeId[cascadeId] = cached
                             self.harvestEmbedResources(from: cached)
@@ -2069,6 +2078,9 @@ extension AntigravitySessionStore {
             if (self?.stepsByCascadeId[cascadeId] ?? []).isEmpty {
                 let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
                 if !cached.isEmpty, let self, (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                    if self.confirmedServerStepsByCascadeId[cascadeId] == nil {
+                        self.confirmedServerStepsByCascadeId[cascadeId] = cached.filter { !$0.isQueuedInOutbox }
+                    }
                     let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
                         cascadeId: cascadeId,
                         remoteSteps: cached
@@ -2133,9 +2145,14 @@ extension AntigravitySessionStore {
                 guard !Task.isCancelled, self.stepSyncGeneration == generation else { return }
                 if !rawPreloadedSteps.isEmpty {
                     let hadPendingOptimistic = self.hasPendingOptimisticUserTurn(for: cascadeId)
+                    let confirmedPreloaded = Self.mergeConfirmedServerPrefix(
+                        existingConfirmed: self.confirmedServerSteps(for: cascadeId),
+                        incoming: rawPreloadedSteps
+                    )
+                    self.confirmedServerStepsByCascadeId[cascadeId] = confirmedPreloaded
                     let preloadedSteps = self.mergeRemoteStepsPreservingOptimisticTurn(
                         cascadeId: cascadeId,
-                        remoteSteps: rawPreloadedSteps
+                        remoteSteps: confirmedPreloaded
                     )
                     let prevCount = self.stepsByCascadeId[cascadeId]?.count ?? 0
                     if (self.stepsByCascadeId[cascadeId] ?? []) != preloadedSteps {
@@ -2220,6 +2237,7 @@ extension AntigravitySessionStore {
                 let isEmptyNewSessionNow = self.locallyCreatedEmptyCascadeIds.contains(cascadeId)
                     && !(self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                 let existingStepsSnapshot = self.stepsByCascadeId[cascadeId] ?? []
+                let confirmedStepsSnapshot = self.confirmedServerSteps(for: cascadeId)
                 let useForceOnThisAttempt = forceRefresh && attempts == 1
                 var stillActive = false
                 var didFailFetch = false
@@ -2231,7 +2249,7 @@ extension AntigravitySessionStore {
                            let deltaMerged = try await self.tryFetchKmpIncrementalBinaryDelta(
                                engine: engine,
                                cascadeId: cascadeId,
-                               existingSteps: existingStepsSnapshot,
+                               existingSteps: confirmedStepsSnapshot,
                                knownStepCount: knownCount,
                                instanceUuidOverride: originUuid
                            ) {
@@ -2257,7 +2275,7 @@ extension AntigravitySessionStore {
                             knownStepCount: knownCount,
                             isCloud: summaryIsCloud,
                             instanceUuidOverride: originUuid,
-                            existingSteps: useForceOnThisAttempt ? [] : existingStepsSnapshot,
+                            existingSteps: useForceOnThisAttempt ? [] : confirmedStepsSnapshot,
                             onPartialSteps: { [weak self] partial in
                                 await MainActor.run {
                                     guard let self, self.stepSyncGeneration == generation else { return }
@@ -2277,7 +2295,7 @@ extension AntigravitySessionStore {
                                     self.applyKmpLiveChatUpdate(
                                         KmpLiveChatUpdate(
                                             cascadeId: cascadeId,
-                                            steps: self.stepsByCascadeId[cascadeId] ?? [],
+                                            steps: [],
                                             totalLength: totalLength ?? max(knownCount, (self.stepsByCascadeId[cascadeId] ?? []).count),
                                             runStatus: runStatus?.jsonName,
                                             isSnapshotComplete: false
@@ -2326,9 +2344,17 @@ extension AntigravitySessionStore {
                     let currentCached = self.stepsByCascadeId[cascadeId] ?? []
                     let effectiveRemoteSteps: [CascadeStep] = {
                         guard !remoteSteps.isEmpty else { return [] }
-                        let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
-                            existing: currentCached,
+                        let confirmedBase = self.confirmedServerSteps(for: cascadeId)
+                        let confirmedMerged = Self.mergeConfirmedServerPrefix(
+                            existingConfirmed: confirmedBase,
                             incoming: remoteSteps
+                        )
+                        self.confirmedServerStepsByCascadeId[cascadeId] = confirmedMerged
+                        let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
+                            existing: confirmedBase,
+                            incoming: confirmedMerged,
+                            skipMissingSteerAppend: hadPendingOptimistic,
+                            steerSourceSteps: currentCached
                         )
                         return self.mergeRemoteStepsPreservingOptimisticTurn(
                             cascadeId: cascadeId,
@@ -2580,7 +2606,7 @@ extension AntigravitySessionStore {
                    isViewingThisChat,
                    self.activeHost.channel == .cloudRelay,
                    let clientRef = self.rpcClient {
-                    let seedSteps = self.stepsByCascadeId[cascadeId] ?? []
+                    let seedSteps = self.confirmedServerSteps(for: cascadeId)
                     let streamedDirect: Bool
                     do {
                         streamedDirect = try await clientRef.subscribeAgentStateStreamDirectCloud(
@@ -3083,6 +3109,9 @@ extension AntigravitySessionStore {
             let diskCached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
             guard !Task.isCancelled, hostSwitchGeneration == expectedGeneration else { return }
             if !diskCached.isEmpty {
+                if confirmedServerStepsByCascadeId[cascadeId] == nil {
+                    confirmedServerStepsByCascadeId[cascadeId] = diskCached.filter { !$0.isQueuedInOutbox }
+                }
                 if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
                     stepsByCascadeId[cascadeId] = diskCached
                     harvestEmbedResources(from: diskCached)
@@ -3128,7 +3157,7 @@ extension AntigravitySessionStore {
         let clientRef = rpcClient
         let knownStepCount = latestSummary.stepCount
         let originUuid = latestSummary.originInstanceUuid
-        let baselineSteps = stepsByCascadeId[cascadeId] ?? []
+        let baselineSteps = confirmedServerSteps(for: cascadeId)
 
         let fetchTask = Task<[CascadeStep], Never> {
             do {
@@ -3167,9 +3196,14 @@ extension AntigravitySessionStore {
         }
 
         if !remoteSteps.isEmpty {
+            let confirmedRemote = Self.mergeConfirmedServerPrefix(
+                existingConfirmed: confirmedServerSteps(for: cascadeId),
+                incoming: remoteSteps
+            )
+            confirmedServerStepsByCascadeId[cascadeId] = confirmedRemote
             let mergedRemote = mergeRemoteStepsPreservingOptimisticTurn(
                 cascadeId: cascadeId,
-                remoteSteps: remoteSteps
+                remoteSteps: confirmedRemote
             )
             locallyCreatedEmptyCascadeIds.remove(cascadeId)
             if (stepsByCascadeId[cascadeId] ?? []) != mergedRemote {

@@ -39,6 +39,9 @@ public data class DurableOutboxEntry(
     public val isOptimisticDraft: Boolean = false,
     public val agentPersona: String = "Default",
     public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+    public val clientMessageId: String? = null,
+    public val baselineMaxStepIndex: Int? = null,
+    public val wasDispatchedOnline: Boolean = false,
 )
 
 /**

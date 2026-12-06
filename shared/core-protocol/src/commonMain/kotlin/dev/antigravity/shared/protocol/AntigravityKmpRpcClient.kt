@@ -3138,11 +3138,16 @@ public class AntigravityKmpRpcClient(
             if (isShortBoundedProbe && !isInstanceUnregistered) throw e
             val isHttp404 = e is AntigravityRpcError.HttpError && e.statusCode == 404
             val isTrajectoryNotFound = ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)
-            val shouldFailover = !isTrajectoryNotFound && (
+            // Never cross-window failover `SendUserCascadeMessage` / `StartCascade` on ambiguous
+            // 502/503/504/transport errors where the primary Desktop host may already have accepted
+            // the write; only failover when the Relay explicitly rejected routing (`instance unregistered`).
+            val shouldFailover = !isTrajectoryNotFound && if (isHeavyInteractiveWrite) {
+                isInstanceUnregistered
+            } else {
                 isInstanceUnregistered ||
                     e !is AntigravityRpcError ||
                     (e is AntigravityRpcError.HttpError && e.statusCode in setOf(404, 502, 503, 504))
-                )
+            }
             if (shouldFailover) {
                 val prevNameForTarget = currentCachedRelayInstances().firstOrNull { it.uuid == initialTargetUuid }?.name
                 val refreshTimeoutMs = if (perCallTimeoutMs != null) minOf(perCallTimeoutMs, 3_500L) else 7_000L
@@ -6615,6 +6620,7 @@ public class AntigravityKmpRpcClient(
         val stepsByIndex = LinkedHashMap<Int, CascadeStep>(initialSteps.size + 16)
         for (s in initialSteps) stepsByIndex[s.stepIndex] = s
         var reportedTotalLength: Int? = null
+        var hasAppliedInitialStepsSnapshot = false
         val firstInitialIdx = initialSteps.firstOrNull()?.stepIndex ?: -1
         val lastInitialIdx = initialSteps.lastOrNull()?.stepIndex ?: -1
         val hasContiguousInitialSlice = initialSteps.size >= 16 &&
@@ -6786,6 +6792,15 @@ public class AntigravityKmpRpcClient(
                                     )
                                     val upd = resp.update ?: continue
                                     if (upd.totalLength != null) reportedTotalLength = upd.totalLength
+                                    if (!hasAppliedInitialStepsSnapshot && upd.steps.isNotEmpty() && upd.sawMainTrajectory) {
+                                        hasAppliedInitialStepsSnapshot = true
+                                        val windowStart = startIndex ?: 0
+                                        val maxDecodedIdx = upd.steps.maxOf { it.stepIndex }
+                                        val incomingIdxSet = upd.steps.mapTo(HashSet(upd.steps.size * 2)) { it.stepIndex }
+                                        stepsByIndex.keys.removeAll { key ->
+                                            key in windowStart..maxDecodedIdx && key !in incomingIdxSet
+                                        }
+                                    }
                                     for (s in upd.steps) {
                                         val prev = stepsByIndex[s.stepIndex]
                                         stepsByIndex[s.stepIndex] = if (s.createdAtEpochMs <= 0L && prev != null && prev.createdAtEpochMs > 0L) {
@@ -8085,6 +8100,8 @@ public class AntigravityKmpRpcClient(
                 for (step in initialSteps) {
                     stepsByIndex[step.stepIndex] = step
                 }
+                val streamWindowStart = if (legacyBackendField == null) (liveTailStartIndex ?: 0) else 0
+                var hasAppliedInitialStepsSnapshot = false
                 var reportedTotalLength: Int? = null
                 var emittedAnyFrame = false
                 try {
@@ -8101,6 +8118,14 @@ public class AntigravityKmpRpcClient(
                         )
                         if (decoded.totalLength != null) {
                             reportedTotalLength = decoded.totalLength
+                        }
+                        if (!hasAppliedInitialStepsSnapshot && decoded.steps.isNotEmpty() && decoded.hasMainTrajectoryUpdate) {
+                            hasAppliedInitialStepsSnapshot = true
+                            val maxDecodedIdx = decoded.steps.maxOf { it.stepIndex }
+                            val incomingIdxSet = decoded.steps.mapTo(HashSet(decoded.steps.size * 2)) { it.stepIndex }
+                            stepsByIndex.keys.removeAll { key ->
+                                key in streamWindowStart..maxDecodedIdx && key !in incomingIdxSet
+                            }
                         }
                         for (step in decoded.steps) {
                             val prev = stepsByIndex[step.stepIndex]

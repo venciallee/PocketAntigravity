@@ -1808,7 +1808,7 @@ public class AntigravityCoreCoordinator(
                             if (isLowPower) (base * 3L) / 2L else base
                         }
                         try {
-                            val seedSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                            val seedSteps = chatStore.confirmedServerSteps(cascadeId)
                             coroutineScope {
                                 val streamCollectorJob = launch {
                                     client.streamAgentStateUpdates(
@@ -2145,7 +2145,7 @@ public class AntigravityCoreCoordinator(
         targetUuid: String?,
         knownStepCount: Int,
     ): List<CascadeStep> {
-        val existing = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val existing = chatStore.confirmedServerSteps(cascadeId)
         val hasContiguousExisting = !isCloud &&
             existing.size >= 2 &&
             existing.first().stepIndex == 0 &&
