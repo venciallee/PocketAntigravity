@@ -819,6 +819,22 @@ fun MarkdownAgentEmbedCard(
                     }
                 }
 
+                // Fetched successfully, but no in-app renderer for this format: say so instead of a misleading retry.
+                res?.binaryData?.isNotEmpty() == true -> {
+                    EmbedUnavailableFooter(
+                        src = src,
+                        reason = tr(
+                            "Preview isn't available for this file type. Copy the path to open it on your computer.",
+                            "暂不支持预览此文件类型。可复制路径后在电脑上打开。",
+                        ),
+                        canRetry = false,
+                        onRetry = {},
+                        onCopyPath = {
+                            clipboard.setText(AnnotatedString(ResolvedEmbedResource.normalizePath(src)))
+                        },
+                    )
+                }
+
                 else -> {
                     EmbedUnavailableFooter(
                         src = src,

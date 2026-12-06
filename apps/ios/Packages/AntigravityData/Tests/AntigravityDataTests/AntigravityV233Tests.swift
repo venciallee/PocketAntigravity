@@ -2036,4 +2036,18 @@ final class AntigravityV233Tests: XCTestCase {
             10.0
         )
     }
+
+    // MARK: - Artifact Preview File Types
+
+    func testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        XCTAssertEqual(ResolvedEmbedResource.decodePreviewText(Data("héllo ✓".utf8)), "héllo ✓")
+        XCTAssertEqual(ResolvedEmbedResource.decodePreviewText(Data()), "")
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        let zipHeader = Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00])
+        XCTAssertNil(ResolvedEmbedResource.decodePreviewText(zipHeader))
+        XCTAssertNil(ResolvedEmbedResource.decodePreviewText(Data([0xC3, 0x28])))
+        let binaryDataURI = ResolvedEmbedResource.decodeDataURI("data:text/plain;base64,UEsDBBQABgAIAA==")
+        XCTAssertNotNil(binaryDataURI)
+        XCTAssertNil(binaryDataURI?.textContent)
+    }
 }

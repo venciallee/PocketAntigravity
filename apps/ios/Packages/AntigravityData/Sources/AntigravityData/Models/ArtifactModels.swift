@@ -228,6 +228,13 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
             || lower.hasSuffix(".pdf")
     }
 
+    /// Strict UTF-8 decode for text previews. Returns `nil` for binary payloads (invalid UTF-8 or NUL bytes),
+    /// so files like `.docx` or `.zip` are never rendered as garbled text (parity with KMP `decodePreviewTextOrNull`).
+    public static func decodePreviewText(_ data: Data) -> String? {
+        guard !data.contains(0) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     /// Decodes a `data:<mime>[;base64],<payload>` URI directly into a `ResolvedEmbedResource`.
     public static func decodeDataURI(_ rawURI: String) -> ResolvedEmbedResource? {
         let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -246,7 +253,7 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
                 return nil
             }
             let text = mime.lowercased().hasPrefix("text/") || mime.lowercased().contains("svg")
-                ? String(data: data, encoding: .utf8)
+                ? decodePreviewText(data)
                 : nil
             return ResolvedEmbedResource(
                 uri: trimmed,

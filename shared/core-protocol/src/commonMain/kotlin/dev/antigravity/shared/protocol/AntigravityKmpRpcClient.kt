@@ -10507,7 +10507,7 @@ public class AntigravityKmpRpcClient(
         bytes: ByteArray,
         source: EmbedResourceSource,
     ): ResolvedEmbedResource {
-        val text = if (isTextualEmbedMime(mime)) bytes.decodeToString() else null
+        val text = if (isTextualEmbedMime(mime)) ResolvedEmbedResource.decodePreviewTextOrNull(bytes) else null
         return ResolvedEmbedResource(
             uri = uri,
             normalizedPath = normalizedTarget,

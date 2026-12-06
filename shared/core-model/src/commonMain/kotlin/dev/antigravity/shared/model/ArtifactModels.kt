@@ -198,6 +198,19 @@ public data class ResolvedEmbedResource(
                 lower.endsWith(".pdf")
         }
 
+        /**
+         * Strict UTF-8 decode for text previews. Returns `null` for binary payloads (invalid UTF-8 or NUL bytes),
+         * so files like `.docx` or `.zip` are never rendered as garbled text (parity with Swift `decodePreviewText`).
+         */
+        public fun decodePreviewTextOrNull(bytes: ByteArray): String? {
+            if (0.toByte() in bytes) return null
+            return try {
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) {
+                null
+            }
+        }
+
         public fun decodeDataUri(rawUri: String): ResolvedEmbedResource? {
             val trimmed = rawUri.trim()
             if (!trimmed.lowercase().startsWith("data:")) return null
@@ -212,7 +225,7 @@ public data class ResolvedEmbedResource(
             return if (isBase64) {
                 val bytes = decodeBase64FlexibleBytes(payload) ?: return null
                 val text = if (mime.lowercase().startsWith("text/") || mime.lowercase().contains("svg")) {
-                    bytes.decodeToString()
+                    decodePreviewTextOrNull(bytes)
                 } else {
                     null
                 }

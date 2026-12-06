@@ -505,5 +505,17 @@ class CoreModelParityTest {
             RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
         )
     }
-}
 
+    @Test
+    fun testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        assertEquals("héllo ✓", ResolvedEmbedResource.decodePreviewTextOrNull("héllo ✓".encodeToByteArray()))
+        assertEquals("", ResolvedEmbedResource.decodePreviewTextOrNull(ByteArray(0)))
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00)
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(zipHeader))
+        assertNull(ResolvedEmbedResource.decodePreviewTextOrNull(byteArrayOf(0xC3.toByte(), 0x28)))
+        val binaryDataUri = ResolvedEmbedResource.decodeDataUri("data:text/plain;base64,UEsDBBQABgAIAA==")
+        assertNotNull(binaryDataUri)
+        assertNull(binaryDataUri.textContent)
+    }
+}

@@ -117,7 +117,7 @@ extension AntigravityRPCClient {
         bytes: Data,
         source: EmbedResourceSource
     ) -> ResolvedEmbedResource {
-        let text: String? = isTextualEmbedMime(mime) ? String(data: bytes, encoding: .utf8) : nil
+        let text: String? = isTextualEmbedMime(mime) ? ResolvedEmbedResource.decodePreviewText(bytes) : nil
         return ResolvedEmbedResource(
             uri: uri,
             normalizedPath: normalizedTarget,

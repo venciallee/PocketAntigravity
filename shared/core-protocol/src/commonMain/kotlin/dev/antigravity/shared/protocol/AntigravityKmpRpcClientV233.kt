@@ -1135,7 +1135,7 @@ internal object V233RpcPayloadCodec {
         return if (encoding == "base64") {
             val bytes = CloudRelayJspbCodec.decodeBase64Flexible(rawContent) ?: return null
             val text = if (mime.lowercase().startsWith("text/") || mime.lowercase().contains("svg")) {
-                bytes.decodeToString()
+                ResolvedEmbedResource.decodePreviewTextOrNull(bytes)
             } else {
                 null
             }

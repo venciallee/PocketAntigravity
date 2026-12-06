@@ -222,6 +222,15 @@ internal struct MarkdownAgentEmbedCardView: View {
                 }
                 .frame(maxHeight: 340)
                 .background(AntigravityTheme.surfaceCodeBlock)
+            } else if let res = resolved, let data = res.binaryData, !data.isEmpty {
+                // Fetched successfully, but no in-app renderer for this format: say so instead of a misleading retry.
+                unavailableEmbedFooter(
+                    reason: lang.t(
+                        "Preview isn't available for this file type. Copy the path to open it on your computer.",
+                        "暂不支持预览此文件类型。可复制路径后在电脑上打开。"
+                    ),
+                    canRetry: false
+                )
             } else {
                 unavailableEmbedFooter(reason: nil)
             }
@@ -294,7 +303,7 @@ internal struct MarkdownAgentEmbedCardView: View {
     }
 
     @ViewBuilder
-    private func unavailableEmbedFooter(reason: String?) -> some View {
+    private func unavailableEmbedFooter(reason: String?, canRetry: Bool = true) -> some View {
         let isLocalHostPath = src.lowercased().hasPrefix("file://") || src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
         VStack(alignment: .leading, spacing: 8) {
             Text(
@@ -312,7 +321,7 @@ internal struct MarkdownAgentEmbedCardView: View {
             .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if store != nil {
+                if canRetry, store != nil {
                     Button {
                         Task { await loadEmbedResource() }
                     } label: {
