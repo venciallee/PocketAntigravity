@@ -6522,7 +6522,7 @@ class AndroidInteractiveE2eTest {
             )
             coordinator.chatStore.setDraftInputText("steer auth dir")
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
             val sendsBeforeQueue = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
