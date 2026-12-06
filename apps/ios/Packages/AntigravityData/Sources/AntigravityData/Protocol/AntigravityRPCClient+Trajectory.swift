@@ -1864,6 +1864,7 @@ extension AntigravityRPCClient {
         var stepsByIndex: [Int: CascadeStep] = [:]
         for s in initialSteps { stepsByIndex[s.stepIndex] = s }
         var reportedTotalLength: Int? = nil
+        var hasAppliedInitialStepsSnapshot = false
         let firstInitialIdx = initialSteps.first?.stepIndex ?? -1
         let lastInitialIdx = initialSteps.last?.stepIndex ?? -1
         let hasContiguousInitialSlice = initialSteps.count >= 16
@@ -2006,6 +2007,15 @@ extension AntigravityRPCClient {
                                     let resp = DirectOnePlatformCodec.decodeStreamAgentStateUpdatesResponse(payload, cascadeId: cascadeId)
                                     guard let upd = resp.update else { continue }
                                     if let total = upd.totalLength { reportedTotalLength = total }
+                                    if !hasAppliedInitialStepsSnapshot && !upd.steps.isEmpty && upd.sawMainTrajectory {
+                                        hasAppliedInitialStepsSnapshot = true
+                                        let windowStart = startIndex ?? 0
+                                        let maxDecodedIdx = upd.steps.map(\.stepIndex).max() ?? -1
+                                        let incomingIdxSet = Set(upd.steps.map(\.stepIndex))
+                                        stepsByIndex = stepsByIndex.filter { key, _ in
+                                            !(key >= windowStart && key <= maxDecodedIdx && !incomingIdxSet.contains(key))
+                                        }
+                                    }
                                     for s in upd.steps { stepsByIndex[s.stepIndex] = s }
                                     if let total = reportedTotalLength, total >= 0 {
                                         stepsByIndex = stepsByIndex.filter { $0.key < total }

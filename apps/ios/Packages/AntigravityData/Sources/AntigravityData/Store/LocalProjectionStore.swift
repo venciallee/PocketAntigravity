@@ -29,6 +29,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var retryCount: Int
     public var nextRetryAt: Date?
     public var lastErrorMessage: String?
+    public var clientMessageId: String?
+    public var baselineMaxStepIndex: Int?
+    public var wasDispatchedOnline: Bool
 
     public init(
         id: UUID = UUID(),
@@ -48,7 +51,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         stepIndex: Int? = nil,
         retryCount: Int = 0,
         nextRetryAt: Date? = nil,
-        lastErrorMessage: String? = nil
+        lastErrorMessage: String? = nil,
+        clientMessageId: String? = nil,
+        baselineMaxStepIndex: Int? = nil,
+        wasDispatchedOnline: Bool = false
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -68,6 +74,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.retryCount = retryCount
         self.nextRetryAt = nextRetryAt
         self.lastErrorMessage = lastErrorMessage
+        self.clientMessageId = clientMessageId
+        self.baselineMaxStepIndex = baselineMaxStepIndex
+        self.wasDispatchedOnline = wasDispatchedOnline
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -75,6 +84,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
         case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
         case stepIndex, retryCount, nextRetryAt, lastErrorMessage
+        case clientMessageId, baselineMaxStepIndex, wasDispatchedOnline
     }
 
     public init(from decoder: Decoder) throws {
@@ -97,6 +107,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
         self.nextRetryAt = try c.decodeIfPresent(Date.self, forKey: .nextRetryAt)
         self.lastErrorMessage = try c.decodeIfPresent(String.self, forKey: .lastErrorMessage)
+        self.clientMessageId = try c.decodeIfPresent(String.self, forKey: .clientMessageId)
+        self.baselineMaxStepIndex = try c.decodeIfPresent(Int.self, forKey: .baselineMaxStepIndex)
+        self.wasDispatchedOnline = try c.decodeIfPresent(Bool.self, forKey: .wasDispatchedOnline) ?? false
     }
 }
 
