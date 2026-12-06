@@ -1525,7 +1525,7 @@ public struct CascadeChatViewController: View {
 
     private func draftTargetSelectorBar(draft: PendingDraftConversation) -> some View {
         let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-        let localizedNoProject = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+        let localizedNoProject = lang.t("No Project", "无项目")
         let currentLabel = isNoProj
             ? localizedNoProject
             : (activeProjectWorkspace?.name ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
