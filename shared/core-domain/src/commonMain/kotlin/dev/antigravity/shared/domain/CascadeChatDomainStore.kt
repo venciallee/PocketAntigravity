@@ -308,6 +308,23 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun removeLocalDraftState(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        pendingOptimisticTurnsByCascadeId.update { it - cascadeId }
+        activeSyncGenerationByCascadeId.update { it - cascadeId }
+        syncedMarkersByCascadeId.update { it - cascadeId }
+        _state.update { prev ->
+            val clearingActive = prev.activeCascadeId == cascadeId
+            prev.copy(
+                activeCascadeId = if (clearingActive) "" else prev.activeCascadeId,
+                stepsByCascadeId = prev.stepsByCascadeId - cascadeId,
+                lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - cascadeId,
+                isLoadingSteps = if (clearingActive) false else prev.isLoadingSteps,
+                stepLoadErrorText = if (clearingActive) null else prev.stepLoadErrorText,
+            )
+        }
+    }
+
     public fun toggleThinkingExpanded(stepId: String) {
         _state.update { prev ->
             val next = if (stepId in prev.expandedThinkingStepIds) {
@@ -616,7 +633,10 @@ public class CascadeChatDomainStore(
         return userIndices.mapIndexed { turnIdx, startPos ->
             val endPos = if (turnIdx + 1 < userIndices.size) userIndices[turnIdx + 1] - 1 else steps.lastIndex
             val slice = steps.subList(startPos, endPos + 1)
-            val changedFiles = slice.mapNotNull { it.codeAction?.targetFileUri }.distinct().size
+            val changedFiles = slice
+                .mapNotNull { it.codeAction?.takeIf { ca -> ca.hasResolvedFilePath }?.targetFileUri }
+                .distinct()
+                .size
             ConversationTurnSummary(
                 turnIndex = turnIdx + 1,
                 startStepIndex = steps[startPos].stepIndex,
@@ -1880,6 +1900,16 @@ public class CascadeChatDomainStore(
             adjusted
         }
         return tagged + preservedTail
+    }
+
+    internal fun replaceRepairedStep(cascadeId: String, step: CascadeStep) {
+        val current = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        if (current.isEmpty()) return
+        val idx = current.indexOfFirst { it.stepIndex == step.stepIndex }
+        if (idx < 0) return
+        val updated = current.toMutableList()
+        updated[idx] = step
+        putSteps(cascadeId, updated)
     }
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {

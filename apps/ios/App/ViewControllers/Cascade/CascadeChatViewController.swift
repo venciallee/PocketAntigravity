@@ -1689,6 +1689,7 @@ public struct CascadeChatViewController: View {
                 accessibilityIdentifier: "btn-back-sessions"
             ) {
                 store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
                 if let onBack {
                     onBack()
                 } else {

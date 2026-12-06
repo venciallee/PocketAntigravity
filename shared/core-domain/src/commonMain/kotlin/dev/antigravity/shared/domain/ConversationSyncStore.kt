@@ -133,14 +133,16 @@ public class ConversationSyncStore(
             }
         }
         val rawSummaries = shards.flatMap { shard ->
-            shard.summaries.map { summary ->
-                val healed = if (!shard.isCloud) {
-                    healCachedLocalShardSummary(summary, knownCloudProjectIds)
-                } else {
-                    summary
+            shard.summaries
+                .filterNot(::isUnsentEmptyLocalDraftSummary)
+                .map { summary ->
+                    val healed = if (!shard.isCloud) {
+                        healCachedLocalShardSummary(summary, knownCloudProjectIds)
+                    } else {
+                        summary
+                    }
+                    demoteTransientCachedStatus(healed)
                 }
-                demoteTransientCachedStatus(healed)
-            }
         }
             .distinctBy { it.cascadeId }
             .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
@@ -1631,6 +1633,13 @@ public class ConversationSyncStore(
         }
     }
 
+    private fun isUnsentEmptyLocalDraftSummary(summary: CascadeSummary): Boolean {
+        if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
+        return summary.stepCount <= 0 &&
+            summary.status != CortexStepStatus.IN_PROGRESS &&
+            summary.status != CortexStepStatus.PENDING
+    }
+
     private suspend fun persistShards(
         host: RemoteHostInstance,
         summaries: List<CascadeSummary>,
@@ -1640,6 +1649,7 @@ public class ConversationSyncStore(
         val summariesByKey = mutableMapOf<String, MutableList<CascadeSummary>>()
         val projectsByKey = mutableMapOf<String, MutableList<ProjectWorkspace>>()
         for (s in summaries) {
+            if (isUnsentEmptyLocalDraftSummary(s)) continue
             val k = HostProjectionKey.compute(s.isCloud, s.originInstanceUuid, s.originHostName, host.instanceId, host.hostname)
             summariesByKey.getOrPut(k) { mutableListOf() }.add(s)
         }

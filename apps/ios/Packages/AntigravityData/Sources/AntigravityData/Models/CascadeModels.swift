@@ -340,8 +340,31 @@ public struct CodeActionPayload: Codable, Sendable, Equatable {
         self.fileContent = fileContent
     }
 
+    public static func isPlaceholderUri(_ uri: String?) -> Bool {
+        let trimmed = uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("workspace/file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("file://workspace/file") == .orderedSame
+    }
+
+    public static func isPlaceholderDescription(_ description: String?) -> Bool {
+        let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("Modified file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("Updated file") == .orderedSame
+    }
+
+    public var hasResolvedFilePath: Bool {
+        !Self.isPlaceholderUri(targetFileUri)
+    }
+
+    public var hasMeaningfulDescription: Bool {
+        !Self.isPlaceholderDescription(description)
+    }
+
     public var fileName: String {
-        URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
+        guard hasResolvedFilePath else { return "" }
+        return URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
     }
 }
 
@@ -1375,14 +1398,10 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
 
         func flushBuffer() {
             guard !buffer.isEmpty else { return }
-            if buffer.count == 1, let only = buffer.first, only.type == .codeAction {
-                result.append(.single(only))
-            } else {
-                let firstIdx = buffer.first?.stepIndex ?? 0
-                let lastIdx = buffer.last?.stepIndex ?? 0
-                let cid = buffer.first?.cascadeId ?? "cas"
-                result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
-            }
+            let firstIdx = buffer.first?.stepIndex ?? 0
+            let lastIdx = buffer.last?.stepIndex ?? 0
+            let cid = buffer.first?.cascadeId ?? "cas"
+            result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
             buffer.removeAll()
         }
 
