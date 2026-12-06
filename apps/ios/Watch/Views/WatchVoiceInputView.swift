@@ -247,9 +247,9 @@ public struct WatchVoiceInputView: View {
             }
             .frame(height: 22)
         case .speaking:
-            TimelineView(.periodic(from: .now, by: 0.12)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: store.isVerificationMode)) { context in
                 let t = store.isVerificationMode ? 0.0 : context.date.timeIntervalSinceReferenceDate * 4.0
-                waveformBars(phase: store.isVerificationMode ? nil : t, color: WatchTheme.emerald)
+                waveformCanvas(phase: store.isVerificationMode ? nil : t, levels: nil, color: WatchTheme.emerald)
             }
         case .interrupted:
             HStack(spacing: 5) {
@@ -263,46 +263,58 @@ public struct WatchVoiceInputView: View {
             .frame(height: 22)
         case .listening:
             if !store.isVerificationMode {
-                TimelineView(.periodic(from: .now, by: 0.12)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: store.voiceEngine.isMuted)) { context in
                     let t = context.date.timeIntervalSinceReferenceDate * 4.5
-                    liveMeterWaveformBars(phase: t)
+                    let liveLevels = store.voiceEngine.latestWaveformLevelsSnapshot()
+                    waveformCanvas(
+                        phase: t,
+                        levels: liveLevels,
+                        color: store.voiceEngine.isMuted ? WatchTheme.inkMuted : WatchTheme.accentPeriwinkle,
+                        isMuted: store.voiceEngine.isMuted
+                    )
                 }
             } else {
-                waveformBars(phase: nil, color: WatchTheme.accentPeriwinkle)
+                waveformCanvas(phase: nil, levels: nil, color: WatchTheme.accentPeriwinkle)
             }
         case .idle:
-            waveformBars(phase: nil, color: WatchTheme.accentPeriwinkle)
+            waveformCanvas(phase: nil, levels: nil, color: WatchTheme.accentPeriwinkle)
         }
     }
 
-    private func liveMeterWaveformBars(phase: Double) -> some View {
-        let levels = store.voiceEngine.waveformLevels
-        return HStack(spacing: 3.5) {
-            ForEach(Array(Self.baseBarHeights.enumerated()), id: \.offset) { idx, baseH in
-                let meter = idx < levels.count ? levels[idx] : 0.45
-                let wave = 0.65 + 0.35 * abs(sin(phase + Double(idx) * 0.65))
-                let height = store.voiceEngine.isMuted
-                    ? CGFloat(4)
-                    : max(4, min(22, max(baseH * 0.55, 22 * meter) * wave))
-                Capsule()
-                    .fill(store.voiceEngine.isMuted ? WatchTheme.inkMuted : WatchTheme.accentPeriwinkle)
-                    .frame(width: 3, height: height)
-            }
-        }
-        .frame(height: 22)
-    }
+    private func waveformCanvas(
+        phase: Double?,
+        levels: [CGFloat]?,
+        color: Color,
+        isMuted: Bool = false
+    ) -> some View {
+        Canvas { context, size in
+            let barCount = Self.baseBarHeights.count
+            guard barCount > 0 else { return }
+            let barWidth: CGFloat = 3.0
+            let spacing: CGFloat = 3.5
+            let totalWidth = CGFloat(barCount) * barWidth + CGFloat(max(0, barCount - 1)) * spacing
+            let startX = (size.width - totalWidth) * 0.5
+            let midY = size.height * 0.5
 
-    private func waveformBars(phase: Double?, color: Color) -> some View {
-        HStack(spacing: 3.5) {
-            ForEach(Array(Self.baseBarHeights.enumerated()), id: \.offset) { idx, baseH in
-                let height: CGFloat = {
-                    guard let phase else { return baseH }
+            for (idx, baseH) in Self.baseBarHeights.enumerated() {
+                let height: CGFloat
+                if isMuted {
+                    height = 4
+                } else if let phase, let levels {
+                    let meter = idx < levels.count ? levels[idx] : 0.45
+                    let wave = 0.65 + 0.35 * abs(sin(phase + Double(idx) * 0.65))
+                    height = max(4, min(22, max(baseH * 0.55, 22 * meter) * wave))
+                } else if let phase {
                     let wave = 0.65 + 0.45 * abs(sin(phase + Double(idx) * 0.65))
-                    return max(4, min(22, baseH * wave))
-                }()
-                Capsule()
-                    .fill(color)
-                    .frame(width: 3, height: height)
+                    height = max(4, min(22, baseH * wave))
+                } else {
+                    height = baseH
+                }
+
+                let x = startX + CGFloat(idx) * (barWidth + spacing)
+                let y = midY - height * 0.5
+                let rect = CGRect(x: x, y: y, width: barWidth, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: barWidth * 0.5), with: .color(color))
             }
         }
         .frame(height: 22)

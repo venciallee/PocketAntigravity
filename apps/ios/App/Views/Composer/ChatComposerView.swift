@@ -1041,7 +1041,7 @@ public struct ChatComposerView: View {
                         .foregroundStyle(isVoiceActive ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel)
                         .rotationEffect(.degrees(isVoiceActive ? 45 : 0))
                 }
-                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
+                .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1052,7 +1052,7 @@ public struct ChatComposerView: View {
             )
             .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-cancel" : "composer-btn-add-context")
 
-            // 2. Center Morphing Track: Model + Shield (iOS blur-replace glide) ⇄ Staggered Dot-Bar Waveform
+            // 2. Center Morphing Track: Model + Shield (GPU opacity/scale glide) ⇄ Staggered Dot-Bar Waveform
             ZStack {
                 HStack(spacing: 4) {
                     Button {
@@ -1113,19 +1113,18 @@ public struct ChatComposerView: View {
                 .opacity(isVoiceActive ? 0.0 : 1.0)
                 .scaleEffect(isVoiceActive ? 0.94 : 1.0)
                 .offset(y: isVoiceActive ? 4.5 : 0.0)
-                .blur(radius: isVoiceActive ? 3.5 : 0.0)
                 .allowsHitTesting(!isVoiceActive)
                 .accessibilityHidden(isVoiceActive)
 
                 VoiceWaveformStripView(
-                    samples: voiceManager.waveformSamples,
+                    feed: voiceManager.waveformFeed,
                     isStarting: voiceManager.isStarting,
+                    isRecording: voiceManager.isRecording,
                     isFlushing: isFinishingVoice,
                     revealProgress: isVoiceActive ? 1.0 : 0.0
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
-                .blur(radius: isVoiceActive ? 0.0 : 1.6)
                 .animation(waveSpring, value: isVoiceActive)
                 .allowsHitTesting(false)
                 .accessibilityElement(children: .ignore)
@@ -1172,16 +1171,14 @@ public struct ChatComposerView: View {
                         )
                         .opacity(isVoiceActive ? 0.0 : 1.0)
                         .scaleEffect(isVoiceActive ? 0.65 : 1.0)
-                        .blur(radius: isVoiceActive ? 3.0 : 0.0)
 
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                         .fill(AntigravityTheme.inkReading)
                         .frame(width: 10.5, height: 10.5)
                         .opacity(isVoiceActive ? (isFinishingVoice ? 0.45 : 1.0) : 0.0)
                         .scaleEffect(isVoiceActive ? 1.0 : 0.48)
-                        .blur(radius: isVoiceActive ? 0.0 : 3.0)
                 }
-                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
+                .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

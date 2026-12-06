@@ -5340,8 +5340,9 @@ private fun ChatComposerCard(
                 ComposerMorphingToolbar(
                     isVoiceActive = isVoiceToolbarActive,
                     isVoiceStarting = isVoiceStarting,
+                    isVoiceRecording = voiceController.isRecording,
                     isFinishingForSend = isVoiceFinishing,
-                    waveformSamples = voiceController.waveformSamples,
+                    waveformFeed = voiceController.waveformFeed,
                     canSend = canSendNow,
                     showStreamingStop = showStopAction,
                     showSteerIcon = showSteerPrimaryIcon,

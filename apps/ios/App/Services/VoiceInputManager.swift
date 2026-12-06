@@ -44,6 +44,7 @@ public final class VoiceInputManager {
     public var isRefining: Bool = false
     public var isFinishingForSend: Bool = false
     public var waveformSamples: [Float] = VoiceWaveformNormalizer.initialSamples()
+    public let waveformFeed = VoiceWaveformFeed()
     public var liveTranscript: String = ""
     public var errorMessage: String? = nil
     public var authorizationGranted: Bool = false
@@ -57,6 +58,10 @@ public final class VoiceInputManager {
     }
 
     #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+    private nonisolated static let audioLifecycleQueue = DispatchQueue(
+        label: "dev.antigravity.voice.audioLifecycle",
+        qos: .userInitiated
+    )
     private var speechRecognizer: SFSpeechRecognizer?
     private var audioEngine: AVAudioEngine?
     private var hasInstalledTap: Bool = false
@@ -78,8 +83,6 @@ public final class VoiceInputManager {
     private var finalWaitContinuation: CheckedContinuation<Void, Never>? = nil
     private var watchdogTask: Task<Void, Never>? = nil
     private var refineTask: Task<Void, Never>? = nil
-    private var waveformTask: Task<Void, Never>? = nil
-    private var smoothedWaveformLevel: Float = 0.0
     #endif
 
     private var activeAppLanguage: AppLanguage = .english
@@ -204,7 +207,7 @@ public final class VoiceInputManager {
             isStarting = true
             isRefining = false
             isFinishingForSend = false
-            waveformSamples = VoiceWaveformNormalizer.initialSamples()
+            waveformFeed.resetForNewSession(isStarting: true)
             errorMessage = nil
             liveTranscript = ""
             activeAppLanguage = appLanguage
@@ -236,7 +239,7 @@ public final class VoiceInputManager {
         isStarting = true
         isRefining = false
         isFinishingForSend = false
-        waveformSamples = VoiceWaveformNormalizer.initialSamples()
+        waveformFeed.resetForNewSession(isStarting: true)
         errorMessage = nil
         liveTranscript = ""
         activeAppLanguage = appLanguage
@@ -333,107 +336,81 @@ public final class VoiceInputManager {
 
         let keyboardLang = activeKeyboardPrimaryLanguage()
         let installedKeyboards = installedKeyboardLanguages()
-        let resolution = Self.resolveSpeechRecognizerPair(
-            preference: preferredLanguage,
+        let preferenceSnapshot = preferredLanguage
+        let lastDetectedSnapshot = lastDetectedLocaleIdentifier
+        let taskToken = UUID()
+        activeRecognitionTaskToken = taskToken
+        let feedRef = waveformFeed
+
+        // Offload synchronous AVAudioSession/AVAudioEngine/SFSpeechRecognizer bring-up onto a
+        // dedicated serial audio queue so the composer spring morph & dot unfurl stay locked at 120fps.
+        let pipelineResult = await Self.prepareAndStartAudioPipeline(
+            preference: preferenceSnapshot,
             appLanguage: appLanguage,
             activeKeyboardLanguage: keyboardLang,
             installedKeyboardLanguages: installedKeyboards,
             contextTextHint: contextTextHint,
-            lastDetectedLocaleTag: lastDetectedLocaleIdentifier
+            lastDetectedLocaleTag: lastDetectedSnapshot,
+            waveformFeed: feedRef,
+            onRecognitionEvent: { [weak self] text, isFinal, avgConfidence, hasPopulatedConfidence, errorCode, errDesc in
+                Task { @MainActor [weak self] in
+                    self?.handleRecognitionEvent(
+                        sessionToken: sessionToken,
+                        taskToken: taskToken,
+                        draftSessionId: draftSessionId,
+                        appLanguage: appLanguage,
+                        text: text,
+                        isFinal: isFinal,
+                        avgConfidence: avgConfidence,
+                        hasPopulatedConfidence: hasPopulatedConfidence,
+                        errorCode: errorCode,
+                        errDesc: errDesc
+                    )
+                }
+            }
         )
-        guard let recognizer = resolution.primary, recognizer.isAvailable else {
-            errorMessage = appLanguage.t(
-                "Speech recognizer is temporarily unavailable on this device.",
-                "当前设备的语音识别服务暂不可用。"
-            )
+
+        switch pipelineResult {
+        case .failure(let message):
+            guard !Task.isCancelled, recordingSessionToken == sessionToken else { return }
+            errorMessage = message
+            isRecording = false
             return
-        }
 
-        self.speechRecognizer = recognizer
-        self.activeLocaleIdentifier = recognizer.locale.identifier
-        self.alternateLocaleIdentifier = (preferredLanguage == .auto) ? resolution.alternateLocaleIdentifier : nil
-        self.hasSwitchedLiveToAlternate = false
-        self.hasRetriedColdStart = false
-        self.hasRecoveredAudioConfigChange = false
-        self.latestConfidenceAvg = 0.0
-        self.latestHasPopulatedConfidence = false
-        self.isFinalizingGracefully = false
-
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            isAudioSessionActive = true
-
-            let hasInputPort = !session.currentRoute.inputs.isEmpty
-                || !(session.availableInputs?.isEmpty ?? true)
-            guard session.isInputAvailable, hasInputPort else {
-                errorMessage = appLanguage.t(
-                    "No microphone input is available on this device.",
-                    "当前设备没有可用的麦克风输入。"
-                )
-                tearDownActiveAudio()
-                return
-            }
-
-            let engine = AVAudioEngine()
-            let inputNode = engine.inputNode
-            let hardwareFormat = inputNode.inputFormat(forBus: 0)
-            let outputFormat = inputNode.outputFormat(forBus: 0)
-            guard hardwareFormat.sampleRate > 0,
-                  hardwareFormat.channelCount > 0,
-                  outputFormat.sampleRate > 0,
-                  outputFormat.channelCount > 0 else {
-                engine.stop()
-                engine.reset()
-                errorMessage = appLanguage.t(
-                    "Microphone audio input is temporarily unavailable. Please try again.",
-                    "麦克风音频输入暂不可用，请重试。"
-                )
-                tearDownActiveAudio()
-                return
-            }
-
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            request.taskHint = .dictation
-            request.addsPunctuation = true
-            let requestBox = AudioRequestBox(request)
-            let captureStore = AudioCaptureBuffer(initialRequestBox: requestBox)
-
-            self.audioEngine = engine
-            self.activeRequestBox = requestBox
-            self.audioCaptureStore = captureStore
-            self.sessionStartedAt = Date()
-
-            // Start recognition task BEFORE engine.prepare()/start() (Apple SpokenWord order)
-            // so cold assistantd XPC connections are warm before the first PCM buffers arrive.
-            startRecognitionTaskLocked(
-                recognizer: recognizer,
-                request: request,
-                sessionToken: sessionToken,
-                draftSessionId: draftSessionId,
-                appLanguage: appLanguage
-            )
-
-            Self.installRealtimeAudioTap(
-                on: inputNode,
-                captureStore: captureStore
-            )
-            self.hasInstalledTap = true
-
-            engine.prepare()
-            try engine.start()
-
+        case .success(let started):
             guard !Task.isCancelled, recordingSessionToken == sessionToken else {
-                tearDownActiveAudio()
+                started.requestBox.finish()
+                started.recognitionTask.cancel()
+                started.captureStore.clear()
+                Self.tearDownAudioEngineAsync(
+                    engineBox: AudioEngineBox(started.engine),
+                    hasInstalledTap: true,
+                    deactivateSession: true
+                )
                 return
             }
+
+            self.speechRecognizer = started.recognizer
+            self.activeLocaleIdentifier = started.recognizer.locale.identifier
+            self.alternateLocaleIdentifier = (preferenceSnapshot == .auto) ? started.alternateLocaleIdentifier : nil
+            self.hasSwitchedLiveToAlternate = false
+            self.hasRetriedColdStart = false
+            self.hasRecoveredAudioConfigChange = false
+            self.latestConfidenceAvg = 0.0
+            self.latestHasPopulatedConfidence = false
+            self.isFinalizingGracefully = false
+            self.isAudioSessionActive = true
+            self.audioEngine = started.engine
+            self.hasInstalledTap = true
+            self.activeRequestBox = started.requestBox
+            self.audioCaptureStore = started.captureStore
+            self.recognitionTask = started.recognitionTask
+            self.sessionStartedAt = Date()
 
             // Install audio session & engine observers AFTER engine.start() succeeds so cold-start
             // audio hardware bring-up never triggers a spurious self-cancellation on tap #1.
             observerBag.installAudioObservers(
-                engine: engine,
+                engine: started.engine,
                 onInterruptionBegan: { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self, self.recordingSessionToken == sessionToken else { return }
@@ -449,22 +426,14 @@ public final class VoiceInputManager {
             )
 
             isRecording = true
-            startWaveformSampling(sessionToken: sessionToken)
 
-            if preferredLanguage == .auto, alternateLocaleIdentifier != nil {
+            if preferenceSnapshot == .auto, alternateLocaleIdentifier != nil {
                 startAutoDetectWatchdog(
                     sessionToken: sessionToken,
                     draftSessionId: draftSessionId,
                     appLanguage: appLanguage
                 )
             }
-        } catch {
-            errorMessage = appLanguage.t(
-                "Unable to start microphone capture: \(error.localizedDescription)",
-                "无法启动麦克风采集：\(error.localizedDescription)"
-            )
-            tearDownActiveAudio()
-            isRecording = false
         }
         #else
         errorMessage = appLanguage.t(
@@ -550,12 +519,7 @@ public final class VoiceInputManager {
     }
 
     private func resetWaveformSamples() {
-        #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
-        waveformTask?.cancel()
-        waveformTask = nil
-        smoothedWaveformLevel = 0.0
-        #endif
-        waveformSamples = VoiceWaveformNormalizer.initialSamples()
+        waveformFeed.freezeForCollapse()
     }
 
     #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
@@ -573,92 +537,117 @@ public final class VoiceInputManager {
             request: request
         ) { [weak self] text, isFinal, avgConfidence, hasPopulatedConfidence, errorCode, errDesc in
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.recordingSessionToken == sessionToken,
-                      self.activeRecognitionTaskToken == taskToken else {
+                self?.handleRecognitionEvent(
+                    sessionToken: sessionToken,
+                    taskToken: taskToken,
+                    draftSessionId: draftSessionId,
+                    appLanguage: appLanguage,
+                    text: text,
+                    isFinal: isFinal,
+                    avgConfidence: avgConfidence,
+                    hasPopulatedConfidence: hasPopulatedConfidence,
+                    errorCode: errorCode,
+                    errDesc: errDesc
+                )
+            }
+        }
+    }
+
+    private func handleRecognitionEvent(
+        sessionToken: UUID,
+        taskToken: UUID,
+        draftSessionId: UInt64,
+        appLanguage: AppLanguage,
+        text: String?,
+        isFinal: Bool,
+        avgConfidence: Double,
+        hasPopulatedConfidence: Bool,
+        errorCode: Int?,
+        errDesc: String?
+    ) {
+        guard self.recordingSessionToken == sessionToken,
+              self.activeRecognitionTaskToken == taskToken else {
+            return
+        }
+
+        if let text, !text.isEmpty {
+            self.liveTranscript = text
+            if hasPopulatedConfidence {
+                self.latestConfidenceAvg = avgConfidence
+                self.latestHasPopulatedConfidence = true
+            }
+            self.applyTranscriptUpdate(
+                text,
+                sessionToken: sessionToken,
+                draftSessionId: draftSessionId
+            )
+        }
+
+        if isFinal {
+            if self.isFinalizingGracefully {
+                self.didReceiveFinalForGracefulStop = true
+                self.resumeFinalWaitContinuationIfNeeded()
+                return
+            }
+            // Natural end-of-utterance finalization while user is still recording
+            self.finishRecordingGracefully(alreadyReceivedFinal: true)
+            return
+        }
+
+        if let errDesc {
+            if self.isFinalizingGracefully {
+                self.didReceiveFinalForGracefulStop = true
+                self.resumeFinalWaitContinuationIfNeeded()
+                return
+            }
+
+            let activeSpeechMs = self.audioCaptureStore?.currentActiveSpeechMs() ?? 0
+            let elapsedSinceStart = Date().timeIntervalSince(self.sessionStartedAt ?? Date())
+
+            // 1. Cold-start transient XPC error (203/301) before speech settles -> retry once seamlessly.
+            if (errorCode == 203 || errorCode == 301),
+               elapsedSinceStart < 1.2,
+               self.liveTranscript.isEmpty,
+               activeSpeechMs < 400,
+               !self.hasRetriedColdStart,
+               self.isRecording {
+                self.hasRetriedColdStart = true
+                self.retryRecognitionTaskOnRunningEngine(
+                    sessionToken: sessionToken,
+                    draftSessionId: draftSessionId,
+                    appLanguage: appLanguage
+                )
+                return
+            }
+
+            // 2. Premature no-match/retry error while user actually spoke -> switch live to alternate language!
+            if (errorCode == 1110 || errorCode == 203),
+               self.preferredLanguage == .auto,
+               !self.hasSwitchedLiveToAlternate,
+               self.alternateLocaleIdentifier != nil,
+               self.liveTranscript.isEmpty,
+               activeSpeechMs >= 450,
+               self.isRecording {
+                let switched = self.switchLiveSessionToAlternate(
+                    sessionToken: sessionToken,
+                    draftSessionId: draftSessionId,
+                    appLanguage: appLanguage
+                )
+                if switched {
                     return
                 }
+            }
 
-                if let text, !text.isEmpty {
-                    self.liveTranscript = text
-                    if hasPopulatedConfidence {
-                        self.latestConfidenceAvg = avgConfidence
-                        self.latestHasPopulatedConfidence = true
-                    }
-                    self.applyTranscriptUpdate(
-                        text,
-                        sessionToken: sessionToken,
-                        draftSessionId: draftSessionId
+            let hadTranscript = !self.liveTranscript.isEmpty
+            if hadTranscript {
+                self.finishRecordingGracefully(alreadyReceivedFinal: true)
+            } else {
+                self.stopRecording()
+                if !Self.isBenignCancellationError(code: errorCode) {
+                    self.errorMessage = appLanguage.t(
+                        "Voice recognition stopped: \(errDesc)",
+                        "语音识别已停止：\(errDesc)"
                     )
-                }
-
-                if isFinal {
-                    if self.isFinalizingGracefully {
-                        self.didReceiveFinalForGracefulStop = true
-                        self.resumeFinalWaitContinuationIfNeeded()
-                        return
-                    }
-                    // Natural end-of-utterance finalization while user is still recording
-                    self.finishRecordingGracefully(alreadyReceivedFinal: true)
-                    return
-                }
-
-                if let errDesc {
-                    if self.isFinalizingGracefully {
-                        self.didReceiveFinalForGracefulStop = true
-                        self.resumeFinalWaitContinuationIfNeeded()
-                        return
-                    }
-
-                    let activeSpeechMs = self.audioCaptureStore?.currentActiveSpeechMs() ?? 0
-                    let elapsedSinceStart = Date().timeIntervalSince(self.sessionStartedAt ?? Date())
-
-                    // 1. Cold-start transient XPC error (203/301) before speech settles -> retry once seamlessly.
-                    if (errorCode == 203 || errorCode == 301),
-                       elapsedSinceStart < 1.2,
-                       self.liveTranscript.isEmpty,
-                       activeSpeechMs < 400,
-                       !self.hasRetriedColdStart,
-                       self.isRecording {
-                        self.hasRetriedColdStart = true
-                        self.retryRecognitionTaskOnRunningEngine(
-                            sessionToken: sessionToken,
-                            draftSessionId: draftSessionId,
-                            appLanguage: appLanguage
-                        )
-                        return
-                    }
-
-                    // 2. Premature no-match/retry error while user actually spoke -> switch live to alternate language!
-                    if (errorCode == 1110 || errorCode == 203),
-                       self.preferredLanguage == .auto,
-                       !self.hasSwitchedLiveToAlternate,
-                       self.alternateLocaleIdentifier != nil,
-                       self.liveTranscript.isEmpty,
-                       activeSpeechMs >= 450,
-                       self.isRecording {
-                        let switched = self.switchLiveSessionToAlternate(
-                            sessionToken: sessionToken,
-                            draftSessionId: draftSessionId,
-                            appLanguage: appLanguage
-                        )
-                        if switched {
-                            return
-                        }
-                    }
-
-                    let hadTranscript = !self.liveTranscript.isEmpty
-                    if hadTranscript {
-                        self.finishRecordingGracefully(alreadyReceivedFinal: true)
-                    } else {
-                        self.stopRecording()
-                        if !Self.isBenignCancellationError(code: errorCode) {
-                            self.errorMessage = appLanguage.t(
-                                "Voice recognition stopped: \(errDesc)",
-                                "语音识别已停止：\(errDesc)"
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -830,34 +819,6 @@ public final class VoiceInputManager {
         oldTask?.cancel()
         rememberDetectedLocale(altRecognizer.locale.identifier)
         return true
-    }
-
-    private func startWaveformSampling(sessionToken: UUID) {
-        waveformTask?.cancel()
-        smoothedWaveformLevel = 0.0
-        waveformSamples = VoiceWaveformNormalizer.initialSamples()
-        waveformTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 55_000_000)
-                guard !Task.isCancelled,
-                      let self,
-                      self.recordingSessionToken == sessionToken,
-                      self.isRecording else {
-                    return
-                }
-                let rawRms = self.audioCaptureStore?.consumeLatestPeakRms() ?? 0.0
-                let normalized = VoiceWaveformNormalizer.normalizeLinearRms(rawRms)
-                let smoothed = VoiceWaveformNormalizer.smoothLevel(
-                    previous: self.smoothedWaveformLevel,
-                    incoming: normalized
-                )
-                self.smoothedWaveformLevel = smoothed
-                self.waveformSamples = VoiceWaveformNormalizer.appendSample(
-                    to: self.waveformSamples,
-                    sample: smoothed
-                )
-            }
-        }
     }
 
     /// Stops microphone capture immediately while letting `SFSpeechRecognizer` flush final words
@@ -1073,22 +1034,38 @@ public final class VoiceInputManager {
 
     private func stopAudioCaptureEngineOnly() {
         observerBag.clear()
-        if let engine = audioEngine {
-            if engine.isRunning {
-                engine.stop()
+        let detachedEngine = audioEngine
+        let hadTap = hasInstalledTap
+        let shouldDeactivateSession = isAudioSessionActive
+        audioEngine = nil
+        hasInstalledTap = false
+        isAudioSessionActive = false
+        guard detachedEngine != nil || shouldDeactivateSession else { return }
+        Self.tearDownAudioEngineAsync(
+            engineBox: detachedEngine.map(AudioEngineBox.init),
+            hasInstalledTap: hadTap,
+            deactivateSession: shouldDeactivateSession
+        )
+    }
+
+    private nonisolated static func tearDownAudioEngineAsync(
+        engineBox: AudioEngineBox?,
+        hasInstalledTap: Bool,
+        deactivateSession: Bool
+    ) {
+        audioLifecycleQueue.async {
+            if let engine = engineBox?.engine {
+                if engine.isRunning {
+                    engine.stop()
+                }
+                if hasInstalledTap {
+                    engine.inputNode.removeTap(onBus: 0)
+                }
+                engine.reset()
             }
-            if hasInstalledTap {
-                engine.inputNode.removeTap(onBus: 0)
-                hasInstalledTap = false
+            if deactivateSession {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
-            engine.reset()
-            audioEngine = nil
-        } else {
-            hasInstalledTap = false
-        }
-        if isAudioSessionActive {
-            isAudioSessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
@@ -1108,9 +1085,6 @@ public final class VoiceInputManager {
 
     private func tearDownActiveAudio() {
         #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
-        waveformTask?.cancel()
-        waveformTask = nil
-        smoothedWaveformLevel = 0.0
         watchdogTask?.cancel()
         watchdogTask = nil
         refineTask?.cancel()
@@ -1189,6 +1163,204 @@ public final class VoiceInputManager {
     #endif
 
     #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+    private final class AudioEngineBox: @unchecked Sendable {
+        let engine: AVAudioEngine
+
+        init(_ engine: AVAudioEngine) {
+            self.engine = engine
+        }
+    }
+
+    private final class StartedPipelineBox: @unchecked Sendable {
+        let recognizer: SFSpeechRecognizer
+        let alternateLocaleIdentifier: String?
+        let engine: AVAudioEngine
+        let requestBox: AudioRequestBox
+        let captureStore: AudioCaptureBuffer
+        let recognitionTask: SFSpeechRecognitionTask
+
+        init(
+            recognizer: SFSpeechRecognizer,
+            alternateLocaleIdentifier: String?,
+            engine: AVAudioEngine,
+            requestBox: AudioRequestBox,
+            captureStore: AudioCaptureBuffer,
+            recognitionTask: SFSpeechRecognitionTask
+        ) {
+            self.recognizer = recognizer
+            self.alternateLocaleIdentifier = alternateLocaleIdentifier
+            self.engine = engine
+            self.requestBox = requestBox
+            self.captureStore = captureStore
+            self.recognitionTask = recognitionTask
+        }
+    }
+
+    private enum PipelineStartResult: @unchecked Sendable {
+        case success(StartedPipelineBox)
+        case failure(String)
+    }
+
+    private nonisolated static func prepareAndStartAudioPipeline(
+        preference: VoiceDictationLanguage,
+        appLanguage: AppLanguage,
+        activeKeyboardLanguage: String?,
+        installedKeyboardLanguages: [String],
+        contextTextHint: String?,
+        lastDetectedLocaleTag: String?,
+        waveformFeed: VoiceWaveformFeed,
+        onRecognitionEvent: @escaping @Sendable (
+            _ transcript: String?,
+            _ isFinal: Bool,
+            _ averageConfidence: Double,
+            _ hasPopulatedConfidence: Bool,
+            _ errorCode: Int?,
+            _ errorDescription: String?
+        ) -> Void
+    ) async -> PipelineStartResult {
+        await withCheckedContinuation { continuation in
+            audioLifecycleQueue.async {
+                let resolution = resolveSpeechRecognizerPair(
+                    preference: preference,
+                    appLanguage: appLanguage,
+                    activeKeyboardLanguage: activeKeyboardLanguage,
+                    installedKeyboardLanguages: installedKeyboardLanguages,
+                    contextTextHint: contextTextHint,
+                    lastDetectedLocaleTag: lastDetectedLocaleTag
+                )
+                guard let recognizer = resolution.primary, recognizer.isAvailable else {
+                    continuation.resume(
+                        returning: .failure(
+                            appLanguage.t(
+                                "Speech recognizer is temporarily unavailable on this device.",
+                                "当前设备的语音识别服务暂不可用。"
+                            )
+                        )
+                    )
+                    return
+                }
+
+                var sessionActivated = false
+                var createdEngine: AVAudioEngine? = nil
+                var installedTap = false
+                var createdTask: SFSpeechRecognitionTask? = nil
+                var createdRequestBox: AudioRequestBox? = nil
+
+                func rollbackPartialStart() {
+                    createdRequestBox?.finish()
+                    createdTask?.cancel()
+                    if let engine = createdEngine {
+                        if engine.isRunning {
+                            engine.stop()
+                        }
+                        if installedTap {
+                            engine.inputNode.removeTap(onBus: 0)
+                        }
+                        engine.reset()
+                    }
+                    if sessionActivated {
+                        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    }
+                }
+
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+                    try session.setActive(true, options: .notifyOthersOnDeactivation)
+                    sessionActivated = true
+
+                    let hasInputPort = !session.currentRoute.inputs.isEmpty
+                        || !(session.availableInputs?.isEmpty ?? true)
+                    guard session.isInputAvailable, hasInputPort else {
+                        rollbackPartialStart()
+                        continuation.resume(
+                            returning: .failure(
+                                appLanguage.t(
+                                    "No microphone input is available on this device.",
+                                    "当前设备没有可用的麦克风输入。"
+                                )
+                            )
+                        )
+                        return
+                    }
+
+                    let engine = AVAudioEngine()
+                    createdEngine = engine
+                    let inputNode = engine.inputNode
+                    let hardwareFormat = inputNode.inputFormat(forBus: 0)
+                    let outputFormat = inputNode.outputFormat(forBus: 0)
+                    guard hardwareFormat.sampleRate > 0,
+                          hardwareFormat.channelCount > 0,
+                          outputFormat.sampleRate > 0,
+                          outputFormat.channelCount > 0 else {
+                        rollbackPartialStart()
+                        continuation.resume(
+                            returning: .failure(
+                                appLanguage.t(
+                                    "Microphone audio input is temporarily unavailable. Please try again.",
+                                    "麦克风音频输入暂不可用，请重试。"
+                                )
+                            )
+                        )
+                        return
+                    }
+
+                    let request = SFSpeechAudioBufferRecognitionRequest()
+                    request.shouldReportPartialResults = true
+                    request.taskHint = .dictation
+                    request.addsPunctuation = true
+                    let requestBox = AudioRequestBox(request)
+                    createdRequestBox = requestBox
+                    let captureStore = AudioCaptureBuffer(
+                        initialRequestBox: requestBox,
+                        waveformFeed: waveformFeed
+                    )
+
+                    // Start recognition task BEFORE engine.prepare()/start() (Apple SpokenWord order)
+                    // so cold assistantd XPC connections are warm before the first PCM buffers arrive.
+                    let task = startRecognitionTask(
+                        recognizer: recognizer,
+                        request: request,
+                        onEvent: onRecognitionEvent
+                    )
+                    createdTask = task
+
+                    installRealtimeAudioTap(
+                        on: inputNode,
+                        captureStore: captureStore
+                    )
+                    installedTap = true
+
+                    engine.prepare()
+                    try engine.start()
+
+                    continuation.resume(
+                        returning: .success(
+                            StartedPipelineBox(
+                                recognizer: recognizer,
+                                alternateLocaleIdentifier: resolution.alternateLocaleIdentifier,
+                                engine: engine,
+                                requestBox: requestBox,
+                                captureStore: captureStore,
+                                recognitionTask: task
+                            )
+                        )
+                    )
+                } catch {
+                    rollbackPartialStart()
+                    continuation.resume(
+                        returning: .failure(
+                            appLanguage.t(
+                                "Unable to start microphone capture: \(error.localizedDescription)",
+                                "无法启动麦克风采集：\(error.localizedDescription)"
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private final class AudioRequestBox: @unchecked Sendable {
         let request: SFSpeechAudioBufferRecognitionRequest
         private let isEnded = OSAllocatedUnfairLock(initialState: false)
@@ -1243,27 +1415,26 @@ public final class VoiceInputManager {
     private final class AudioCaptureBuffer: @unchecked Sendable {
         private let lock = NSLock()
         private var currentRequestBox: AudioRequestBox?
+        private weak var waveformFeed: VoiceWaveformFeed?
         private var buffers: [AVAudioPCMBuffer] = []
         private var bufferedDurationSeconds: Double = 0.0
         private var activeSpeechDurationSeconds: Double = 0.0
-        private var latestPeakRms: Double = 0.0
         private let maxBufferedSeconds: Double = 12.0
         private let speechRmsThreshold: Double = 0.015
 
-        init(initialRequestBox: AudioRequestBox) {
+        init(initialRequestBox: AudioRequestBox, waveformFeed: VoiceWaveformFeed? = nil) {
             self.currentRequestBox = initialRequestBox
+            self.waveformFeed = waveformFeed
         }
 
         func appendFromAudioTap(_ buffer: AVAudioPCMBuffer) {
             let sampleRate = buffer.format.sampleRate
             let frameDuration = sampleRate > 0 ? Double(buffer.frameLength) / sampleRate : 0.0
             let rms = Self.computeBufferRMS(buffer)
+            waveformFeed?.pushLinearRms(rms)
 
             lock.lock()
             let targetBox = currentRequestBox
-            if rms > latestPeakRms {
-                latestPeakRms = rms
-            }
             if rms >= speechRmsThreshold && frameDuration > 0 {
                 activeSpeechDurationSeconds += frameDuration
             }
@@ -1275,14 +1446,6 @@ public final class VoiceInputManager {
             lock.unlock()
 
             targetBox?.append(buffer)
-        }
-
-        func consumeLatestPeakRms() -> Double {
-            lock.lock()
-            let peak = latestPeakRms
-            latestPeakRms = 0.0
-            lock.unlock()
-            return peak
         }
 
         func currentActiveSpeechMs() -> Int {
@@ -1319,7 +1482,6 @@ public final class VoiceInputManager {
             buffers.removeAll()
             bufferedDurationSeconds = 0.0
             activeSpeechDurationSeconds = 0.0
-            latestPeakRms = 0.0
             lock.unlock()
         }
 

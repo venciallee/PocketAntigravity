@@ -86,6 +86,7 @@ class VoiceDictationController(
         private set
     var waveformSamples: List<Float> by mutableStateOf(VoiceWaveformNormalizer.initialSamples())
         private set
+    val waveformFeed: VoiceWaveformFeed = VoiceWaveformFeed()
     var errorMessage: String? by mutableStateOf(null)
         private set
     var preferredLanguage: VoiceDictationLanguage by mutableStateOf(
@@ -105,9 +106,7 @@ class VoiceDictationController(
     private var activeDraftSessionId: Long = 0L
     private var isApplyingTranscriptUpdate: Boolean = false
     private var isFinalizingKeepDraft: Boolean = false
-    private var latestNormalizedRms: Float = 0f
     private var smoothedWaveformLevel: Float = 0f
-    private var waveformTickRunnable: Runnable? = null
     private var pendingFinalizeTimeoutRunnable: Runnable? = null
     private var pendingSendCallback: (() -> Unit)? = null
     private var lastTranscript: String = ""
@@ -201,7 +200,8 @@ class VoiceDictationController(
             return
         }
         cancelPendingFinalizeTimeout()
-        stopWaveformTicker(resetSamples = true)
+        waveformFeed.resetForNewSession(isStarting = true)
+        smoothedWaveformLevel = 0f
         isFinishingForSend = false
         isFinalizingKeepDraft = false
         pendingSendCallback = null
@@ -273,7 +273,7 @@ class VoiceDictationController(
         sessionGeneration += 1L
         draftSession.cancelSession()
         cancelPendingFinalizeTimeout()
-        stopWaveformTicker(resetSamples = true)
+        freezeWaveformForCollapse(resetTestSamples = true)
         isStarting = false
         isRecording = false
         isFinishingForSend = false
@@ -296,7 +296,7 @@ class VoiceDictationController(
         val restoredDraft = draftSession.cancelAndRestoreDraft()
         sessionGeneration += 1L
         cancelPendingFinalizeTimeout()
-        stopWaveformTicker(resetSamples = true)
+        freezeWaveformForCollapse(resetTestSamples = true)
         isStarting = false
         isRecording = false
         isFinishingForSend = false
@@ -332,7 +332,7 @@ class VoiceDictationController(
         isRecording = false
         isStarting = false
         isFinalizingKeepDraft = true
-        stopWaveformTicker(resetSamples = true)
+        freezeWaveformForCollapse(resetTestSamples = true)
         cancelPendingFinalizeTimeout()
         runOnMainThread {
             val active = speechRecognizer
@@ -371,7 +371,7 @@ class VoiceDictationController(
             isFinishingForSend = true
             isFinalizingKeepDraft = false
             pendingSendCallback = onReadyToSend
-            stopWaveformTicker(resetSamples = true)
+            freezeWaveformForCollapse(resetTestSamples = true)
             cancelPendingFinalizeTimeout()
             runOnMainThread {
                 val active = speechRecognizer
@@ -415,34 +415,10 @@ class VoiceDictationController(
         mainHandler.removeCallbacks(runnable)
     }
 
-    private fun startWaveformTicker(generation: Long) {
-        stopWaveformTicker(resetSamples = true)
-        val ticker = object : Runnable {
-            override fun run() {
-                if (generation != sessionGeneration || !isRecording) return
-                val incoming = latestNormalizedRms
-                latestNormalizedRms *= 0.45f
-                smoothedWaveformLevel = VoiceWaveformNormalizer.smoothLevel(
-                    previous = smoothedWaveformLevel,
-                    incoming = incoming,
-                )
-                waveformSamples = VoiceWaveformNormalizer.appendSample(
-                    history = waveformSamples,
-                    sample = smoothedWaveformLevel,
-                )
-                mainHandler.postDelayed(this, 55L)
-            }
-        }
-        waveformTickRunnable = ticker
-        mainHandler.postDelayed(ticker, 55L)
-    }
-
-    private fun stopWaveformTicker(resetSamples: Boolean) {
-        waveformTickRunnable?.let { mainHandler.removeCallbacks(it) }
-        waveformTickRunnable = null
-        latestNormalizedRms = 0f
+    private fun freezeWaveformForCollapse(resetTestSamples: Boolean) {
+        waveformFeed.freezeForCollapse()
         smoothedWaveformLevel = 0f
-        if (resetSamples) {
+        if (resetTestSamples && waveformSamples.any { it != 0f }) {
             waveformSamples = VoiceWaveformNormalizer.initialSamples()
         }
     }
@@ -469,6 +445,7 @@ class VoiceDictationController(
     internal fun pushRmsDbForTest(rmsDb: Float) {
         if (!isRecording) return
         val normalized = VoiceWaveformNormalizer.normalizeAndroidRmsDb(rmsDb)
+        waveformFeed.pushNormalizedRms(normalized)
         smoothedWaveformLevel = VoiceWaveformNormalizer.smoothLevel(
             previous = smoothedWaveformLevel,
             incoming = normalized,
@@ -487,7 +464,9 @@ class VoiceDictationController(
         val draftSessionId = draftSession.beginSession(existingDraft)
         activeDraftSessionId = draftSessionId
         cancelPendingFinalizeTimeout()
-        stopWaveformTicker(resetSamples = true)
+        waveformFeed.resetForNewSession(isStarting = false)
+        smoothedWaveformLevel = 0f
+        waveformSamples = VoiceWaveformNormalizer.initialSamples()
         lastTranscript = ""
         pendingPrefix = existingDraft
         pendingOnDraftUpdated = onDraftUpdated
@@ -701,9 +680,6 @@ class VoiceDictationController(
                         if (generation != sessionGeneration) return
                         isStarting = false
                         isRecording = true
-                        if (waveformTickRunnable == null) {
-                            startWaveformTicker(generation)
-                        }
                     }
 
                     override fun onBeginningOfSpeech() = Unit
@@ -711,9 +687,7 @@ class VoiceDictationController(
                     override fun onRmsChanged(rmsdB: Float) {
                         if (generation != sessionGeneration || !isRecording) return
                         val normalized = VoiceWaveformNormalizer.normalizeAndroidRmsDb(rmsdB)
-                        if (normalized > latestNormalizedRms) {
-                            latestNormalizedRms = normalized
-                        }
+                        waveformFeed.pushNormalizedRms(normalized)
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
