@@ -482,7 +482,8 @@ extension AntigravityRPCClient {
         let hostKey = capabilityHostKey(for: targetUuid)
         guard !stepOffsetIgnoredHosts.contains(hostKey) else { return nil }
 
-        let deltaOffset = existingSteps.count - 1
+        let earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(in: existingSteps)
+        let deltaOffset = min(existingSteps.count - 1, earliestNonTerminal ?? (existingSteps.count - 1))
         let deltaSteps: [CascadeStep]
         do {
             deltaSteps = try await fetchTrajectoryStepsProtobuf(
@@ -507,7 +508,8 @@ extension AntigravityRPCClient {
 
         let anchorStep = existingSteps[deltaOffset]
         let matchesAnchor = Self.isStepAnchorMatch(cached: anchorStep, remote: firstDelta)
-        let looksLikeFullUnfilteredResponse = deltaSteps.count >= existingSteps.count
+        let looksLikeFullUnfilteredResponse = deltaOffset > 0
+            && deltaSteps.count >= existingSteps.count
             && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
             && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1))
 

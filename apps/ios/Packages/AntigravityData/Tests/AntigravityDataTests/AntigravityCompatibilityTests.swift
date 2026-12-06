@@ -6967,6 +6967,109 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(secondSteps.count, 1)
         XCTAssertTrue(state.snapshot().targets.first?.hasPrefix("\(winB):") == true, "Expected follow-up fetch pinned to \(winB), got \(state.snapshot().targets)")
     }
+
+    @MainActor
+    func testSupersededHistoricalInProgressStepAndSingleWorkingIndicatorParity() {
+        let cid = "cas-working-indicator-parity"
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Monitor CI workflow"
+        )
+        let bgCmdRunning = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .runCommand,
+            status: .inProgress,
+            runCommand: RunCommandPayload(
+                commandId: "cmd-bg-1",
+                commandLine: "gh run watch 101",
+                cwd: "~",
+                durationMs: 27_000
+            )
+        )
+        let firstReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 2,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Triggered retry, waiting for CI.")
+        )
+        let latestReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 3,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Waiting for XCUITest.")
+        )
+        let steps = [userStep, bgCmdRunning, firstReply, latestReply]
+
+        // 1. earliestNonTerminalStepIndex finds the earlier IN_PROGRESS step so delta sync backtracks to it
+        XCTAssertEqual(CascadeStep.earliestNonTerminalStepIndex(in: steps), 1)
+        XCTAssertFalse(
+            CascadeStep.hasTrailingActiveStep(in: steps),
+            "Earlier IN_PROGRESS step superseded by completed assistant replies must not count as a trailing active step"
+        )
+
+        // 2. Explicit IDLE server status is never overridden back to .inProgress by a superseded earlier step
+        let idleReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .done,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(idleReconciled.status, .done)
+        XCTAssertFalse(idleReconciled.stillActive)
+
+        // 3. Explicit RUNNING server status (genuine background task wait) stays .inProgress
+        let activeReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(activeReconciled.status, .inProgress)
+        XCTAssertTrue(activeReconciled.stillActive)
+
+        // 4. Store isCascadeStreaming respects IDLE vs RUNNING cleanly without locking on superseded step
+        let host = RemoteHostInstance(
+            instanceId: "host-working-parity",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            createInitialRPCClient: false
+        )
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Monitor CI",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                status: .done,
+                stepCount: steps.count
+            )
+        ]
+        XCTAssertFalse(store.isCascadeStreaming)
+        store.summaries[0].status = .inProgress
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        // 5. Display item inline progress suppression: historical group never suppresses, trailing active group does
+        let items = CascadeDisplayItem.buildDisplayItems(from: steps)
+        XCTAssertEqual(items.count, 4)
+        XCTAssertFalse(items[1].isActivelyShowingInlineProgress(isTrailingItem: false, isSessionStreaming: true))
+        XCTAssertFalse(items[3].isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+
+        let trailingActiveGroup = CascadeDisplayItem.evidenceGroup(id: "tail-g", steps: [bgCmdRunning])
+        XCTAssertTrue(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+        XCTAssertFalse(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {

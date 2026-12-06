@@ -5,9 +5,11 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
+import dev.antigravity.shared.model.RunCommandPayload
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -5911,6 +5913,138 @@ class AdaptiveTrajectorySyncTest {
             assertEquals("This Computer", item.projectSlug)
             assertFalse(item.scheduleSummary.contains("11111111-2222"))
             assertEquals("This Computer · Daily 21:00 · Flash", item.scheduleSummary)
+        }
+    }
+
+    @Test
+    fun testIncrementalBinaryDeltaBacktracksToEarlierInProgressStepToRefreshTerminalStatus() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-backtrack-delta-1"
+            val requestedOffsets = mutableListOf<Int>()
+
+            fun varint(v: Int): ByteArray {
+                var n = v.toUInt()
+                val out = mutableListOf<Byte>()
+                while (n > 0x7Fu) {
+                    out.add(((n and 0x7Fu) or 0x80u).toByte())
+                    n = n shr 7
+                }
+                out.add((n and 0x7Fu).toByte())
+                return out.toByteArray()
+            }
+            fun lenField(fieldNum: Int, payload: ByteArray): ByteArray =
+                varint((fieldNum shl 3) or 2) + varint(payload.size) + payload
+            fun varintField(fieldNum: Int, value: Int): ByteArray =
+                varint((fieldNum shl 3) or 0) + varint(value)
+            fun makeRunCmdStep(statusRaw: Int, cmd: String): ByteArray {
+                val cmdBytes = lenField(1, cmd.encodeToByteArray())
+                return varintField(1, 21) + varintField(4, statusRaw) + lenField(28, cmdBytes)
+            }
+            fun makePlannerStep(statusRaw: Int, text: String): ByteArray {
+                val prBytes = lenField(1, text.encodeToByteArray())
+                return varintField(1, 15) + varintField(4, statusRaw) + lenField(20, prBytes)
+            }
+            fun makeUserStep(text: String): ByteArray {
+                val uBytes = lenField(1, text.encodeToByteArray())
+                return varintField(1, 14) + varintField(4, 3) + lenField(19, uBytes)
+            }
+
+            val allServerSteps = listOf(
+                makeUserStep("Watch CI"),
+                makeRunCmdStep(3, "gh run watch 101"), // DONE on server (was IN_PROGRESS locally!)
+                makePlannerStep(3, "First status update"),
+                makePlannerStep(3, "Second status update"),
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val body = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                if (path.endsWith("/GetCascadeTrajectorySteps")) {
+                    // Parse field 2 (step_offset) from protobuf request
+                    var offset = 0
+                    var i = 0
+                    while (i < body.size) {
+                        val tag = body[i++].toInt() and 0xFF
+                        val fieldNum = tag shr 3
+                        val wire = tag and 0x07
+                        if (wire == 2) {
+                            val len = body[i++].toInt() and 0xFF
+                            i += len
+                        } else if (wire == 0) {
+                            var v = 0
+                            var shift = 0
+                            while (i < body.size) {
+                                val b = body[i++].toInt() and 0xFF
+                                v = v or ((b and 0x7F) shl shift)
+                                if ((b and 0x80) == 0) break
+                                shift += 7
+                            }
+                            if (fieldNum == 2) offset = v
+                        }
+                    }
+                    requestedOffsets.add(offset)
+                    val respPayload = allServerSteps
+                        .drop(offset.coerceIn(0, allServerSteps.size))
+                        .fold(ByteArray(0)) { acc, stepBytes -> acc + lenField(1, stepBytes) }
+                    respond(
+                        content = respPayload,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                    )
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-dev",
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+
+            val existingSteps = listOf(
+                CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Watch CI"),
+                CascadeStep(
+                    cid,
+                    1,
+                    CortexStepType.RUN_COMMAND,
+                    CortexStepStatus.IN_PROGRESS,
+                    runCommand = RunCommandPayload("cmd-1", "gh run watch 101", cwd = "~"),
+                ),
+                CascadeStep(
+                    cid,
+                    2,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "First status update"),
+                ),
+                CascadeStep(
+                    cid,
+                    3,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "Second status update"),
+                ),
+            )
+
+            val refreshed = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 4,
+                isCloud = false,
+                existingSteps = existingSteps,
+            )
+            assertEquals(listOf(1), requestedOffsets, "Incremental delta must backtrack startIndex to earliest IN_PROGRESS step (index 1)")
+            assertEquals(4, refreshed.size)
+            assertEquals(
+                CortexStepStatus.DONE,
+                refreshed[1].status,
+                "Earlier IN_PROGRESS step must be refreshed to DONE on incremental binary delta sync",
+            )
         }
     }
 
