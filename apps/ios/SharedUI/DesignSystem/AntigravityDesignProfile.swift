@@ -60,8 +60,21 @@ public struct AntigravityDesignProfile: Sendable, Equatable {
         AntigravityTheme.sheetCornerRadiusPt
     }
 
+    /// Full-height edge-to-edge straight trailing edge (`0pt`) per iPhone HIG sidebar conventions,
+    /// avoiding safe-area clipping gaps below the Status Bar / Dynamic Island and above the Home Indicator.
     public var drawerTrailingCornerRadius: CGFloat {
-        usesLiquidGlass ? 26.0 : 20.0
+        0.0
+    }
+
+    /// Adaptive drawer dimming scrim opacity (`0.24` light / `0.54` dark) keeping Light Mode airy
+    /// and status-bar legibility crisp while preserving clear depth separation in Dark Mode.
+    public func drawerScrimOpacity(for colorScheme: ColorScheme) -> Double {
+        colorScheme == .dark ? 0.54 : 0.24
+    }
+
+    /// Adaptive directional shadow opacity cast along the full-height sidebar drawer trailing edge.
+    public func drawerShadowOpacity(for colorScheme: ColorScheme) -> Double {
+        colorScheme == .dark ? 0.44 : 0.14
     }
 
     public var drawerBackgroundParallaxPt: CGFloat {
