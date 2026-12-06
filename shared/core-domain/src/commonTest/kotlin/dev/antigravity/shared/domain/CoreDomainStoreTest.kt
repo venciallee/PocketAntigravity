@@ -8018,6 +8018,7 @@ class CoreDomainStoreTest {
                 projectSlug = "demo-repo",
                 workspaceUri = "file:///Users/dev/demo-repo",
                 status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 1,
                 isCloud = false,
                 originInstanceUuid = "dev-workstation-v2",
                 originHostName = "dev-workstation",
@@ -8065,6 +8066,7 @@ class CoreDomainStoreTest {
                 projectSlug = "cloud:demo-repo",
                 workspaceUri = "cloud://demo-repo",
                 status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 1,
                 isCloud = true,
             ),
         )
