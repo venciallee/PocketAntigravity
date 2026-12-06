@@ -2533,6 +2533,34 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNil(binaryDataURI?.textContent)
     }
 
+    func testEmbedDisplayPathIsWorkspaceRelativeAndNeverAbsolute() {
+        let ws = "file:///Users/dev/demo-agent"
+        func path(_ src: String, _ root: String? = "file:///Users/dev/demo-agent") -> String {
+            ResolvedEmbedResource.displayPath(for: src, workspaceURI: root)
+        }
+
+        XCTAssertEqual(path("file:///Users/dev/demo-agent/docs/specs/report.docx"), "docs/specs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/specs/report.docx", "\(ws)/"), "docs/specs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/widget.html?v=2#top"), "widget.html")
+        XCTAssertEqual(path("file:///Users/dev/My%20Project/notes.md", "file:///Users/dev/My%20Project"), "notes.md")
+        XCTAssertEqual(path("file:///Users/dev/My%20Project/notes.md", "/Users/dev/My Project"), "notes.md")
+        XCTAssertEqual(path("file:///C:/Users/dev/sample-svc/src/main.py", "file:///C:/Users/dev/sample-svc"), "src/main.py")
+        XCTAssertEqual(path("C:\\Users\\dev\\sample-svc\\README.md", "C:\\Users\\dev\\sample-svc"), "README.md")
+
+        // Outside the workspace, unknown or cloud roots, and sibling folders fall back to `parent/file`.
+        XCTAssertEqual(path("/Users/dev/demo-agent-2/a.txt"), "demo-agent-2/a.txt")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/report.docx", nil), "docs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/report.docx", "cloud://demo-repo"), "docs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/"), "demo-agent")
+        XCTAssertEqual(path("report.md", nil), "report.md")
+
+        // Non-local sources keep the last segment, and data URIs show nothing.
+        XCTAssertEqual(path("https://example.com/assets/chart.png?w=2"), "chart.png")
+        XCTAssertEqual(path("sidecar://panel.png"), "panel.png")
+        XCTAssertEqual(path("data:image/png;base64,AAAA"), "")
+        XCTAssertEqual(path("  "), "")
+    }
+
     func testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
         XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "file:///Users/dev/demo-agent/main.py"), .text)
         XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/sample-svc/build.log?line=4#L4"), .text)
