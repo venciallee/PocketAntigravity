@@ -166,6 +166,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog
 import dev.antigravity.android.core.ui.components.ImagePreviewItem
 import dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver
+import dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri
 import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.components.RemoteArtifactPreviewDialog
 import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
@@ -2528,7 +2529,10 @@ fun CascadeChatScreen(
                     fn
                 }
 
-                CompositionLocalProvider(LocalEmbedResourceResolver provides embedResourceResolver) {
+                CompositionLocalProvider(
+                    LocalEmbedResourceResolver provides embedResourceResolver,
+                    LocalEmbedWorkspaceUri provides activeSummary?.workspaceUri,
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier

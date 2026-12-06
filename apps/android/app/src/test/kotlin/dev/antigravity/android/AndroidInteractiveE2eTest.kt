@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
@@ -1215,6 +1216,38 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24c_embedCardHeaderShowsWorkspaceRelativePathAndLongPressCopiesFullPath() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri provides "file:///Users/dev/demo-agent",
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownAgentEmbedCard(
+                        src = "file:///Users/dev/demo-agent/docs/specs/report.docx",
+                        explicitTitle = null,
+                        kind = dev.antigravity.shared.markdown.MarkdownEmbedKind.DOCUMENT,
+                        isStreamingIncomplete = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header shows the workspace-relative path, never the absolute host path.
+        composeRule.onNodeWithTag("embed-display-path").assertTextEquals(" · docs/specs/report.docx")
+
+        // Long-press copies the full path for use on the computer.
+        composeRule.onNodeWithTag("embed-display-path").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(
+            "/Users/dev/demo-agent/docs/specs/report.docx",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
     }
 
     @Test
