@@ -2634,7 +2634,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         localConvRow.tap()
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
-        chatInput.tap()
+        clearComposerText(chatInput)
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(

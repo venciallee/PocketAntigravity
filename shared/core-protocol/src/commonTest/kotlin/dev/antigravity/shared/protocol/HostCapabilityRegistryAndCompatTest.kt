@@ -1103,12 +1103,14 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(12, cloudPreview.files.first().additions)
         assertEquals(4, cloudPreview.files.first().deletions)
 
-        cloudClient.revertConversationToStep(
-            cascadeId = "cas-cloud-1",
-            stepIndex = -1,
-            conversationOnly = true,
-            isCloud = true,
-        )
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            cloudClient.revertConversationToStep(
+                cascadeId = "cas-cloud-1",
+                stepIndex = -1,
+                conversationOnly = true,
+                isCloud = true,
+            )
+        }
         assertEquals(listOf("RevertCascadeToStep"), cloudMethodsCalled)
     }
 }
