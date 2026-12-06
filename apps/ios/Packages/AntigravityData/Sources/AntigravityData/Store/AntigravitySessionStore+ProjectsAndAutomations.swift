@@ -427,6 +427,12 @@ extension AntigravitySessionStore {
         initialPrompt: String? = nil
     ) {
         let slug: String = {
+            if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+                if selectedHostScope == .antigravityCloud {
+                    return "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
+                }
+                return AntigravityCloudDetector.noProjectDisplayName
+            }
             if let selected = selectedProject,
                !selected.id.isEmpty,
                projectMatchesHostScope(selected) {

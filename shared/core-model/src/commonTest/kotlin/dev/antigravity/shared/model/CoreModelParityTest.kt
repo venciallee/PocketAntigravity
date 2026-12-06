@@ -113,6 +113,15 @@ class CoreModelParityTest {
         )
         assertEquals("", AntigravityCloudDetector.normalizeWorkspaceUri("file:///home/antigravity", isCloud = true))
         assertTrue(AntigravityCloudDetector.isPlaygroundScratchUri("file:///Users/dev/.gemini/antigravity/playground/test"))
+
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("ledger-svc"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
     }
 
     @Test

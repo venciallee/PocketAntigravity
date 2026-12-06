@@ -1850,13 +1850,27 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
 
-        // Switching to local project `sample_app_ai` must switch Home composer to local runtime & expose Auto permission mode
+        // Switching to "No Project" must hide branch selector, then switching to local project `sample_app_ai` restores it & exposes Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let noProjectOption = app.buttons["No Project"].firstMatch
+        XCTAssertTrue(noProjectOption.waitForExistence(timeout: 5), "'No Project' must appear in Home project selector menu")
+        noProjectOption.tap()
+        let homeBranchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        XCTAssertTrue(
+            waitForNonExistence(homeBranchSelector, timeout: 4),
+            "Selecting 'No Project' must hide home-branch-selector"
+        )
+
         projectSelector.tap()
         let localProjectOption = app.buttons["sample_app_ai"].firstMatch
         XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
         localProjectOption.tap()
+        XCTAssertTrue(
+            homeBranchSelector.waitForExistence(timeout: 4),
+            "Selecting a named project must restore home-branch-selector"
+        )
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
         XCTAssertTrue(
