@@ -535,11 +535,11 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithText("Paid Pro").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("third-party-upgrade-notice-card").fetchSemanticsNodes().size)
 
-        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google / Google One guidance dialog
+        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google App guidance dialog
         composeRule.onNodeWithTag("btn-disabled-model-info-MODEL_CARBON_PRO").performScrollTo().performClick()
         assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
         composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sheet-google-one").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-sheet-google-one").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("btn-sheet-google-app").assertIsDisplayed()
     }
 

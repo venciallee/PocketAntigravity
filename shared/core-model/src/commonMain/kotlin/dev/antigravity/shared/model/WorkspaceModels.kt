@@ -1854,19 +1854,13 @@ public data class CascadeModelConfig(
 /**
  * Official store links & third-party client disclosure copy for paid Google AI Pro / Ultra models.
  * PocketAntigravity is an independent third-party client and does NOT process in-app purchases;
- * users subscribe via the official Google or Google One app and refresh their catalog.
+ * users subscribe via the official Google app and refresh their catalog.
  */
 public object OfficialGoogleSubscriptionLinks {
-    public const val IOS_GOOGLE_ONE_APP_STORE_URL: String =
-        "https://apps.apple.com/app/google-one/id1451784328"
     public const val IOS_GOOGLE_APP_STORE_URL: String =
         "https://apps.apple.com/app/google/id284815942"
-    public const val ANDROID_GOOGLE_ONE_PACKAGE: String =
-        "com.google.android.apps.subscriptions.red"
     public const val ANDROID_GOOGLE_APP_PACKAGE: String =
         "com.google.android.googlequicksearchbox"
-    public const val ANDROID_GOOGLE_ONE_PLAY_STORE_URL: String =
-        "https://play.google.com/store/apps/details?id=com.google.android.apps.subscriptions.red"
     public const val ANDROID_GOOGLE_APP_PLAY_STORE_URL: String =
         "https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox"
 
@@ -1879,8 +1873,8 @@ public object OfficialGoogleSubscriptionLinks {
     )
 
     public fun thirdPartyPurchaseNotice(language: AppLanguage): String = language.t(
-        "This is a third-party app and does not support purchases. To use this model, please download the official Google or Google One app to subscribe, then tap Refresh.",
-        "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 或 Google One 应用购买，开通后点击刷新即可同步。",
+        "This is a third-party app and does not support purchases. To use this model, please download the official Google app to subscribe, then tap Refresh.",
+        "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 应用购买，开通后点击刷新即可同步。",
     )
 }
 

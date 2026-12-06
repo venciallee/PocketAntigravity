@@ -611,35 +611,18 @@ public struct ModelAndModeSheetView: View {
 
             VStack(spacing: 10) {
                 Button {
-                    if let url = OfficialGoogleSubscriptionLinks.iosGoogleOneAppStoreURL {
-                        openURL(url)
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.up.right.square.fill")
-                        Text(lang.t("Get Google One on App Store", "前往 App Store 下载 Google One"))
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("btn-sheet-google-one")
-
-                Button {
                     if let url = OfficialGoogleSubscriptionLinks.iosGoogleAppStoreURL {
                         openURL(url)
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "arrow.up.right.square")
+                        Image(systemName: "arrow.up.right.square.fill")
                         Text(lang.t("Get Google App on App Store", "前往 App Store 下载 Google"))
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                    .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("btn-sheet-google-app")

@@ -41,7 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -88,7 +87,7 @@ import kotlinx.coroutines.launch
  * Material 3 bottom sheet — zero legacy Planning/Fast toggle, featuring Orchestrator,
  * grouped model families (one row per model; inline Thinking FilterChips expand ONLY for
  * the selected model using that model's actual `supportedEfforts`), expandable `More models`,
- * disabled/paid-plan models with third-party Google / Google One guidance, and Five Hour / Weekly quota bars.
+ * disabled/paid-plan models with third-party Google App guidance, and Five Hour / Weekly quota bars.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -514,7 +513,7 @@ fun ModelAndModeSheetScreen(
                     }
                 }
 
-                // Disabled / Paid-Plan Models + Third-Party Google / Google One Guidance
+                // Disabled / Paid-Plan Models + Third-Party Google App Guidance
                 if (disabledModels.isNotEmpty()) {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
@@ -702,24 +701,6 @@ fun ModelAndModeSheetScreen(
                             onClick = {
                                 openPlayStoreApp(
                                     context = context,
-                                    packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PACKAGE,
-                                    fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PLAY_STORE_URL,
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("btn-sheet-google-one"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentPeriwinkle,
-                                contentColor = colors.canvasObsidian,
-                            ),
-                        ) {
-                            Text(tr("Get Google One on Google Play", "前往下载 Google One"))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                openPlayStoreApp(
-                                    context = context,
                                     packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE,
                                     fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL,
                                 )
@@ -727,12 +708,12 @@ fun ModelAndModeSheetScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("btn-sheet-google-app"),
-                            border = BorderStroke(1.dp, colors.cardBorder),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.canvasObsidian,
+                            ),
                         ) {
-                            Text(
-                                text = tr("Get Google App on Google Play", "前往下载 Google"),
-                                color = colors.inkReading,
-                            )
+                            Text(tr("Get Google App on Google Play", "前往下载 Google"))
                         }
                     }
                 },

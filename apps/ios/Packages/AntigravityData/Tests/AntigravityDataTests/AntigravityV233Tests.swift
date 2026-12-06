@@ -1680,10 +1680,13 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(slice.usageQuota?.geminiFiveHourPercent, 85)
 
         // Official App Store & disclosure links
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleOneAppStoreURLString.contains("id1451784328"))
         XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleAppStoreURLString.contains("id284815942"))
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .zhHans).contains("第三方"))
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .english).lowercased().contains("third-party"))
+        let zhNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .zhHans)
+        let enNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .english)
+        XCTAssertTrue(zhNotice.contains("第三方"))
+        XCTAssertFalse(zhNotice.contains("Google One"))
+        XCTAssertTrue(enNotice.lowercased().contains("third-party"))
+        XCTAssertFalse(enNotice.contains("Google One"))
 
         // LocalProjectionStore persists and clears live model catalog cleanly
         let tempDir = FileManager.default.temporaryDirectory
