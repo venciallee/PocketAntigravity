@@ -3284,10 +3284,12 @@ public class AntigravityKmpRpcClient(
             if (isShortBoundedProbe && !isInstanceUnregistered) throw e
             val isHttp404 = e is AntigravityRpcError.HttpError && e.statusCode == 404
             val isTrajectoryNotFound = ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)
-            // Never cross-window failover `SendUserCascadeMessage` / `StartCascade` on ambiguous
-            // 502/503/504/transport errors where the primary Desktop host may already have accepted
-            // the write; only failover when the Relay explicitly rejected routing (`instance unregistered`).
-            val shouldFailover = !isTrajectoryNotFound && if (isHeavyInteractiveWrite) {
+            // Never cross-window failover non-idempotent write RPCs (`SendUserCascadeMessage`, `StartCascade`,
+            // `HandleCascadeUserInteraction`) on ambiguous 502/503/504/transport errors where the primary
+            // Desktop host may already have accepted the write; only failover when the Relay explicitly
+            // rejected routing (`instance unregistered`).
+            val isNonIdempotentWrite = isHeavyInteractiveWrite || method == "HandleCascadeUserInteraction"
+            val shouldFailover = !isTrajectoryNotFound && if (isNonIdempotentWrite) {
                 isInstanceUnregistered
             } else {
                 isInstanceUnregistered ||
@@ -3373,6 +3375,12 @@ public class AntigravityKmpRpcClient(
                 put("cascadeId", body["cascadeId"] ?: JsonPrimitive(""))
                 (body["backend"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backend", it) }
                 (body["backendType"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backendType", it) }
+                (body["deliveryStrategy"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() && it != "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED" }
+                    ?.let { put("deliveryStrategy", it) }
+                (body["clientMessageId"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { put("clientMessageId", it) }
                 val rawItems = (body["items"] as? JsonArray) ?: buildJsonArray {
                     val fallbackText = (body["userResponse"] as? JsonPrimitive)?.contentOrNull
                     if (!fallbackText.isNullOrEmpty()) add(buildJsonObject { put("text", fallbackText) })
@@ -9625,11 +9633,7 @@ public class AntigravityKmpRpcClient(
             .resolveForRuntime(isRemote = isRemoteCloud)
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
-                "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
-            } else {
-                null
-            }
+            ?: "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + inline media + @file/@folder/@code scope items + model override directly

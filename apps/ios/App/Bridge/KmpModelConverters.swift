@@ -661,7 +661,8 @@ enum KmpModelConverters {
             attemptCount: Int(req.attemptCount),
             failedAt: req.failedAtEpochMs > 0
                 ? Date(timeIntervalSince1970: Double(req.failedAtEpochMs) / 1000.0)
-                : Date()
+                : Date(),
+            clientMessageId: req.clientMessageId
         )
     }
 
