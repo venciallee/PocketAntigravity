@@ -41,6 +41,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -1216,6 +1218,52 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24d_multiImagePreviewSupportsHorizontalSwipePaging() {
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        val items = listOf(
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-1",
+                title = "photo-1.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-2",
+                title = "photo-2.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog(
+                    items = items,
+                    initialIndex = 0,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
+
+        // Swipe left at 1x zoom must advance HorizontalPager cleanly to photo-2.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-2.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("2 / 2")
+
+        // Swipe right back to photo-1.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
     }
 
     @Test
