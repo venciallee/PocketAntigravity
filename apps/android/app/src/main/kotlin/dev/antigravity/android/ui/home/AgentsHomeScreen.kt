@@ -381,6 +381,14 @@ fun AgentsHomeScreen(
         }
     }
 
+    val homeMentionContext = remember(draftText, composerDraftOverride, isMentionPopupDismissed, homeSlashMatches) {
+        if (composerDraftOverride != null || isMentionPopupDismissed || homeSlashMatches.isNotEmpty()) {
+            null
+        } else {
+            dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(draftText)
+        }
+    }
+
     fun handleHomeClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
         draftText = ""
@@ -992,8 +1000,8 @@ fun AgentsHomeScreen(
                             }
                         }
 
-                        // Needs approval banner directly above composer (hidden while `/` popup is open)
-                        if (homeSlashMatches.isEmpty() && showNeedsApprovalBanner && needsApprovalSummary != null) {
+                        // Needs approval banner directly above composer (hidden while `/` or `@` popup is open)
+                        if (homeSlashMatches.isEmpty() && homeMentionContext == null && showNeedsApprovalBanner && needsApprovalSummary != null) {
                             val needsApprovalText = tr("Needs approval", "等待审批")
                             Surface(
                                 onClick = { onOpenConversation(needsApprovalSummary.cascadeId) },
@@ -1612,13 +1620,6 @@ fun AgentsHomeScreen(
                     }
                     }
 
-                    val homeMentionContext = remember(draftText, composerDraftOverride, isMentionPopupDismissed, homeSlashMatches) {
-                        if (composerDraftOverride != null || isMentionPopupDismissed || homeSlashMatches.isNotEmpty()) {
-                            null
-                        } else {
-                            dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(draftText)
-                        }
-                    }
                     LaunchedEffect(homeMentionContext?.query, selectedProject?.workspaceUri, isSelectedProjectCloud, selectedProject?.originInstanceUuid) {
                         val ctx = homeMentionContext
                         if (ctx == null || isSelectedProjectCloud) {
@@ -1669,7 +1670,7 @@ fun AgentsHomeScreen(
                         )
                     }
 
-                    // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
+                    // Floating `/` Slash Command & Skill or `@` Mention Autocomplete directly above home-composer-card
                     if (homeSlashMatches.isNotEmpty()) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
                         SlashCommandAutocompletePopup(
@@ -1682,8 +1683,12 @@ fun AgentsHomeScreen(
                             onDismiss = { isSlashPopupDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 14.dp)
-                                .padding(bottom = composerOffsetDp + 22.dp),
+                                .padding(
+                                    start = 14.dp,
+                                    end = 14.dp,
+                                    top = 8.dp,
+                                    bottom = composerOffsetDp + 22.dp,
+                                ),
                         )
                     } else if (homeMentionContext != null) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
@@ -1706,8 +1711,12 @@ fun AgentsHomeScreen(
                             onDismiss = { isMentionPopupDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 14.dp)
-                                .padding(bottom = composerOffsetDp + 22.dp),
+                                .padding(
+                                    start = 14.dp,
+                                    end = 14.dp,
+                                    top = 8.dp,
+                                    bottom = composerOffsetDp + 22.dp,
+                                ),
                         )
                     }
             }

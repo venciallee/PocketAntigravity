@@ -3,6 +3,14 @@ import AntigravityData
 
 /// Floating, categorized `@` Mention Context autocomplete card aligned with Antigravity Web
 /// and `SlashCommandAutocompletePopupView`.
+///
+/// Key layout invariants:
+/// - Hosted in a parent `ZStack(alignment: .bottom)` above the docked composer card (including the
+///   Home project/branch header row) so typing `@` never expands the composer container or pushes
+///   project/branch controls upward.
+/// - Treats `maxHeight` as the total popup card height budget (chrome + scrollable list) and computes
+///   explicit bounded scroll height (`min(contentHeight, availableScrollHeight)`) so the popup stays
+///   below the top navigation bar even when the software keyboard is open.
 public struct MentionAutocompletePopupView: View {
     public var query: String
     public var candidates: [ContextCandidateItem]
@@ -16,6 +24,9 @@ public struct MentionAutocompletePopupView: View {
     public var onSelectCandidate: (ContextCandidateItem) -> Void
     public var onDismiss: () -> Void
 
+    @State private var measuredChromeHeight: CGFloat = 0
+    @State private var measuredContentHeight: CGFloat = 0
+
     public init(
         query: String,
         candidates: [ContextCandidateItem],
@@ -24,7 +35,7 @@ public struct MentionAutocompletePopupView: View {
         hostSearchUnsupportedMessage: String?,
         activeBrowseFilter: MentionBrowseCategory?,
         language: AppLanguage,
-        maxHeight: CGFloat = 280,
+        maxHeight: CGFloat = 300,
         onSelectBrowseFilter: @escaping (MentionBrowseCategory?) -> Void,
         onSelectCandidate: @escaping (ContextCandidateItem) -> Void,
         onDismiss: @escaping () -> Void
@@ -66,98 +77,143 @@ public struct MentionAutocompletePopupView: View {
         candidates.filter { $0.category == .plugins }
     }
 
+    private var showsHostSearchUnsupportedBanner: Bool {
+        if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty, !isCloudSession {
+            return true
+        }
+        return false
+    }
+
+    private var estimatedChromeHeight: CGFloat {
+        var total: CGFloat = 45 // header bar + divider
+        if query.isEmpty {
+            total += 34 // browse category filter pills
+        }
+        if showsHostSearchUnsupportedBanner {
+            total += 44 // unsupported notice banner
+        }
+        return total
+    }
+
+    private var estimatedContentHeight: CGFloat {
+        let nonEmptySections = [
+            !recentFiles.isEmpty,
+            !otherFiles.isEmpty,
+            !rules.isEmpty,
+            !conversations.isEmpty,
+            !plugins.isEmpty
+        ].filter { $0 }.count
+        let totalRows = recentFiles.count + otherFiles.count + rules.count + conversations.count + plugins.count
+        let total = 12 + CGFloat(nonEmptySections) * 24 + CGFloat(totalRows) * 52
+        return max(60, total)
+    }
+
+    private var resolvedScrollHeight: CGFloat {
+        let chromeHeight = measuredChromeHeight > 1 ? measuredChromeHeight : estimatedChromeHeight
+        let availableScroll = max(60, maxHeight - chromeHeight)
+        let desired = measuredContentHeight > 1 ? measuredContentHeight : estimatedContentHeight
+        return min(desired, availableScroll)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Compact header bar
-            HStack(spacing: 8) {
-                Image(systemName: "at")
+            VStack(alignment: .leading, spacing: 0) {
+                // Compact header bar
+                HStack(spacing: 8) {
+                    Image(systemName: "at")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    Text(
+                        isCloudSession
+                            ? language.t("Mention (Cloud)", "引用上下文（云端）")
+                            : language.t("Mention Context", "引用上下文")
+                    )
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                Text(
-                    isCloudSession
-                        ? language.t("Mention (Cloud)", "引用上下文（云端）")
-                        : language.t("Mention Context", "引用上下文")
-                )
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
 
-                if isSearchingHostFiles {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Text("\(candidates.count)")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(AntigravityTheme.surfaceElevated, in: Capsule())
+                    if isSearchingHostFiles {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Text("\(candidates.count)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(AntigravityTheme.surfaceElevated, in: Capsule())
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(width: 28, height: 28)
+                            .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(language.t("Dismiss mention menu", "关闭引用菜单"))
+                    .accessibilityIdentifier("composer-mention-dismiss")
                 }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 7)
 
-                Spacer(minLength: 4)
-
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(AntigravityTheme.surfaceElevated.opacity(0.8), in: Circle())
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(language.t("Dismiss mention menu", "关闭引用菜单"))
-                .accessibilityIdentifier("composer-mention-dismiss")
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 9)
-            .padding(.bottom, 6)
-
-            // Browse filter pills on bare `@`
-            if query.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        filterPill(
-                            title: language.t("All", "全部"),
-                            selected: activeBrowseFilter == nil,
-                            id: "mention-filter-all"
-                        ) {
-                            onSelectBrowseFilter(nil)
-                        }
-                        ForEach(browseCategories) { cat in
+                // Browse filter pills on bare `@`
+                if query.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
                             filterPill(
-                                title: cat.localizedTitle(for: language),
-                                selected: activeBrowseFilter == cat,
-                                id: "mention-filter-\(cat.rawValue.lowercased())"
+                                title: language.t("All", "全部"),
+                                selected: activeBrowseFilter == nil,
+                                id: "mention-filter-all"
                             ) {
-                                onSelectBrowseFilter(activeBrowseFilter == cat ? nil : cat)
+                                onSelectBrowseFilter(nil)
+                            }
+                            ForEach(browseCategories) { cat in
+                                filterPill(
+                                    title: cat.localizedTitle(for: language),
+                                    selected: activeBrowseFilter == cat,
+                                    id: "mention-filter-\(cat.rawValue.lowercased())"
+                                ) {
+                                    onSelectBrowseFilter(activeBrowseFilter == cat ? nil : cat)
+                                }
                             }
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 6)
+                    }
+                }
+
+                if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty, !isCloudSession {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                        Text(unsupported)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(2)
                     }
                     .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AntigravityTheme.statusWaiting.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 10)
                     .padding(.bottom, 6)
+                    .accessibilityIdentifier("mention-host-unsupported-banner")
+                }
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(measuredChromeHeight - newHeight) > 1 {
+                    measuredChromeHeight = newHeight
                 }
             }
-
-            if let unsupported = hostSearchUnsupportedMessage, !unsupported.isEmpty, !isCloudSession {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
-                    Text(unsupported)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(2)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AntigravityTheme.statusWaiting.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
-                .accessibilityIdentifier("mention-host-unsupported-banner")
-            }
-
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
 
             if candidates.isEmpty {
                 Text(
@@ -207,16 +263,17 @@ public struct MentionAutocompletePopupView: View {
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                        if newHeight > 1, abs(measuredContentHeight - newHeight) > 1 {
+                            measuredContentHeight = newHeight
+                        }
+                    }
                 }
-                .frame(maxHeight: max(140, maxHeight))
+                .frame(height: resolvedScrollHeight)
+                .antigravitySoftVerticalScrollEdges()
             }
         }
-        .background(AntigravityTheme.surfacePopover, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.28), radius: 14, y: 6)
+        .antigravityLiquidGlassPopover(cornerRadius: 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-mention-popup")
     }
@@ -304,5 +361,93 @@ public struct MentionAutocompletePopupView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("mention-row-\(item.id)")
+    }
+}
+
+/// Self-contained floating `@` mention autocomplete host shared across `AgentsHomeViewController`,
+/// `CascadeChatViewController`, and standalone `ChatComposerView` fallbacks.
+public struct ComposerMentionAutocompleteHostView: View {
+    @Bindable public var store: AntigravitySessionStore
+    public var mentionContext: MentionMatchContext
+    public var isCloudSession: Bool
+    public var workspaceUri: String
+    public var instanceUuidOverride: String?
+    public var language: AppLanguage
+    public var maxHeight: CGFloat
+    public var onSelectCandidate: (ContextCandidateItem) -> Void
+    public var onDismiss: () -> Void
+
+    @State private var mentionBrowseFilter: MentionBrowseCategory? = nil
+    @State private var mentionHostSearchResult: WorkspaceFileSearchResult = .empty
+    @State private var isSearchingMentionHostFiles: Bool = false
+
+    public init(
+        store: AntigravitySessionStore,
+        mentionContext: MentionMatchContext,
+        isCloudSession: Bool,
+        workspaceUri: String,
+        instanceUuidOverride: String? = nil,
+        language: AppLanguage,
+        maxHeight: CGFloat = 300,
+        onSelectCandidate: @escaping (ContextCandidateItem) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.store = store
+        self.mentionContext = mentionContext
+        self.isCloudSession = isCloudSession
+        self.workspaceUri = workspaceUri
+        self.instanceUuidOverride = instanceUuidOverride
+        self.language = language
+        self.maxHeight = maxHeight
+        self.onSelectCandidate = onSelectCandidate
+        self.onDismiss = onDismiss
+    }
+
+    private var searchTaskKey: String {
+        "\(isCloudSession ? "cloud" : "local")|\(workspaceUri)|\(instanceUuidOverride ?? "")|\(mentionContext.query)"
+    }
+
+    public var body: some View {
+        let matches = store.filteredMentionCandidates(
+            for: mentionContext.query,
+            isCloudSession: isCloudSession,
+            workspaceUri: workspaceUri,
+            hostSearchFiles: mentionHostSearchResult.files,
+            browseFilter: mentionContext.isBareTrigger ? mentionBrowseFilter : nil
+        )
+        MentionAutocompletePopupView(
+            query: mentionContext.query,
+            candidates: matches,
+            isCloudSession: isCloudSession,
+            isSearchingHostFiles: isSearchingMentionHostFiles,
+            hostSearchUnsupportedMessage: mentionHostSearchResult.unsupportedMessage,
+            activeBrowseFilter: mentionBrowseFilter,
+            language: language,
+            maxHeight: maxHeight,
+            onSelectBrowseFilter: { mentionBrowseFilter = $0 },
+            onSelectCandidate: onSelectCandidate,
+            onDismiss: onDismiss
+        )
+        .task(id: searchTaskKey) {
+            if isCloudSession {
+                isSearchingMentionHostFiles = false
+                mentionHostSearchResult = .empty
+                return
+            }
+            isSearchingMentionHostFiles = true
+            if !mentionContext.query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+            }
+            let res = await store.searchWorkspaceFilesForMention(
+                query: mentionContext.query,
+                workspaceUri: workspaceUri,
+                isCloudSession: isCloudSession,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            guard !Task.isCancelled else { return }
+            mentionHostSearchResult = res
+            isSearchingMentionHostFiles = false
+        }
     }
 }

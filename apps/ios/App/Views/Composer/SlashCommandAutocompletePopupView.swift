@@ -17,12 +17,13 @@ public struct SlashCommandAutocompletePopupView: View {
     public var onSelect: (SlashCommandItem) -> Void
     public var onDismiss: () -> Void
 
+    @State private var measuredChromeHeight: CGFloat = 0
     @State private var measuredContentHeight: CGFloat = 0
 
     public init(
         commands: [SlashCommandItem],
         language: AppLanguage,
-        maxHeight: CGFloat = 292,
+        maxHeight: CGFloat = 340,
         onSelect: @escaping (SlashCommandItem) -> Void,
         onDismiss: @escaping () -> Void
     ) {
@@ -59,48 +60,56 @@ public struct SlashCommandAutocompletePopupView: View {
     }
 
     private var resolvedScrollHeight: CGFloat {
+        let chromeHeight = measuredChromeHeight > 1 ? measuredChromeHeight : 46
         let desired = measuredContentHeight > 0 ? measuredContentHeight : estimatedContentHeight
-        let upper = max(140, maxHeight)
+        let upper = max(64, maxHeight - chromeHeight)
         return min(desired, upper)
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Compact top header bar with live count & explicit dismiss trigger
-            HStack(spacing: 8) {
-                Image(systemName: "slash.circle")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                Text(language.t("Commands & Skills", "快捷指令与技能"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                Text("\(commands.count)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(AntigravityTheme.surfaceElevated, in: Capsule())
-
-                Spacer(minLength: 4)
-
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 0) {
+                // Compact top header bar with live count & explicit dismiss trigger
+                HStack(spacing: 8) {
+                    Image(systemName: "slash.circle")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    Text(language.t("Commands & Skills", "快捷指令与技能"))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .frame(width: 28, height: 28)
-                        .antigravityLiquidGlass(in: Circle(), isInteractive: true)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(language.t("Dismiss slash commands", "关闭快捷指令列表"))
-                .accessibilityIdentifier("composer-slash-dismiss")
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 7)
+                    Text("\(commands.count)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(AntigravityTheme.surfaceElevated, in: Capsule())
 
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
+                    Spacer(minLength: 4)
+
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(width: 28, height: 28)
+                            .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(language.t("Dismiss slash commands", "关闭快捷指令列表"))
+                    .accessibilityIdentifier("composer-slash-dismiss")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 7)
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(measuredChromeHeight - newHeight) > 1 {
+                    measuredChromeHeight = newHeight
+                }
+            }
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 4) {

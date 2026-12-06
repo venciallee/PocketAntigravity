@@ -1719,10 +1719,56 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         attachScreenshot(named: "04a_Live_Composer_Idle_Claude_Style")
 
-        // 3. Typing enables Send button and dispatches StartCascade + SendUserCascadeMessage
+        // 3. Typing `@` on Home must float Mention Context ABOVE the project/branch header without pushing branch info upward
         let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
         XCTAssertTrue(composerInput.waitForExistence(timeout: 5))
+        let branchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        let hostSwitcherPill = app.descendants(matching: .any)["host-switcher-pill"].firstMatch
+        XCTAssertTrue(branchSelector.waitForExistence(timeout: 5))
+        XCTAssertTrue(hostSwitcherPill.waitForExistence(timeout: 5))
+
         composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let branchMinYBeforeMention = branchSelector.frame.minY
+
+        composerInput.typeText("@")
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(
+            mentionPopup.waitForExistence(timeout: 5),
+            "Typing '@' in Home composer must present floating composer-mention-popup"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        let mentionFrame = mentionPopup.frame
+        let branchFrameAfterMention = branchSelector.frame
+        let topBarMaxY = hostSwitcherPill.frame.maxY
+        attachScreenshot(named: "04a3_Live_Home_Mention_Popup_Above_Branch")
+
+        XCTAssertLessThanOrEqual(
+            mentionFrame.maxY,
+            branchFrameAfterMention.minY + 4,
+            "Floating @ mention popup (maxY=\(mentionFrame.maxY)) must sit above home-branch-selector (minY=\(branchFrameAfterMention.minY)) instead of pushing branch info upward"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(branchFrameAfterMention.minY - branchMinYBeforeMention),
+            12,
+            "Typing '@' must not push home-branch-selector upward (before=\(branchMinYBeforeMention), after=\(branchFrameAfterMention.minY))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            mentionFrame.minY,
+            topBarMaxY - 4,
+            "Floating @ mention popup (minY=\(mentionFrame.minY)) must stay below top navigation bar (maxY=\(topBarMaxY))"
+        )
+
+        let mentionDismiss = app.buttons["composer-mention-dismiss"].firstMatch
+        XCTAssertTrue(mentionDismiss.waitForExistence(timeout: 4))
+        mentionDismiss.tap()
+        XCTAssertTrue(
+            waitForNonExistence(mentionPopup, timeout: 4),
+            "Tapping dismiss on @ mention popup must close it cleanly"
+        )
+        composerInput.typeText(XCUIKeyboardKey.delete.rawValue)
+
+        // 4. Typing enables Send button and dispatches StartCascade + SendUserCascadeMessage
         composerInput.typeText("Verify live Simulator tap and send")
 
         XCTAssertTrue(

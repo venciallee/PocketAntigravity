@@ -47,6 +47,7 @@ public struct ChatComposerView: View {
     public var isRemoteSessionOverride: Bool?
     public var externalDraftText: Binding<String>?
     public var presentsInlineSlashPopup: Bool
+    public var presentsInlineMentionPopup: Bool
     public var isSendBlocked: Bool
     public var onSubmitDraft: ((String) -> Void)?
     @FocusState private var isInputFocused: Bool
@@ -63,9 +64,6 @@ public struct ChatComposerView: View {
     @State private var mediaErrorMessage: String? = nil
     @State private var voiceManager = VoiceInputManager()
     @State private var isMentionPopupDismissed: Bool = false
-    @State private var mentionBrowseFilter: MentionBrowseCategory? = nil
-    @State private var mentionHostSearchResult: WorkspaceFileSearchResult = .empty
-    @State private var isSearchingMentionHostFiles: Bool = false
     @State private var voiceEditHandoffHighlight: Bool = false
     @State private var voiceEditHandoffTask: Task<Void, Never>? = nil
 
@@ -76,6 +74,7 @@ public struct ChatComposerView: View {
         isRemoteSessionOverride: Bool? = nil,
         externalDraftText: Binding<String>? = nil,
         presentsInlineSlashPopup: Bool = true,
+        presentsInlineMentionPopup: Bool = true,
         isSendBlocked: Bool = false,
         onSubmitDraft: ((String) -> Void)? = nil
     ) {
@@ -85,6 +84,7 @@ public struct ChatComposerView: View {
         self.isRemoteSessionOverride = isRemoteSessionOverride
         self.externalDraftText = externalDraftText
         self.presentsInlineSlashPopup = presentsInlineSlashPopup
+        self.presentsInlineMentionPopup = presentsInlineMentionPopup
         self.isSendBlocked = isSendBlocked
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
@@ -143,7 +143,7 @@ public struct ChatComposerView: View {
     }
 
     private var activeMentionContext: MentionMatchContext? {
-        guard !isMentionPopupDismissed, activeSlashCommands.isEmpty else { return nil }
+        guard presentsInlineMentionPopup, !isMentionPopupDismissed, activeSlashCommands.isEmpty else { return nil }
         return MentionAutocompleteEngine.activeMentionContext(in: currentDraftText)
     }
 
@@ -152,11 +152,6 @@ public struct ChatComposerView: View {
             return ws
         }
         return store.selectedWorkspaceUri
-    }
-
-    private var mentionSearchTaskKey: String {
-        guard let ctx = activeMentionContext else { return "inactive" }
-        return "\(resolvedIsRemoteSession ? "cloud" : "local")|\(activeMentionWorkspaceUri)|\(ctx.query)"
     }
 
     private var activeSlashCommands: [SlashCommandItem] {
@@ -370,25 +365,16 @@ public struct ChatComposerView: View {
                 .layoutPriority(2)
             }
 
-            // Categorized @Mention Autocomplete Popup (bare `@` browse + live host file search)
+            // Categorized @Mention Autocomplete Popup (fallback when embedded standalone without a parent floating host)
             if let mentionCtx = activeMentionContext {
-                let matches = store.filteredMentionCandidates(
-                    for: mentionCtx.query,
+                ComposerMentionAutocompleteHostView(
+                    store: store,
+                    mentionContext: mentionCtx,
                     isCloudSession: resolvedIsRemoteSession,
                     workspaceUri: activeMentionWorkspaceUri,
-                    hostSearchFiles: mentionHostSearchResult.files,
-                    browseFilter: mentionCtx.isBareTrigger ? mentionBrowseFilter : nil
-                )
-                MentionAutocompletePopupView(
-                    query: mentionCtx.query,
-                    candidates: matches,
-                    isCloudSession: resolvedIsRemoteSession,
-                    isSearchingHostFiles: isSearchingMentionHostFiles,
-                    hostSearchUnsupportedMessage: mentionHostSearchResult.unsupportedMessage,
-                    activeBrowseFilter: mentionBrowseFilter,
+                    instanceUuidOverride: isHomeComposer ? nil : store.activeSummary?.originInstanceUuid,
                     language: lang,
                     maxHeight: 280,
-                    onSelectBrowseFilter: { mentionBrowseFilter = $0 },
                     onSelectCandidate: { candidate in
                         let chip = MentionAutocompleteEngine.toAttachmentChip(
                             candidate: candidate,
@@ -708,33 +694,6 @@ public struct ChatComposerView: View {
                 }
             }
         }
-        .task(id: mentionSearchTaskKey) {
-            guard let ctx = activeMentionContext else {
-                isSearchingMentionHostFiles = false
-                mentionBrowseFilter = nil
-                mentionHostSearchResult = .empty
-                return
-            }
-            if resolvedIsRemoteSession {
-                isSearchingMentionHostFiles = false
-                mentionHostSearchResult = .empty
-                return
-            }
-            isSearchingMentionHostFiles = true
-            if !ctx.query.isEmpty {
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-            }
-            let res = await store.searchWorkspaceFilesForMention(
-                query: ctx.query,
-                workspaceUri: activeMentionWorkspaceUri,
-                isCloudSession: resolvedIsRemoteSession,
-                instanceUuidOverride: isHomeComposer ? nil : store.activeSummary?.originInstanceUuid
-            )
-            guard !Task.isCancelled else { return }
-            mentionHostSearchResult = res
-            isSearchingMentionHostFiles = false
-        }
         .onAppear {
             if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
                 setCurrentDraftText(store.composerDraftText)
@@ -756,7 +715,7 @@ public struct ChatComposerView: View {
                 }
             }
         }
-        .onChange(of: store.composerAttachments.count) { _, _ in
+        .onChange(of: store.composerAttachments.map(\.id)) { _, _ in
             if !store.composerAttachments.isEmpty || !store.isVerificationMode {
                 attachedChipLabels = store.composerAttachments.map(\.label)
             }
