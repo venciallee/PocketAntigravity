@@ -37,6 +37,7 @@ public struct CreateProjectSheetView: View {
     @State private var projectName: String
     @State private var lastAutoFilledName: String = ""
     @State private var localFolderPath: String = ""
+    @State private var showFolderPicker: Bool = false
     @State private var driveFolderURL: String = ""
 
     private let verificationRepositories: [GitHubRepoRowModel] = [
@@ -213,6 +214,38 @@ public struct CreateProjectSheetView: View {
         }
         .onChange(of: targetResolution) { _, updated in
             reconcileSelection(with: updated)
+        }
+        .onChange(of: selectedHostId) { oldValue, newValue in
+            if oldValue != nil && oldValue != newValue {
+                localFolderPath = ""
+                let curName = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !lastAutoFilledName.isEmpty && curName == lastAutoFilledName {
+                    projectName = ""
+                    lastAutoFilledName = ""
+                }
+            }
+        }
+        .sheet(isPresented: $showFolderPicker) {
+            RemoteFolderPickerSheetView(
+                store: store,
+                targetHostId: selectedOnlineHost?.instanceId,
+                targetHostName: selectedOnlineHost?.displayName ?? lang.t("Desktop", "桌面设备"),
+                initialPath: localFolderPath,
+                onSelectFolder: { pickedPath in
+                    localFolderPath = pickedPath
+                    let derived = RemoteFolderPathUtils.basename(of: pickedPath)
+                    let currentTrimmed = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !derived.isEmpty && derived != "/" && (currentTrimmed.isEmpty || currentTrimmed == lastAutoFilledName) {
+                        projectName = derived
+                        lastAutoFilledName = derived
+                    }
+                    showFolderPicker = false
+                },
+                onDismiss: {
+                    showFolderPicker = false
+                }
+            )
+            .antigravityAdaptiveSheet(detents: [.large], cornerRadius: 28, dragIndicator: .visible)
         }
     }
 
@@ -769,10 +802,11 @@ public struct CreateProjectSheetView: View {
         )
     }
 
-    // MARK: - 3B. Desktop Mode: Folder Path + Project Name (Zero Cloud Clutter)
+    // MARK: - 3B. Desktop Mode: Remote Folder Picker + Project Name (Zero Cloud Clutter)
 
     private var desktopWorkspaceCard: some View {
         let hostName = selectedOnlineHost?.displayName ?? lang.t("Desktop", "桌面设备")
+        let trimmedFolder = localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 7) {
             Text(lang.t("WORKSPACE", "本地工作区"))
                 .font(.system(size: 11.5, weight: .semibold))
@@ -780,6 +814,90 @@ public struct CreateProjectSheetView: View {
                 .foregroundStyle(AntigravityTheme.textMuted)
 
             VStack(spacing: 0) {
+                Button {
+                    AntigravityHaptics.selection()
+                    showFolderPicker = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: trimmedFolder.isEmpty ? "folder.badge.plus" : "folder.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                trimmedFolder.isEmpty
+                                    ? lang.t("Choose folder on \(hostName)", "在 \(hostName) 上选择目录")
+                                    : RemoteFolderPathUtils.basename(of: trimmedFolder)
+                            )
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                            Text(
+                                trimmedFolder.isEmpty
+                                    ? lang.t("Browse directories or create a new folder", "浏览远程目录或新建文件夹")
+                                    : trimmedFolder
+                            )
+                            .font(.system(size: 12.5, weight: .regular, design: trimmedFolder.isEmpty ? .default : .monospaced))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        }
+                        Spacer(minLength: 6)
+                        Text(lang.t("Browse", "浏览"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceSelectionTint)
+                            )
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-browse-folder")
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+
+                HStack(spacing: 8) {
+                    TextField(
+                        lang.t("/path/to/folder on \(hostName)", "\(hostName) 上的目录绝对路径"),
+                        text: $localFolderPath
+                    )
+                    .font(.system(size: 13.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .tint(AntigravityTheme.accentPeriwinkle)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .accessibilityIdentifier("input-local-folder-path")
+
+                    if !trimmedFolder.isEmpty {
+                        Button {
+                            localFolderPath = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(lang.t("Clear folder path", "清除目录路径"))
+                        .accessibilityIdentifier("btn-clear-local-folder-path")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+
                 HStack(spacing: 10) {
                     Text(lang.t("Name", "名称"))
                         .font(.system(size: 15, weight: .regular))
@@ -801,27 +919,6 @@ public struct CreateProjectSheetView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
-
-                Divider()
-                    .overlay(AntigravityTheme.subtleDivider)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(lang.t("Folder path (optional)", "文件夹路径（可选）"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                    TextField(
-                        lang.t("/path/to/folder on \(hostName)", "\(hostName) 上的目录绝对路径"),
-                        text: $localFolderPath
-                    )
-                    .font(.system(size: 14, weight: .regular, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.textPrimary)
-                    .tint(AntigravityTheme.accentPeriwinkle)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                    .accessibilityIdentifier("input-local-folder-path")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

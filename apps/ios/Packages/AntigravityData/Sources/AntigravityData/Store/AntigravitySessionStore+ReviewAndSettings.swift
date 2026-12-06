@@ -64,12 +64,21 @@ extension AntigravitySessionStore {
         }
         let targetBase = (norm as NSString).lastPathComponent.lowercased()
         guard !targetBase.isEmpty else { return nil }
-        // Match `/brain/<id>/<filename>` even if host home directory prefix differs (e.g. `/Users/...` vs `/home/...`)
+        let byBaseMatches = resolvedEmbedCache.values.filter {
+            ($0.normalizedPath as NSString).lastPathComponent.lowercased() == targetBase
+        }
+        // Match `/brain/<id>/<filename>` across host home directory prefixes, or unique basename / suffix match
         if norm.contains("/brain/") || norm.contains("/.gemini/") {
-            if let byBase = resolvedEmbedCache.values.first(where: {
-                ($0.normalizedPath as NSString).lastPathComponent.lowercased() == targetBase
-            }) {
-                return byBase
+            if let first = byBaseMatches.first {
+                return first
+            }
+        }
+        if byBaseMatches.count == 1 {
+            return byBaseMatches.first
+        }
+        if !norm.hasPrefix("/") {
+            if let suffixHit = byBaseMatches.first(where: { $0.normalizedPath.hasSuffix("/\(norm)") }) {
+                return suffixHit
             }
         }
         return nil
@@ -903,6 +912,16 @@ extension AntigravitySessionStore {
     }
 
     // MARK: - Persistent Sidebar Collapse & Appearance Preferences
+
+    public static let pinnedSectionCollapseId: String = "__pinned__"
+
+    public var isPinnedSectionCollapsed: Bool {
+        isProjectCollapsed(Self.pinnedSectionCollapseId)
+    }
+
+    public func togglePinnedSectionCollapsedPersisted() {
+        toggleProjectCollapsedPersisted(Self.pinnedSectionCollapseId)
+    }
 
     public func isProjectCollapsed(_ projectId: String) -> Bool {
         appearancePreferences.collapsedProjectIds.contains(projectId)

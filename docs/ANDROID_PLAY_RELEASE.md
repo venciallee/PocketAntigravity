@@ -4,17 +4,9 @@ This guide covers end-to-end packaging, signing, and Google Play Console submiss
 
 ---
 
-## 1. Prerequisites (Pre-Verified in Repo)
+## 1. Pre-Release Baseline
 
-| Requirement | Status in Repository |
-| :--- | :--- |
-| `compileSdk` / `targetSdk` >= 36 (Android 16) | `apps/android/app/build.gradle.kts` (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 29`) |
-| 16 KB ELF Page Alignment (API 35+ 64-bit `.so`) | Verified automatically by `scripts/verify-android-16kb.py` in CI & Release workflows |
-| Original Android Adaptive Icon + Monochrome Layer | `res/mipmap-anydpi-v26/`, `res/mipmap-anydpi-v33/`, `res/drawable/ic_launcher_*.xml`, `res/mipmap-*/ic_launcher*.png` |
-| Google Play 512×512 Hi-Res Store Icon | `docs/store/google-play/ic_play_store_512.png` (opaque sRGB PNG) |
-| R8 Minification & Resource Shrinking | `isMinifyEnabled = true`, `isShrinkResources = true`, `apps/android/app/proguard-rules.pro` |
-| Offline Demo Mode (for Play Reviewers without PC) | Built-in **Try Offline Demo** entry on Welcome & Pairing screen with clean exit/pair flow |
-| Privacy Policy (Bilingual EN/ZH) | Root `PRIVACY.md` (host via GitHub Pages or raw/blob URL) |
+SDK versions, R8/ProGuard config, adaptive icons, and release signing hooks are maintained directly in `apps/android/app/build.gradle.kts`. Before submitting to Google Play, confirm `scripts/verify-android-16kb.py` passes, upload `docs/store/google-play/ic_play_store_512.png`, and publish root `PRIVACY.md`.
 
 ---
 
@@ -103,7 +95,7 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 2. **App Access (Critical — Reviewers Have No Paired PC!):**
    - Select **"All or some functionality is restricted"** → Add instruction:
      > **Name:** Offline Interactive Demo Mode  
-     > **Instructions:** Launch the app, tap **"Get Started"**, and choose **"Try Offline Demo"** in the Connect sheet. No desktop host, account, or credentials are required. You can browse sample projects and conversations, open the sidebar drawer, inspect live chat steps, submit structured question replies, review implementation plans and line-level code diffs, toggle Automations, and adjust theme/language settings. Tap **"Exit Demo"** in the top banner or Settings at any time to return to host pairing.
+     > **Instructions:** Launch the app, tap **"Get Started"**, and choose **"Try Offline Demo"** in the Connect sheet. No desktop host, account, or credentials are required. You can browse sample projects and conversations, open the sidebar drawer, inspect live chat steps, submit structured question replies, review implementation plans and line-level code diffs, toggle Automations, and adjust theme/language settings. Tap **"Exit Demo & Pair"** in Settings at any time to return to host pairing.
 3. **Ads:** `No, my app does not contain ads`.
 4. **Data Safety:**
    - Does your app collect or share any of the required user data types? → **No** (no developer-operated backend; all connections go strictly to the user's own paired endpoint; credentials stay on-device in encrypted Keystore/Tink).

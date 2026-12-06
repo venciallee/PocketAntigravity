@@ -60,15 +60,15 @@ public object UserGreetingFormatter {
         val clean = formatGreetingName(displayName)
         if (language.isChinese) {
             return if (clean != null) {
-                "欢迎回来，\n$clean。\n今天从哪里开始？"
+                "欢迎回来，$clean。\n有什么可以帮你？"
             } else {
-                "欢迎回来。\n今天从哪里\n开始？"
+                "欢迎回来。\n有什么可以帮你？"
             }
         }
         return if (clean != null) {
-            "Welcome back,\n$clean. Where\nshould we pick up?"
+            "Welcome back, $clean.\nWhat can I help with?"
         } else {
-            "Welcome back.\nWhere should\nwe pick up?"
+            "Welcome back.\nWhat can I help with?"
         }
     }
 
@@ -78,21 +78,7 @@ public object UserGreetingFormatter {
     public fun addContextBackdropGreeting(
         displayName: String?,
         language: AppLanguage = AppLanguage.ENGLISH,
-    ): String {
-        val clean = formatGreetingName(displayName)
-        if (language.isChinese) {
-            return if (clean != null) {
-                "欢迎回来，$clean。\n今天从哪里开始？"
-            } else {
-                "欢迎回来。\n今天从哪里开始？"
-            }
-        }
-        return if (clean != null) {
-            "Welcome back, $clean.\nWhere should we pick\nup?"
-        } else {
-            "Welcome back.\nWhere should we pick\nup?"
-        }
-    }
+    ): String = homeHeroGreeting(displayName = displayName, language = language)
 
     /**
      * Builds the compact dimmed Permissions Preset popover backdrop greeting copy.

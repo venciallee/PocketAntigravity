@@ -410,7 +410,7 @@ fun ComposerMorphingToolbar(
                             translationY = (1f - chromeAlpha) * 5.dp.toPx()
                         },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     content = idleCenterContent,
                 )
             }
