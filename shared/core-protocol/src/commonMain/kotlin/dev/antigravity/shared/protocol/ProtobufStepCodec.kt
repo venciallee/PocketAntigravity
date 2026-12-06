@@ -1088,16 +1088,8 @@ public object ProtobufStepCodec {
         }
 
         if (stepType == CortexStepType.CODE_ACTION && codeActionPayload == null) {
-            val deferred = deferredCodeActionBytes
-            codeActionPayload = if (deferred != null) {
-                decodeCodeActionSubmessage(nested = deferred, allowEmptyUri = true)
-            } else {
-                CodeActionPayload(
-                    targetFileUri = "",
-                    description = "",
-                    additions = 0,
-                    deletions = 0,
-                )
+            deferredCodeActionBytes?.let { deferred ->
+                codeActionPayload = decodeCodeActionSubmessage(nested = deferred, allowEmptyUri = true)
             }
         }
         if (rawType == 17 && errorMessagePayload == null && plannerPayload == null) {

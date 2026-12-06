@@ -4392,7 +4392,7 @@ public class AntigravityKmpRpcClient(
 
     private fun needsCodeActionWireRepair(step: CascadeStep): Boolean {
         if (step.type != CortexStepType.CODE_ACTION) return false
-        val ca = step.codeAction ?: return true
+        val ca = step.codeAction ?: return false
         if (!ca.hasResolvedFilePath) return true
         return ca.diffPreviewLines.isEmpty() &&
             ca.fileContent.isNullOrEmpty() &&

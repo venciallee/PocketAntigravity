@@ -1071,17 +1071,8 @@ public enum ProtobufStepCodec {
             }
         }
 
-        if stepType == .codeAction && codeActionPayload == nil {
-            if let deferred = deferredCodeActionData {
-                codeActionPayload = decodeCodeActionSubmessage(deferred, allowEmptyUri: true)
-            } else {
-                codeActionPayload = CodeActionPayload(
-                    targetFileUri: "",
-                    description: "",
-                    additions: 0,
-                    deletions: 0
-                )
-            }
+        if stepType == .codeAction && codeActionPayload == nil, let deferred = deferredCodeActionData {
+            codeActionPayload = decodeCodeActionSubmessage(deferred, allowEmptyUri: true)
         }
         // Legacy mock_language_server compatibility: rawType 17 with no error payload stays .generateImage
         if rawType == 17 && errorMessagePayload == nil && plannerPayload == nil {

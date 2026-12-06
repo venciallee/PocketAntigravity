@@ -4744,8 +4744,7 @@ extension AntigravityRPCClient {
     }
 
     private static func needsCodeActionWireRepair(_ step: CascadeStep) -> Bool {
-        guard step.type == .codeAction else { return false }
-        guard let ca = step.codeAction else { return true }
+        guard step.type == .codeAction, let ca = step.codeAction else { return false }
         if !ca.hasResolvedFilePath { return true }
         return ca.diffPreviewLines.isEmpty
             && (ca.fileContent?.isEmpty ?? true)
