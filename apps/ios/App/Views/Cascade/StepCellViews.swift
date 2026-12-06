@@ -1057,7 +1057,9 @@ public struct InlineCommandApprovalCardView: View {
         case .denied:
             return lang.t("Command denied", "已拒绝执行")
         case .approvedFaceID:
-            return lang.t("Approved with Face ID", "已通过 Face ID 批准")
+            return store.isVerificationMode
+                ? lang.t("Approved with Face ID", "已通过 Face ID 批准")
+                : lang.t("Command approved", "已批准执行")
         case nil:
             return lang.t("Run this command?", "运行此命令？")
         }
@@ -1111,11 +1113,15 @@ public struct InlineCommandApprovalCardView: View {
                 .accessibilityIdentifier("btn-command-deny")
 
                 Button {
-                    authenticateWithFaceIDAndApprove()
+                    if store.isVerificationMode {
+                        authenticateWithFaceIDAndApprove()
+                    } else {
+                        commitDirectApproval()
+                    }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "faceid")
-                            .font(.system(size: 15, weight: .semibold))
+                        Image(systemName: store.isVerificationMode ? "faceid" : "checkmark")
+                            .font(.system(size: store.isVerificationMode ? 15 : 13.5, weight: .bold))
                         Text(lang.t("Allow", "允许"))
                             .font(.system(size: 14.5, weight: .bold))
                     }
@@ -1144,6 +1150,13 @@ public struct InlineCommandApprovalCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-command-approval")
+    }
+
+    private func commitDirectApproval() {
+        resolutionState = .approvedFaceID
+        if let targetIdx = stepIndex ?? store.pendingWaitingStep?.stepIndex {
+            store.resolveWaitingStep(stepIndex: targetIdx, decision: .allowOnce)
+        }
     }
 
     private func authenticateWithFaceIDAndApprove() {

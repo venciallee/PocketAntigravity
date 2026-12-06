@@ -7086,6 +7086,79 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc73_livePermissionApprovalCardDirectOneTapAndScopedMenu() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-live-perm-ui"
+        val waitingPermStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 10,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.PERMISSION,
+                permission = dev.antigravity.shared.model.PermissionInteractionSpec(
+                    action = "unsandboxed",
+                    target = "git status -sb",
+                    suggestedPersistPattern = "git *",
+                    persistSuggestionType = dev.antigravity.shared.model.PersistSuggestionType.SUGGESTED,
+                    actionDescription = "Run unsandboxed command",
+                ),
+                rawMemberKey = "permission",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, listOf(waitingPermStep))
+
+        var biometricInvoked = false
+        try {
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess ->
+                            biometricInvoked = true
+                            onSuccess()
+                        },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Live mode renders inline unsandboxed command permission card + above-composer waiting strip + scope menu
+            composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-generic-gate-more-10").performClick()
+            composeRule.onNodeWithTag("menu-allow-in-chat-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("menu-always-allow-10").assertIsDisplayed()
+
+            // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
+            composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            composeRule.waitForIdle()
+            assertFalse("Live in-app approval must NOT trigger mandatory BiometricPrompt", biometricInvoked)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 10 }?.status,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
     fun homeProjectPickerPersistsPerScopeAndSidebarNewConversationReturnsHomePreservingSelectedProject() {
         val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
         val coordinator = AntigravityCoreCoordinator(

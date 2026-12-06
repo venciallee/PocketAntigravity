@@ -1,4 +1,5 @@
 import SwiftUI
+import AntigravityData
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -26,18 +27,39 @@ public enum AntigravityMotion {
     }
 
     /// Velocity-preserving spring settle when releasing an interactive drawer drag gesture.
+    /// `initialVelocity` is normalized relative to remaining travel distance toward the target
+    /// progress (positive = moving toward target; compute via `normalizedDrawerSpringVelocity`).
     public static func drawerSettle(
         initialVelocity: CGFloat = 0.0,
+        isClosing: Bool = false,
         reduceMotion: Bool = false
     ) -> Animation {
         if reduceMotion {
-            return .easeOut(duration: 0.18)
+            return .easeOut(duration: isClosing ? 0.16 : 0.18)
         }
         let clampedVelocity = Double(min(max(initialVelocity, -14.0), 14.0))
         return .interpolatingSpring(
-            duration: 0.34,
-            bounce: 0.04,
+            duration: isClosing ? 0.28 : 0.34,
+            bounce: isClosing ? 0.0 : 0.02,
             initialVelocity: clampedVelocity
+        )
+    }
+
+    /// Converts a raw horizontal gesture velocity (`vx` in pt/s, positive toward open)
+    /// into a SwiftUI spring `initialVelocity` normalized toward `targetProgress`.
+    public static func normalizedDrawerSpringVelocity(
+        horizontalVelocityPtPerSec: CGFloat,
+        drawerWidthPt: CGFloat,
+        currentProgress: CGFloat,
+        targetProgress: CGFloat
+    ) -> CGFloat {
+        CGFloat(
+            SidebarDrawerGestureMath.normalizedSpringVelocity(
+                horizontalVelocityPtPerSec: Double(horizontalVelocityPtPerSec),
+                drawerWidthPt: Double(drawerWidthPt),
+                currentProgress: Double(currentProgress),
+                targetProgress: Double(targetProgress)
+            )
         )
     }
 

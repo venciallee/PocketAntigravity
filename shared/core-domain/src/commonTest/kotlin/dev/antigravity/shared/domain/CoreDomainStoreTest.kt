@@ -8281,6 +8281,99 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testApprovalFailureRollsBackWaitingStepAndPreservesErrorBanner() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-approval-rollback"
+            val storage = InMemoryProjectionStorage()
+            val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+            val waitingStep = CascadeStep(
+                cascadeId = cid,
+                stepIndex = 3,
+                type = CortexStepType.RUN_COMMAND,
+                status = CortexStepStatus.WAITING,
+                runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                    commandId = "cmd-3",
+                    commandLine = "git status",
+                    proposedCommandLine = "git status",
+                    cwd = "/Users/dev/sample-svc",
+                ),
+                requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                    kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.PERMISSION,
+                    permission = dev.antigravity.shared.model.PermissionInteractionSpec(
+                        action = "command",
+                        target = "git status",
+                    ),
+                    rawMemberKey = "permission",
+                ),
+            )
+            chatStore.setActiveCascade(cid)
+            chatStore.applyLiveSteps(cid, listOf(waitingStep))
+
+            val failingEngine = MockEngine { req ->
+                val url = req.url.toString()
+                if (url.contains("HandleCascadeUserInteraction")) {
+                    respond(
+                        content = """{"message":"invalid_argument: trajectory not ready"}""",
+                        status = HttpStatusCode.InternalServerError,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                } else {
+                    respond(
+                        content = """{"steps":[{"stepIndex":3,"type":"CORTEX_STEP_TYPE_RUN_COMMAND","status":"CORTEX_STEP_STATUS_WAITING","runCommand":{"commandLine":"git status"}}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "host-rollback",
+                    hostname = "dev-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42101",
+                    isOnline = true,
+                ),
+                csrfToken = "csrf-1",
+                httpClientOverride = HttpClient(failingEngine),
+            )
+
+            // 1. Optimistic local flip -> live RPC fails -> step rolls back to WAITING + sets "Approval failed:" banner
+            chatStore.resolveWaitingInteractionLocally(cid, stepIndex = 3, approved = true)
+            assertEquals(CortexStepStatus.DONE, chatStore.state.value.stepsByCascadeId[cid]?.first()?.status)
+            var threw = false
+            try {
+                chatStore.resolveWaitingInteraction(
+                    client = client,
+                    cascadeId = cid,
+                    stepIndex = 3,
+                    decision = dev.antigravity.shared.model.InteractionDecision.AllowOnce,
+                    stepOverride = waitingStep,
+                )
+            } catch (_: Throwable) {
+                threw = true
+            }
+            assertTrue(threw, "Failed approval RPC must propagate error after rollback")
+            assertEquals(
+                CortexStepStatus.WAITING,
+                chatStore.state.value.stepsByCascadeId[cid]?.first()?.status,
+                "Failed approval must roll waiting step back to WAITING",
+            )
+            assertTrue(
+                chatStore.state.value.stepLoadErrorText?.startsWith("Approval failed:") == true,
+                "Failed approval must surface Approval failed error banner",
+            )
+
+            // 2. Subsequent syncSteps while waiting step is still WAITING must NOT wipe the Approval failed banner
+            chatStore.syncSteps(client = client, cascadeId = cid, forceRefresh = true)
+            assertTrue(
+                chatStore.state.value.stepLoadErrorText?.startsWith("Approval failed:") == true,
+                "syncSteps must preserve Approval failed banner while step remains WAITING",
+            )
+            client.close()
+        }
+    }
+
+    @Test
     fun testSendDuringHistoryLoadingPreservesCachedPrefixAndLoadingIndicator() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "server-conv-loading-send-1"

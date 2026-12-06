@@ -1886,9 +1886,11 @@ extension AntigravitySessionStore {
             return
         }
 
+        let keepApprovalFailure = (stepLoadErrorText?.hasPrefix("Approval failed:") == true)
+            && (stepsByCascadeId[cascadeId]?.contains(where: \.isWaitingForUser) == true)
         if let failed = lastFailedSendByCascadeId[cascadeId] {
             stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
-        } else {
+        } else if !keepApprovalFailure {
             stepLoadErrorText = nil
         }
 

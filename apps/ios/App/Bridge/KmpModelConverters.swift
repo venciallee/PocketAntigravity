@@ -185,6 +185,7 @@ enum KmpModelConverters {
                 AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue)
             },
             hasResolvedTitle: kmp.hasResolvedTitle,
+            trajectoryId: kmp.trajectoryId,
             hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
     }
@@ -429,7 +430,9 @@ enum KmpModelConverters {
             swarmBoard: swarmBoard,
             mcpToolCall: mcpToolCall,
             rawTypeName: kmp.rawTypeName,
-            fallbackSummary: kmp.fallbackSummary
+            fallbackSummary: kmp.fallbackSummary,
+            sourceTrajectoryId: kmp.sourceTrajectoryId,
+            sourceStepIndex: kmp.sourceStepIndex.map { Int($0.int32Value) }
         )
     }
 
@@ -447,7 +450,9 @@ enum KmpModelConverters {
                     persistSuggestionType: AntigravityData.PersistSuggestionType(rawValue: Int(p.persistSuggestionType.rawValue)) ?? .suggested,
                     reason: p.reason,
                     pluginName: p.pluginName,
-                    toolIconName: p.toolIconName
+                    toolIconName: p.toolIconName,
+                    actionDescription: p.actionDescription,
+                    shellName: p.shellName
                 )
             },
             filePermission: kmp.filePermission.map { fp in
@@ -497,7 +502,9 @@ enum KmpModelConverters {
             mcpToolName: kmp.mcpToolName,
             pluginName: kmp.pluginName,
             rawMemberKey: kmp.rawMemberKey,
-            rawSummary: kmp.rawSummary
+            rawSummary: kmp.rawSummary,
+            isUnrecognizedWireMember: kmp.isUnrecognizedWireMember,
+            rawWireFieldNumber: kmp.rawWireFieldNumber.map { Int($0.int32Value) }
         )
     }
 
@@ -540,7 +547,8 @@ enum KmpModelConverters {
             },
             genericConfirm: kmp.genericConfirm?.boolValue,
             approvalScope: kmp.approvalScope,
-            rawMemberKey: kmp.rawMemberKey
+            rawMemberKey: kmp.rawMemberKey,
+            trajectoryId: kmp.trajectoryId
         )
     }
 
@@ -667,7 +675,7 @@ enum KmpModelConverters {
     }
 
     static func toKmpStepForInteraction(_ step: AntigravityData.CascadeStep) -> AntigravityShared.CascadeStep {
-        let req = step.requestedInteraction
+        let req = step.effectiveRequestedInteraction
         return KmpBridgeHelpers.shared.makeCascadeStepForInteraction(
             cascadeId: step.cascadeId,
             stepIndex: Int32(step.stepIndex),
@@ -705,7 +713,11 @@ enum KmpModelConverters {
             workflowScript: req?.workflowScript?.pythonScript,
             workflowPhases: req?.workflowScript?.phaseNames ?? [],
             mcpServerName: req?.mcpServerName,
-            mcpToolName: req?.mcpToolName
+            mcpToolName: req?.mcpToolName,
+            sourceTrajectoryId: step.sourceTrajectoryId,
+            sourceStepIndex: step.sourceStepIndex.map { KotlinInt(value: Int32($0)) },
+            permActionDescription: req?.permission?.actionDescription,
+            permShellName: req?.permission?.shellName
         )
     }
 
