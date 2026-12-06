@@ -2334,15 +2334,30 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
 
         let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         let branchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
         let sendButton = app.buttons["composer-btn-send"].firstMatch
         let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
         let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
         XCTAssertTrue(composerInput.waitForExistence(timeout: 6))
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 6))
         XCTAssertTrue(branchSelector.waitForExistence(timeout: 6))
 
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        // Ensure a local Desktop project (`sample_app_ai`) is selected before verifying local-only
+        // `@` mention browsing (`Plugins` filter pill + live `SearchWorkspaceFiles`).
+        if (projectSelector.value as? String) != "local" {
+            projectSelector.tap()
+            let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+            XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
+            localProjectOption.tap()
+            XCTAssertTrue(
+                waitForAccessibilityValue(projectSelector, equals: "local", timeout: 4),
+                "Home project selector must switch to local runtime before testing Desktop @ mentions"
+            )
+        }
 
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
