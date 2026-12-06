@@ -343,22 +343,30 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     },
                     onNewConversation: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.activeRoute = .tabRoot
                     },
                     onOpenAutomations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .automations
                         store.activeRoute = .tabRoot
                     },
                     onOpenCustomizations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openGlobalCustomizations()
                     },
                     onOpenSettings: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.activeRoute = .pairingSettings
                     },
@@ -375,6 +383,8 @@ public struct AntigravityRootContainerView: View {
                         store.selectProject(slug)
                     },
                     onOpenProjectCustomizations: { slug in
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openProjectCustomizations(projectId: slug)
                     },
@@ -952,8 +962,11 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func syncActiveRoute(from path: [ShellPushDestination]) {
-        if !path.contains(.cascadeChat), store.activeCascadeId.isEmpty {
-            store.discardPendingDraftConversation()
+        if !path.contains(.cascadeChat) {
+            if store.activeCascadeId.isEmpty {
+                store.discardPendingDraftConversation()
+            }
+            store.discardUnsentEmptyLocalDrafts()
         }
         switch path.last {
         case .none:

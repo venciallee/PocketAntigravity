@@ -98,6 +98,7 @@ import dev.antigravity.shared.model.JupyterNotebookDocument
 import dev.antigravity.shared.protocol.CapabilitySupportState
 import dev.antigravity.shared.protocol.HostCapability
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -117,6 +118,7 @@ import kotlinx.coroutines.launch
 fun TurnDiffReviewScreen(
     coordinator: AntigravityCoreCoordinator,
     onBack: () -> Unit,
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -126,6 +128,7 @@ fun TurnDiffReviewScreen(
     val syncState by coordinator.syncState.collectAsState()
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     val isVerify = coordinator.isVerificationMode
     val activeCascadeId = chatState.activeCascadeId.ifBlank { if (isVerify) "cas-rate-limiter" else "" }
@@ -575,7 +578,7 @@ fun TurnDiffReviewScreen(
                                                 )
                                                 if (!isVerify && activeCascadeId.isNotBlank()) {
                                                     val formattedPrompt = "$activeDisplayPath:$targetLine — $trimmed"
-                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                         try {
                                                             coordinator.sendMessage(
                                                                 cascadeId = activeCascadeId,

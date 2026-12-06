@@ -925,7 +925,10 @@ extension AntigravityRPCClient {
         return ([], false)
     }
 
-    public func listAutomations(timeoutInterval: TimeInterval? = nil) async throws -> [AutomationItem] {
+    public func listAutomations(
+        timeoutInterval: TimeInterval? = nil,
+        includeAllOnlineLocalHosts: Bool = false
+    ) async throws -> [AutomationItem] {
         var initialProjectNames = cachedLocalProjectNameById
         for (pid, proj) in cachedCloudProjectsById where initialProjectNames[pid] == nil {
             initialProjectNames[pid] = proj.name
@@ -933,84 +936,118 @@ extension AntigravityRPCClient {
         let effectiveTimeout = timeoutInterval ?? 10.0
 
         // Kick off 1-hop Direct OnePlatform `ListTriggers` immediately in parallel so Cloud Automations
-        // never wait on Mac mini `ListProjects` / `GetSidecars` (and still load when Mac mini is offline).
+        // never wait on Desktop `ListProjects` / `GetSidecars` (and still load when local hosts are offline).
         async let cloudTriggersTask: (items: [AutomationItem], succeeded: Bool) = fetchDirectCloudTriggers(
             projectNameById: initialProjectNames,
             timeoutInterval: effectiveTimeout
         )
 
-        var localItems: [AutomationItem] = []
-        var localError: Error? = nil
+        let activeOrigin = resolvedInstanceUuid
         let activeRelayInstance = currentActiveRelayInstance()
         let hasKnownRelayRoster = !cachedRelayInstances.isEmpty
-        let shouldQueryLocal = channel != .cloudRelay
-            || activeRelayInstance != nil
-            || (resolvedInstanceUuid != nil && !hasKnownRelayRoster)
-        if shouldQueryLocal {
-            await ensureLocalProjectIndex()
+        let localTargetUuids: [String?] = {
+            if channel != .cloudRelay {
+                return [activeOrigin]
+            }
+            if includeAllOnlineLocalHosts && hasKnownRelayRoster {
+                var seen = Set<String>()
+                let reachable = cachedRelayInstances
+                    .filter { $0.status.isReachable && !$0.uuid.isEmpty && seen.insert($0.uuid).inserted }
+                    .sorted { lhs, rhs in
+                        if lhs.uuid == activeOrigin && rhs.uuid != activeOrigin { return true }
+                        if rhs.uuid == activeOrigin && lhs.uuid != activeOrigin { return false }
+                        return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                    }
+                    .prefix(6)
+                    .map { Optional($0.uuid) }
+                return Array(reachable)
+            }
+            if let activeRelayInstance {
+                return [activeRelayInstance.uuid]
+            }
+            if let activeOrigin, !hasKnownRelayRoster {
+                return [activeOrigin]
+            }
+            return []
+        }()
+
+        func fetchLocalSidecars(for targetUuid: String?) async throws -> [AutomationItem] {
+            await ensureLocalProjectIndex(instanceUuidOverride: targetUuid)
             var projectNameById = cachedLocalProjectNameById
             for (pid, proj) in cachedCloudProjectsById where projectNameById[pid] == nil {
                 projectNameById[pid] = proj.name
             }
 
-            do {
-                let res = try await callUnaryJSON(
-                    method: "GetSidecars",
-                    body: [:],
-                    timeoutInterval: effectiveTimeout
+            let res = try await callUnaryJSON(
+                method: "GetSidecars",
+                body: [:],
+                instanceUuidOverride: targetUuid,
+                allowCrossHostFailover: false,
+                timeoutInterval: effectiveTimeout
+            )
+            let resolvedOrigin = targetUuid ?? resolvedInstanceUuid
+            let rawSidecars = res["sidecars"]?.arrayValue ?? []
+            var hostItems: [AutomationItem] = rawSidecars.compactMap { entry in
+                guard let obj = entry.objectValue else { return nil }
+                return Self.decodeSidecarStatusInfo(
+                    obj,
+                    projectNameById: projectNameById,
+                    originInstanceUuid: resolvedOrigin
                 )
-                let activeOrigin = resolvedInstanceUuid
-                let rawSidecars = res["sidecars"]?.arrayValue ?? []
-                localItems = rawSidecars.compactMap { entry in
-                    guard let obj = entry.objectValue else { return nil }
-                    return Self.decodeSidecarStatusInfo(
-                        obj,
-                        projectNameById: projectNameById,
-                        originInstanceUuid: activeOrigin
-                    )
-                }
+            }
 
-                // Enrich top automations with real run history (`lastRunText` & `lastRunCascadeId`) via `GetSidecarEvents`.
-                if !localItems.isEmpty {
-                    let targetIds = localItems.prefix(20).map(\.id)
-                    let eventsById: [String: SidecarRunEvent] = await withTaskGroup(of: (String, SidecarRunEvent?).self) { group in
-                        for sid in targetIds {
-                            group.addTask {
-                                let events = (try? await self.getSidecarEvents(
-                                    sidecarId: sid,
-                                    instanceUuidOverride: activeOrigin,
-                                    timeoutInterval: 4.5
-                                )) ?? []
-                                return (sid, events.first)
-                            }
-                        }
-                        var map: [String: SidecarRunEvent] = [:]
-                        for await (sid, latest) in group {
-                            if let latest {
-                                map[sid] = latest
-                            }
-                        }
-                        return map
-                    }
-
-                    let now = Date()
-                    for idx in localItems.indices {
-                        guard let latest = eventsById[localItems[idx].id] else { continue }
-                        if let cid = latest.conversationId, !cid.isEmpty {
-                            localItems[idx].lastRunCascadeId = cid
-                        }
-                        let rel = latest.timestampMs > 0
-                            ? AutomationScheduleCodec.relativeTimeLabel(from: latest.timestampMs, now: now)
-                            : "recently"
-                        if let err = latest.error, !err.isEmpty {
-                            localItems[idx].lastError = err
-                            localItems[idx].needsReview = true
-                            localItems[idx].lastRunText = "Failed · \(rel)"
-                        } else if localItems[idx].lastError == nil {
-                            localItems[idx].lastRunText = "Succeeded · \(rel)"
+            // Enrich top automations with real run history (`lastRunText` & `lastRunCascadeId`) via `GetSidecarEvents`.
+            if !hostItems.isEmpty {
+                let targetIds = hostItems.prefix(20).map(\.id)
+                let eventsById: [String: SidecarRunEvent] = await withTaskGroup(of: (String, SidecarRunEvent?).self) { group in
+                    for sid in targetIds {
+                        group.addTask {
+                            let events = (try? await self.getSidecarEvents(
+                                sidecarId: sid,
+                                instanceUuidOverride: resolvedOrigin,
+                                timeoutInterval: 4.5
+                            )) ?? []
+                            return (sid, events.first)
                         }
                     }
+                    var map: [String: SidecarRunEvent] = [:]
+                    for await (sid, latest) in group {
+                        if let latest {
+                            map[sid] = latest
+                        }
+                    }
+                    return map
                 }
+
+                let now = Date()
+                for idx in hostItems.indices {
+                    guard let latest = eventsById[hostItems[idx].id] else { continue }
+                    if let cid = latest.conversationId, !cid.isEmpty {
+                        hostItems[idx].lastRunCascadeId = cid
+                    }
+                    let rel = latest.timestampMs > 0
+                        ? AutomationScheduleCodec.relativeTimeLabel(from: latest.timestampMs, now: now)
+                        : "recently"
+                    if let err = latest.error, !err.isEmpty {
+                        hostItems[idx].lastError = err
+                        hostItems[idx].needsReview = true
+                        hostItems[idx].lastRunText = "Failed · \(rel)"
+                    } else if hostItems[idx].lastError == nil {
+                        hostItems[idx].lastRunText = "Succeeded · \(rel)"
+                    }
+                }
+            }
+            return hostItems
+        }
+
+        var localItems: [AutomationItem] = []
+        var anyLocalSucceeded = false
+        var localError: Error? = nil
+
+        if localTargetUuids.count == 1 {
+            do {
+                localItems = try await fetchLocalSidecars(for: localTargetUuids[0])
+                anyLocalSucceeded = true
             } catch {
                 // Only fall back to legacy `ListAutomations` on direct LAN mock/sandbox servers that don't expose `GetSidecars`.
                 if channel == .directHost && Self.isMethodUnimplementedError(error) {
@@ -1018,19 +1055,47 @@ extension AntigravityRPCClient {
                 }
                 localError = error
             }
+        } else if localTargetUuids.count > 1 {
+            let results: [Result<[AutomationItem], Error>] = await withTaskGroup(of: Result<[AutomationItem], Error>.self) { group in
+                for targetUuid in localTargetUuids {
+                    group.addTask {
+                        do {
+                            return .success(try await fetchLocalSidecars(for: targetUuid))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                }
+                var collected: [Result<[AutomationItem], Error>] = []
+                for await outcome in group {
+                    collected.append(outcome)
+                }
+                return collected
+            }
+            for outcome in results {
+                switch outcome {
+                case .success(let items):
+                    anyLocalSucceeded = true
+                    localItems.append(contentsOf: items)
+                case .failure(let err):
+                    if localError == nil {
+                        localError = err
+                    }
+                }
+            }
         }
 
         let cloudTriggers = await cloudTriggersTask
-        if localItems.isEmpty && !cloudTriggers.succeeded, let localError {
+        if localItems.isEmpty && !anyLocalSucceeded && !cloudTriggers.succeeded, let localError {
             throw localError
         }
 
-        var seenIds = Set<String>()
+        var seenKeys = Set<String>()
         var merged: [AutomationItem] = []
-        for item in cloudTriggers.items where seenIds.insert(item.id).inserted {
+        for item in cloudTriggers.items where seenKeys.insert("cloud:\(item.id)").inserted {
             merged.append(item)
         }
-        for item in localItems where seenIds.insert(item.id).inserted {
+        for item in localItems where seenKeys.insert("\(item.originInstanceUuid ?? ""):\(item.id)").inserted {
             merged.append(item)
         }
 

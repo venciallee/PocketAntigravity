@@ -1063,6 +1063,16 @@ public struct CascadeChatViewController: View {
             if !store.isCascadeStreaming && isActiveSessionHostOnline {
                 store.flushNextQueuedMessageIfIdle()
             }
+            if activePendingDraft != nil,
+               !store.isVerificationMode,
+               store.hasPairedBackend,
+               store.isDeviceNetworkReachable,
+               store.activeHost.channel == .cloudRelay {
+                await store.refreshAvailableRelayHostsIfStale(
+                    minIntervalSeconds: 3.0,
+                    verifyEndToEnd: false
+                )
+            }
         }
         .onDisappear {
             pendingRevertStep = nil
@@ -1692,6 +1702,7 @@ public struct CascadeChatViewController: View {
                 accessibilityIdentifier: "btn-back-sessions"
             ) {
                 store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
                 if let onBack {
                     onBack()
                 } else {

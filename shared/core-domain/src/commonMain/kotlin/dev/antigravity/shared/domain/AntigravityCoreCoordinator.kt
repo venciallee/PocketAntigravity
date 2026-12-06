@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
 import dev.antigravity.shared.model.AntigravityCloudDetector
+import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
@@ -383,7 +384,9 @@ public class AntigravityCoreCoordinator(
             workspaceIndexedFiles = indexedFiles,
             workspaceUri = workspaceUri,
             rules = liveRules,
-            conversations = conversationSyncStore.state.value.summaries,
+            conversations = conversationSyncStore.state.value.summaries.filterNot {
+                isUnsentLocalNewConversation(it.cascadeId)
+            },
             plugins = livePlugins,
             fixtureCandidates = fixtures,
             activeCascadeId = activeCascadeId,
@@ -408,12 +411,14 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient()
             ?: return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
-        return client.searchWorkspaceFiles(
-            query = query,
-            workspaceUri = cleanedWs.takeIf { it.isNotEmpty() },
-            limit = limit,
-            instanceUuidOverride = instanceUuidOverride,
-        )
+        return withContext(Dispatchers.Default) {
+            client.searchWorkspaceFiles(
+                query = query,
+                workspaceUri = cleanedWs.takeIf { it.isNotEmpty() },
+                limit = limit,
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        }
     }
 
     @Throws(Throwable::class)
@@ -1036,8 +1041,36 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun discardPendingDraftConversation() {
+        val chat = chatStore.state.value
+        if (chat.pendingDraftConversation == null && chat.composerWorkflowCommand == null) return
         chatStore.discardPendingDraftConversation()
         workspaceStore.clearComposerChips()
+    }
+
+    /**
+     * Removes unsent local draft conversations (`cascade-new-*` / `cas-<8hex>`) that have no sent
+     * messages so abandoned blank drafts never linger in memory, drawers, or cached projections.
+     */
+    public fun discardUnsentEmptyLocalDrafts(excludingCascadeId: String? = null) {
+        val candidates = buildSet {
+            conversationSyncStore.state.value.summaries
+                .filter { it.cascadeId != excludingCascadeId && isUnsentLocalNewConversation(it.cascadeId) }
+                .forEach { add(it.cascadeId) }
+            val activeCid = chatStore.state.value.activeCascadeId
+            if (activeCid.isNotBlank() &&
+                activeCid != excludingCascadeId &&
+                isUnsentLocalNewConversation(activeCid)
+            ) {
+                add(activeCid)
+            }
+        }
+        if (candidates.isEmpty()) return
+        for (draftId in candidates) {
+            conversationSyncStore.removeSummary(draftId)
+            chatStore.removeLocalDraftState(draftId)
+        }
+        knownCloudCascadeIds.update { it - candidates }
+        optimisticSendActiveUntilMsByCascadeId.update { it - candidates }
     }
 
     public fun isPendingDraftTargetHostOnline(
@@ -2243,8 +2276,22 @@ public class AntigravityCoreCoordinator(
         return withinOptimistic
     }
 
-    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean =
-        chatStore.isUnsentLocalNewConversation(cascadeId)
+    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
+        if (cascadeId.isBlank()) return true
+        if (!chatStore.isUnsentLocalNewConversation(cascadeId)) return false
+        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
+        if (optimisticUntil > currentTimeMillis()) return false
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        if (summary != null && (
+                summary.stepCount > 0 ||
+                    summary.status == CortexStepStatus.IN_PROGRESS ||
+                    summary.status == CortexStepStatus.PENDING
+                )
+        ) {
+            return false
+        }
+        return true
+    }
 
     private suspend fun syncStepsInternal(
         cascadeId: String,
@@ -3941,6 +3988,7 @@ public class AntigravityCoreCoordinator(
         val resolvedIsAlias = matchedModel?.resolvedIsModelAlias(effort) ?: !resolvedModelId.startsWith("MODEL_")
         val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
         var migratedWasOfflineDraft = false
+        val migratedCascadeIds = LinkedHashMap<String, String>()
         val replayed = chatStore.replayPendingOutbox(
             client = client,
             modelId = resolvedModelId,
@@ -3957,16 +4005,17 @@ public class AntigravityCoreCoordinator(
                 } else {
                     if (!liveConn.hasPairedBackend) {
                         true
-                    } else if (!liveConn.isConnected) {
-                        false
-                    } else if (entry.instanceUuidOverride.isNullOrBlank()) {
-                        liveConn.activeHost?.isOnline != false
-                    } else {
+                    } else if (!entry.instanceUuidOverride.isNullOrBlank()) {
                         liveConn.isLocalHostOnline(instanceId = entry.instanceUuidOverride, hostname = null)
+                    } else {
+                        liveConn.isConnected && liveConn.activeHost?.isOnline != false
                     }
                 }
             },
             onCascadeMigrated = { oldId, newId, isCloud ->
+                if (oldId.isNotBlank() && newId.isNotBlank() && oldId != newId) {
+                    migratedCascadeIds[oldId] = newId
+                }
                 if (oldId.startsWith("cas-") || oldId.startsWith("cascade-new-")) {
                     migratedWasOfflineDraft = true
                 }
@@ -4027,7 +4076,31 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
-        return OutboxReplayResult(replayed)
+        return OutboxReplayResult(
+            replayedCount = replayed,
+            migratedCascadeIds = migratedCascadeIds.toMap(),
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = true): List<AutomationItem>? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        return client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshAutomations(
+        silent: Boolean = false,
+        includeAllOnlineLocalHosts: Boolean? = null,
+    ): List<AutomationItem> {
+        val client = awaitActiveClientIfConnecting() ?: return workspaceStore.state.value.automations
+        val effectiveAllHosts = includeAllOnlineLocalHosts
+            ?: (connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost)
+        return workspaceStore.refreshAutomations(
+            client = client,
+            silent = silent,
+            includeAllOnlineLocalHosts = effectiveAllHosts,
+        )
     }
 
     @Throws(Throwable::class)
@@ -4646,7 +4719,7 @@ public class AntigravityCoreCoordinator(
             }
         }
         try {
-            workspaceStore.refreshAutomations(client = rpc, silent = true)
+            refreshAutomations(silent = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -6442,6 +6515,24 @@ public class AntigravityCoreCoordinator(
         if (startSummaryStream) {
             startForegroundConnectivityLoopIfNeeded()
         }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun repairStepDetailIfNeeded(
+        stepIndex: Int,
+        cascadeId: String = chatStore.state.value.activeCascadeId,
+    ): CascadeStep? {
+        if (isVerificationMode || cascadeId.isBlank() || stepIndex < 0) return null
+        val client = connectionStore.activeClient() ?: return null
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        val repaired = client.fetchSingleStepDetailJson(
+            cascadeId = cascadeId,
+            stepIndex = stepIndex,
+            instanceUuidOverride = summary?.originInstanceUuid,
+            allowCrossHostFailover = summary?.isCloud == true,
+        ) ?: return null
+        chatStore.replaceRepairedStep(cascadeId, repaired)
+        return repaired
     }
 
     private fun parseElapsedSeconds(rawLabel: String?): Int {
