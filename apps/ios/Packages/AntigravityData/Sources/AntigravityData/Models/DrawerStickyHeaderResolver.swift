@@ -41,6 +41,54 @@ public struct DrawerStickyProjectMetrics: Sendable, Equatable {
     }
 }
 
+/// Index range of a top-level sticky section (header row through its last row) in the drawer's flat list.
+public struct DrawerStickySectionRange: Sendable, Equatable {
+    public let kind: DrawerStickySectionKind
+    public let headerIndex: Int
+    public let endIndexInclusive: Int
+
+    public init(kind: DrawerStickySectionKind, headerIndex: Int, endIndexInclusive: Int) {
+        self.kind = kind
+        self.headerIndex = headerIndex
+        self.endIndexInclusive = endIndexInclusive
+    }
+}
+
+/// Index range of an expanded, non-empty project group (header row through its last conversation) in the flat list.
+public struct DrawerStickyProjectRange: Sendable, Equatable {
+    public let projectId: String
+    public let section: DrawerStickySectionKind
+    public let headerIndex: Int
+    public let endIndexInclusive: Int
+
+    public init(projectId: String, section: DrawerStickySectionKind, headerIndex: Int, endIndexInclusive: Int) {
+        self.projectId = projectId
+        self.section = section
+        self.headerIndex = headerIndex
+        self.endIndexInclusive = endIndexInclusive
+    }
+}
+
+/// Sticky layout of the drawer's single flat list: ordered row ids plus section/project index ranges
+/// (parity with Android `DrawerStickyIndexMap`).
+public struct DrawerStickyIndexMap: Sendable, Equatable {
+    public let entryIds: [String]
+    public let sections: [DrawerStickySectionRange]
+    public let projects: [DrawerStickyProjectRange]
+
+    public init(
+        entryIds: [String] = [],
+        sections: [DrawerStickySectionRange] = [],
+        projects: [DrawerStickyProjectRange] = []
+    ) {
+        self.entryIds = entryIds
+        self.sections = sections
+        self.projects = projects
+    }
+
+    public static let empty = DrawerStickyIndexMap()
+}
+
 /// Resolved 2-tier sticky header presentation state for the sidebar drawer.
 ///
 /// - Tier 1 pins the active section header (`Pinned`, `Projects`/`Conversations`, or `Recents`).
@@ -147,6 +195,88 @@ public enum DrawerStickyHeaderResolver {
             activeProjectId: activeProjectId,
             tier2Height: tier2Height,
             tier2OffsetY: tier2OffsetY
+        )
+    }
+
+    /// Stand-in edge for a range whose header or last row lies outside the lazily rendered window.
+    static let offscreenExtent: Double = 1_000_000
+
+    /// Resolves sticky headers for a single flat lazy list from the frames of the rows it has rendered.
+    ///
+    /// `framesByIndex` holds viewport-space frames of rendered rows only, keyed by flat-list index. Rendered rows form
+    /// one contiguous window, so a range edge that is not rendered lies above the window when its index precedes the
+    /// first visible row and below it otherwise (same index-range model as Android `resolveDrawerStickyState`).
+    public static func resolveFlatList(
+        indexMap: DrawerStickyIndexMap,
+        framesByIndex: [Int: DrawerStickyBounds],
+        sectionHeaderHeights: [DrawerStickySectionKind: Double],
+        projectHeaderHeights: [String: Double]
+    ) -> DrawerStickySnapshot {
+        var firstVisibleCandidate: Int?
+        for (index, frame) in framesByIndex where frame.maxY > activationEpsilon {
+            if let current = firstVisibleCandidate, current <= index { continue }
+            firstVisibleCandidate = index
+        }
+        guard let firstVisibleIndex = firstVisibleCandidate else { return .none }
+
+        func rangeBounds(headerIndex: Int, endIndexInclusive: Int) -> DrawerStickyBounds? {
+            guard endIndexInclusive >= headerIndex else { return nil }
+            let minY: Double
+            if let header = framesByIndex[headerIndex] {
+                minY = header.minY
+            } else if headerIndex < firstVisibleIndex {
+                minY = -offscreenExtent
+            } else {
+                return nil
+            }
+            let maxY: Double
+            if let last = framesByIndex[endIndexInclusive] {
+                maxY = last.maxY
+            } else if endIndexInclusive >= firstVisibleIndex {
+                maxY = offscreenExtent
+            } else {
+                return nil
+            }
+            return DrawerStickyBounds(minY: minY, maxY: maxY)
+        }
+
+        func renderedHeight(at index: Int) -> Double? {
+            framesByIndex[index].map { max(0, $0.maxY - $0.minY) }
+        }
+
+        var sectionBounds: [DrawerStickySectionKind: DrawerStickyBounds] = [:]
+        var resolvedSectionHeaderHeights = sectionHeaderHeights
+        for range in indexMap.sections {
+            guard let bounds = rangeBounds(headerIndex: range.headerIndex, endIndexInclusive: range.endIndexInclusive) else {
+                continue
+            }
+            sectionBounds[range.kind] = bounds
+            if resolvedSectionHeaderHeights[range.kind] == nil, let height = renderedHeight(at: range.headerIndex) {
+                resolvedSectionHeaderHeights[range.kind] = height
+            }
+        }
+
+        var projects: [DrawerStickyProjectMetrics] = []
+        for range in indexMap.projects {
+            guard let bounds = rangeBounds(headerIndex: range.headerIndex, endIndexInclusive: range.endIndexInclusive) else {
+                continue
+            }
+            projects.append(
+                DrawerStickyProjectMetrics(
+                    id: range.projectId,
+                    section: range.section,
+                    bounds: bounds,
+                    headerHeight: projectHeaderHeights[range.projectId] ?? renderedHeight(at: range.headerIndex) ?? 0,
+                    isStickyEligible: true
+                )
+            )
+        }
+
+        return resolve(
+            sectionOrder: indexMap.sections.map(\.kind),
+            sectionBounds: sectionBounds,
+            sectionHeaderHeights: resolvedSectionHeaderHeights,
+            projects: projects
         )
     }
 

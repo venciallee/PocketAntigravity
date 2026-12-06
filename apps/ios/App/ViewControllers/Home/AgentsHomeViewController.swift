@@ -1554,6 +1554,252 @@ public struct AgentsSidebarDrawerPanelView: View {
         let flat: [DrawerConversationRow]
     }
 
+    /// One row of the drawer's single flat `LazyVStack`. Nesting lazy stacks inside the outer one collapses
+    /// SwiftUI lazy virtualization on iOS 18+ and blanks the viewport while scrolling long lists.
+    private enum DrawerFlatEntry: Identifiable {
+        case sectionSpacer(id: String, height: CGFloat)
+        case pinnedHeader(isCollapsed: Bool, entryCount: Int)
+        case pinnedConversation(DrawerConversationRow)
+        case projectsSectionHeader(groupBy: DisplayGroupBy)
+        case runtimeSectionHeader(isCloud: Bool, topPadding: CGFloat)
+        case projectHeader(
+            group: DrawerProjectGroup,
+            nestedUnderRuntime: Bool,
+            isPinnedGroup: Bool,
+            isLastInRuntimeSection: Bool
+        )
+        case projectConversation(
+            row: DrawerConversationRow,
+            projectId: String,
+            nestedUnderRuntime: Bool,
+            isPinnedGroup: Bool,
+            isLastInRuntimeSection: Bool
+        )
+        case flatConversation(DrawerConversationRow)
+        case recentsHeader(groupId: String, displayName: String, count: Int, isCollapsed: Bool)
+        case recentsConversation(DrawerConversationRow)
+
+        var id: String {
+            switch self {
+            case .sectionSpacer(let id, _):
+                return id
+            case .pinnedHeader:
+                return "section-pinned"
+            case .pinnedConversation(let row):
+                return "pinned-conv-\(row.id)"
+            case .projectsSectionHeader:
+                return "section-projects"
+            case .runtimeSectionHeader(let isCloud, _):
+                return isCloud ? "runtime-header-cloud" : "runtime-header-local"
+            case .projectHeader(let group, _, let isPinnedGroup, _):
+                return (isPinnedGroup ? "pinned-proj-header-" : "proj-header-") + group.id
+            case .projectConversation(let row, let projectId, _, let isPinnedGroup, _):
+                return (isPinnedGroup ? "pinned-proj-conv-" : "proj-conv-") + "\(projectId)-\(row.id)"
+            case .flatConversation(let row):
+                return "flat-conv-\(row.id)"
+            case .recentsHeader:
+                return "section-recents"
+            case .recentsConversation(let row):
+                return "recents-conv-\(row.id)"
+            }
+        }
+    }
+
+    private struct DrawerFlatLayout {
+        let entries: [DrawerFlatEntry]
+        let stickyIndexMap: DrawerStickyIndexMap
+    }
+
+    /// Builds the flat row list and its sticky section/project index ranges in one pass so row indices and
+    /// sticky bounds can never drift apart (parity with Android `drawerListEntries` + `DrawerStickyIndexMap`).
+    private func buildDrawerFlatLayout(
+        sections: DrawerSidebarSnapshot,
+        groupBy: DisplayGroupBy,
+        pinnedProjectGroups: [DrawerProjectGroup],
+        unpinnedProjects: [DrawerProjectGroup],
+        isPinnedCollapsed: Bool,
+        isRecentsCollapsed: Bool,
+        hasRecentsSection: Bool,
+        recentsGroupId: String,
+        recentsDisplayName: String
+    ) -> DrawerFlatLayout {
+        var entries: [DrawerFlatEntry] = []
+        var sectionRanges: [DrawerStickySectionRange] = []
+        var projectRanges: [DrawerStickyProjectRange] = []
+
+        func appendProjectGroup(
+            _ group: DrawerProjectGroup,
+            nestedUnderRuntime: Bool,
+            isPinnedGroup: Bool,
+            isLastProjectInRuntimeSection: Bool
+        ) {
+            let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+            let hasVisibleRows = !isCollapsed && !group.conversations.isEmpty
+            let headerIndex = entries.count
+            entries.append(
+                .projectHeader(
+                    group: group,
+                    nestedUnderRuntime: nestedUnderRuntime,
+                    isPinnedGroup: isPinnedGroup,
+                    isLastInRuntimeSection: isLastProjectInRuntimeSection && !hasVisibleRows
+                )
+            )
+            guard hasVisibleRows else { return }
+            for (rowIndex, row) in group.conversations.enumerated() {
+                entries.append(
+                    .projectConversation(
+                        row: row,
+                        projectId: group.id,
+                        nestedUnderRuntime: nestedUnderRuntime,
+                        isPinnedGroup: isPinnedGroup,
+                        isLastInRuntimeSection: isLastProjectInRuntimeSection && rowIndex == group.conversations.count - 1
+                    )
+                )
+            }
+            projectRanges.append(
+                DrawerStickyProjectRange(
+                    projectId: group.id,
+                    section: isPinnedGroup ? .pinned : .projects,
+                    headerIndex: headerIndex,
+                    endIndexInclusive: entries.count - 1
+                )
+            )
+        }
+
+        let hasPinnedSection = !sections.pinned.isEmpty || !pinnedProjectGroups.isEmpty
+        if hasPinnedSection {
+            entries.append(.sectionSpacer(id: "spacer-before-pinned", height: 12))
+            let pinnedHeaderIndex = entries.count
+            entries.append(
+                .pinnedHeader(
+                    isCollapsed: isPinnedCollapsed,
+                    entryCount: sections.pinned.count + pinnedProjectGroups.count
+                )
+            )
+            if !isPinnedCollapsed {
+                for row in sections.pinned {
+                    entries.append(.pinnedConversation(row))
+                }
+                for group in pinnedProjectGroups {
+                    appendProjectGroup(
+                        group,
+                        nestedUnderRuntime: false,
+                        isPinnedGroup: true,
+                        isLastProjectInRuntimeSection: false
+                    )
+                }
+            }
+            // The gap before `Projects` belongs to `Pinned` so the next header pushes the sticky one out (Android parity).
+            entries.append(.sectionSpacer(id: "spacer-before-projects", height: 18))
+            if !isPinnedCollapsed {
+                sectionRanges.append(
+                    DrawerStickySectionRange(
+                        kind: .pinned,
+                        headerIndex: pinnedHeaderIndex,
+                        endIndexInclusive: entries.count - 1
+                    )
+                )
+            }
+        } else {
+            entries.append(.sectionSpacer(id: "spacer-before-projects", height: 12))
+        }
+
+        let projectsHeaderIndex = entries.count
+        entries.append(.projectsSectionHeader(groupBy: groupBy))
+
+        // Project Groups & Conversations honoring DisplayOptions.groupBy:
+        // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
+        // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
+        // - `.none`: flat sorted conversation list without project or runtime grouping
+        switch groupBy {
+        case .project:
+            for group in unpinnedProjects {
+                appendProjectGroup(
+                    group,
+                    nestedUnderRuntime: false,
+                    isPinnedGroup: false,
+                    isLastProjectInRuntimeSection: false
+                )
+            }
+        case .host:
+            let localGroups = unpinnedProjects.filter { !$0.isCloud }
+            let cloudGroups = unpinnedProjects.filter { $0.isCloud }
+
+            if !localGroups.isEmpty {
+                entries.append(.runtimeSectionHeader(isCloud: false, topPadding: 6))
+                for (index, group) in localGroups.enumerated() {
+                    appendProjectGroup(
+                        group,
+                        nestedUnderRuntime: true,
+                        isPinnedGroup: false,
+                        isLastProjectInRuntimeSection: index == localGroups.count - 1
+                    )
+                }
+            }
+
+            if !cloudGroups.isEmpty {
+                entries.append(.runtimeSectionHeader(isCloud: true, topPadding: localGroups.isEmpty ? 6 : 12))
+                for (index, group) in cloudGroups.enumerated() {
+                    appendProjectGroup(
+                        group,
+                        nestedUnderRuntime: true,
+                        isPinnedGroup: false,
+                        isLastProjectInRuntimeSection: index == cloudGroups.count - 1
+                    )
+                }
+            }
+        case .none:
+            for row in sections.flat {
+                entries.append(.flatConversation(row))
+            }
+        }
+
+        if hasRecentsSection {
+            entries.append(.sectionSpacer(id: "spacer-before-recents", height: 20))
+        }
+        sectionRanges.append(
+            DrawerStickySectionRange(
+                kind: .projects,
+                headerIndex: projectsHeaderIndex,
+                endIndexInclusive: entries.count - 1
+            )
+        )
+
+        // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
+        if hasRecentsSection {
+            let recentsHeaderIndex = entries.count
+            entries.append(
+                .recentsHeader(
+                    groupId: recentsGroupId,
+                    displayName: recentsDisplayName,
+                    count: sections.recents.count,
+                    isCollapsed: isRecentsCollapsed
+                )
+            )
+            if !isRecentsCollapsed {
+                for row in sections.recents {
+                    entries.append(.recentsConversation(row))
+                }
+                sectionRanges.append(
+                    DrawerStickySectionRange(
+                        kind: .recents,
+                        headerIndex: recentsHeaderIndex,
+                        endIndexInclusive: entries.count - 1
+                    )
+                )
+            }
+        }
+
+        return DrawerFlatLayout(
+            entries: entries,
+            stickyIndexMap: DrawerStickyIndexMap(
+                entryIds: entries.map(\.id),
+                sections: sectionRanges,
+                projects: projectRanges
+            )
+        )
+    }
+
     private func computeSidebarSnapshot() -> DrawerSidebarSnapshot {
         let normalizedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasQuery = !normalizedQuery.isEmpty
@@ -2015,9 +2261,22 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                     .map(\.id)
             )
+            let flatLayout = buildDrawerFlatLayout(
+                sections: sections,
+                groupBy: groupBy,
+                pinnedProjectGroups: pinnedProjectGroups,
+                unpinnedProjects: unpinnedProjects,
+                isPinnedCollapsed: isPinnedCollapsed,
+                isRecentsCollapsed: isRecentsCollapsed,
+                hasRecentsSection: hasRecentsSection,
+                recentsGroupId: recentsGroupId,
+                recentsDisplayName: recentsDisplayName
+            )
 
+            // Single flat LazyVStack (zero nested LazyVStacks) to avoid SwiftUI iOS 18+/26 lazy virtualization
+            // collapse / blank-viewport bugs while scrolling long lists. Sticky headers track per-row frames.
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     // `+ New Conversation` Button
                     Button {
                         if let onNewConversation {
@@ -2052,7 +2311,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 12)
                     .accessibilityIdentifier("btn-new-conversation")
 
                     // Primary Navigation Rows (`Automations`, `Customizations`)
@@ -2071,6 +2330,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                             store.activeRoute = .tabRoot
                         }
                     }
+                    .padding(.bottom, 6)
 
                     drawerPrimaryNavRow(
                         icon: "puzzlepiece.extension",
@@ -2086,146 +2346,21 @@ public struct AgentsSidebarDrawerPanelView: View {
                             store.openGlobalCustomizations()
                         }
                     }
+                    .padding(.bottom, 6)
 
-                    // Pinned Section (Individually Pinned Conversations + Pinned Projects, collapsible, expanded by default)
-                    if hasPinnedSection {
-                        Color.clear.frame(height: 6)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            drawerPinnedSectionHeader(
-                                isPinnedCollapsed: isPinnedCollapsed,
-                                pinnedEntryCount: pinnedEntryCount,
-                                isSticky: false
-                            )
-                            .onGeometryChange(for: Double.self) { proxy in
-                                Double(proxy.size.height)
-                            } action: { height in
-                                stickyTracker.updateSectionHeaderHeight(.pinned, height: height)
+                    ForEach(flatLayout.entries) { entry in
+                        drawerFlatEntryView(entry)
+                            .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                                let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
+                                return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                            } action: { bounds in
+                                stickyTracker.updateEntryFrame(id: entry.id, bounds: bounds)
                             }
-
-                            if !isPinnedCollapsed {
-                                if !pinnedRows.isEmpty {
-                                    LazyVStack(alignment: .leading, spacing: 2) {
-                                        ForEach(pinnedRows) { row in
-                                            drawerConversationItem(row, indentLevel: 0)
-                                                .onAppear {
-                                                    store.requestPreloadForVisibleConversation(row.id)
-                                                }
-                                        }
-                                    }
-                                }
-
-                                ForEach(pinnedProjectGroups) { group in
-                                    drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
-                                }
+                            .onDisappear {
+                                stickyTracker.removeEntryFrame(id: entry.id)
                             }
-                        }
-                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
-                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-                        } action: { bounds in
-                            stickyTracker.updateSectionBounds(.pinned, bounds: bounds)
-                        }
-                        .onDisappear {
-                            stickyTracker.removeSection(.pinned)
-                        }
                     }
 
-                    // Projects / Conversations Section (Sticky Tier 1 + Nested Project Sticky Tier 2)
-                    Color.clear.frame(height: 6)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        drawerProjectsSectionHeader(groupBy: groupBy, isSticky: false)
-                            .onGeometryChange(for: Double.self) { proxy in
-                                Double(proxy.size.height)
-                            } action: { height in
-                                stickyTracker.updateSectionHeaderHeight(.projects, height: height)
-                            }
-
-                        // Project Groups & Conversations honoring DisplayOptions.groupBy:
-                        // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
-                        // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
-                        // - `.none`: flat sorted conversation list without project or runtime grouping
-                        switch groupBy {
-                        case .project:
-                            ForEach(unpinnedProjects) { group in
-                                drawerProjectGroupSection(group, nestedUnderRuntime: false)
-                            }
-                        case .host:
-                            let localGroups = unpinnedProjects.filter { !$0.isCloud }
-                            let cloudGroups = unpinnedProjects.filter { $0.isCloud }
-
-                            if !localGroups.isEmpty {
-                                drawerRuntimeProjectSection(isCloud: false, groups: localGroups, topPadding: 6)
-                            }
-
-                            if !cloudGroups.isEmpty {
-                                drawerRuntimeProjectSection(
-                                    isCloud: true,
-                                    groups: cloudGroups,
-                                    topPadding: localGroups.isEmpty ? 6 : 12
-                                )
-                            }
-                        case .none:
-                            LazyVStack(alignment: .leading, spacing: 2) {
-                                ForEach(sections.flat) { row in
-                                    drawerConversationItem(row, indentLevel: 0)
-                                        .onAppear {
-                                            store.requestPreloadForVisibleConversation(row.id)
-                                        }
-                                }
-                            }
-                        }
-                    }
-                    .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-                        let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
-                        return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-                    } action: { bounds in
-                        stickyTracker.updateSectionBounds(.projects, bounds: bounds)
-                    }
-                    .onDisappear {
-                        stickyTracker.removeSection(.projects)
-                    }
-
-                    // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
-                    if hasRecentsSection {
-                        Color.clear.frame(height: 8)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            drawerRecentsSectionHeader(
-                                recentsGroupId: recentsGroupId,
-                                recentsDisplayName: recentsDisplayName,
-                                recentsCount: sections.recents.count,
-                                isRecentsCollapsed: isRecentsCollapsed,
-                                isSticky: false
-                            )
-                            .onGeometryChange(for: Double.self) { proxy in
-                                Double(proxy.size.height)
-                            } action: { height in
-                                stickyTracker.updateSectionHeaderHeight(.recents, height: height)
-                            }
-
-                            if !isRecentsCollapsed {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(sections.recents) { row in
-                                        drawerConversationItem(row, indented: false)
-                                            .onAppear {
-                                                store.requestPreloadForVisibleConversation(row.id)
-                                            }
-                                    }
-                                }
-                            }
-                        }
-                        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-                            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
-                            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-                        } action: { bounds in
-                            stickyTracker.updateSectionBounds(.recents, bounds: bounds)
-                        }
-                        .onDisappear {
-                            stickyTracker.removeSection(.recents)
-                        }
-                    }
                     let hasAnyVisibleDrawerContent = !pinnedRows.isEmpty
                         || !pinnedProjectGroups.isEmpty
                         || (groupBy == .none
@@ -2257,6 +2392,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
             }
             .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
+            .onChange(of: flatLayout.stickyIndexMap, initial: true) { _, indexMap in
+                stickyTracker.updateIndexMap(indexMap)
+            }
             .overlay(alignment: .top) {
                 DrawerStickyOverlayView(
                     tracker: stickyTracker,
@@ -2306,7 +2444,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 )
             }
-            .antigravitySoftVerticalScrollEdges()
 
             // Bottom Pinned Settings Footer (`ios-drawer.png`)
             Divider()
@@ -2661,30 +2798,6 @@ public struct AgentsSidebarDrawerPanelView: View {
         .padding(.vertical, 4)
     }
 
-    private func drawerRuntimeProjectSection(
-        isCloud: Bool,
-        groups: [DrawerProjectGroup],
-        topPadding: CGFloat
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            drawerRuntimeSectionHeader(isCloud: isCloud, topPadding: topPadding)
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(groups) { group in
-                    drawerProjectGroupSection(group, nestedUnderRuntime: true)
-                }
-            }
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(AntigravityTheme.cardBorder)
-                    .frame(width: 1)
-                    .padding(.leading, 25.5)
-                    .padding(.top, 2)
-                    .padding(.bottom, 6)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
     private func drawerRuntimeSectionHeader(isCloud: Bool, topPadding: CGFloat) -> some View {
         let iconTint = isCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusDone
         let textTint = isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.92) : AntigravityTheme.textSecondary
@@ -2706,15 +2819,45 @@ public struct AgentsSidebarDrawerPanelView: View {
         .padding(.bottom, 3)
     }
 
-    private func drawerProjectGroupSection(
-        _ group: DrawerProjectGroup,
-        nestedUnderRuntime: Bool,
-        isPinnedGroup: Bool = false
-    ) -> some View {
-        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
-        let isStickyEligible = !isCollapsed && !group.conversations.isEmpty
-        let parentSection: DrawerStickySectionKind = isPinnedGroup ? .pinned : .projects
-        return VStack(alignment: .leading, spacing: 2) {
+    @ViewBuilder
+    private func drawerFlatEntryView(_ entry: DrawerFlatEntry) -> some View {
+        switch entry {
+        case .sectionSpacer(_, let height):
+            Color.clear
+                .frame(height: height)
+
+        case .pinnedHeader(let isCollapsed, let entryCount):
+            drawerPinnedSectionHeader(
+                isPinnedCollapsed: isCollapsed,
+                pinnedEntryCount: entryCount,
+                isSticky: false
+            )
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.size.height)
+            } action: { height in
+                stickyTracker.updateSectionHeaderHeight(.pinned, height: height)
+            }
+
+        case .pinnedConversation(let row):
+            drawerConversationItem(row, indentLevel: 0)
+                .padding(.top, 2)
+                .onAppear {
+                    store.requestPreloadForVisibleConversation(row.id)
+                }
+
+        case .projectsSectionHeader(let groupBy):
+            drawerProjectsSectionHeader(groupBy: groupBy, isSticky: false)
+                .onGeometryChange(for: Double.self) { proxy in
+                    Double(proxy.size.height)
+                } action: { height in
+                    stickyTracker.updateSectionHeaderHeight(.projects, height: height)
+                }
+
+        case .runtimeSectionHeader(let isCloud, let topPadding):
+            drawerRuntimeSectionHeader(isCloud: isCloud, topPadding: topPadding)
+                .padding(.top, 2)
+
+        case .projectHeader(let group, let nestedUnderRuntime, let isPinnedGroup, let isLastInRuntimeSection):
             drawerProjectGroupHeaderRow(
                 group,
                 nestedUnderRuntime: nestedUnderRuntime,
@@ -2726,35 +2869,63 @@ public struct AgentsSidebarDrawerPanelView: View {
             } action: { height in
                 stickyTracker.updateProjectHeaderHeight(id: group.id, height: height)
             }
-
-            if !isCollapsed {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(group.conversations) { row in
-                        drawerConversationItem(row, indentLevel: nestedUnderRuntime ? 2 : 1)
-                            .onAppear {
-                                store.requestPreloadForVisibleConversation(row.id)
-                            }
-                    }
+            .padding(.top, 2)
+            .overlay(alignment: .leading) {
+                if nestedUnderRuntime {
+                    drawerRuntimeGuideLine(isLastInRuntimeSection: isLastInRuntimeSection)
                 }
             }
-        }
-        .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-            let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
-            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-        } action: { bounds in
-            stickyTracker.updateProjectBounds(
-                id: group.id,
-                section: parentSection,
-                isStickyEligible: isStickyEligible,
-                bounds: bounds
+
+        case .projectConversation(let row, _, let nestedUnderRuntime, _, let isLastInRuntimeSection):
+            drawerConversationItem(row, indentLevel: nestedUnderRuntime ? 2 : 1)
+                .padding(.top, 2)
+                .overlay(alignment: .leading) {
+                    if nestedUnderRuntime {
+                        drawerRuntimeGuideLine(isLastInRuntimeSection: isLastInRuntimeSection)
+                    }
+                }
+                .onAppear {
+                    store.requestPreloadForVisibleConversation(row.id)
+                }
+
+        case .flatConversation(let row):
+            drawerConversationItem(row, indentLevel: 0)
+                .padding(.top, 2)
+                .onAppear {
+                    store.requestPreloadForVisibleConversation(row.id)
+                }
+
+        case .recentsHeader(let groupId, let displayName, let count, let isCollapsed):
+            drawerRecentsSectionHeader(
+                recentsGroupId: groupId,
+                recentsDisplayName: displayName,
+                recentsCount: count,
+                isRecentsCollapsed: isCollapsed,
+                isSticky: false
             )
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.size.height)
+            } action: { height in
+                stickyTracker.updateSectionHeaderHeight(.recents, height: height)
+            }
+
+        case .recentsConversation(let row):
+            drawerConversationItem(row, indented: false)
+                .padding(.top, 2)
+                .onAppear {
+                    store.requestPreloadForVisibleConversation(row.id)
+                }
         }
-        .onChange(of: isStickyEligible) { _, eligible in
-            stickyTracker.updateProjectEligibility(id: group.id, isStickyEligible: eligible)
-        }
-        .onDisappear {
-            stickyTracker.removeProject(id: group.id)
-        }
+    }
+
+    /// Per-row segment of the `.host` grouping tree guide, so the flat list needs no runtime container view.
+    private func drawerRuntimeGuideLine(isLastInRuntimeSection: Bool) -> some View {
+        Rectangle()
+            .fill(AntigravityTheme.cardBorder)
+            .frame(width: 1)
+            .padding(.leading, 25.5)
+            .padding(.bottom, isLastInRuntimeSection ? 6 : 0)
+            .allowsHitTesting(false)
     }
 
     private func drawerProjectGroupHeaderRow(
