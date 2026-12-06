@@ -2875,6 +2875,7 @@ fun AgentsSidebarDrawerContent(
                 items(
                     items = drawerListEntries,
                     key = { it.key },
+                    contentType = { it::class },
                 ) { entry ->
                     when (entry) {
                         is DrawerListEntry.PinnedSectionHeader -> {

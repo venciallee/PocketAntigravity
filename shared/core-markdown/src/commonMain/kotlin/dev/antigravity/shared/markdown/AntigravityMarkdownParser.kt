@@ -16,6 +16,50 @@ public object AntigravityMarkdownParser {
         pattern = """https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)""",
         option = RegexOption.IGNORE_CASE,
     )
+    private val whitespaceSplitRegex = Regex("\\s+")
+    private val referenceLinkDefRegex = Regex("^\\[([^\\]^][^\\]]*)\\]:\\s*(\\S+)(?:\\s+.*)?$")
+    private val footnoteDefRegex = Regex("^\\[\\^([^\\]]+)\\]:\\s*(.*)$")
+    private val detailsOpenAttrRegex = Regex("\\bopen\\b", RegexOption.IGNORE_CASE)
+    private val detailsOpenTagRegex = Regex("^\\s*<details[^>]*>", RegexOption.IGNORE_CASE)
+    private val detailsCloseTagRegex = Regex("</details>\\s*$", RegexOption.IGNORE_CASE)
+    private val summaryTagRegex = Regex(
+        "<summary[^>]*>(.*?)</summary>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val preLanguageClassRegex = Regex(
+        "class=[\"'][^\"']*language-([A-Za-z0-9_+.-]+)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val preOpenTagRegex = Regex("^\\s*<pre[^>]*>(?:\\s*<code[^>]*>)?", RegexOption.IGNORE_CASE)
+    private val preCloseTagRegex = Regex("(?:</code>\\s*)?</pre>\\s*$", RegexOption.IGNORE_CASE)
+    private val htmlImgTagRegex = Regex("<img\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
+    private val figcaptionTagRegex = Regex(
+        "<figcaption[^>]*>(.*?)</figcaption>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val atxHeadingRegex = Regex("^(#{1,6})\\s+(.*?)(?:\\s+#+\\s*)?$")
+    private val githubAlertRegex = Regex(
+        "^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*(.*)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val htmlTableRowRegex = Regex(
+        "<tr[^>]*>(.*?)</tr>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val htmlTableCellRegex = Regex(
+        "<(th|td)[^>]*>(.*?)</\\1>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val carouselSlideSepRegex = Regex("<!--\\s*slide\\s*-->", RegexOption.IGNORE_CASE)
+    private val htmlAttributeRegex = Regex("""([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    private val standaloneMarkdownImageRegex = Regex("""^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$""")
+    private val taskListItemRegex = Regex("^[-*+]\\s+\\[([ xX])\\]\\s+(.*)$")
+    private val bulletListItemRegex = Regex("^[-*+]\\s+(.*)$")
+    private val orderedListItemRegex = Regex("^(\\d+)[.)]\\s+(.*)$")
+    private val blockBoundaryHeadingRegex = Regex("^#{1,6}\\s+")
+    private val supportedInlineHtmlPairedTags = setOf(
+        "b", "strong", "i", "em", "code", "kbd", "s", "del", "strike", "u", "ins", "mark", "sup", "sub", "a",
+    )
 
     private class IdCounter(var value: Int = 0) {
         fun next(): Int = value++
@@ -73,7 +117,7 @@ public object AntigravityMarkdownParser {
         if (stem.isEmpty()) return lastComp
 
         val rawTokens = stem.replace('_', ' ').replace('-', ' ')
-            .split(Regex("\\s+")).filter { it.isNotEmpty() }
+            .split(whitespaceSplitRegex).filter { it.isNotEmpty() }
         if (rawTokens.isEmpty()) return lastComp
 
         val formatted = rawTokens.mapIndexed { idx, token ->
@@ -141,8 +185,6 @@ public object AntigravityMarkdownParser {
         var inFence = false
         var fenceChar = '`'
         var fenceLen = 3
-        val refRegex = Regex("^\\[([^\\]^][^\\]]*)\\]:\\s*(\\S+)(?:\\s+.*)?$")
-        val fnRegex = Regex("^\\[\\^([^\\]]+)\\]:\\s*(.*)$")
 
         for (line in lines) {
             val trimmed = line.trim()
@@ -161,12 +203,12 @@ public object AntigravityMarkdownParser {
                 continue
             }
 
-            val fnMatch = fnRegex.matchEntire(trimmed)
+            val fnMatch = footnoteDefRegex.matchEntire(trimmed)
             if (fnMatch != null) {
                 ctx.footnoteDefs.add(fnMatch.groupValues[1] to fnMatch.groupValues[2].trim())
                 continue
             }
-            val refMatch = refRegex.matchEntire(trimmed)
+            val refMatch = referenceLinkDefRegex.matchEntire(trimmed)
             if (refMatch != null) {
                 ctx.referenceLinks[refMatch.groupValues[1].trim().lowercase()] = refMatch.groupValues[2].trim().trim('<', '>')
                 continue
@@ -207,7 +249,7 @@ public object AntigravityMarkdownParser {
             val fence = matchFenceOpen(trimmed)
             if (fence != null) {
                 val (fChar, fLen, info) = fence
-                val lang = info.trim().split(Regex("\\s+")).firstOrNull()?.takeIf { it.isNotEmpty() }
+                val lang = info.trim().split(whitespaceSplitRegex).firstOrNull()?.takeIf { it.isNotEmpty() }
                 val bodyLines = mutableListOf<String>()
                 i += 1
                 while (i < n && !isFenceClose(lines[i].trim(), fChar, fLen)) {
@@ -258,7 +300,7 @@ public object AntigravityMarkdownParser {
 
             // HTML <details>...</details>
             if (trimmed.lowercase().startsWith("<details")) {
-                val openByDefault = Regex("\\bopen\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)
+                val openByDefault = detailsOpenAttrRegex.containsMatchIn(trimmed)
                 val collected = mutableListOf(line)
                 i += 1
                 if (!trimmed.lowercase().contains("</details>")) {
@@ -273,10 +315,9 @@ public object AntigravityMarkdownParser {
                 }
                 val full = collected.joinToString("\n")
                 val inner = full
-                    .replaceFirst(Regex("^\\s*<details[^>]*>", RegexOption.IGNORE_CASE), "")
-                    .replaceFirst(Regex("</details>\\s*$", RegexOption.IGNORE_CASE), "")
-                val summaryRegex = Regex("<summary[^>]*>(.*?)</summary>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                val summaryMatch = summaryRegex.find(inner)
+                    .replaceFirst(detailsOpenTagRegex, "")
+                    .replaceFirst(detailsCloseTagRegex, "")
+                val summaryMatch = summaryTagRegex.find(inner)
                 val summaryInlines = if (summaryMatch != null) {
                     parseInlines(summaryMatch.groupValues[1].trim(), ctx)
                 } else {
@@ -321,11 +362,11 @@ public object AntigravityMarkdownParser {
                     }
                 }
                 val full = collected.joinToString("\n")
-                val langMatch = Regex("class=[\"'][^\"']*language-([A-Za-z0-9_+.-]+)", RegexOption.IGNORE_CASE).find(full)
+                val langMatch = preLanguageClassRegex.find(full)
                 val lang = langMatch?.groupValues?.get(1)
                 val codeInner = full
-                    .replaceFirst(Regex("^\\s*<pre[^>]*>(?:\\s*<code[^>]*>)?", RegexOption.IGNORE_CASE), "")
-                    .replaceFirst(Regex("(?:</code>\\s*)?</pre>\\s*$", RegexOption.IGNORE_CASE), "")
+                    .replaceFirst(preOpenTagRegex, "")
+                    .replaceFirst(preCloseTagRegex, "")
                 blocks.add(MarkdownBlock.CodeBlock(idCounter.next(), lang, decodeHtmlEntities(codeInner)))
                 continue
             }
@@ -345,10 +386,10 @@ public object AntigravityMarkdownParser {
                     }
                 }
                 val full = collected.joinToString("\n")
-                val imgTag = Regex("<img\\b([^>]*)/?>", RegexOption.IGNORE_CASE).find(full)
+                val imgTag = htmlImgTagRegex.find(full)
                 if (imgTag != null) {
                     val attrs = parseHtmlAttributes(imgTag.groupValues[1])
-                    val caption = Regex("<figcaption[^>]*>(.*?)</figcaption>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    val caption = figcaptionTagRegex
                         .find(full)?.groupValues?.get(1)?.trim()
                     blocks.add(
                         MarkdownBlock.Image(
@@ -399,7 +440,7 @@ public object AntigravityMarkdownParser {
             }
 
             // ATX Heading (# .. ######)
-            val atxMatch = Regex("^(#{1,6})\\s+(.*?)(?:\\s+#+\\s*)?$").matchEntire(trimmed)
+            val atxMatch = atxHeadingRegex.matchEntire(trimmed)
             if (atxMatch != null) {
                 val level = atxMatch.groupValues[1].length
                 blocks.add(MarkdownBlock.Heading(idCounter.next(), level, parseInlines(atxMatch.groupValues[2], ctx)))
@@ -439,7 +480,7 @@ public object AntigravityMarkdownParser {
                 }
                 var alertKind: MarkdownAlertKind? = null
                 val contentLines = if (quoteLines.isNotEmpty()) {
-                    val alertMatch = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*(.*)$", RegexOption.IGNORE_CASE)
+                    val alertMatch = githubAlertRegex
                         .matchEntire(quoteLines[0].trim())
                     if (alertMatch != null) {
                         alertKind = MarkdownAlertKind.fromTag(alertMatch.groupValues[1])
@@ -583,10 +624,8 @@ public object AntigravityMarkdownParser {
     }
 
     private fun parseHtmlTable(raw: String, idCounter: IdCounter, ctx: ParseContext): MarkdownBlock.Table? {
-        val rowRegex = Regex("<tr[^>]*>(.*?)</tr>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val cellRegex = Regex("<(th|td)[^>]*>(.*?)</\\1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        val allRows = rowRegex.findAll(raw).map { rowMatch ->
-            cellRegex.findAll(rowMatch.groupValues[1]).map { cell ->
+        val allRows = htmlTableRowRegex.findAll(raw).map { rowMatch ->
+            htmlTableCellRegex.findAll(rowMatch.groupValues[1]).map { cell ->
                 val isHeader = cell.groupValues[1].equals("th", ignoreCase = true)
                 isHeader to parseInlines(cell.groupValues[2].trim(), ctx)
             }.toList()
@@ -829,8 +868,7 @@ public object AntigravityMarkdownParser {
             return MarkdownInline.SoftBreak to (gt + 1)
         }
 
-        val supportedPaired = setOf("b", "strong", "i", "em", "code", "kbd", "s", "del", "strike", "u", "ins", "mark", "sup", "sub", "a")
-        if (tagName !in supportedPaired) return null
+        if (tagName !in supportedInlineHtmlPairedTags) return null
 
         val closeTag = "</$tagName>"
         val closeIdx = raw.indexOf(closeTag, gt + 1, ignoreCase = true)
@@ -875,14 +913,13 @@ public object AntigravityMarkdownParser {
         trimmed.length >= minLen && trimmed.all { it == fenceChar }
 
     private fun splitCarouselSlides(body: String): List<String> =
-        body.split(Regex("<!--\\s*slide\\s*-->", RegexOption.IGNORE_CASE))
+        body.split(carouselSlideSepRegex)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
     private fun parseHtmlAttributes(rawTag: String): Map<String, String> {
         val attrs = linkedMapOf<String, String>()
-        val attrRegex = Regex("""([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-        for (m in attrRegex.findAll(rawTag)) {
+        for (m in htmlAttributeRegex.findAll(rawTag)) {
             val key = m.groupValues[1].lowercase()
             val value = m.groupValues[2].ifEmpty { m.groupValues[3] }
             attrs[key] = decodeHtmlEntities(value)
@@ -891,7 +928,7 @@ public object AntigravityMarkdownParser {
     }
 
     private fun matchStandaloneMarkdownImage(trimmed: String): Triple<String, String, String?>? {
-        val m = Regex("""^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$""").matchEntire(trimmed) ?: return null
+        val m = standaloneMarkdownImageRegex.matchEntire(trimmed) ?: return null
         return Triple(m.groupValues[1], m.groupValues[2], m.groupValues[3].takeIf { it.isNotEmpty() })
     }
 
@@ -981,20 +1018,20 @@ public object AntigravityMarkdownParser {
         val rest = line.trimStart()
 
         // Task list: - [x] / - [ ]
-        val taskMatch = Regex("^[-*+]\\s+\\[([ xX])\\]\\s+(.*)$").matchEntire(rest)
+        val taskMatch = taskListItemRegex.matchEntire(rest)
         if (taskMatch != null) {
             val checked = taskMatch.groupValues[1].equals("x", ignoreCase = true)
             return ParsedListItem(indentLevel, MarkdownListMarker.Task(checked), taskMatch.groupValues[2])
         }
 
         // Bullet list: - / * / +
-        val bulletMatch = Regex("^[-*+]\\s+(.*)$").matchEntire(rest)
+        val bulletMatch = bulletListItemRegex.matchEntire(rest)
         if (bulletMatch != null) {
             return ParsedListItem(indentLevel, MarkdownListMarker.Bullet, bulletMatch.groupValues[1])
         }
 
         // Ordered list: 1. / 2)
-        val orderedMatch = Regex("^(\\d+)[.)]\\s+(.*)$").matchEntire(rest)
+        val orderedMatch = orderedListItemRegex.matchEntire(rest)
         if (orderedMatch != null) {
             val num = orderedMatch.groupValues[1].toIntOrNull() ?: 1
             return ParsedListItem(indentLevel, MarkdownListMarker.Ordered(num), orderedMatch.groupValues[2])
@@ -1010,7 +1047,7 @@ public object AntigravityMarkdownParser {
             t.startsWith("$$") ||
             t == "\\[" ||
             t.startsWith("<!--") ||
-            Regex("^#{1,6}\\s+").containsMatchIn(t) ||
+            blockBoundaryHeadingRegex.containsMatchIn(t) ||
             isThematicBreak(t) ||
             isListStart(line) ||
             lower.startsWith("<agent-embed") ||
