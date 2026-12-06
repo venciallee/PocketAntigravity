@@ -634,7 +634,8 @@ public struct ChatComposerView: View {
                         .padding(.horizontal, 4)
                 }
 
-                // Multi-line Draft Input (generous tap-to-focus zone separating typing from bottom toolbar)
+                // Multi-line Draft Input (2-line minimum height gives a generous native tap-to-focus zone
+                // cleanly separated from the bottom toolbar without intercepting TextField focus gestures)
                 TextField(
                     resolvedPlaceholder,
                     text: Binding(
@@ -645,7 +646,7 @@ public struct ChatComposerView: View {
                     ),
                     axis: .vertical
                 )
-                .lineLimit(1...5)
+                .lineLimit(2...5)
                 .font(.system(size: 16))
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .focused($isInputFocused)
@@ -658,19 +659,12 @@ public struct ChatComposerView: View {
                 .onSubmit {
                     submitMessage()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
-                .padding(.top, 2)
-                .padding(.bottom, 6)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .topLeading)
-                .background {
+                .padding(.vertical, 2)
+                .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(AntigravityTheme.accentPeriwinkle.opacity(voiceEditHandoffHighlight ? 0.15 : 0.0))
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            isInputFocused = true
-                        }
-                }
+                )
                 .accessibilityIdentifier("composer-text-input")
 
                 // Unified Persistent Shared-Anchor Bottom Toolbar:
