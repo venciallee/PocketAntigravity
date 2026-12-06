@@ -472,6 +472,8 @@ public final class AntigravitySessionStore {
     }
 
     public var isLoadingSteps: Bool = false
+    /// Cascade identifier currently running an active (non-sleeping) foreground step sync.
+    public var inFlightStepSyncCascadeId: String? = nil
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
@@ -679,7 +681,13 @@ public final class AntigravitySessionStore {
     internal var hasReceivedLocalStreamEvent: Bool = false
     internal var hasReceivedCloudStreamEvent: Bool = false
     internal var summaryPollingTask: Task<Void, Never>? = nil
-    internal var stepPollingTask: Task<Void, Never>? = nil
+    internal var stepPollingTask: Task<Void, Never>? = nil {
+        didSet {
+            if stepPollingTask == nil, inFlightStepSyncCascadeId != nil {
+                inFlightStepSyncCascadeId = nil
+            }
+        }
+    }
     internal var conversationPreloadTask: Task<Void, Never>? = nil
     internal var conversationPreloadQueue: [String] = []
     internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
