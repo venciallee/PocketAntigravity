@@ -357,13 +357,17 @@ public enum AntigravityMarkdownParser: Sendable {
         return blocks
     }
 
+    private static let githubPRLinkRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)"#,
+        options: [.caseInsensitive]
+    )
+
     /// Extracts deduplicated GitHub Pull Request links (`https://github.com/<owner>/<repo>/pull/<number>`) from markdown text.
     /// Extracted links start with `state: .unknown` until live status is resolved from GitHub API or backend Overview.
     public static func extractGitHubPRLinks(from text: String) -> [GitHubPullRequestInfo] {
         guard text.range(of: "github.com/", options: .caseInsensitive) != nil,
-              text.range(of: "/pull/", options: .caseInsensitive) != nil else { return [] }
-        let pattern = #"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+              text.range(of: "/pull/", options: .caseInsensitive) != nil,
+              let regex = githubPRLinkRegex else { return [] }
         let nsText = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
         var seen: Set<String> = []

@@ -55,6 +55,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val PlatformJson: Json = Json {
     ignoreUnknownKeys = true
@@ -72,7 +73,9 @@ class AndroidSecretStore(
     private val stripCloudRelayCookies: Boolean = true,
 ) : SecretStore {
     private val appContext: Context = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    }
     private val mutex = Mutex()
     private val memoryFallback = ConcurrentHashMap<String, String>()
 
@@ -386,20 +389,49 @@ class AndroidPowerStateProvider(
 }
 
 /**
- * Lightweight [KeyValuePreferencesStore] backed by private Android `SharedPreferences`.
+ * Lightweight [KeyValuePreferencesStore] backed by private Android `SharedPreferences`
+ * with an in-memory cache that can be prewarmed off the main thread during startup so
+ * Frame 0 reads never block the UI thread on XML disk I/O.
  */
 class AndroidPreferencesStore(
     context: Context,
-    prefsName: String = "antigravity_prefs",
+    private val prefsName: String = "antigravity_prefs",
 ) : KeyValuePreferencesStore {
-    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val appContext: Context = context.applicationContext
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    }
+    private val cache = ConcurrentHashMap<String, String>()
+    private val cacheLoaded = AtomicBoolean(false)
+    private val loadLock = Any()
+
+    /** Hydrates the in-memory snapshot from disk once; safe to invoke on `Dispatchers.IO`. */
+    fun prewarm() {
+        if (cacheLoaded.get()) return
+        synchronized(loadLock) {
+            if (cacheLoaded.get()) return
+            val allEntries = prefs.all
+            for ((k, v) in allEntries) {
+                if (v is String) {
+                    cache[k] = v
+                }
+            }
+            cacheLoaded.set(true)
+        }
+    }
 
     override fun getString(key: String): String? {
-        AntigravityPerfTrace.recordPreferencesReadIfMainThread()
-        return prefs.getString(key, null)
+        if (!cacheLoaded.get()) {
+            AntigravityPerfTrace.recordPreferencesReadIfMainThread()
+            prewarm()
+        }
+        return cache[key]
     }
 
     override fun putString(key: String, value: String?) {
+        if (cacheLoaded.get()) {
+            if (value == null) cache.remove(key) else cache[key] = value
+        }
         prefs.edit().apply {
             if (value == null) remove(key) else putString(key, value)
         }.apply()

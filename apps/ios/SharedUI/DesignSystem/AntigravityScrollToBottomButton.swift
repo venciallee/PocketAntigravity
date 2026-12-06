@@ -390,22 +390,17 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     }
 
     @MainActor
-    private func scrollToAnchor(animated: Bool, duration: Double) {
-        func performScroll() {
-            if let tailItemId, tailItemId != bottomAnchorId {
-                scrollProxy.scrollTo(tailItemId, anchor: .bottom)
-            }
-            scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
-        }
+    private func scrollToAnchor(animated: Bool, duration: Double, preferBottomAnchor: Bool = false) {
+        let targetId: AnchorID = preferBottomAnchor ? bottomAnchorId : (tailItemId ?? bottomAnchorId)
         if animated {
             withAnimation(.easeOut(duration: duration)) {
-                performScroll()
+                scrollProxy.scrollTo(targetId, anchor: .bottom)
             }
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                performScroll()
+                scrollProxy.scrollTo(targetId, anchor: .bottom)
             }
         }
     }
@@ -416,12 +411,14 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
         liveIsVisible = isVisible
         settleTask?.cancel()
         settleTask = Task { @MainActor in
-            scrollToAnchor(animated: isAnimated, duration: 0.24)
+            // Use a non-animated concrete-tail snap first so jumping across 50+ variable-height
+            // LazyVStack rows materializes the tail immediately without animating into a blank viewport.
+            scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: false)
 
             // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
-            // rows expanded mid-scroll, run up to 3 bounded settle passes using @State liveIsVisible
-            // while cancelling immediately if the user touches the scroll view.
-            let delaysMs = [260, 180, 160]
+            // rows expanded mid-scroll, run up to 3 bounded non-animated settle passes while
+            // cancelling immediately if the user touches the scroll view.
+            let delaysMs = [60, 140, 220]
             for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled else {
@@ -430,7 +427,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
                 guard liveIsVisible else {
                     continue
                 }
-                scrollToAnchor(animated: isAnimated && attempt == 0, duration: 0.16)
+                scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: attempt > 0)
             }
         }
     }

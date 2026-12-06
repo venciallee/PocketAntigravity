@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -79,6 +80,7 @@ public data class FailedSendRequest(
     public val errorMessage: String = "Failed to send message",
     public val attemptCount: Int = 0,
     public val failedAtEpochMs: Long = currentTimeMillis(),
+    public val clientMessageId: String? = null,
 )
 
 public data class OutboxRetryStatus(
@@ -346,6 +348,7 @@ public class CascadeChatDomainStore(
                     errorMessage = reason,
                     attemptCount = maxOf(entry.retryCount, OutboxRetryPolicy.MAX_AUTO_RETRIES),
                     failedAtEpochMs = nowMs,
+                    clientMessageId = entry.clientMessageId,
                 )
                 projectionStorage.saveFailedSend(promoted)
                 failedMap[entry.cascadeId] = promoted
@@ -1383,7 +1386,7 @@ public class CascadeChatDomainStore(
     }
     @Throws(Throwable::class)
     public suspend fun syncSteps(
-        client: AntigravityKmpRpcClient,
+        client: AntigravityKmpRpcClient?,
         cascadeId: String,
         knownStepCount: Int = 0,
         isCloud: Boolean = false,
@@ -1439,6 +1442,12 @@ public class CascadeChatDomainStore(
             }
         }
 
+        if (client == null) {
+            clearLoadingState(cascadeId)
+            return existingSteps
+        }
+        val activeClient = client
+
         // Idle cached fast-path (0 RTT): if the conversation is terminal or idle (`CASCADE_RUN_STATUS_IDLE`
         // maps to `CortexStepStatus.UNSPECIFIED`) and cached steps already satisfy `knownStepCount`
         // (or match a previously synced Cloud `summaryUpdatedAtEpochMs` when `knownStepCount == 0`)
@@ -1478,10 +1487,12 @@ public class CascadeChatDomainStore(
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                        val keepFailedApprovalError = it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                            existingSteps.any { s -> s.isWaitingForUser }
                         it.copy(
                             isLoadingSteps = false,
                             isSyncingLatestSteps = false,
-                            stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
+                            stepLoadErrorText = if (keepFailedSendError || keepFailedApprovalError) it.stepLoadErrorText else null,
                         )
                     } else {
                         it
@@ -1505,10 +1516,12 @@ public class CascadeChatDomainStore(
             _state.update {
                 if (it.activeCascadeId == cascadeId) {
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                    val keepFailedApprovalError = it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                        existingSteps.any { s -> s.isWaitingForUser }
                     it.copy(
                         isLoadingSteps = if (needsHistoryBackfillIndicator) true else it.isLoadingSteps,
                         isSyncingLatestSteps = if (showLatestSyncIndicator) true else it.isSyncingLatestSteps,
-                        stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
+                        stepLoadErrorText = if (keepFailedSendError || keepFailedApprovalError) it.stepLoadErrorText else null,
                     )
                 } else {
                     it
@@ -1523,7 +1536,7 @@ public class CascadeChatDomainStore(
                 cascadeId = cascadeId,
                 forceNewRequest = forceRefresh,
             ) {
-                client.fetchAllTrajectorySteps(
+                activeClient.fetchAllTrajectorySteps(
                     cascadeId = cascadeId,
                     knownStepCount = knownStepCount,
                     isCloud = isCloud,
@@ -1716,6 +1729,7 @@ public class CascadeChatDomainStore(
         preserveDraftInput: Boolean = false,
         onCascadeIdAllocated: ((oldId: String, newId: String) -> Unit)? = null,
         onInFlightSendReadyForStream: ((String) -> Unit)? = null,
+        clientMessageId: String? = null,
     ): SendMessageOutcome {
         val trimmed = message.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) {
@@ -1759,7 +1773,8 @@ public class CascadeChatDomainStore(
         val optimisticMedia = attachments.mapIndexedNotNull { idx, chip ->
             StepMediaAttachment.fromComposerChip(chip, idx)
         }
-        val clientMessageId = "msg-${nowMs}-${Random.nextInt(100_000, 999_999)}"
+        val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "msg-${nowMs}-${Random.nextInt(100_000, 999_999)}"
         val normalizedPrompt = normalizeOptimisticPrompt(effectiveMessage)
         val optimisticStep = CascadeStep(
             cascadeId = targetCascadeId,
@@ -1862,7 +1877,7 @@ public class CascadeChatDomainStore(
             mode = mode,
             isModelAlias = isModelAlias,
             knownStepCount = knownStepCount,
-            clientMessageId = clientMessageId,
+            clientMessageId = resolvedClientMessageId,
             baselineMaxStepIndex = baselineMaxStepIndex,
             wasDispatchedOnline = attemptingOnlineNow,
         )
@@ -2064,7 +2079,12 @@ public class CascadeChatDomainStore(
             preSendPersistJob.join()
             projectionStorage.removeOutbox(currentOutboxEntry.id)
             projectionStorage.removeFailedSend(targetCascadeId)
-            markStepQueued(targetCascadeId, nextStepIndex, queued = false)
+            markStepQueued(
+                cascadeId = targetCascadeId,
+                stepIndex = nextStepIndex,
+                queued = false,
+                persistToDisk = !hasMissingHistoricalPrefix,
+            )
             _state.update { prev ->
                 prev.copy(
                     stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) null else prev.stepLoadErrorText,
@@ -2088,7 +2108,12 @@ public class CascadeChatDomainStore(
                 )
             ) {
                 projectionStorage.removeOutbox(currentOutboxEntry.id)
-                markStepQueued(targetCascadeId, nextStepIndex, queued = false)
+                markStepQueued(
+                    cascadeId = targetCascadeId,
+                    stepIndex = nextStepIndex,
+                    queued = false,
+                    persistToDisk = !hasMissingHistoricalPrefix,
+                )
                 refreshOutboxCount()
                 _state.update { prev ->
                     prev.copy(
@@ -2159,6 +2184,7 @@ public class CascadeChatDomainStore(
                     errorMessage = formattedError,
                     attemptCount = 0,
                     failedAtEpochMs = currentTimeMillis(),
+                    clientMessageId = resolvedClientMessageId,
                 )
                 projectionStorage.saveFailedSend(failedRequest)
                 _state.update { prev ->
@@ -2251,6 +2277,7 @@ public class CascadeChatDomainStore(
             knownStepCount = failed.knownStepCount,
             deliveryStrategy = failed.deliveryStrategy,
             onInFlightSendReadyForStream = onInFlightSendReadyForStream,
+            clientMessageId = failed.clientMessageId,
         )
     }
 
@@ -2464,6 +2491,7 @@ public class CascadeChatDomainStore(
             didStart: Boolean,
             reason: String,
             attempts: Int,
+            clientMessageId: String? = entry.clientMessageId,
         ) {
             projectionStorage.removeOutbox(entry.id)
             entry.stepIndex?.let { markStepQueued(targetCascadeId, it, queued = false) }
@@ -2489,6 +2517,7 @@ public class CascadeChatDomainStore(
                 errorMessage = reason,
                 attemptCount = attempts,
                 failedAtEpochMs = currentTimeMillis(),
+                clientMessageId = clientMessageId,
             )
             projectionStorage.saveFailedSend(failedRequest)
             _state.update { prev ->
@@ -2643,6 +2672,8 @@ public class CascadeChatDomainStore(
                         onCascadeMigrated?.invoke(oldId, createdId, entry.isCloud)
                     }
                 }
+                val stableReplayClientMessageId = entry.clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "msg-${entry.createdAtEpochMs}-${entry.id.hashCode().and(0x7fffffff)}"
                 if (!directCloudAtomicSent) {
                     val entryBaseline = entry.baselineMaxStepIndex
                     val entryPromptNorm = normalizeOptimisticPrompt(entry.messageText)
@@ -2658,25 +2689,55 @@ public class CascadeChatDomainStore(
                     if (!alreadyCommittedOnServer &&
                         !needsStartCascade &&
                         entry.wasDispatchedOnline &&
-                        !entry.isCloud &&
                         entryBaseline != null &&
                         targetCascadeId.isNotBlank() &&
-                        !isOptimisticLocalDraftId(targetCascadeId) &&
-                        !activeClient.isBinaryProtobufStepsUnsupported(entry.instanceUuidOverride)
+                        !isOptimisticLocalDraftId(targetCascadeId)
                     ) {
-                        val probeSteps = runCatching {
-                            activeClient.fetchTrajectoryStepsProtobuf(
-                                cascadeId = targetCascadeId,
-                                startIndex = (entryBaseline + 1).coerceAtLeast(0),
-                                endIndex = maxOf((entry.stepIndex ?: entryBaseline) + 8, entryBaseline + 16),
-                                instanceUuidOverride = entry.instanceUuidOverride,
-                                allowCrossHostFailover = false,
-                                allowNonCriticalRepair = false,
-                                repairUnknownSteps = false,
-                            )
-                        }.getOrElse { probeErr ->
-                            if (probeErr is CancellationException) throw probeErr
-                            emptyList()
+                        val probeSteps = if (!entry.isCloud && !activeClient.isBinaryProtobufStepsUnsupported(entry.instanceUuidOverride)) {
+                            runCatching {
+                                activeClient.fetchTrajectoryStepsProtobuf(
+                                    cascadeId = targetCascadeId,
+                                    startIndex = (entryBaseline + 1).coerceAtLeast(0),
+                                    endIndex = maxOf((entry.stepIndex ?: entryBaseline) + 8, entryBaseline + 16),
+                                    instanceUuidOverride = entry.instanceUuidOverride,
+                                    allowCrossHostFailover = false,
+                                    allowNonCriticalRepair = false,
+                                    repairUnknownSteps = false,
+                                )
+                            }.getOrElse { probeErr ->
+                                if (probeErr is CancellationException) throw probeErr
+                                val cachedConfirmed = confirmedServerSteps(targetCascadeId)
+                                runCatching {
+                                    withTimeoutOrNull(4_000L) {
+                                        activeClient.fetchAllTrajectorySteps(
+                                            cascadeId = targetCascadeId,
+                                            knownStepCount = maxOf(entryBaseline + 1, cachedConfirmed.size),
+                                            isCloud = entry.isCloud,
+                                            instanceUuidOverride = entry.instanceUuidOverride,
+                                            existingSteps = cachedConfirmed,
+                                        )
+                                    }.orEmpty()
+                                }.getOrElse { fallbackErr ->
+                                    if (fallbackErr is CancellationException) throw fallbackErr
+                                    emptyList()
+                                }
+                            }
+                        } else {
+                            val cachedConfirmed = confirmedServerSteps(targetCascadeId)
+                            runCatching {
+                                withTimeoutOrNull(4_000L) {
+                                    activeClient.fetchAllTrajectorySteps(
+                                        cascadeId = targetCascadeId,
+                                        knownStepCount = maxOf(entryBaseline + 1, cachedConfirmed.size),
+                                        isCloud = entry.isCloud,
+                                        instanceUuidOverride = entry.instanceUuidOverride,
+                                        existingSteps = cachedConfirmed,
+                                    )
+                                }.orEmpty()
+                            }.getOrElse { fallbackErr ->
+                                if (fallbackErr is CancellationException) throw fallbackErr
+                                emptyList()
+                            }
                         }
                         if (probeSteps.any { step ->
                                 step.stepIndex > entryBaseline &&
@@ -2701,7 +2762,7 @@ public class CascadeChatDomainStore(
                             instanceUuidOverride = entry.instanceUuidOverride,
                             isModelAlias = effectiveIsAlias,
                             deliveryStrategy = entry.deliveryStrategy,
-                            clientMessageId = entry.clientMessageId,
+                            clientMessageId = stableReplayClientMessageId,
                         )
                     }
                 }
@@ -2728,6 +2789,8 @@ public class CascadeChatDomainStore(
                 val shouldKeepQueued = !promotePersistentFailureToRetry &&
                     nextAttempt < effectiveMaxRetries &&
                     shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = true)
+                val stableFailedClientMessageId = entry.clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "msg-${entry.createdAtEpochMs}-${entry.id.hashCode().and(0x7fffffff)}"
                 if (shouldKeepQueued) {
                     val nextDelayMs = effectiveDelays.getOrElse(nextAttempt) { effectiveDelays.last() }
                     val nextRetryAt = currentTimeMillis() + nextDelayMs
@@ -2737,6 +2800,8 @@ public class CascadeChatDomainStore(
                         retryCount = nextAttempt,
                         nextRetryAtEpochMs = nextRetryAt,
                         lastErrorMessage = formattedError,
+                        clientMessageId = stableFailedClientMessageId,
+                        wasDispatchedOnline = true,
                     )
                     projectionStorage.updateOutbox(updatedEntry)
                     updateRetryingOutboxStatus(
@@ -2762,6 +2827,7 @@ public class CascadeChatDomainStore(
                         didStart = didStart,
                         reason = formattedError,
                         attempts = nextAttempt,
+                        clientMessageId = stableFailedClientMessageId,
                     )
                 }
             } finally {
@@ -3055,7 +3121,12 @@ public class CascadeChatDomainStore(
         }
     }
 
-    private suspend fun markStepQueued(cascadeId: String, stepIndex: Int, queued: Boolean) {
+    private suspend fun markStepQueued(
+        cascadeId: String,
+        stepIndex: Int,
+        queued: Boolean,
+        persistToDisk: Boolean = true,
+    ) {
         pendingOptimisticTurnsByCascadeId.update { prev ->
             val existingTurns = prev[cascadeId] ?: return@update prev
             val updatedTurns = existingTurns.map { turn ->
@@ -3076,7 +3147,9 @@ public class CascadeChatDomainStore(
             }
         }
         putSteps(cascadeId, updated)
-        saveStepsToDisk(cascadeId, updated)
+        if (persistToDisk) {
+            saveStepsToDisk(cascadeId, updated)
+        }
     }
 
     private fun normalizeOptimisticPrompt(text: String?): String =

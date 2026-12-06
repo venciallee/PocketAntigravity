@@ -117,6 +117,8 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
     public var timeLabel: String
     public var timezoneLabel: String
     public var recentRuns: [AutomationRunRecord]
+    public var optionId: String?
+    public var credentialExpirationTimeEpochMs: Int64?
 
     public init(
         id: String,
@@ -142,7 +144,9 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
         repeatsLabel: String = "Daily",
         timeLabel: String = "02:00",
         timezoneLabel: String = "America/Los_Angeles (PDT)",
-        recentRuns: [AutomationRunRecord] = []
+        recentRuns: [AutomationRunRecord] = [],
+        optionId: String? = nil,
+        credentialExpirationTimeEpochMs: Int64? = nil
     ) {
         self.id = id
         self.title = title
@@ -168,6 +172,8 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
         self.timeLabel = timeLabel
         self.timezoneLabel = timezoneLabel
         self.recentRuns = recentRuns
+        self.optionId = optionId
+        self.credentialExpirationTimeEpochMs = credentialExpirationTimeEpochMs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -176,6 +182,7 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
         case descriptionText, prompt, cronExpression, projectId, allProjects
         case modelLabel, lastRunCascadeId, lastError, isEnabled, isScheduleBuiltin
         case originInstanceUuid, repeatsLabel, timeLabel, timezoneLabel, recentRuns
+        case optionId, credentialExpirationTimeEpochMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -206,6 +213,8 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
         self.timeLabel = try c.decodeIfPresent(String.self, forKey: .timeLabel) ?? "02:00"
         self.timezoneLabel = try c.decodeIfPresent(String.self, forKey: .timezoneLabel) ?? "America/Los_Angeles (PDT)"
         self.recentRuns = try c.decodeIfPresent([AutomationRunRecord].self, forKey: .recentRuns) ?? []
+        self.optionId = try c.decodeIfPresent(String.self, forKey: .optionId)
+        self.credentialExpirationTimeEpochMs = try c.decodeIfPresent(Int64.self, forKey: .credentialExpirationTimeEpochMs)
     }
 
     public var category: AutomationSectionKind {
@@ -221,6 +230,230 @@ public struct AutomationItem: Codable, Sendable, Equatable, Identifiable {
     public var lastRunLabel: String {
         get { lastRunText }
         set { lastRunText = newValue }
+    }
+}
+
+/// Expiry status for Cloud Automation delegated credentials (`RemoteTrigger.credential_expiration_time`).
+public enum TriggerCredentialExpiryStatus: String, ResilientStringEnum, Equatable {
+    case none = "NONE"
+    case expiringSoon = "EXPIRING_SOON"
+    case expired = "EXPIRED"
+
+    public static var unknownFallback: TriggerCredentialExpiryStatus { .none }
+}
+
+/// Upstream `TriggerOption` descriptor returned by `ListTriggerOptions`.
+public struct CloudTriggerOption: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var displayName: String
+    public var description: String
+    public var category: Int
+    public var oauthConsentRequired: Bool
+    public var oauthAuthorizeUri: String?
+
+    public init(
+        id: String,
+        displayName: String,
+        description: String = "",
+        category: Int = 1,
+        oauthConsentRequired: Bool = false,
+        oauthAuthorizeUri: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.category = category
+        self.oauthConsentRequired = oauthConsentRequired
+        self.oauthAuthorizeUri = oauthAuthorizeUri
+    }
+}
+
+/// Snapshot of Cloud Automation (Remote Trigger) offline OAuth consent state from `ListTriggerOptions`.
+///
+/// Security contract: `oauthAuthorizeUri` is a one-time Google OAuth consent link opened strictly in
+/// the system browser (`https://accounts.google.com/...`) and scrubbed from memory immediately on use.
+/// Pocket AGY never intercepts, receives, or persists OAuth tokens from this flow.
+public struct CloudTriggerAuthState: Codable, Sendable, Equatable {
+    public static let credentialExpiringSoonWindowMs: Int64 = 604_800_000
+
+    public var options: [CloudTriggerOption]
+    public var oauthConsentRequired: Bool
+    public var oauthAuthorizeUri: String?
+
+    public init(
+        options: [CloudTriggerOption] = [],
+        oauthConsentRequired: Bool = false,
+        oauthAuthorizeUri: String? = nil
+    ) {
+        self.options = options
+        self.oauthConsentRequired = oauthConsentRequired
+        self.oauthAuthorizeUri = oauthAuthorizeUri
+    }
+
+    public var isGlobalOAuthConsentRequired: Bool {
+        !options.isEmpty && oauthConsentRequired
+    }
+
+    public func pendingOptionIds(for automations: [AutomationItem]) -> [String] {
+        guard !isGlobalOAuthConsentRequired, !options.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in automations where item.isEnabled {
+            let oid = (item.optionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !oid.isEmpty, seen.insert(oid).inserted else { continue }
+            if options.contains(where: { $0.id == oid && $0.oauthConsentRequired }) {
+                result.append(oid)
+            }
+        }
+        return result
+    }
+
+    public func pendingOptionNames(for automations: [AutomationItem]) -> [String] {
+        guard !isGlobalOAuthConsentRequired, !options.isEmpty else { return [] }
+        return pendingOptionIds(for: automations).map { oid in
+            if let match = options.first(where: { $0.id == oid }),
+               !match.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return match.displayName
+            }
+            return oid
+        }
+    }
+
+    public func needsOAuthConsent(for automations: [AutomationItem]) -> Bool {
+        isGlobalOAuthConsentRequired || !pendingOptionIds(for: automations).isEmpty
+    }
+
+    public func needsOAuthConsentForNewCloudTrigger(optionId: String = "cron") -> Bool {
+        isGlobalOAuthConsentRequired || options.contains(where: { $0.id == optionId && $0.oauthConsentRequired })
+    }
+
+    public func resolveAuthorizeUri(optionId: String? = nil) -> String? {
+        if isGlobalOAuthConsentRequired {
+            let trimmed = (oauthAuthorizeUri ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let target: CloudTriggerOption? = {
+            if let optionId, !optionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return options.first(where: { $0.id == optionId && $0.oauthConsentRequired })
+            }
+            return options.first(where: { $0.oauthConsentRequired })
+        }()
+        let trimmed = (target?.oauthAuthorizeUri ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func clearingOneTimeAuthorizeUri(optionId: String? = nil) -> CloudTriggerAuthState {
+        if isGlobalOAuthConsentRequired || (optionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return CloudTriggerAuthState(
+                options: options.map { opt in
+                    var copy = opt
+                    copy.oauthAuthorizeUri = nil
+                    return copy
+                },
+                oauthConsentRequired: oauthConsentRequired,
+                oauthAuthorizeUri: nil
+            )
+        }
+        return CloudTriggerAuthState(
+            options: options.map { opt in
+                var copy = opt
+                if copy.id == optionId {
+                    copy.oauthAuthorizeUri = nil
+                }
+                return copy
+            },
+            oauthConsentRequired: oauthConsentRequired,
+            oauthAuthorizeUri: nil
+        )
+    }
+
+    public static func credentialExpiryStatus(
+        for automations: [AutomationItem],
+        now: Date = Date()
+    ) -> TriggerCredentialExpiryStatus {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        var expiringSoon = false
+        for item in automations {
+            guard let expiresAt = item.credentialExpirationTimeEpochMs, expiresAt > 0 else { continue }
+            let remaining = expiresAt - nowMs
+            if remaining <= 0 {
+                return .expired
+            }
+            if remaining <= credentialExpiringSoonWindowMs {
+                expiringSoon = true
+            }
+        }
+        return expiringSoon ? .expiringSoon : .none
+    }
+}
+
+/// Decoded response from `RenewTriggerCredentials`.
+public struct CloudTriggerRenewCredentialsResult: Codable, Sendable, Equatable {
+    public var renewedCount: Int
+    public var triggerCount: Int
+    public var agentCredentialExpireTimeEpochMs: Int64?
+    public var agentCredentialRefreshRequired: Bool
+
+    public init(
+        renewedCount: Int = 0,
+        triggerCount: Int = 0,
+        agentCredentialExpireTimeEpochMs: Int64? = nil,
+        agentCredentialRefreshRequired: Bool = false
+    ) {
+        self.renewedCount = renewedCount
+        self.triggerCount = triggerCount
+        self.agentCredentialExpireTimeEpochMs = agentCredentialExpireTimeEpochMs
+        self.agentCredentialRefreshRequired = agentCredentialRefreshRequired
+    }
+}
+
+/// Strict validator for Google OAuth offline consent URLs returned by `ListTriggerOptions`.
+/// Mirrors Antigravity Browser's exact check: `https:` + `accounts.google.com` + empty userinfo.
+public enum CloudTriggerOAuthValidator: Sendable {
+    private static let allowedHost = "accounts.google.com"
+
+    public static func validateAuthorizeURL(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return nil }
+        for scalar in candidate.unicodeScalars {
+            if scalar.value <= 0x20 || scalar.value == 0x7F {
+                return nil
+            }
+        }
+        guard candidate.lowercased().hasPrefix("https://") else { return nil }
+        let afterScheme = candidate.dropFirst(8)
+        let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+        let authority = String(afterScheme[..<authorityEnd])
+        guard !authority.isEmpty, !authority.contains("@"), !authority.contains("\\") else { return nil }
+        if let colon = authority.firstIndex(of: ":") {
+            let port = String(authority[authority.index(after: colon)...])
+            guard port == "443" else { return nil }
+            let host = String(authority[..<colon])
+            guard host.caseInsensitiveCompare(allowedHost) == .orderedSame else { return nil }
+        } else {
+            guard authority.caseInsensitiveCompare(allowedHost) == .orderedSame else { return nil }
+        }
+        guard let comps = URLComponents(string: candidate),
+              comps.scheme?.caseInsensitiveCompare("https") == .orderedSame,
+              comps.host?.caseInsensitiveCompare(allowedHost) == .orderedSame,
+              (comps.user ?? "").isEmpty,
+              (comps.password ?? "").isEmpty,
+              comps.port == nil || comps.port == 443,
+              let url = comps.url else {
+            return nil
+        }
+        return url
+    }
+
+    public static func redactedForLogs(_ raw: String?) -> String {
+        guard let url = validateAuthorizeURL(raw),
+              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "<invalid-oauth-uri>"
+        }
+        comps.query = nil
+        comps.fragment = nil
+        return comps.string ?? "https://accounts.google.com"
     }
 }
 

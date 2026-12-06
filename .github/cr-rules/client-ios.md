@@ -33,9 +33,14 @@ You are reviewing Swift 6 / iOS 18 client changes. Report ONLY concrete, reachab
 ### `CLI-IOS-007` — Silent `try?` Swallowing Live Write RPCs (`P1`)
 - Under `apps/ios/Packages/AntigravityData/Sources/AntigravityData/Store/`, flag `try? await` on mutating RPC calls that silently leave optimistic local state diverged from the host; require `performLiveCapabilityWrite(...)` or explicit rollback error handling.
 
-### `CLI-IOS-008` — Presentation Races & Accessibility Regressions (`P2`)
-- Flag dismissing a sheet/alert and immediately presenting another without waiting for the dismiss completion callback.
-- Flag interactive controls missing `accessibilityLabel` or fixed-height text containers that clip under Dynamic Type.
+### `CLI-IOS-008` — Modal Presentation / Root-Teardown Races & Accessibility (`P1`/`P2`)
+- (`P1`) Flag `.sheet` / `.fullScreenCover` / `.popover` callbacks that synchronously mutate external state (e.g., auth/pairing flags) causing an ancestor `if`/`else` root switch or `NavigationStack` teardown before `onDismiss` completes — this can orphan a UIKit `UITransitionView` touch-blocking layer.
+- (`P1`) Flag multiple sibling `.sheet(isPresented:)` modifiers chained on the same view (use a single `.sheet(item:onDismiss:)` enum) or dismissing one modal and immediately presenting another without awaiting `onDismiss`.
+- (`P2`) Flag interactive controls missing `accessibilityLabel` or fixed-height text containers that clip under Dynamic Type.
+
+### `CLI-IOS-009` — UI Frame-Budget & Hot-Path Allocations (`P1`/`P2`)
+- (`P1`) Flag synchronous Base64/`UIImage(data:)` decoding, `NSRegularExpression` compilation, or full-array sorting/filtering inside SwiftUI `body` or per-row builders on scrolling/streaming views without caching or off-main preparation.
+- (`P1`) Flag animated dynamic `.blur(radius:)` or dynamic `.shadow(color:)` opacity changes on dragged/scrolling surfaces (prefer constant-layer opacity fading or draw-phase transforms) and high-frequency `TimelineView` loops lacking `accessibilityReduceMotion` guards.
 
 ## Do-Not-Report List (Strict Noise Suppression)
 Do NOT report:

@@ -501,8 +501,10 @@ fun AddContextSheetScreen(
                     )
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
-                    WorkspaceFileSearchResult.empty
+                } catch (err: Throwable) {
+                    WorkspaceFileSearchResult(
+                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                    )
                 }
                 isSearchingLiveFiles = false
             }
@@ -603,6 +605,15 @@ fun AddContextSheetScreen(
                             modifier = Modifier
                                 .padding(horizontal = 4.dp)
                                 .testTag("ctx-workspace-unsupported-banner"),
+                        )
+                    } else if (!liveSearchResult.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = liveSearchResult.errorMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusError,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .testTag("ctx-workspace-error-banner"),
                         )
                     }
 
@@ -729,8 +740,8 @@ fun AddContextSheetScreen(
                                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(onClick = onToggle)
-                                            .testTag("context-candidate-${item.id}"),
+                                            .testTag("context-candidate-${item.id}")
+                                            .clickable(onClick = onToggle),
                                     )
                                 }
                             }

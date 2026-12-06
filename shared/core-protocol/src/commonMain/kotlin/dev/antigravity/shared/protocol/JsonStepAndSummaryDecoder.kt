@@ -248,13 +248,38 @@ public object JsonStepAndSummaryDecoder {
             null -> CortexStepStatus.fromJsonName(statusRaw)
             else -> CortexStepStatus.fromCascadeRunStatusCode(code)
         }
-        val summaryRequestedInteraction = obj.obj("requestedInteraction")?.let { reqInt ->
+        val waitingStepsArr = obj.arr("waitingSteps") ?: obj.arr("waiting_steps")
+        val requestedInteractionsArr = obj.arr("requestedInteractions") ?: obj.arr("requested_interactions")
+        val waitingStepEntry = waitingStepsArr?.firstNotNullOfOrNull { it as? JsonObject }
+            ?: obj.obj("waitingStep")
+            ?: obj.obj("waiting_step")
+            ?: obj.obj("latestWaitingStep")
+            ?: obj.obj("latest_waiting_step")
+        val hasWaitingStepCollection = (waitingStepsArr?.isNotEmpty() == true) ||
+            (requestedInteractionsArr?.isNotEmpty() == true) ||
+            waitingStepEntry != null ||
+            ((obj.int("waitingStepCount") ?: obj.int("waiting_step_count") ?: 0) > 0)
+        val rawRequestedInteractionObj = obj.obj("requestedInteraction")
+            ?: obj.obj("requested_interaction")
+            ?: requestedInteractionsArr?.firstNotNullOfOrNull { it as? JsonObject }
+            ?: waitingStepEntry?.obj("requestedInteraction")
+            ?: waitingStepEntry?.obj("requested_interaction")
+            ?: waitingStepEntry?.obj("step")?.obj("requestedInteraction")
+            ?: waitingStepEntry?.obj("step")?.obj("requested_interaction")
+        val summaryRequestedInteraction = rawRequestedInteractionObj?.let { reqInt ->
             decodeJsonRequestedInteraction(reqInt)
         }
         val hasExplicitWaitingFlag = obj.bool("waitingForUser") == true ||
+            obj.bool("waiting_for_user") == true ||
             obj.bool("hasPendingInteraction") == true ||
+            obj.bool("has_pending_interaction") == true ||
             obj.bool("needsUserAction") == true ||
+            obj.bool("needs_user_action") == true ||
+            obj.bool("needsInput") == true ||
+            obj.bool("needs_input") == true ||
             obj.bool("waitingForUserInput") == true ||
+            obj.bool("waiting_for_user_input") == true ||
+            hasWaitingStepCollection ||
             summaryRequestedInteraction != null
         if (hasExplicitWaitingFlag &&
             status != CortexStepStatus.ERROR &&

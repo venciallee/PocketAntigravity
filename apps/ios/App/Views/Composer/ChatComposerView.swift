@@ -74,7 +74,6 @@ public struct ChatComposerView: View {
     @State private var isStandaloneSlashPopupForced: Bool = false
     @State private var voiceEditHandoffHighlight: Bool = false
     @State private var voiceEditHandoffTask: Task<Void, Never>? = nil
-    @State private var isQueueInlineExpanded: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -363,8 +362,8 @@ public struct ChatComposerView: View {
         }
         if isMidTurnStreaming {
             return defaultMidTurnIsSteer
-                ? lang.t("Steer the agent or add a follow-up...", "输入引导指令或追问...")
-                : lang.t("Queue a follow-up or steer...", "输入排队追问或点击引导...")
+                ? lang.t("Steer the agent...", "输入引导指令...")
+                : lang.t("Queue a message...", "输入排队消息...")
         }
         return lang.t("Ask anything, @ to mention, / for actions", "输入任何问题，@ 引用上下文，/ 使用快捷指令")
     }
@@ -618,17 +617,11 @@ public struct ChatComposerView: View {
             if !isHomeComposer {
                 voiceManager.stopRecording()
             }
-            isQueueInlineExpanded = false
             if activeModalSheet == .queuedMessages {
                 activeModalSheet = nil
             }
         }
         .onChange(of: activeQueuedMessages.count) { _, newCount in
-            if newCount < 2 && isQueueInlineExpanded {
-                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                    isQueueInlineExpanded = false
-                }
-            }
             if newCount == 0 && activeModalSheet == .queuedMessages {
                 activeModalSheet = nil
             }
@@ -819,12 +812,16 @@ public struct ChatComposerView: View {
         #endif
     }
 
-    // MARK: - Queued Follow-Up Tray (Single-Row Collapsed + Inline Expand + Bottom Sheet)
+    // MARK: - Queued Follow-Up Dimmed Bubble (Native Liquid Glass Menu + Half-Screen Sheet)
 
     private func queuedPreviewText(for queued: QueuedMessageItem) -> String {
         let trimmed = queued.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             return trimmed.replacingOccurrences(of: "\n", with: " ")
+        }
+        let labels = queued.attachments.map(\.label).filter { !$0.isEmpty }
+        if !labels.isEmpty {
+            return labels.joined(separator: ", ")
         }
         let count = queued.attachments.count
         return count == 1
@@ -834,273 +831,134 @@ public struct ChatComposerView: View {
 
     @ViewBuilder
     private var queuedMessagesTray: some View {
-        if activeQueuedMessages.count == 1, let single = activeQueuedMessages.first {
-            queuedSingleRow(single)
-                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-        } else if activeQueuedMessages.count >= 2, let head = activeQueuedMessages.first {
-            VStack(spacing: 0) {
-                if isQueueInlineExpanded {
-                    // Expanded header inside unified card
-                    HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.statusWaiting)
-                            Text(lang.t("Queued · \(activeQueuedMessages.count)", "排队中 · \(activeQueuedMessages.count)"))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .monospacedDigit()
-                        }
+        if let head = activeQueuedMessages.first {
+            let isMultiple = activeQueuedMessages.count >= 2
+            let preview = queuedPreviewText(for: head)
 
-                        Spacer(minLength: 4)
+            HStack {
+                Spacer(minLength: 36)
 
+                VStack(alignment: .trailing, spacing: 0) {
+                    Menu {
                         Button {
                             AntigravityHaptics.selection()
                             openComposerSheet(.queuedMessages)
                         } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                                .frame(width: 28, height: 28)
-                                .background(AntigravityTheme.surfaceSubtleBox, in: Circle())
-                        }
-                        .buttonStyle(AntigravityTactileButtonStyle())
-                        .accessibilityLabel(lang.t("Open queued messages sheet", "弹窗查看全部排队消息"))
-                        .accessibilityIdentifier("btn-queued-open-sheet")
-
-                        Button {
-                            AntigravityHaptics.selection()
-                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                isQueueInlineExpanded = false
-                            }
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                                .frame(width: 28, height: 28)
-                                .background(AntigravityTheme.surfaceSubtleBox, in: Circle())
-                        }
-                        .buttonStyle(AntigravityTactileButtonStyle())
-                        .accessibilityLabel(lang.t("Collapse queued messages", "折叠排队消息"))
-                        .accessibilityIdentifier("btn-queued-toggle-expand")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-
-                    Divider()
-                        .overlay(AntigravityTheme.subtleDivider)
-
-                    if activeQueuedMessages.count <= 3 {
-                        expandedQueuedRowsList
-                    } else {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            expandedQueuedRowsList
-                        }
-                        .frame(height: 184)
-                    }
-                } else {
-                    // Collapsed single summary bar
-                    HStack(spacing: 10) {
-                        Button {
-                            AntigravityHaptics.selection()
-                            openComposerSheet(.queuedMessages)
-                        } label: {
-                            HStack(spacing: 8) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                    Text("\(activeQueuedMessages.count)")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .monospacedDigit()
-                                }
-                                .foregroundStyle(AntigravityTheme.statusWaiting)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(AntigravityTheme.statusWaiting.opacity(0.14), in: Capsule())
-
-                                Text(queuedPreviewText(for: head))
-                                    .font(.system(size: 13.5))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(
-                            lang.t(
-                                "\(activeQueuedMessages.count) queued messages. Tap to manage in sheet.",
-                                "\(activeQueuedMessages.count) 条排队消息，点击打开管理弹窗"
+                            Label(
+                                isMultiple
+                                    ? lang.t("View all \(activeQueuedMessages.count) queued", "查看全部 \(activeQueuedMessages.count) 条")
+                                    : lang.t("Show full message", "查看全文"),
+                                systemImage: "arrow.up.left.and.arrow.down.right"
                             )
-                        )
-                        .accessibilityIdentifier("btn-queued-open-sheet")
+                        }
+                        .accessibilityIdentifier("btn-queued-menu-show-all")
+
+                        Button {
+                            AntigravityHaptics.lightImpact()
+                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                store.steerOrSendQueuedMessage(id: head.id)
+                            }
+                        } label: {
+                            Label(
+                                isMultiple
+                                    ? (store.isCascadeStreaming
+                                        ? lang.t("Send next now", "立即引导下一条")
+                                        : lang.t("Send next now", "立即发送下一条"))
+                                    : (store.isCascadeStreaming
+                                        ? lang.t("Send now", "立即引导")
+                                        : lang.t("Send now", "立即发送")),
+                                systemImage: store.isCascadeStreaming ? "bolt.fill" : "return"
+                            )
+                        }
+                        .accessibilityIdentifier("btn-queued-menu-send-now")
 
                         Button {
                             AntigravityHaptics.selection()
+                            let targetId = isMultiple ? (activeQueuedMessages.last?.id ?? head.id) : head.id
+                            store.restoreQueuedMessageToComposer(id: targetId)
+                            isInputFocused = true
+                        } label: {
+                            Label(
+                                isMultiple
+                                    ? lang.t("Undo last queued", "撤回最近一条")
+                                    : lang.t("Undo send", "撤回编辑"),
+                                systemImage: "arrow.uturn.backward"
+                            )
+                        }
+                        .accessibilityIdentifier("btn-queued-menu-undo")
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            AntigravityHaptics.lightImpact()
+                            let idsToRemove = isMultiple ? activeQueuedMessages.map(\.id) : [head.id]
                             withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                isQueueInlineExpanded = true
+                                for id in idsToRemove {
+                                    store.removeQueuedMessage(id: id)
+                                }
                             }
                         } label: {
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                                .frame(width: 28, height: 28)
-                                .background(AntigravityTheme.surfaceSubtleBox, in: Circle())
+                            Label(
+                                isMultiple
+                                    ? lang.t("Clear all (\(activeQueuedMessages.count))", "清空全部 (\(activeQueuedMessages.count))")
+                                    : lang.t("Remove", "删除"),
+                                systemImage: "trash"
+                            )
                         }
-                        .buttonStyle(AntigravityTactileButtonStyle())
-                        .accessibilityLabel(lang.t("Expand queued messages inline", "原位展开排队消息"))
-                        .accessibilityIdentifier("btn-queued-toggle-expand")
+                        .accessibilityIdentifier("btn-queued-menu-delete")
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(preview)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+
+                            if isMultiple {
+                                Text("+\(activeQueuedMessages.count - 1)")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AntigravityTheme.inkMuted)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(AntigravityTheme.surfaceElevated.opacity(0.72), in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 42)
+                        .antigravitySurface(.floatingChrome, in: Capsule(), isInteractive: true)
+                        .opacity(0.86)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 46)
+                    .accessibilityLabel(
+                        isMultiple
+                            ? lang.t(
+                                "\(activeQueuedMessages.count) queued messages. \(preview). Tap for actions.",
+                                "\(activeQueuedMessages.count) 条排队消息：\(preview)，点击操作"
+                            )
+                            : lang.t(
+                                "Queued message: \(preview). Tap for actions.",
+                                "排队消息：\(preview)，点击操作"
+                            )
+                    )
+                    .accessibilityIdentifier("btn-queued-bubble")
+
+                    if isMultiple {
+                        Capsule()
+                            .fill(AntigravityTheme.surfaceCard.opacity(0.55))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(AntigravityTheme.cardBorder.opacity(0.55), lineWidth: 0.75)
+                            )
+                            .frame(width: 96, height: 5)
+                            .padding(.trailing, 18)
+                            .padding(.top, -1)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
-            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.bottom, 2)
         }
-    }
-
-    @ViewBuilder
-    private var expandedQueuedRowsList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(activeQueuedMessages.enumerated()), id: \.element.id) { idx, queued in
-                queuedCompactRow(queued, index: idx)
-                if idx < activeQueuedMessages.count - 1 {
-                    Divider()
-                        .overlay(AntigravityTheme.subtleDivider)
-                        .padding(.leading, 34)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func queuedSingleRow(_ queued: QueuedMessageItem) -> some View {
-        let preview = queuedPreviewText(for: queued)
-        HStack(spacing: 8) {
-            Button {
-                AntigravityHaptics.selection()
-                store.restoreQueuedMessageToComposer(id: queued.id)
-                isInputFocused = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
-                    Text(preview)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Edit queued message: \(preview)", "编辑排队消息：\(preview)"))
-            .accessibilityIdentifier("btn-edit-queued-\(queued.id)")
-
-            queuedRowTrailingActions(for: queued)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(minHeight: 46)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("composer-queued-row-\(queued.id)")
-    }
-
-    @ViewBuilder
-    private func queuedCompactRow(_ queued: QueuedMessageItem, index: Int) -> some View {
-        let preview = queuedPreviewText(for: queued)
-        HStack(spacing: 8) {
-            Button {
-                AntigravityHaptics.selection()
-                store.restoreQueuedMessageToComposer(id: queued.id)
-                isInputFocused = true
-            } label: {
-                HStack(spacing: 8) {
-                    Text("\(index + 1)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(index == 0 ? AntigravityTheme.statusWaiting : AntigravityTheme.inkMuted)
-                        .frame(width: 16, alignment: .center)
-                    Text(preview)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Edit queued message: \(preview)", "编辑排队消息：\(preview)"))
-            .accessibilityIdentifier("btn-edit-queued-\(queued.id)")
-
-            queuedRowTrailingActions(for: queued)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("composer-queued-row-\(queued.id)")
-    }
-
-    @ViewBuilder
-    private func queuedRowTrailingActions(for queued: QueuedMessageItem) -> some View {
-        Button {
-            AntigravityHaptics.lightImpact()
-            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                store.steerOrSendQueuedMessage(id: queued.id)
-            }
-        } label: {
-            HStack(spacing: 3.5) {
-                Image(systemName: store.isCascadeStreaming ? "bolt.fill" : "arrow.up")
-                    .font(.system(size: 10, weight: .bold))
-                Text(store.isCascadeStreaming ? lang.t("Steer", "引导") : lang.t("Send", "发送"))
-                    .font(.system(size: 11.5, weight: .semibold))
-            }
-            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-            .padding(.horizontal, 9.5)
-            .padding(.vertical, 5)
-            .background(AntigravityTheme.accentPeriwinkle.opacity(0.15), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.30), lineWidth: 0.75)
-            )
-        }
-        .buttonStyle(AntigravityTactileButtonStyle())
-        .accessibilityLabel(
-            store.isCascadeStreaming
-                ? lang.t("Steer agent with queued message", "用该消息立即引导代理")
-                : lang.t("Send queued message now", "立即发送该排队消息")
-        )
-        .accessibilityIdentifier("btn-steer-queued-\(queued.id)")
-
-        Button {
-            AntigravityHaptics.lightImpact()
-            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                store.removeQueuedMessage(id: queued.id)
-            }
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(AntigravityTactileButtonStyle())
-        .accessibilityLabel(lang.t("Remove queued message", "删除排队消息"))
-        .accessibilityIdentifier("btn-remove-queued-\(queued.id)")
     }
 
     private func openComposerSheet(_ sheet: ComposerModalSheet) {
@@ -1527,51 +1385,6 @@ public struct ChatComposerView: View {
             )
             .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-stop" : "composer-btn-mic")
 
-            // 3.5. Compact Mid-Turn Alternate Action Pill (appears inline inside toolbar only while streaming with draft)
-            let showInlineMidTurnAlternate = isMidTurnStreaming && canSendDraft && !isVoiceActive && !isSendBlocked
-            if showInlineMidTurnAlternate {
-                Button {
-                    AntigravityHaptics.lightImpact()
-                    submitMessage(
-                        deliveryStrategyOverride: defaultMidTurnIsSteer ? .whenIdle : .nextInvocation
-                    )
-                } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: defaultMidTurnIsSteer ? "clock" : "bolt.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text(defaultMidTurnIsSteer ? lang.t("Queue", "排队") : lang.t("Steer", "引导"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .foregroundStyle(defaultMidTurnIsSteer ? AntigravityTheme.inkSecondary : AntigravityTheme.accentPeriwinkle)
-                    .padding(.horizontal, 9.5)
-                    .frame(height: 34)
-                    .background(
-                        defaultMidTurnIsSteer
-                            ? AntigravityTheme.surfacePopover
-                            : AntigravityTheme.accentPeriwinkle.opacity(0.15),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                defaultMidTurnIsSteer
-                                    ? AntigravityTheme.cardBorder
-                                    : AntigravityTheme.accentPeriwinkle.opacity(0.32),
-                                lineWidth: 0.75
-                            )
-                    )
-                }
-                .buttonStyle(AntigravityTactileButtonStyle())
-                .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                .accessibilityLabel(
-                    defaultMidTurnIsSteer
-                        ? lang.t("Queue after current turn", "当前轮次完成后发送")
-                        : lang.t("Steer agent at next step", "在下一步推理前立即引导")
-                )
-                .accessibilityIdentifier(defaultMidTurnIsSteer ? "composer-btn-queue-now" : "composer-btn-steer-now")
-            }
-
             // 4. Right-2 Shared Anchor: `→` Send / `⚡` Steer / Stop stays 100% physically pinned (zero flicker!)
             Button {
                 if isVoiceActive {
@@ -1626,7 +1439,6 @@ public struct ChatComposerView: View {
             .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-send" : primaryActionAccessibilityId)
         }
         .animation(morphSpring, value: isVoiceActive)
-        .animation(AntigravityMotion.disclosure(reduceMotion: reduceMotion), value: isMidTurnStreaming && canSendDraft && !isVoiceActive && !isSendBlocked)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isVoiceActive ? "composer-voice-recording-bar" : "composer-idle-toolbar")
     }

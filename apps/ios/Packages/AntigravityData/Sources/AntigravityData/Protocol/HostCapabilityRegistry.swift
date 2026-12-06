@@ -154,7 +154,14 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     public var rpcMethods: [String] {
         switch self {
         case .jetboxSummaries: return ["JetboxSubscribeToSummaries"]
-        case .sidecarAutomations: return ["GetSidecars", "ManageSidecar", "GetSidecarEvents"]
+        case .sidecarAutomations:
+            return [
+                "GetSidecars",
+                "ManageSidecar",
+                "GetSidecarEvents",
+                "ListTriggerOptions",
+                "RenewTriggerCredentials"
+            ]
         case .conversationAnnotations: return ["UpdateConversationAnnotations", "DeleteCascadeTrajectory"]
         case .turnDiff: return ["GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
         case .gitVcs: return ["GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
@@ -186,7 +193,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         switch method {
         case "JetboxSubscribeToSummaries":
             return .jetboxSummaries
-        case "GetSidecars", "ManageSidecar", "GetSidecarEvents":
+        case "GetSidecars", "ManageSidecar", "GetSidecarEvents", "ListTriggerOptions", "RenewTriggerCredentials":
             return .sidecarAutomations
         case "UpdateConversationAnnotations", "DeleteCascadeTrajectory":
             return .conversationAnnotations

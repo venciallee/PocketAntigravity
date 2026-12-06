@@ -126,35 +126,38 @@ public class ReviewAndVcsStore(
         _state.update { it.copy(selectedArtifactPath = artifactPath) }
     }
 
+    @Throws(Throwable::class)
     public suspend fun refreshArtifacts(
         client: AntigravityKmpRpcClient?,
         cascadeId: String,
+        fallbackSteps: List<CascadeStep> = emptyList(),
     ): List<ArtifactSnapshot> {
-        if (client == null) return _state.value.artifacts
-        return try {
-            val fetched = client.getArtifactSnapshots(cascadeId)
-            if (fetched.isNotEmpty()) {
-                _state.update { prev ->
-                    val nextSelected = if (fetched.any { it.artifactPath == prev.selectedArtifactPath }) {
-                        prev.selectedArtifactPath
-                    } else {
-                        fetched.first().artifactPath
-                    }
-                    prev.copy(
-                        artifacts = fetched,
-                        selectedArtifactPath = nextSelected,
-                        lastCapabilityError = null,
-                    )
-                }
+        val remote = if (client != null) {
+            try {
+                client.getArtifactSnapshots(cascadeId)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // Cloud Direct and older hosts may not implement GetArtifactSnapshots; fall back to step artifacts.
+                emptyList()
             }
-            fetched
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Throwable) {
-            val msg = e.message ?: "Failed to refresh artifacts"
-            recordCapabilityError(msg)
-            _state.value.artifacts
+        } else {
+            emptyList()
         }
+        val merged = ArtifactSnapshot.mergeUserVisible(remote = remote, steps = fallbackSteps)
+        _state.update { prev ->
+            val nextSelected = when {
+                merged.any { it.artifactPath == prev.selectedArtifactPath } -> prev.selectedArtifactPath
+                merged.isNotEmpty() -> merged.first().artifactPath
+                else -> ""
+            }
+            prev.copy(
+                artifacts = merged,
+                selectedArtifactPath = nextSelected,
+                lastCapabilityError = null,
+            )
+        }
+        return merged
     }
 
     public fun addPlanComment(
@@ -221,6 +224,12 @@ public class ReviewAndVcsStore(
     public fun resetForConversation() {
         _state.update { prev ->
             prev.copy(
+                artifacts = emptyList(),
+                selectedArtifactPath = "",
+                planChanges = emptyList(),
+                planComments = emptyList(),
+                planCommentsSentCount = 0,
+                planProceeded = false,
                 diffs = emptyList(),
                 selectedDiffTurn = 0,
                 selectedDiffFileIndex = 0,

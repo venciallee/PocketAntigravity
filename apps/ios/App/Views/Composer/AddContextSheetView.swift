@@ -60,7 +60,7 @@ public struct AddContextSheetView: View {
         case files
         case folder
 
-        var candidateCategory: ContextCandidateCategory {
+        var candidateCategory: ContextCategory {
             switch self {
             case .files: return .files
             case .folder: return .folder
@@ -703,6 +703,23 @@ public struct AddContextSheetView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .accessibilityIdentifier("ctx-workspace-unsupported-banner")
+            } else if let errorMsg = liveSearchResult.errorMessage, !errorMsg.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.statusError)
+                    Text(errorMsg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .accessibilityIdentifier("ctx-workspace-error-banner")
             }
 
             ScrollView {

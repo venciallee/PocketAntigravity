@@ -8129,8 +8129,24 @@ class CoreDomainStoreTest {
                 "User bubble for failed local draft must hydrate from disk instead of rendering blank screen",
             )
 
-            // Calling syncSteps for a local cas-* draft must return cached steps rather than emptyList()
-            val syncedDraftSteps = coordinator2.chatStore.syncSteps(client = null, cascadeId = draftId)
+            // Calling syncSteps for a local cas-* draft must return cached steps rather than emptyList() without network calls
+            val failingClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "inst-offline-draft",
+                    hostname = "dev-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:18992",
+                    isOnline = false,
+                ),
+                csrfToken = "csrf-unused",
+                httpClientOverride = HttpClient(
+                    MockEngine {
+                        respond("{}", HttpStatusCode.InternalServerError)
+                    },
+                ),
+            )
+            val syncedDraftSteps = coordinator2.chatStore.syncSteps(client = failingClient, cascadeId = draftId)
+            failingClient.close()
             assertTrue(
                 syncedDraftSteps.any { it.userInput == "Audit offline retry flow" },
                 "syncSteps on cas-* draft must load persisted steps from disk",
@@ -9394,6 +9410,7 @@ class CoreDomainStoreTest {
 
             val engine = MockEngine { request ->
                 val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
                 when {
                     url.contains("ApiService/ListInstances") -> {
                         val code = relayStatusCode.value
@@ -9424,11 +9441,17 @@ class CoreDomainStoreTest {
                         )
                     }
                     url.contains("ApiService/ProxyCommand") -> {
-                        if (connectDone && url.contains("GetWorkspaceInfos")) {
+                        if (connectDone && body.contains("GetWorkspaceInfos")) {
                             proxyWorkspaceCallsAfterConnect += 1
                         }
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            else -> "{}"
+                        }
+                        val b64 = ByteString.of(*payload.encodeToByteArray()).base64()
                         respond(
-                            content = """[1,"{}"]""",
+                            content = """["$b64",[["content-type","application/json"]]]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )

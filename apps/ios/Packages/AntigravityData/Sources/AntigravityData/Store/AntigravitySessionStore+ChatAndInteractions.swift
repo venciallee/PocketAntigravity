@@ -97,7 +97,8 @@ extension AntigravitySessionStore {
     public func sendCurrentDraft(
         bypassStreamingQueue: Bool = false,
         skipUpgradeWait: Bool = false,
-        deliveryStrategyOverride: MessageDeliveryStrategy? = nil
+        deliveryStrategyOverride: MessageDeliveryStrategy? = nil,
+        clientMessageIdOverride: String? = nil
     ) -> Bool {
         let trimmed = composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let workflowPrefix = composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -320,7 +321,13 @@ extension AntigravitySessionStore {
             baselineMaxStepIndex + 1,
             (currentSteps.map(\.stepIndex).max() ?? -1) + 1
         )
-        let clientMessageId = "msg-\(UUID().uuidString.lowercased())"
+        let clientMessageId: String = {
+            if let explicit = clientMessageIdOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !explicit.isEmpty {
+                return explicit
+            }
+            return "msg-\(UUID().uuidString.lowercased())"
+        }()
         let normalizedPrompt = Self.normalizeOptimisticPrompt(messageBody)
         stepLoadErrorText = nil
         lastFailedSendByCascadeId.removeValue(forKey: activeCascadeId)
@@ -614,7 +621,8 @@ extension AntigravitySessionStore {
                         instanceUuidOverride: summaryOriginUuid,
                         isOptimisticDraft: isOptimistic,
                         localProjectId: summaryLocalProjId,
-                        deliveryStrategy: resolvedDeliveryStrategy
+                        deliveryStrategy: resolvedDeliveryStrategy,
+                        clientMessageId: outboxEntry.clientMessageId
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if let self, !resolvedId.isEmpty && resolvedId != targetCascadeId {
@@ -686,7 +694,8 @@ extension AntigravitySessionStore {
                                 deliveryStrategy: resolvedDeliveryStrategy,
                                 errorMessage: formatted,
                                 attemptCount: 0,
-                                failedAt: Date()
+                                failedAt: Date(),
+                                clientMessageId: clientMessageId
                             )
                             self.lastFailedSendByCascadeId[targetCascadeId] = failedRecord
                             await storeRef.saveFailedSend(failedRecord)
@@ -1023,7 +1032,8 @@ extension AntigravitySessionStore {
                             deliveryStrategy: resolvedDeliveryStrategy,
                             errorMessage: formatted,
                             attemptCount: 0,
-                            failedAt: Date()
+                            failedAt: Date(),
+                            clientMessageId: clientMessageId
                         )
                         self.lastFailedSendByCascadeId[targetCascadeId] = failedRecord
                         await storeRef.saveFailedSend(failedRecord)
@@ -1089,7 +1099,8 @@ extension AntigravitySessionStore {
             sendCurrentDraft(
                 bypassStreamingQueue: true,
                 skipUpgradeWait: true,
-                deliveryStrategyOverride: failed.deliveryStrategy == .unspecified ? nil : failed.deliveryStrategy
+                deliveryStrategyOverride: failed.deliveryStrategy == .unspecified ? nil : failed.deliveryStrategy,
+                clientMessageIdOverride: failed.clientMessageId
             )
             composerDraftText = preservedDraft
             composerAttachments = preservedAttachments
@@ -1282,7 +1293,8 @@ extension AntigravitySessionStore {
                 deliveryStrategy: failed.deliveryStrategy,
                 errorMessage: failed.errorMessage,
                 attemptCount: failed.attemptCount,
-                failedAt: failed.failedAt
+                failedAt: failed.failedAt,
+                clientMessageId: failed.clientMessageId
             )
             lastFailedSendByCascadeId[newId] = migratedFailed
             let storeRef = projectionStore
@@ -1519,7 +1531,8 @@ extension AntigravitySessionStore {
             targetCascadeId: String,
             messageBody: String,
             reason: String,
-            attempts: Int
+            attempts: Int,
+            clientMessageId: String? = nil
         ) async {
             await projectionStore.removeOutboxEntry(id: entry.id)
             let queuedStepIdx = stepsByCascadeId[targetCascadeId]?
@@ -1540,7 +1553,8 @@ extension AntigravitySessionStore {
                 deliveryStrategy: entry.deliveryStrategy,
                 errorMessage: reason,
                 attemptCount: attempts,
-                failedAt: Date()
+                failedAt: Date(),
+                clientMessageId: clientMessageId ?? entry.clientMessageId
             )
             await projectionStore.saveFailedSend(failedRecord)
             let remainingCount = await projectionStore.loadPendingOutbox().count
@@ -1655,6 +1669,13 @@ extension AntigravitySessionStore {
             }()
             let entryAttachments = entry.attachments
 
+            let stableReplayClientMessageId: String = {
+                if let explicit = entry.clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !explicit.isEmpty {
+                    return explicit
+                }
+                return "msg-\(entry.id.uuidString.lowercased())"
+            }()
             let isOptimistic = entry.isOptimisticDraft
                 || targetCascadeId.isEmpty
                 || (targetCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(targetCascadeId))
@@ -1672,20 +1693,53 @@ extension AntigravitySessionStore {
             if !alreadyCommittedOnServer,
                !isOptimistic,
                entry.wasDispatchedOnline,
-               !summaryIsCloud,
                let baseline = entryBaseline,
                !targetCascadeId.isEmpty,
-               !targetCascadeId.hasPrefix("cas-"),
-               let clientRef = rpcClient {
-                let probeSteps = (try? await clientRef.fetchTrajectoryStepsProtobuf(
-                    cascadeId: targetCascadeId,
-                    startIndex: max(0, baseline + 1),
-                    endIndex: baseline + 16,
-                    instanceUuidOverride: summaryOriginUuid,
-                    allowCrossHostFailover: false,
-                    allowNonCriticalRepair: false,
-                    repairUnknownSteps: false
-                )) ?? []
+               !targetCascadeId.hasPrefix("cas-") {
+                let probeSteps: [CascadeStep]
+                if let engine = kmpEngine {
+                    let knownCount = max(baseline + 1, confirmedServerSteps(for: targetCascadeId).count)
+                    probeSteps = (try? await engine.forceSyncSteps(
+                        cascadeId: targetCascadeId,
+                        knownStepCount: knownCount,
+                        isCloud: summaryIsCloud,
+                        instanceUuidOverride: summaryOriginUuid
+                    )) ?? []
+                } else if let clientRef = rpcClient {
+                    if !summaryIsCloud {
+                        do {
+                            probeSteps = try await clientRef.fetchTrajectoryStepsProtobuf(
+                                cascadeId: targetCascadeId,
+                                startIndex: max(0, baseline + 1),
+                                endIndex: baseline + 16,
+                                instanceUuidOverride: summaryOriginUuid,
+                                allowCrossHostFailover: false,
+                                allowNonCriticalRepair: false,
+                                repairUnknownSteps: false
+                            )
+                        } catch {
+                            let existingConfirmed = confirmedServerSteps(for: targetCascadeId)
+                            probeSteps = (try? await clientRef.fetchAllTrajectorySteps(
+                                cascadeId: targetCascadeId,
+                                knownStepCount: max(baseline + 1, existingConfirmed.count),
+                                isCloud: summaryIsCloud,
+                                instanceUuidOverride: summaryOriginUuid,
+                                existingSteps: existingConfirmed
+                            )) ?? []
+                        }
+                    } else {
+                        let existingConfirmed = confirmedServerSteps(for: targetCascadeId)
+                        probeSteps = (try? await clientRef.fetchAllTrajectorySteps(
+                            cascadeId: targetCascadeId,
+                            knownStepCount: max(baseline + 1, existingConfirmed.count),
+                            isCloud: summaryIsCloud,
+                            instanceUuidOverride: summaryOriginUuid,
+                            existingSteps: existingConfirmed
+                        )) ?? []
+                    }
+                } else {
+                    probeSteps = []
+                }
                 if probeSteps.contains(where: { step in
                     step.stepIndex > baseline
                         && step.type == .userInput
@@ -1715,7 +1769,8 @@ extension AntigravitySessionStore {
                         instanceUuidOverride: summaryOriginUuid,
                         isOptimisticDraft: isOptimistic,
                         localProjectId: summaryLocalProjId,
-                        deliveryStrategy: entry.deliveryStrategy
+                        deliveryStrategy: entry.deliveryStrategy,
+                        clientMessageId: stableReplayClientMessageId
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if !resolvedId.isEmpty && resolvedId != targetCascadeId {
@@ -1736,7 +1791,8 @@ extension AntigravitySessionStore {
                             targetCascadeId: targetCascadeId,
                             messageBody: messageBody,
                             reason: formatted,
-                            attempts: entry.retryCount + 1
+                            attempts: entry.retryCount + 1,
+                            clientMessageId: stableReplayClientMessageId
                         )
                         continue
                     }
@@ -1789,7 +1845,7 @@ extension AntigravitySessionStore {
                             permissionPreset: replayPreset,
                             instanceUuidOverride: summaryOriginUuid,
                             deliveryStrategy: entry.deliveryStrategy,
-                            clientMessageId: entry.clientMessageId
+                            clientMessageId: stableReplayClientMessageId
                         )
                     }
                 }
@@ -1846,6 +1902,8 @@ extension AntigravitySessionStore {
                     updated.retryCount = nextAttempt
                     updated.nextRetryAt = nextRetryAt
                     updated.lastErrorMessage = formatted
+                    updated.clientMessageId = stableReplayClientMessageId
+                    updated.wasDispatchedOnline = true
                     await projectionStore.updateOutboxEntry(updated)
                     retryingOutboxByCascadeId[targetCascadeId] = KmpOutboxRetryInfo(
                         cascadeId: targetCascadeId,
@@ -1862,7 +1920,8 @@ extension AntigravitySessionStore {
                         targetCascadeId: targetCascadeId,
                         messageBody: messageBody,
                         reason: formatted,
-                        attempts: nextAttempt
+                        attempts: nextAttempt,
+                        clientMessageId: stableReplayClientMessageId
                     )
                 }
             }
@@ -1912,7 +1971,8 @@ extension AntigravitySessionStore {
                     deliveryStrategy: entry.deliveryStrategy,
                     errorMessage: reason,
                     attemptCount: max(entry.retryCount, maxRetries),
-                    failedAt: now
+                    failedAt: now,
+                    clientMessageId: entry.clientMessageId
                 )
                 await projectionStore.saveFailedSend(promoted)
                 failedMap[entry.cascadeId] = promoted
@@ -2189,6 +2249,7 @@ extension AntigravitySessionStore {
         decision: InteractionDecision
     ) {
         lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
+        stepConfirmedWaitingCascadeIds.remove(activeCascadeId)
         guard var steps = stepsByCascadeId[activeCascadeId],
               let idx = steps.firstIndex(where: { $0.stepIndex == stepIndex }) else {
             return
@@ -2495,56 +2556,36 @@ extension AntigravitySessionStore {
     }
 
     public func refreshConversationOverview() async {
+        guard !isVerificationMode else { return }
         let cid = activeCascadeId
-        let steps = activeSteps
+        if !cid.isEmpty {
+            await loadLiveArtifactsAndDiffs(for: cid)
+        }
+        let steps = cid.isEmpty ? activeSteps : (stepsByCascadeId[cid] ?? activeSteps)
+        let diffs = effectiveLiveTurnDiffs
+        let visibleArtifacts = ArtifactSnapshot.mergeUserVisible(remote: activeArtifacts, steps: steps)
+        activeArtifacts = visibleArtifacts
+        harvestEmbedResources(from: visibleArtifacts)
 
-        // Extract local fallback overview from live steps & diffs so Overview always works offline or live
-        var extractedSubagents: [SubagentPayload] = []
         var extractedPRs: [GitHubPullRequestInfo] = []
-        var extractedDocs: [String] = []
         var seenPrKeys: Set<String> = []
         for step in steps {
-            if let sub = step.subagent {
-                extractedSubagents.append(sub)
-            }
             if let resp = step.plannerResponse?.response {
                 for pr in AntigravityMarkdownParser.extractGitHubPRLinks(from: resp) where seenPrKeys.insert(pr.canonicalKey).inserted {
                     extractedPRs.append(resolvedPullRequest(pr))
                 }
             }
-            for ref in step.plannerResponse?.referencedFiles ?? [] {
-                if !extractedDocs.contains(ref) { extractedDocs.append(ref) }
-            }
-        }
-
-        if let client = rpcClient, !cid.isEmpty, (hasPairedBackend || isLiveBackendConnected) {
-            if let remote = try? await client.fetchConversationOverview(cascadeId: cid) {
-                var merged = remote
-                merged.artifacts = activeArtifacts
-                if merged.subagents.isEmpty { merged.subagents = extractedSubagents }
-                if merged.pullRequests.isEmpty {
-                    merged.pullRequests = extractedPRs
-                } else {
-                    merged.pullRequests = merged.pullRequests.map { resolvedPullRequest($0) }
-                }
-                if merged.modifiedFiles.isEmpty { merged.modifiedFiles = activeTurnDiffs.map(\.filePath) }
-                if merged.reviewAdditions == 0 { merged.reviewAdditions = activeTurnDiffs.reduce(0) { $0 + $1.additions } }
-                if merged.reviewDeletions == 0 { merged.reviewDeletions = activeTurnDiffs.reduce(0) { $0 + $1.deletions } }
-                conversationOverview = merged
-                resolveGitHubPullRequests(merged.pullRequests, forceRefresh: true)
-                return
-            }
         }
 
         conversationOverview = ConversationOverviewSnapshot(
-            reviewAdditions: activeTurnDiffs.reduce(0) { $0 + $1.additions },
-            reviewDeletions: activeTurnDiffs.reduce(0) { $0 + $1.deletions },
-            modifiedFiles: activeTurnDiffs.map(\.filePath),
-            subagents: extractedSubagents,
-            backgroundTasks: conversationOverview.backgroundTasks,
-            goals: conversationOverview.goals,
-            artifacts: activeArtifacts,
-            documentLinks: extractedDocs,
+            reviewAdditions: diffs.reduce(0) { $0 + max(0, $1.additions) },
+            reviewDeletions: diffs.reduce(0) { $0 + max(0, $1.deletions) },
+            modifiedFiles: diffs.map(\.filePath),
+            subagents: [],
+            backgroundTasks: [],
+            goals: [],
+            artifacts: visibleArtifacts,
+            documentLinks: [],
             pullRequests: extractedPRs
         )
         resolveGitHubPullRequests(extractedPRs, forceRefresh: true)

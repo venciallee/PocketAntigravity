@@ -27,12 +27,48 @@ internal struct MarkdownAgentEmbedCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
-    @State private var resolved: ResolvedEmbedResource? = nil
-    @State private var isLoading: Bool = false
+    @State private var resolved: ResolvedEmbedResource?
+    @State private var isLoading: Bool
     @State private var webViewHeight: CGFloat = 260
     @State private var showFullScreenSheet: Bool = false
     @State private var showSourceCode: Bool = false
     @State private var didCopyPath: Bool = false
+
+    init(
+        src: String,
+        explicitTitle: String?,
+        kind: MarkdownEmbedKind,
+        isStreamingIncomplete: Bool,
+        store: AntigravitySessionStore?
+    ) {
+        self.src = src
+        self.explicitTitle = explicitTitle
+        self.kind = kind
+        self.isStreamingIncomplete = isStreamingIncomplete
+        self.store = store
+
+        let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let initialResolved: ResolvedEmbedResource? = {
+            guard !isStreamingIncomplete, !trimmed.isEmpty else { return nil }
+            if let cached = store?.cachedEmbedResource(for: trimmed) {
+                return cached
+            }
+            if lower.hasPrefix("data:") {
+                return ResolvedEmbedResource.decodeDataURI(trimmed)
+            }
+            if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+                return ResolvedEmbedResource(
+                    uri: trimmed,
+                    mimeType: ResolvedEmbedResource.inferredMimeType(for: trimmed),
+                    source: .directNetwork
+                )
+            }
+            return nil
+        }()
+        self._resolved = State(initialValue: initialResolved)
+        self._isLoading = State(initialValue: !isStreamingIncomplete && !trimmed.isEmpty && initialResolved == nil)
+    }
 
     private var displayTitle: String {
         AntigravityMarkdownParser.humanReadableEmbedTitle(src: src, explicitTitle: explicitTitle)
@@ -196,7 +232,11 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #endif
             } else if let res = resolved, res.isImage, let data = res.binaryData {
                 #if canImport(UIKit)
-                if let uiImage = UIImage(data: data) {
+                if let uiImage = AntigravityImageCache.thumbnail(
+                    cacheKey: "embed-img:\(src):\(data.count)",
+                    binaryData: data,
+                    maxPixelSide: 960
+                ) {
                     Image(uiImage: uiImage)
                         .resizable()
                         .scaledToFit()
@@ -329,6 +369,11 @@ internal struct MarkdownAgentEmbedCardView: View {
     private func loadEmbedResource() async {
         if let cached = store?.cachedEmbedResource(for: src) {
             resolved = cached
+            isLoading = false
+            return
+        }
+        if resolved != nil {
+            isLoading = false
             return
         }
         isLoading = true

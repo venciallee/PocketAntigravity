@@ -43,6 +43,138 @@ public data class ArtifactSnapshot(
     public val rawKindName: String? = null,
 ) {
     public val id: String get() = artifactPath
+
+    public val isUserVisibleArtifact: Boolean
+        get() = userFacing && !isInternalOrUploadedPath(artifactPath)
+
+    public companion object {
+        /**
+         * Returns `true` for user-uploaded attachments (`.user_uploaded/`, `uploaded_media_*`)
+         * and internal agent scratch/log/metadata files that must never surface as user-facing
+         * artifacts or Implementation Plans.
+         */
+        public fun isInternalOrUploadedPath(path: String): Boolean {
+            val normalized = ResolvedEmbedResource.normalizePath(path).trim().lowercase()
+            if (normalized.isEmpty()) return true
+            if (normalized.contains("/.user_uploaded/") ||
+                normalized.contains("/.system_generated/") ||
+                normalized.contains("/scratch/")
+            ) {
+                return true
+            }
+            val base = normalized.trimEnd('/').substringAfterLast('/')
+            if (base.isEmpty()) return true
+            if (base.startsWith("uploaded_media_") || base.startsWith(".")) return true
+            if (base == "transcript.jsonl" ||
+                base == "transcript_full.jsonl" ||
+                base.endsWith(".metadata.json") ||
+                base.endsWith(".resolved")
+            ) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Infers [ArtifactKind] from a path without misclassifying arbitrary extensionless files
+         * (such as `uploaded_media_0_*`) as [ArtifactKind.IMPLEMENTATION_PLAN].
+         */
+        public fun inferKindFromPath(path: String): Pair<ArtifactKind, String?> {
+            val lower = path.lowercase()
+            val base = lower.trimEnd('/').substringAfterLast('/')
+            val dotIdx = base.lastIndexOf('.')
+            val ext = if (dotIdx in 1 until base.lastIndex) base.substring(dotIdx + 1) else ""
+            val category = ResolvedEmbedResource.fileCategory(path)
+            return when {
+                category == EmbedFileCategory.PDF -> ArtifactKind.PDF_DOCUMENT to null
+                lower.endsWith(".ipynb") -> ArtifactKind.JUPYTER_NOTEBOOK to null
+                category == EmbedFileCategory.IMAGE -> ArtifactKind.IMAGE_ASSET to null
+                category == EmbedFileCategory.VIDEO -> ArtifactKind.VIDEO_ASSET to null
+                category == EmbedFileCategory.HTML -> ArtifactKind.GENERATIVE_UI_HTML to null
+                lower.endsWith(".url.json") -> ArtifactKind.URL_BOOKMARK to null
+                lower.contains("walkthrough") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->
+                    ArtifactKind.WALKTHROUGH to null
+                lower.contains("task") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->
+                    ArtifactKind.TASK_LIST to null
+                ext == "md" || ext == "markdown" || ext == "txt" ->
+                    ArtifactKind.IMPLEMENTATION_PLAN to null
+                ext.isEmpty() && lower.contains("plan") ->
+                    ArtifactKind.IMPLEMENTATION_PLAN to null
+                else -> ArtifactKind.UNKNOWN to ext.uppercase().takeIf { it.isNotEmpty() }
+            }
+        }
+
+        /**
+         * Synthesizes user-visible artifacts from trajectory steps (`codeAction` with `isArtifactFile`)
+         * so Cloud Direct and hosts without `GetArtifactSnapshots` still surface real conversation artifacts.
+         */
+        public fun synthesizeFromSteps(steps: List<CascadeStep>): List<ArtifactSnapshot> {
+            val orderedKeys = mutableListOf<String>()
+            val byKey = LinkedHashMap<String, ArtifactSnapshot>()
+            for (step in steps) {
+                val ca = step.codeAction ?: continue
+                if (!ca.isArtifactFile || !ca.hasResolvedFilePath) continue
+                val path = ca.targetFileUri.trim()
+                if (path.isEmpty() || isInternalOrUploadedPath(path)) continue
+                val key = ResolvedEmbedResource.normalizePath(path).lowercase()
+                if (key.isEmpty()) continue
+                val (kind, rawKindName) = inferKindFromPath(path)
+                val base = ResolvedEmbedResource.normalizePath(path).trimEnd('/').substringAfterLast('/')
+                val title = base.ifBlank { path }
+                val existing = byKey[key]
+                val nextContent = ca.fileContent?.takeIf { it.isNotBlank() } ?: existing?.content.orEmpty()
+                val nextSummary = ca.description.takeIf { it.isNotBlank() } ?: existing?.summary.orEmpty()
+                if (existing == null) {
+                    orderedKeys.add(key)
+                }
+                byKey[key] = ArtifactSnapshot(
+                    artifactPath = path,
+                    title = title,
+                    summary = nextSummary,
+                    kind = kind,
+                    content = nextContent,
+                    requestFeedback = existing?.requestFeedback ?: false,
+                    userFacing = true,
+                    version = (existing?.version ?: 0) + 1,
+                    rawKindName = rawKindName,
+                )
+            }
+            return orderedKeys.mapNotNull { byKey[it] }
+        }
+
+        /**
+         * Merges remote `GetArtifactSnapshots` results with step-synthesized artifacts,
+         * excluding internal/uploaded files and preserving non-empty content.
+         */
+        public fun mergeUserVisible(
+            remote: List<ArtifactSnapshot>,
+            steps: List<CascadeStep>,
+        ): List<ArtifactSnapshot> {
+            val orderedKeys = mutableListOf<String>()
+            val byKey = LinkedHashMap<String, ArtifactSnapshot>()
+            fun upsert(item: ArtifactSnapshot) {
+                if (!item.isUserVisibleArtifact) return
+                val key = ResolvedEmbedResource.normalizePath(item.artifactPath).lowercase()
+                if (key.isEmpty()) return
+                val existing = byKey[key]
+                if (existing == null) {
+                    orderedKeys.add(key)
+                    byKey[key] = item
+                } else {
+                    byKey[key] = existing.copy(
+                        title = item.title.ifBlank { existing.title },
+                        summary = item.summary.ifBlank { existing.summary },
+                        content = item.content.ifBlank { existing.content },
+                        requestFeedback = existing.requestFeedback || item.requestFeedback,
+                        version = maxOf(existing.version, item.version),
+                    )
+                }
+            }
+            for (snap in remote) upsert(snap)
+            for (snap in synthesizeFromSteps(steps)) upsert(snap)
+            return orderedKeys.mapNotNull { byKey[it] }
+        }
+    }
 }
 
 @Serializable(with = EmbedResourceSourceSerializer::class)

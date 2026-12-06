@@ -40,6 +40,8 @@ public struct AutomationsViewController: View {
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var quickPromptText: String = ""
     @State private var isPausedResumed: Bool = false
@@ -133,6 +135,19 @@ public struct AutomationsViewController: View {
                 Task {
                     await store.refreshAutomations(silent: !store.automations.isEmpty)
                 }
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard isLiveMode, newPhase == .active else { return }
+            store.handleForegroundReturnForCloudTriggerOAuth()
+        }
+        .task(id: store.cloudTriggerAuthNotice) {
+            guard let notice = store.cloudTriggerAuthNotice,
+                  !notice.isEmpty,
+                  !store.cloudTriggerAuthNoticeIsError else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled && store.cloudTriggerAuthNotice == notice {
+                store.clearCloudTriggerAuthNotice()
             }
         }
         .sheet(isPresented: $isShowingEditorSheet) {
@@ -625,6 +640,19 @@ public struct AutomationsViewController: View {
             automationErrorBanner(err)
         }
 
+        if let notice = store.cloudTriggerAuthNotice, !notice.isEmpty {
+            cloudTriggerAuthNoticeBanner(notice, isError: store.cloudTriggerAuthNoticeIsError)
+        }
+
+        if store.cloudTriggerAuthState.needsOAuthConsent(for: store.automations) {
+            cloudTriggerOAuthConsentBanner
+        } else {
+            let expiry = CloudTriggerAuthState.credentialExpiryStatus(for: store.automations)
+            if expiry != .none {
+                cloudTriggerCredentialExpiryBanner(status: expiry)
+            }
+        }
+
         if store.automations.isEmpty {
             if !store.hasPairedBackend && !store.isLiveBackendConnected {
                 VStack(alignment: .leading, spacing: 12) {
@@ -992,6 +1020,220 @@ public struct AutomationsViewController: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(accentColor.opacity(0.32), lineWidth: 1)
         )
+    }
+
+    private func localizedCloudTriggerNotice(_ raw: String) -> String {
+        switch raw {
+        case "Refreshed credentials for all automations.":
+            return lang.t(
+                "Refreshed credentials for all automations.",
+                "已刷新全部自动化任务的凭证。"
+            )
+        case "Account connection was not completed.":
+            return lang.t(
+                "Account connection was not completed.",
+                "账号关联尚未完成。"
+            )
+        case "Failed to refresh credentials":
+            return lang.t(
+                "Failed to refresh credentials",
+                "刷新凭证失败。"
+            )
+        case "OAuth authorization URL is not available for remote automations.":
+            return lang.t(
+                "OAuth authorization URL is not available for remote automations.",
+                "当前无法获取云端自动化授权链接，请稍后重试或在网页端完成关联。"
+            )
+        default:
+            return raw
+        }
+    }
+
+    private var cloudTriggerOAuthConsentBanner: some View {
+        let pendingNames = store.cloudTriggerAuthState.pendingOptionNames(for: store.automations)
+        let message: String = {
+            if !pendingNames.isEmpty {
+                let enNames = pendingNames.joined(separator: ", ")
+                let zhNames = pendingNames.joined(separator: "、")
+                return lang.t(
+                    "Connect an account for \(enNames) so the agent can run automations while you're offline.",
+                    "关联 \(zhNames) 账号，以便在你离线时运行云端自动化任务。"
+                )
+            }
+            return lang.t(
+                "Connect an account so the agent can run automations while you're offline.",
+                "关联账号，以便在你离线时运行云端自动化任务。"
+            )
+        }()
+        let isBusy = store.isAuthorizingCloudTriggers
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.statusWaiting)
+
+            Text(message)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                Task {
+                    if let url = await store.beginCloudTriggerOAuthAuthorization() {
+                        openURL(url)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(AntigravityTheme.textPrimary)
+                    }
+                    Text(
+                        isBusy
+                            ? lang.t("Refreshing…", "正在关联…")
+                            : lang.t("Connect", "关联")
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                }
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background(Capsule().fill(AntigravityTheme.surfaceBadge))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            .accessibilityIdentifier("btn-cloud-trigger-oauth-connect")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(AntigravityTheme.statusWaiting.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AntigravityTheme.statusWaiting.opacity(0.28), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("banner-cloud-trigger-oauth-consent")
+    }
+
+    private func cloudTriggerCredentialExpiryBanner(status: TriggerCredentialExpiryStatus) -> some View {
+        let isExpired = (status == .expired)
+        let accent = isExpired ? AntigravityTheme.statusError : AntigravityTheme.statusWaiting
+        let message = isExpired
+            ? lang.t(
+                "Credentials for one or more automations have expired.",
+                "一个或多个云端自动化任务的凭证已过期。"
+            )
+            : lang.t(
+                "Credentials for one or more automations expire in less than a week.",
+                "一个或多个云端自动化任务的凭证将在一周内过期。"
+            )
+        let isBusy = store.isRenewingTriggerCredentials
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(accent)
+
+            Text(message)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                Task { await store.renewAllCloudTriggerCredentials() }
+            } label: {
+                HStack(spacing: 6) {
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(AntigravityTheme.textPrimary)
+                    }
+                    Text(
+                        isBusy
+                            ? lang.t("Refreshing…", "刷新中…")
+                            : lang.t("Refresh", "刷新凭证")
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                }
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background(Capsule().fill(AntigravityTheme.surfaceBadge))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            .accessibilityIdentifier("btn-cloud-trigger-renew-credentials")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(accent.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(accent.opacity(0.28), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("banner-cloud-trigger-credential-expiry")
+    }
+
+    private func cloudTriggerAuthNoticeBanner(_ notice: String, isError: Bool) -> some View {
+        let isSuccess = notice == "Refreshed credentials for all automations."
+        let accent: Color = isError
+            ? AntigravityTheme.statusError
+            : (isSuccess ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting)
+        let icon = isError
+            ? "exclamationmark.triangle.fill"
+            : (isSuccess ? "checkmark.circle.fill" : "info.circle.fill")
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(accent)
+
+            Text(localizedCloudTriggerNotice(notice))
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                store.clearCloudTriggerAuthNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textMuted)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(accent.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(accent.opacity(0.28), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("banner-cloud-trigger-auth-notice")
     }
 
     /// Antigravity Web-aligned trailing card controls:

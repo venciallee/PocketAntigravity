@@ -10,6 +10,9 @@ import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
+import dev.antigravity.shared.model.CloudTriggerAuthState
+import dev.antigravity.shared.model.CloudTriggerOption
+import dev.antigravity.shared.model.CloudTriggerRenewCredentialsResult
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
@@ -3281,10 +3284,12 @@ public class AntigravityKmpRpcClient(
             if (isShortBoundedProbe && !isInstanceUnregistered) throw e
             val isHttp404 = e is AntigravityRpcError.HttpError && e.statusCode == 404
             val isTrajectoryNotFound = ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)
-            // Never cross-window failover `SendUserCascadeMessage` / `StartCascade` on ambiguous
-            // 502/503/504/transport errors where the primary Desktop host may already have accepted
-            // the write; only failover when the Relay explicitly rejected routing (`instance unregistered`).
-            val shouldFailover = !isTrajectoryNotFound && if (isHeavyInteractiveWrite) {
+            // Never cross-window failover non-idempotent write RPCs (`SendUserCascadeMessage`, `StartCascade`,
+            // `HandleCascadeUserInteraction`) on ambiguous 502/503/504/transport errors where the primary
+            // Desktop host may already have accepted the write; only failover when the Relay explicitly
+            // rejected routing (`instance unregistered`).
+            val isNonIdempotentWrite = isHeavyInteractiveWrite || method == "HandleCascadeUserInteraction"
+            val shouldFailover = !isTrajectoryNotFound && if (isNonIdempotentWrite) {
                 isInstanceUnregistered
             } else {
                 isInstanceUnregistered ||
@@ -3370,6 +3375,12 @@ public class AntigravityKmpRpcClient(
                 put("cascadeId", body["cascadeId"] ?: JsonPrimitive(""))
                 (body["backend"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backend", it) }
                 (body["backendType"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backendType", it) }
+                (body["deliveryStrategy"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() && it != "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED" }
+                    ?.let { put("deliveryStrategy", it) }
+                (body["clientMessageId"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { put("clientMessageId", it) }
                 val rawItems = (body["items"] as? JsonArray) ?: buildJsonArray {
                     val fallbackText = (body["userResponse"] as? JsonPrimitive)?.contentOrNull
                     if (!fallbackText.isNullOrEmpty()) add(buildJsonObject { put("text", fallbackText) })
@@ -9622,11 +9633,7 @@ public class AntigravityKmpRpcClient(
             .resolveForRuntime(isRemote = isRemoteCloud)
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
-                "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
-            } else {
-                null
-            }
+            ?: "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + inline media + @file/@folder/@code scope items + model override directly
@@ -13690,6 +13697,172 @@ public class AntigravityKmpRpcClient(
                 put("action", SidecarManageAction.RESTART.wireValue)
             },
             instanceUuidOverride = relayUuid,
+        )
+    }
+
+    /**
+     * Queries available Cloud Automation (Remote Trigger) options and offline Google OAuth consent state
+     * via 1-hop Direct OnePlatform `JetskiRemoteAgentProxyService/ListTriggerOptions` (falling back to
+     * Desktop `LanguageServerService/ListTriggerOptions` when Direct OnePlatform is unavailable).
+     *
+     * Security: Never logs `oauthAuthorizeUri` (which may carry one-time OAuth `state` parameters).
+     */
+    @Throws(Throwable::class)
+    public suspend fun listCloudTriggerOptions(agentId: String? = null): CloudTriggerAuthState {
+        val startMs = currentTimeMillis()
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            !stateMutex.withLock { directOnePlatformCloudUnsupported || "ListTriggerOptions" in unsupportedDirectOnePlatformMethods }
+        ) {
+            val reqBytes = DirectOnePlatformCodec.encodeListTriggerOptionsRequest(agentId = agentId)
+            when (
+                val directRes = callDirectOnePlatformUnary(
+                    rpcMethod = "ListTriggerOptions",
+                    requestBody = reqBytes,
+                    perCallTimeoutMs = 8_000L,
+                )
+            ) {
+                is DirectOnePlatformUnaryResult.Ok -> {
+                    val decoded = DirectOnePlatformCodec.decodeListTriggerOptionsResponse(directRes.payload)
+                    logStepSyncDiag(
+                        "CloudTriggerOptions(directCloud) OK options=${decoded.options.size} " +
+                            "consentRequired=${decoded.oauthConsentRequired} t=${currentTimeMillis() - startMs}ms"
+                    )
+                    return decoded
+                }
+                is DirectOnePlatformUnaryResult.NotFound -> {
+                    stateMutex.withLock { unsupportedDirectOnePlatformMethods.add("ListTriggerOptions") }
+                }
+                is DirectOnePlatformUnaryResult.Unavailable -> Unit
+            }
+        }
+
+        val canQueryDesktop = channel != RemoteConnectionChannel.CLOUD_RELAY ||
+            selectReachableRelayUuid(null, allowCrossHostFailover = true) != null
+        if (!canQueryDesktop) {
+            return CloudTriggerAuthState()
+        }
+
+        val res = try {
+            callUnaryJson(
+                method = "ListTriggerOptions",
+                body = buildJsonObject {
+                    put("backend", "BACKEND_TYPE_REMOTE_AICODE")
+                    agentId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("agentId", it) }
+                },
+                perCallTimeoutMs = 8_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (e is AntigravityRpcError.Unauthorized) throw e
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e) ||
+                ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+            ) {
+                return CloudTriggerAuthState()
+            }
+            throw e
+        }
+        return decodeTriggerOptionsJson(res)
+    }
+
+    /**
+     * Renews credentials for active Cloud Automations via 1-hop Direct OnePlatform
+     * `JetskiRemoteAgentProxyService/RenewTriggerCredentials` (with Desktop `LanguageServerService` fallback).
+     */
+    @Throws(Throwable::class)
+    public suspend fun renewCloudTriggerCredentials(
+        triggerIds: List<String> = emptyList(),
+        agentId: String? = null,
+    ): CloudTriggerRenewCredentialsResult {
+        val startMs = currentTimeMillis()
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            !stateMutex.withLock { directOnePlatformCloudUnsupported || "RenewTriggerCredentials" in unsupportedDirectOnePlatformMethods }
+        ) {
+            val reqBytes = DirectOnePlatformCodec.encodeRenewTriggerCredentialsRequest(
+                triggerIds = triggerIds,
+                agentId = agentId,
+            )
+            when (
+                val directRes = callDirectOnePlatformUnary(
+                    rpcMethod = "RenewTriggerCredentials",
+                    requestBody = reqBytes,
+                    perCallTimeoutMs = 15_000L,
+                )
+            ) {
+                is DirectOnePlatformUnaryResult.Ok -> {
+                    val decoded = DirectOnePlatformCodec.decodeRenewTriggerCredentialsResponse(directRes.payload)
+                    logStepSyncDiag(
+                        "CloudTriggerRenew(directCloud) OK renewed=${decoded.renewedCount}/${decoded.triggerCount} " +
+                            "t=${currentTimeMillis() - startMs}ms"
+                    )
+                    return decoded
+                }
+                is DirectOnePlatformUnaryResult.NotFound -> {
+                    throw AntigravityRpcError.HttpError(404, directRes.detail)
+                }
+                is DirectOnePlatformUnaryResult.Unavailable -> Unit
+            }
+        }
+
+        val res = callUnaryJson(
+            method = "RenewTriggerCredentials",
+            body = buildJsonObject {
+                put("backend", "BACKEND_TYPE_REMOTE_AICODE")
+                if (triggerIds.isNotEmpty()) {
+                    put(
+                        "triggerIds",
+                        buildJsonArray {
+                            for (id in triggerIds) {
+                                val clean = DirectOnePlatformCodec.stripCloudTriggerPrefix(id).trim()
+                                if (clean.isNotEmpty()) add(JsonPrimitive(clean))
+                            }
+                        },
+                    )
+                }
+                agentId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("agentId", it) }
+            },
+            perCallTimeoutMs = 15_000L,
+        )
+        val renewed = ((res["renewedCount"] ?: res["renewed_count"]) as? JsonPrimitive)?.intOrNull ?: 0
+        val total = ((res["triggerCount"] ?: res["trigger_count"]) as? JsonPrimitive)?.intOrNull ?: 0
+        val refreshReq = ((res["agentCredentialRefreshRequired"] ?: res["agent_credential_refresh_required"]) as? JsonPrimitive)
+            ?.booleanOrNull == true
+        return CloudTriggerRenewCredentialsResult(
+            renewedCount = renewed,
+            triggerCount = total,
+            agentCredentialRefreshRequired = refreshReq,
+        )
+    }
+
+    private fun decodeTriggerOptionsJson(obj: JsonObject): CloudTriggerAuthState {
+        val rawOptions = (obj["options"] ?: obj["triggerOptions"] ?: obj["trigger_options"]) as? JsonArray
+        val options = rawOptions?.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val id = (o["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (id.isEmpty()) return@mapNotNull null
+            val displayName = ((o["displayName"] ?: o["display_name"]) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val description = (o["description"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val catRaw = (o["category"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val category = catRaw.toIntOrNull() ?: if (catRaw.contains("EVENT", ignoreCase = true)) 2 else 1
+            val optConsent = ((o["oauthConsentRequired"] ?: o["oauth_consent_required"]) as? JsonPrimitive)?.booleanOrNull == true
+            val optUri = ((o["oauthAuthorizeUri"] ?: o["oauth_authorize_uri"]) as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            CloudTriggerOption(
+                id = id,
+                displayName = displayName.ifEmpty { id },
+                description = description,
+                category = category,
+                oauthConsentRequired = optConsent,
+                oauthAuthorizeUri = if (optConsent) optUri else null,
+            )
+        }.orEmpty()
+        val consent = ((obj["oauthConsentRequired"] ?: obj["oauth_consent_required"]) as? JsonPrimitive)?.booleanOrNull == true
+        val uri = ((obj["oauthAuthorizeUri"] ?: obj["oauth_authorize_uri"]) as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        return CloudTriggerAuthState(
+            options = options,
+            oauthConsentRequired = consent,
+            oauthAuthorizeUri = if (consent) uri else null,
         )
     }
 

@@ -26,14 +26,16 @@ You are reviewing Kotlin Multiplatform (`shared/`), Swift-KMP bridge (`apps/ios/
 - Flag broad `catch (e: Exception)` or `catch (t: Throwable)` inside `suspend` blocks that fail to rethrow `CancellationException`.
 
 ### `CLI-AND-002` — Main Thread Blocking & ANR Hazards (`P0`/`P1`)
-- Flag `runBlocking` on UI/main threads, synchronous `SharedPreferences.commit()`, or disk/network I/O on `Dispatchers.Main`.
+- Flag `runBlocking` on UI/main threads, synchronous `SharedPreferences.commit()`, synchronous `AppGraph.init` / uncached `SharedPreferences` reads during `Application.onCreate` / Frame 0, `CookieManager` reads in Compose click/submit callbacks, synchronous `BitmapFactory`/Base64 decoding in composition, or disk/network I/O on `Dispatchers.Main`.
 
 ### `CLI-AND-003` — Context Leaks & Flow Lifecycle Collection (`P1`)
 - Flag static/singleton references to `Activity` or `View` `Context`.
 - Flag UI `Flow` collection without `repeatOnLifecycle` / `collectAsStateWithLifecycle`.
 
-### `CLI-AND-004` — Jetpack Compose Side Effects & Hot-Path Recomposition (`P1`/`P2`)
+### `CLI-AND-004` — Jetpack Compose Side Effects, Route Overlays & Recomposition (`P1`/`P2`)
 - Flag side effects (network/storage writes) executed directly inside Composable body instead of `LaunchedEffect` / `SideEffect`.
+- Flag `LaunchedEffect` or callback route transitions (e.g., onboarding/pairing to home) that fail to dismiss sibling overlay/dialog states, leaving stale touch-blocking modals over the destination screen.
+- Flag layout-phase `.offset { ... }` animations for continuous drag/scroll gestures (use `graphicsLayer`), heterogeneous `LazyColumn` `items(...)` missing `contentType`, per-frame `Regex(...)` / `Brush` / unmemoized collection allocations inside parsers or Composable hot paths.
 
 ### `CLI-AND-005` — Process Death & Binder Limits (`P1`)
 - Flag large lists/payloads put into `Bundle` / `Intent` (`TransactionTooLargeException`) or critical flow state missing `SavedStateHandle`.

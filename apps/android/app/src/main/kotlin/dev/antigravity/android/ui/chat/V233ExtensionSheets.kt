@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,35 +86,72 @@ import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.ArtifactSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.FilePatchDiff
 import kotlinx.coroutines.launch
 
 /**
- * v2.33 Conversation Overview Sheet surfacing Goals, Subagents (with Stop), Background Tasks
- * (with Cancel), Changed Files, and linked GitHub Pull Requests.
+ * Streamlined Conversation Overview Sheet aligned with Antigravity Browser:
+ * surfaces only real conversation data on demand — Changed Files, user-visible Artifacts,
+ * and linked GitHub Pull Requests — with a clean empty state when none are present.
  */
 @Composable
 fun ConversationOverviewSheet(
     coordinator: AntigravityCoreCoordinator,
     onDismiss: () -> Unit,
     onOpenDiffReview: () -> Unit = {},
-    onOpenPlanReview: () -> Unit = {},
     onOpenFileDiff: (filePath: String) -> Unit = {},
+    onOpenArtifact: (artifact: ArtifactSnapshot) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
     val uriHandler = LocalUriHandler.current
     val orchState by coordinator.orchestrationStore.state.collectAsState()
+    val reviewState by coordinator.reviewStore.state.collectAsState()
     val chatState by coordinator.chatState.collectAsState()
-    val scope = rememberCoroutineScope()
     val overview = orchState.overview
-    val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
+    val activeCascadeId = chatState.activeCascadeId.ifBlank {
+        if (coordinator.isVerificationMode) "cas-rate-limiter" else ""
+    }
+
+    var isRefreshing by remember(activeCascadeId) { mutableStateOf(false) }
 
     LaunchedEffect(activeCascadeId) {
-        if (!coordinator.isVerificationMode && chatState.activeCascadeId.isNotBlank()) {
-            runCatching { coordinator.refreshConversationOverview(activeCascadeId) }
+        if (!coordinator.isVerificationMode && activeCascadeId.isNotBlank()) {
+            isRefreshing = true
+            try {
+                runCatching { coordinator.refreshConversationOverview(activeCascadeId) }
+            } finally {
+                isRefreshing = false
+            }
         }
     }
+
+    val diffs = remember(reviewState.diffs, chatState.activeSteps, coordinator.isVerificationMode) {
+        if (reviewState.diffs.isNotEmpty() || coordinator.isVerificationMode) {
+            reviewState.diffs
+        } else {
+            FilePatchDiff.synthesizeFromSteps(chatState.activeSteps)
+        }
+    }
+    val changedFilePaths = remember(diffs, overview.modifiedFiles) {
+        if (diffs.isNotEmpty()) diffs.map { it.filePath } else overview.modifiedFiles
+    }
+    val totalAdditions = remember(diffs, overview.totalAdditions) {
+        val sum = diffs.sumOf { it.additions.coerceAtLeast(0) }
+        if (sum > 0) sum else overview.totalAdditions.coerceAtLeast(0)
+    }
+    val totalDeletions = remember(diffs, overview.totalDeletions) {
+        val sum = diffs.sumOf { it.deletions.coerceAtLeast(0) }
+        if (sum > 0) sum else overview.totalDeletions.coerceAtLeast(0)
+    }
+    val visibleArtifacts = remember(reviewState.artifacts, overview.artifacts) {
+        val primary = reviewState.artifacts.filter { it.isUserVisibleArtifact }
+        if (primary.isNotEmpty()) primary else overview.artifacts.filter { it.isUserVisibleArtifact }
+    }
+    val linkedPrs = overview.linkedPullRequests
+    val hasAnyContent = changedFilePaths.isNotEmpty() || visibleArtifacts.isNotEmpty() || linkedPrs.isNotEmpty()
 
     Surface(
         modifier = modifier
@@ -162,394 +201,304 @@ fun ConversationOverviewSheet(
 
             HorizontalDivider(color = colors.subtleDivider)
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Review & Diffs Summary Card
-                AntigravitySurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(14.dp),
+            if (!hasAnyContent && isRefreshing) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Description,
-                                contentDescription = null,
-                                tint = colors.accentPeriwinkle,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = tr(
-                                    "Review & Diffs (${overview.changedFilesCount} files)",
-                                    "审查与差异（${overview.changedFilesCount} 个文件）",
-                                ),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkReading,
-                            )
-                        }
-                        DiffCounterBadge(
-                            additions = overview.totalAdditions,
-                            deletions = overview.totalDeletions,
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accentPeriwinkle,
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                onDismiss()
-                                onOpenDiffReview()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentPeriwinkle,
-                                contentColor = colors.inkOnPrimaryCta,
-                            ),
-                        ) {
-                            Text(tr("Diff Review", "代码审查"), style = MaterialTheme.typography.labelLarge)
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                onDismiss()
-                                onOpenPlanReview()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 44.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = colors.surfaceElevated,
-                                contentColor = colors.inkReading,
-                            ),
-                        ) {
-                            Text(tr("Plan Review", "计划审查"), style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-
-                // Goals
-                if (overview.goals.isNotEmpty()) {
-                    AntigravitySurfaceCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(14.dp),
-                    ) {
-                        SectionHeaderLabel(title = tr("GOALS", "目标"), count = overview.goals.size)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            overview.goals.forEach { goal ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (goal.isCompleted) {
-                                            Icons.Rounded.CheckCircle
-                                        } else {
-                                            Icons.Rounded.RadioButtonUnchecked
-                                        },
-                                        contentDescription = null,
-                                        tint = if (goal.isCompleted) colors.statusDone else colors.accentPeriwinkle,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = goal.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                        color = colors.inkReading,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Subagents with Stop action
-                AntigravitySurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    SectionHeaderLabel(title = tr("SUBAGENTS", "子智能体"), count = overview.activeSubagents.size)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (overview.activeSubagents.isEmpty()) {
                         Text(
-                            text = tr("No active subagents spawned in this conversation.", "此对话中暂无活跃的子智能体。"),
+                            text = tr("Loading overview…", "正在加载对话概览…"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkSecondary,
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            overview.activeSubagents.forEach { sub ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.surfaceElevated,
-                                ) {
-                                    Row(
+                    }
+                }
+            } else if (!hasAnyContent) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp)
+                        .testTag("overview-empty-state"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(34.dp),
+                        )
+                        Text(
+                            text = tr("Nothing to review yet", "暂无可概览内容"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                        )
+                        Text(
+                            text = tr(
+                                "Changed files, artifacts, and linked pull requests from this conversation will appear here.",
+                                "当前对话中修改的文件、生成的产物和关联的 Pull Request 会显示在这里。",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Changed Files Card (only when there are real changes)
+                    if (changedFilePaths.isNotEmpty()) {
+                        AntigravitySurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                SectionHeaderLabel(
+                                    title = tr("CHANGED FILES", "变更文件"),
+                                    count = changedFilePaths.size,
+                                )
+                                if (totalAdditions > 0 || totalDeletions > 0) {
+                                    DiffCounterBadge(
+                                        additions = totalAdditions,
+                                        deletions = totalDeletions,
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                changedFilePaths.forEach { filePath ->
+                                    val matchingDiff = diffs.firstOrNull { it.filePath == filePath }
+                                    val displayPath = FilePatchDiff.cleanDisplayFilePath(filePath)
+                                    Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .clickable {
+                                                onDismiss()
+                                                onOpenFileDiff(filePath)
+                                            },
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = colors.surfaceElevated,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Groups,
-                                            contentDescription = null,
-                                            tint = colors.accentPeriwinkle,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Text(
-                                                    text = sub.role,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = colors.inkReading,
-                                                )
-                                                Text(
-                                                    text = sub.status.displayBadgeText,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.statusColorFor(sub.status),
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            AntigravityFileIcon(
+                                                path = filePath,
+                                                size = 18.dp,
+                                            )
+                                            Text(
+                                                text = displayPath,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.5.sp,
+                                                ),
+                                                color = colors.inkLabel,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (matchingDiff != null && (matchingDiff.additions > 0 || matchingDiff.deletions > 0)) {
+                                                DiffCounterBadge(
+                                                    additions = matchingDiff.additions,
+                                                    deletions = matchingDiff.deletions,
                                                 )
                                             }
-                                            if (sub.summary.isNotBlank()) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = null,
+                                                tint = colors.inkMuted,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenDiffReview()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 42.dp)
+                                    .testTag("btn-overview-open-diff-review"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accentPeriwinkle,
+                                    contentColor = colors.inkOnPrimaryCta,
+                                ),
+                            ) {
+                                Text(
+                                    text = tr("View All Changed Files", "查看全部变更文件"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+
+                    // Artifacts Card (only user-visible artifacts; opens RichArtifactViewerSheet)
+                    if (visibleArtifacts.isNotEmpty()) {
+                        AntigravitySurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp),
+                        ) {
+                            SectionHeaderLabel(
+                                title = tr("ARTIFACTS", "产物"),
+                                count = visibleArtifacts.size,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                visibleArtifacts.forEach { artifact ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                coordinator.reviewStore.selectArtifact(artifact.artifactPath)
+                                                onDismiss()
+                                                onOpenArtifact(artifact)
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.surfaceElevated,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            AntigravityFileIcon(
+                                                path = artifact.artifactPath,
+                                                size = 18.dp,
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = sub.summary,
-                                                    style = MaterialTheme.typography.bodySmall,
+                                                    text = artifact.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = colors.inkReading,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = FilePatchDiff.cleanDisplayFilePath(artifact.artifactPath),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                    ),
                                                     color = colors.inkSecondary,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                        }
-                                        if (sub.status == CortexStepStatus.IN_PROGRESS || sub.status == CortexStepStatus.WAITING) {
-                                            TextButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        val client = coordinator.connectionStore.activeClient()
-                                                        coordinator.orchestrationStore.stopSubagent(
-                                                            client = client,
-                                                            cascadeId = activeCascadeId,
-                                                            subagentId = sub.subagentId,
-                                                        )
-                                                    }
-                                                },
-                                                modifier = Modifier.testTag("btn-stop-subagent-${sub.subagentId}"),
-                                            ) {
-                                                Text(tr("Stop", "停止"), color = colors.statusError)
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = null,
+                                                tint = colors.inkMuted,
+                                                modifier = Modifier.size(15.dp),
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Background Tasks with Cancel action
-                AntigravitySurfaceCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    SectionHeaderLabel(title = tr("BACKGROUND TASKS", "后台任务"), count = overview.backgroundTasks.size)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (overview.backgroundTasks.isEmpty()) {
-                        Text(
-                            text = tr("No background shell or daemon tasks running.", "当前没有运行中的后台终端或守护任务。"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            overview.backgroundTasks.forEach { task ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.surfaceElevated,
-                                ) {
-                                    Row(
+                    // Linked Pull Requests
+                    if (linkedPrs.isNotEmpty()) {
+                        AntigravitySurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(14.dp),
+                        ) {
+                            SectionHeaderLabel(title = tr("PULL REQUESTS", "拉取请求"), count = linkedPrs.size)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                linkedPrs.forEach { rawPr ->
+                                    val pr = orchState.resolvedPullRequest(rawPr)
+                                    val state = pr.normalizedState
+                                    val dotColor = githubPrStateAccentColor(
+                                        normalizedState = state,
+                                        statusDone = colors.statusDone,
+                                        statusError = colors.statusError,
+                                        inkSecondary = colors.inkSecondary,
+                                    )
+                                    val subtitle = buildList {
+                                        if (state != "UNKNOWN") add(state)
+                                        if (pr.checksStatus.isNotBlank()) {
+                                            add(tr("Checks: ${pr.checksStatus}", "检查：${pr.checksStatus}"))
+                                        }
+                                    }.joinToString(" · ")
+                                    Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                coordinator.markPullRequestOpenedExternally(pr)
+                                                runCatching { uriHandler.openUri(pr.url) }
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.surfaceElevated,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Terminal,
-                                            contentDescription = null,
-                                            tint = colors.statusColorFor(task.status),
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = task.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.inkReading,
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            StatusDot(
+                                                color = dotColor,
+                                                size = 8.dp,
                                             )
-                                            Text(
-                                                text = "${task.commandOrKind} · ${task.elapsedLabel}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.inkSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (task.status == CortexStepStatus.IN_PROGRESS) {
-                                            TextButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        val client = coordinator.connectionStore.activeClient()
-                                                        coordinator.orchestrationStore.cancelBackgroundTask(
-                                                            client = client,
-                                                            cascadeId = activeCascadeId,
-                                                            taskId = task.id,
-                                                        )
-                                                    }
-                                                },
-                                                modifier = Modifier.testTag("btn-cancel-bg-task-${task.id}"),
-                                            ) {
-                                                Text(tr("Cancel", "取消"), color = colors.statusError)
-                                            }
-                                        } else {
-                                            Text(
-                                                text = task.status.displayBadgeText,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.inkMuted,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Changed Files
-                if (overview.modifiedFiles.isNotEmpty()) {
-                    AntigravitySurfaceCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(14.dp),
-                    ) {
-                        SectionHeaderLabel(title = tr("CHANGED FILES", "已变更文件"), count = overview.modifiedFiles.size)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            overview.modifiedFiles.forEach { filePath ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            onDismiss()
-                                            onOpenFileDiff(filePath)
-                                        }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AntigravityFileIcon(
-                                        path = filePath,
-                                        size = 18.dp,
-                                    )
-                                    Text(
-                                        text = filePath,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = colors.inkLabel,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Linked Pull Requests
-                if (overview.linkedPullRequests.isNotEmpty()) {
-                    AntigravitySurfaceCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(14.dp),
-                    ) {
-                        SectionHeaderLabel(title = tr("PULL REQUESTS", "拉取请求"), count = overview.linkedPullRequests.size)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            overview.linkedPullRequests.forEach { rawPr ->
-                                val pr = orchState.resolvedPullRequest(rawPr)
-                                val state = pr.normalizedState
-                                val dotColor = githubPrStateAccentColor(
-                                    normalizedState = state,
-                                    statusDone = colors.statusDone,
-                                    statusError = colors.statusError,
-                                    inkSecondary = colors.inkSecondary,
-                                )
-                                val subtitle = buildList {
-                                    if (state != "UNKNOWN") add(state)
-                                    if (pr.checksStatus.isNotBlank()) {
-                                        add(tr("Checks: ${pr.checksStatus}", "检查：${pr.checksStatus}"))
-                                    }
-                                }.joinToString(" · ")
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            coordinator.markPullRequestOpenedExternally(pr)
-                                            runCatching { uriHandler.openUri(pr.url) }
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.surfaceElevated,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        StatusDot(
-                                            color = dotColor,
-                                            size = 8.dp,
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "#${pr.number} ${pr.title}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (subtitle.isNotBlank()) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = subtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.inkSecondary,
+                                                    text = "#${pr.number} ${pr.title}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = colors.inkReading,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (subtitle.isNotBlank()) {
+                                                    Text(
+                                                        text = subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.inkSecondary,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

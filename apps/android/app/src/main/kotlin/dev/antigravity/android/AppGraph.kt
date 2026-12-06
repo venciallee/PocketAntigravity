@@ -2,6 +2,7 @@ package dev.antigravity.android
 
 import android.content.Context
 import android.webkit.WebSettings
+import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidLiveCookieProvider
 import dev.antigravity.android.core.platform.AndroidNetworkReachabilityMonitor
 import dev.antigravity.android.core.platform.AndroidPowerStateProvider
@@ -83,7 +84,9 @@ object AppGraph {
             }
             if (coordinatorInstance == null) {
                 val secrets = AndroidSecretStore(ctx).also { secretStoreInstance = it }
-                val prefs = AndroidPreferencesStore(ctx).also { preferencesStoreInstance = it }
+                val prefs = (preferencesStoreInstance ?: AndroidPreferencesStore(ctx).also {
+                    preferencesStoreInstance = it
+                })
                 val storage = AndroidProjectionStorage(ctx).also { projectionStorageInstance = it }
                 val network = AndroidNetworkReachabilityMonitor(ctx)
                 val power = AndroidPowerStateProvider(ctx)
@@ -98,6 +101,65 @@ object AppGraph {
                     scope = appScope,
                     liveCookieProvider = liveCookies,
                 )
+            }
+        }
+    }
+
+    /**
+     * Off-main-thread cold-start prewarm invoked from [AntigravityApplication.onCreate] so
+     * `SharedPreferences` XML loading, persisted JSON decoding, notification channel creation,
+     * and offline projection hydration never block Frame 0 on the main thread.
+     */
+    fun prewarmAsync(
+        context: Context,
+        onCoordinatorReady: ((AntigravityCoreCoordinator) -> Unit)? = null,
+    ) {
+        val ctx = context.applicationContext
+        if (appContext == null) {
+            appContext = ctx
+        }
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = synchronized(lock) {
+                    preferencesStoreInstance ?: AndroidPreferencesStore(ctx).also {
+                        preferencesStoreInstance = it
+                    }
+                }
+                prefs.prewarm()
+                // Also prewarm voice dictation SharedPreferences XML off the main thread.
+                runCatching {
+                    ctx.getSharedPreferences("antigravity_voice_prefs", Context.MODE_PRIVATE).all
+                }
+                init(ctx)
+                val coordinator = coordinatorInstance ?: return@launch
+                onCoordinatorReady?.invoke(coordinator)
+                try {
+                    AndroidLiveUpdateBuilder.ensureChannels(ctx)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort notification channel setup off the main startup thread.
+                }
+                try {
+                    coordinator.hydrateOfflineCache()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort offline cache hydration.
+                }
+                if (!coordinator.isVerificationMode) {
+                    try {
+                        coordinator.restoreSavedSession()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Handshake failure is reflected in ConnectionState; never crash startup.
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort off-main startup prewarm; synchronous fallback remains available.
             }
         }
     }

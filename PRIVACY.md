@@ -44,7 +44,7 @@ Every sensitive device permission is requested **just in time** and is optional 
 
 ## 4. Third-Party Services You Choose to Connect
 
-When you explicitly pair with **Google Cloud Relay (`antigravity.google.com`)** or sign in through the embedded sign-in flow, your device communicates directly with Google's infrastructure under [Google's Privacy Policy](https://policies.google.com/privacy). Pocket AGY strips non-authentication analytics/advertising cookies and retains only the minimal session authentication headers locally inside your device's encrypted Keystore/Keychain.
+When you explicitly pair with **Google Cloud Relay (`antigravity.google.com`)** or sign in through the embedded sign-in flow, your device communicates directly with Google's infrastructure under [Google's Privacy Policy](https://policies.google.com/privacy). Pocket AGY strips non-authentication analytics/advertising cookies and retains only the minimal session authentication headers locally inside your device's encrypted Keystore/Keychain. When you choose to authorize offline Cloud Automations ("Connect an account"), Pocket AGY strictly validates and opens Google's official consent URL (`https://accounts.google.com/...`) directly in your device's system browser; the OAuth callback is handled exclusively by Google's backend and Pocket AGY never intercepts, receives, or stores that OAuth token.
 
 When you use **Offline Demo Mode**, Pocket AGY loads deterministic local sample fixtures with **zero network activity**.
 
@@ -92,6 +92,7 @@ Material updates to this Privacy Policy will be committed directly to this docum
 
 ### 2. 本地存储与加密
 - 主机端点、CSRF 令牌、TLS 证书指纹及中继会话凭据均仅保存在本机硬件级加密存储中（Android 使用 Android Keystore + Tink AEAD 加密且关闭自动云备份 `allowBackup="false"`；iOS 使用系统 Keychain）。
+- 授权云端离线自动化任务时，应用仅对官方授权地址（`https://accounts.google.com/...`）执行严格白名单校验并在系统浏览器中打开，OAuth 回调由 Google 服务端直接完成，本应用不拦截、接收或保存该 OAuth 令牌。
 - 会话列表缓存、界面主题与语言偏好仅存于应用本地沙盒，不会上传至任何第三方服务器。
 
 ### 3. 权限用途说明

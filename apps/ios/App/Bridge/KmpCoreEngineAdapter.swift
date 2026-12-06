@@ -340,6 +340,44 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         localProjectId: String?,
         deliveryStrategy: AntigravityData.MessageDeliveryStrategy
     ) async throws -> AntigravityData.KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
+            deliveryStrategy: deliveryStrategy,
+            clientMessageId: nil
+        )
+    }
+
+    public func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [AntigravityData.ComposerAttachmentChip],
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AntigravityData.AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: AntigravityData.MessageDeliveryStrategy,
+        clientMessageId: String?
+    ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
@@ -363,7 +401,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 isOptimisticDraft: isOptimisticDraft,
                 localProjectId: localProjectId,
                 deliveryStrategy: kmpDelivery,
-                preserveDraftInput: false
+                preserveDraftInput: false,
+                clientMessageId: clientMessageId
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,
@@ -509,6 +548,30 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 return nil
             }
             return kmpItems.map(KmpModelConverters.toSwiftAutomation)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func listCloudTriggerOptions() async throws -> AntigravityData.CloudTriggerAuthState? {
+        do {
+            guard let kmpState = try await coordinator.listCloudTriggerOptions() else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftCloudTriggerAuthState(kmpState)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func renewCloudTriggerCredentials(
+        triggerIds: [String]
+    ) async throws -> AntigravityData.CloudTriggerRenewCredentialsResult? {
+        do {
+            guard let kmpResult = try await coordinator.renewCloudTriggerCredentials(triggerIds: triggerIds) else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftCloudTriggerRenewResult(kmpResult)
         } catch {
             throw KmpModelConverters.mapKmpError(error)
         }
@@ -938,6 +1001,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func hydratePersistedDeliveryState() async -> Bool { false }
     public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> { AsyncStream { $0.finish() } }
     public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? { nil }
+    public func listCloudTriggerOptions() async throws -> AntigravityData.CloudTriggerAuthState? { nil }
+    public func renewCloudTriggerCredentials(triggerIds: [String]) async throws -> AntigravityData.CloudTriggerRenewCredentialsResult? { nil }
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {}
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}

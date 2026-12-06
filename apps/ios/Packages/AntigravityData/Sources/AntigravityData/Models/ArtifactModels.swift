@@ -71,6 +71,149 @@ public struct ArtifactSnapshot: Codable, Sendable, Equatable, Identifiable {
         self.version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
+
+    public var isUserVisibleArtifact: Bool {
+        userFacing && !Self.isInternalOrUploadedPath(artifactPath)
+    }
+
+    /// Returns `true` for user-uploaded attachments (`.user_uploaded/`, `uploaded_media_*`)
+    /// and internal scratch/log/metadata files that must never surface as user-facing
+    /// artifacts or Implementation Plans (1:1 parity with KMP `ArtifactSnapshot.isInternalOrUploadedPath`).
+    public static func isInternalOrUploadedPath(_ path: String) -> Bool {
+        let normalized = ResolvedEmbedResource.normalizePath(path)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalized.isEmpty else { return true }
+        if normalized.contains("/.user_uploaded/")
+            || normalized.contains("/.system_generated/")
+            || normalized.contains("/scratch/") {
+            return true
+        }
+        let base = (normalized as NSString).lastPathComponent
+        guard !base.isEmpty else { return true }
+        if base.hasPrefix("uploaded_media_") || base.hasPrefix(".") {
+            return true
+        }
+        if base == "transcript.jsonl"
+            || base == "transcript_full.jsonl"
+            || base.hasSuffix(".metadata.json")
+            || base.hasSuffix(".resolved") {
+            return true
+        }
+        return false
+    }
+
+    /// Infers `ArtifactKind` from an explicit kind token or file path without misclassifying
+    /// arbitrary extensionless files (such as `uploaded_media_0_*`) as `.implementationPlan`.
+    public static func inferKind(
+        rawKindStr: String?,
+        path: String,
+        hasUrlPayload: Bool = false
+    ) -> (kind: ArtifactKind, rawKindName: String?) {
+        if let rawKindStr, !rawKindStr.isEmpty {
+            if let parsed = ArtifactKind(rawValue: rawKindStr) {
+                return (parsed, parsed == .unsupportedAsset ? rawKindStr : nil)
+            }
+            return (.unsupportedAsset, rawKindStr)
+        }
+        if hasUrlPayload { return (.urlBookmark, nil) }
+        let lower = path.lowercased()
+        let ext = (path as NSString).pathExtension.lowercased()
+        let category = ResolvedEmbedResource.fileCategory(for: path)
+        if category == .pdf { return (.pdfDocument, nil) }
+        if lower.hasSuffix(".ipynb") { return (.jupyterNotebook, nil) }
+        if category == .image { return (.imageAsset, nil) }
+        if category == .video { return (.videoAsset, nil) }
+        if category == .html { return (.generativeUIHTML, nil) }
+        if lower.hasSuffix(".url.json") { return (.urlBookmark, nil) }
+        if lower.contains("walkthrough") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
+            return (.walkthrough, nil)
+        }
+        if lower.contains("task") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
+            return (.taskList, nil)
+        }
+        if ext == "md" || ext == "markdown" || ext == "txt" {
+            return (.implementationPlan, nil)
+        }
+        if ext.isEmpty && lower.contains("plan") {
+            return (.implementationPlan, nil)
+        }
+        return (.unsupportedAsset, ext.isEmpty ? nil : ext.uppercased())
+    }
+
+    /// Synthesizes user-visible artifacts from trajectory steps (`codeAction` with `isArtifactFile`)
+    /// so Cloud Direct and hosts without `GetArtifactSnapshots` still surface real conversation artifacts.
+    public static func synthesizeFromSteps(_ steps: [CascadeStep]) -> [ArtifactSnapshot] {
+        var orderedKeys: [String] = []
+        var byKey: [String: ArtifactSnapshot] = [:]
+        for step in steps {
+            guard let ca = step.codeAction, ca.isArtifactFile, ca.hasResolvedFilePath else { continue }
+            let path = ca.targetFileUri.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty, !isInternalOrUploadedPath(path) else { continue }
+            let key = ResolvedEmbedResource.normalizePath(path).lowercased()
+            guard !key.isEmpty else { continue }
+            let inferred = inferKind(rawKindStr: nil, path: path)
+            let base = (ResolvedEmbedResource.normalizePath(path) as NSString).lastPathComponent
+            let title = base.isEmpty ? path : base
+            let existing = byKey[key]
+            let nextContent = (ca.fileContent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? ca.fileContent : nil)
+                ?? existing?.content
+                ?? ""
+            let nextSummary = (!ca.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ca.description : nil)
+                ?? existing?.summary
+                ?? ""
+            if existing == nil {
+                orderedKeys.append(key)
+            }
+            byKey[key] = ArtifactSnapshot(
+                artifactPath: path,
+                title: title,
+                summary: nextSummary,
+                kind: inferred.kind,
+                content: nextContent,
+                requestFeedback: existing?.requestFeedback ?? false,
+                userFacing: true,
+                version: (existing?.version ?? 0) + 1,
+                rawKindName: inferred.rawKindName
+            )
+        }
+        return orderedKeys.compactMap { byKey[$0] }
+    }
+
+    /// Merges remote `GetArtifactSnapshots` results with step-synthesized artifacts,
+    /// excluding internal/uploaded files and preserving non-empty content.
+    public static func mergeUserVisible(
+        remote: [ArtifactSnapshot],
+        steps: [CascadeStep]
+    ) -> [ArtifactSnapshot] {
+        var orderedKeys: [String] = []
+        var byKey: [String: ArtifactSnapshot] = [:]
+        func upsert(_ item: ArtifactSnapshot) {
+            guard item.isUserVisibleArtifact else { return }
+            let key = ResolvedEmbedResource.normalizePath(item.artifactPath).lowercased()
+            guard !key.isEmpty else { return }
+            if var existing = byKey[key] {
+                if !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.title = item.title
+                }
+                if !item.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.summary = item.summary
+                }
+                if !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    existing.content = item.content
+                }
+                existing.requestFeedback = existing.requestFeedback || item.requestFeedback
+                existing.version = max(existing.version, item.version)
+                byKey[key] = existing
+            } else {
+                orderedKeys.append(key)
+                byKey[key] = item
+            }
+        }
+        for snap in remote { upsert(snap) }
+        for snap in synthesizeFromSteps(steps) { upsert(snap) }
+        return orderedKeys.compactMap { byKey[$0] }
+    }
 }
 
 // MARK: - Remote Artifact & `<agent-embed>` Resource Resolution Models

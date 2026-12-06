@@ -2043,13 +2043,14 @@ public actor AntigravityRPCClient {
                 return false
             }()
             let isTrajectoryNotFound = ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error)
+            let isNonIdempotentWrite = isHeavyInteractiveWrite || method == "HandleCascadeUserInteraction"
             let shouldFailover: Bool = {
                 if isTrajectoryNotFound { return false }
                 if isInstanceUnregistered { return true }
-                // Never silently fail over non-idempotent heavy write RPCs (`SendUserCascadeMessage`, `StartCascade`)
-                // to a sibling Desktop window on ambiguous 502/503/504/URLError drops — the original window may
-                // already have accepted the prompt, and retrying elsewhere risks duplicate turns.
-                if isHeavyInteractiveWrite { return false }
+                // Never silently fail over non-idempotent write RPCs (`SendUserCascadeMessage`, `StartCascade`,
+                // `HandleCascadeUserInteraction`) to a sibling Desktop window on ambiguous 502/503/504/URLError drops —
+                // the original window may already have accepted the write, and retrying elsewhere risks duplicates.
+                if isNonIdempotentWrite { return false }
                 if error is URLError { return true }
                 if case let AntigravityRPCError.httpError(code, _) = error {
                     return code == 404 || code == 502 || code == 503 || code == 504
@@ -2178,6 +2179,15 @@ public actor AntigravityRPCClient {
             }
             if let backendType = body["backendType"]?.stringValue, !backendType.isEmpty {
                 clean["backendType"] = .string(backendType)
+            }
+            if let deliveryStrategy = body["deliveryStrategy"]?.stringValue,
+               !deliveryStrategy.isEmpty,
+               deliveryStrategy != "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED" {
+                clean["deliveryStrategy"] = .string(deliveryStrategy)
+            }
+            if let clientMessageId = body["clientMessageId"]?.stringValue,
+               !clientMessageId.isEmpty {
+                clean["clientMessageId"] = .string(clientMessageId)
             }
 
             if let rawMedia = body["media"]?.arrayValue, !rawMedia.isEmpty {

@@ -20,12 +20,15 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentsHostFilterScope
+import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
@@ -438,6 +441,150 @@ class AndroidSidebarDrawerGestureTest {
         composeRule.onNodeWithTag("btn-settings-back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+    }
+
+    @Test
+    fun longDrawerConversationListStaysRenderedWhileScrollingAndPreloadingSteps() {
+        val host = RemoteHostInstance(
+            instanceId = "uuid-dev-host",
+            hostname = "Dev Workstation",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-host",
+            isOnline = true,
+        )
+        val projectA = ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "~/code/sample-svc",
+            workspaceUri = "file:///Users/dev/code/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
+            originInstanceUuid = host.instanceId,
+        )
+        val projectB = ProjectWorkspace(
+            id = "demo-web",
+            name = "demo-web",
+            pathDisplay = "~/code/demo-web",
+            workspaceUri = "file:///Users/dev/code/demo-web",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
+            originInstanceUuid = host.instanceId,
+        )
+        val allProjects = listOf(projectA, projectB)
+        val summaries = buildList {
+            for (i in 1..25) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "conv-svc-$i",
+                        title = "Service Task #$i",
+                        projectSlug = projectA.id,
+                        workspaceUri = projectA.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 3,
+                        updatedAtEpochMs = 1_760_000_000_000L - (i * 60_000L),
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            for (i in 1..20) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "conv-web-$i",
+                        title = "Web Task #$i",
+                        projectSlug = projectB.id,
+                        workspaceUri = projectB.workspaceUri,
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_750_000_000_000L - (i * 60_000L),
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+            for (i in 1..10) {
+                add(
+                    CascadeSummary(
+                        cascadeId = "conv-recent-$i",
+                        title = "Recent Standalone #$i",
+                        projectSlug = "outside-of-project",
+                        workspaceUri = "",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 1,
+                        updatedAtEpochMs = 1_740_000_000_000L - (i * 60_000L),
+                        originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
+                    ),
+                )
+            }
+        }
+
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = host,
+            knownHosts = listOf(host),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = allProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = projectA.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = allProjects,
+            summaries = summaries,
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-conv-svc-1").assertIsDisplayed()
+
+        // Scroll deep down while concurrently mutating chatStore steps (simulating background preloads)
+        repeat(4) { pass ->
+            val preloadId = "conv-svc-${pass + 1}"
+            coordinator.chatStore.seedFixtureSteps(
+                stepsByCascade = mapOf(
+                    preloadId to listOf(
+                        CascadeStep(
+                            cascadeId = preloadId,
+                            stepIndex = 0,
+                            type = CortexStepType.USER_INPUT,
+                            status = CortexStepStatus.DONE,
+                            userInput = "Preloaded step $pass",
+                        ),
+                    ),
+                ),
+                questions = emptyList(),
+            )
+            composeRule.onNodeWithTag("sidebar-drawer").performTouchInput {
+                swipeUp(startY = height * 0.78f, endY = height * 0.22f, durationMillis = 160)
+            }
+            composeRule.waitForIdle()
+        }
+
+        // Drawer must remain populated (never blank) and tail items remain reachable
+        composeRule.onNodeWithTag("drawer-settings").assertIsDisplayed()
+        val visibleRows = summaries.count { summary ->
+            composeRule.onAllNodesWithTag("conversation-row-${summary.cascadeId}")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertTrue(
+            "Expected drawer to keep visible conversation rows rendered while scrolling, found $visibleRows",
+            visibleRows > 0,
+        )
     }
 
     @Test

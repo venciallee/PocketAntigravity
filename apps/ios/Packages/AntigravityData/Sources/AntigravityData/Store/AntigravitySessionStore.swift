@@ -149,6 +149,14 @@ public final class AntigravitySessionStore {
     public var isMutatingAutomation: Bool = false
     public var automationsErrorText: String? = nil
     public var isAutomationsAuthExpired: Bool = false
+    public var cloudTriggerAuthState: CloudTriggerAuthState = CloudTriggerAuthState()
+    public var isAuthorizingCloudTriggers: Bool = false
+    public var isAwaitingCloudTriggerOAuthReturn: Bool = false
+    public var pendingCloudTriggerOAuthOptionId: String? = nil
+    public var isRenewingTriggerCredentials: Bool = false
+    public var cloudTriggerAuthNotice: String? = nil
+    public var cloudTriggerAuthNoticeIsError: Bool = false
+    @ObservationIgnored internal var cloudTriggerOAuthPollTask: Task<Void, Never>? = nil
     public var contextCandidates: [ContextCandidateItem]
     public var contextSearchQuery: String = ""
     public var selectedContextCategoryFilter: ContextCategory? = nil
@@ -362,7 +370,7 @@ public final class AntigravitySessionStore {
     public var activeTurnGrants: Set<String> = ["ReadOnlyWorkspace", "verification/*"]
     public var activeArtifacts: [ArtifactSnapshot]
     public var selectedArtifactPath: String = "/brain/implementation_plan.md"
-    public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
+    @ObservationIgnored public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
     public var planChanges: [PlanProposedFileChange]
     public var planComments: [PlanInlineComment]
 
@@ -542,6 +550,10 @@ public final class AntigravitySessionStore {
     internal var softOfflineConfirmDelaySeconds: TimeInterval = ConnectionPowerPolicy.softOfflineRecheckDelaySeconds
     internal var networkHandoffSettleSeconds: TimeInterval = ConnectionPowerPolicy.networkHandoffSettleSeconds
     internal var lastPassiveOfflineRecoveryAttemptAt: Date = .distantPast
+    /// Cascade IDs whose fetched/preloaded steps confirmed an unresolved `.waiting`/`.blocked` step
+    /// at the tail of the latest turn, protecting their `.waiting` badge from being clobbered by a
+    /// stale remote `CASCADE_RUN_STATUS_IDLE` summary at equal `stepCount`.
+    internal var stepConfirmedWaitingCascadeIds: Set<String> = []
 
     /// `true` when the summary push stream degraded after repeated weak-network failures and
     /// unary HTTP short-polling fallback is actively keeping conversations synchronized.
@@ -762,11 +774,11 @@ public final class AntigravitySessionStore {
             }
         }
     }
-    internal var conversationPreloadTask: Task<Void, Never>? = nil
-    internal var conversationPreloadQueue: [String] = []
-    internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
-    internal var preloadPersistDebounceTask: Task<Void, Never>? = nil
-    internal var pendingPersistHostKeys: Set<String> = []
+    @ObservationIgnored internal var conversationPreloadTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var conversationPreloadQueue: [String] = []
+    @ObservationIgnored internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var preloadPersistDebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var pendingPersistHostKeys: Set<String> = []
     internal var hostSwitchTask: Task<Void, Never>? = nil
     internal var hostSwitchGeneration: UInt64 = 0
     internal var inFlightHostRefreshTasks: [String: Task<Bool, Never>] = [:]

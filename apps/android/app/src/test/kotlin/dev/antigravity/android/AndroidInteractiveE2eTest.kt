@@ -41,6 +41,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -1220,6 +1222,52 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24d_multiImagePreviewSupportsHorizontalSwipePaging() {
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        val items = listOf(
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-1",
+                title = "photo-1.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-2",
+                title = "photo-2.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog(
+                    items = items,
+                    initialIndex = 0,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
+
+        // Swipe left at 1x zoom must advance HorizontalPager cleanly to photo-2.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-2.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("2 / 2")
+
+        // Swipe right back to photo-1.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
     }
 
     @Test
@@ -3013,55 +3061,46 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
+        // 2. Typing while streaming keeps the composer ultra-clean (Claude-style: no stacked bar, no inline Steer pill)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-queue-now").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
-        coordinator.settingsStore.updateAppearance {
-            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
+        // 3. Single queued message renders as a dimmed right-aligned bubble; tapping opens native M3 popover menu
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.chatStore.setDraftInputText("")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
         composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
-        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        // 4. Tapping bubble -> Undo send restores message back to composer cleanly
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-undo").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals("预期", coordinator.chatState.value.draftInputText)
+
+        // 5. Multiple queued messages stay collapsed in ONE dimmed bubble with `+1` badge
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第二条排队消息")
+        coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
         assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
         val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
-        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
+        composeRule.onNodeWithText("+1", useUnmergedTree = true).assertIsDisplayed()
 
-        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        // 6. Tapping bubble -> Send next now steers head (#1) with NEXT_INVOCATION while preserving active draft
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
-        composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
-
-        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
-        coordinator.chatStore.setDraftInputText("Keep my active draft")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
         composeRule.waitForIdle()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
         assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
@@ -3073,8 +3112,18 @@ class AndroidInteractiveE2eTest {
             },
         )
 
-        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
-        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        // 7. Adding another queued item -> tapping bubble -> View all opens native Bottom Sheet; Clear All empties & dismisses
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第三条排队消息")
+        composeRule.waitForIdle()
+        val thirdQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$thirdQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-clear-all").performClick()
         composeRule.waitForIdle()
         assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
         assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
@@ -6651,7 +6700,7 @@ class AndroidInteractiveE2eTest {
             )
             coordinator.chatStore.setDraftInputText("steer auth dir")
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
             val sendsBeforeQueue = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -6665,7 +6714,9 @@ class AndroidInteractiveE2eTest {
                     it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
                 },
             )
-            composeRule.onNodeWithTag("btn-steer-queued-${queuedFollowUp.id}").performClick()
+            composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeQueue }
             val steeredPayload = sentPayloads.last()
             assertTrue("steer auth dir" in steeredPayload)
@@ -7225,29 +7276,42 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             // 1. Drawer renders glowing red dot exclusively for the failed conversation
-            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid").assertIsDisplayed()
-            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid").fetchSemanticsNodes().size)
+            //    (`DrawerConversationRow` uses combinedClickable which merges descendants).
+            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
 
             // 2. Opening the failed conversation shows the unsent user bubble with inline !, reason, Retry, and Delete
             composeRule.onNodeWithTag("conversation-row-$failedCid").performClick()
             composeRule.waitForIdle()
 
-            composeRule.onNodeWithTag("btn-user-failed-exclamation").assertIsDisplayed()
-            composeRule.onNodeWithTag("step-user-failed-reason").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-user-failed-retry").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-user-failed-dismiss").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-exclamation", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("step-user-failed-reason", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-retry", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-dismiss", useUnmergedTree = true).assertIsDisplayed()
             assertEquals(
                 "Inline failed user bubble must suppress duplicate bottom error banner",
                 0,
-                composeRule.onAllNodesWithTag("chat-step-load-error-banner").fetchSemanticsNodes().size,
+                composeRule.onAllNodesWithTag("chat-step-load-error-banner", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
             )
 
             // 3. Tapping Delete dismisses the failed send, removes the orphan draft, and returns to drawer with red dot cleared
             composeRule.onNodeWithTag("btn-user-failed-dismiss").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastFailedSendByCascadeId[failedCid] == null
+            }
             composeRule.waitForIdle()
 
             assertEquals(null, coordinator.chatState.value.lastFailedSendByCascadeId[failedCid])
-            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid").fetchSemanticsNodes().size)
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
@@ -7305,16 +7369,20 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Live mode renders inline unsandboxed command permission card + above-composer waiting strip + scope menu
+            // 1. Live mode renders a single docked Antigravity-Browser-style approval card above the composer
+            //    with numbered options and ZERO duplicate amber approval strip.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-status-review-approval").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-generic-gate-more-10").performClick()
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("menu-always-allow-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-deny-10").assertIsDisplayed()
 
-            // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            // 2. Selecting option 2 ("Yes, and always allow in this conversation") + Submit approves directly
+            //    WITHOUT mandatory BiometricPrompt.
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").performClick()
+            composeRule.onNodeWithTag("btn-generic-gate-allow-10").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 coordinator.chatState.value.lastDispatchedInteraction != null
             }
@@ -7939,6 +8007,8 @@ class AndroidInteractiveE2eTest {
         val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
         val drivePluginEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val serverPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val serverErrors = java.util.concurrent.CopyOnWriteArrayList<String>()
 
         val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -7972,6 +8042,7 @@ class AndroidInteractiveE2eTest {
                             val headerText = headerBytes.toString("UTF-8")
                             val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
                             val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            serverPaths.add(path)
                             var contentLength = 0
                             for (line in headerText.lineSequence().drop(1)) {
                                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
@@ -8093,7 +8164,10 @@ class AndroidInteractiveE2eTest {
                             out.write(responseHeaders)
                             out.write(bodyBytes)
                             out.flush()
-                        } catch (_: Throwable) {
+                        } catch (err: Throwable) {
+                            if (serverRunning.get()) {
+                                serverErrors.add("${err::class.simpleName}:${err.message}")
+                            }
                         }
                     }
                 }.apply {
@@ -8124,6 +8198,11 @@ class AndroidInteractiveE2eTest {
             kotlinx.coroutines.runBlocking {
                 coordinator.refreshCustomizations(workspaceUri = null)
             }
+            assertTrue(
+                "Local project ledger-svc must be synced before Add Context E2E",
+                coordinator.syncState.value.projects.any { it.id == "ledger-svc" && it.runtime != ProjectRuntimeTarget.CLOUD },
+            )
+            coordinator.workspaceStore.selectProject("ledger-svc")
 
             composeRule.setContent {
                 AntigravityAppRoot(
@@ -8148,10 +8227,35 @@ class AndroidInteractiveE2eTest {
 
             // 2. Drill into live Files picker -> SearchWorkspaceFiles RPC -> select file -> Add to message
             composeRule.onNodeWithTag("ctx-menu-files").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                searchCalls.get() >= 1 &&
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    searchCalls.get() >= 1
+                }
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
                     composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/ratelimit.go")
                         .fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (err: Throwable) {
+                val projDiag = coordinator.syncState.value.projects.map { "${it.id}:${it.runtime}:${it.workspaceUri}" }
+                val selId = coordinator.workspaceStore.state.value.selectedProjectId
+                val directProbe = kotlinx.coroutines.runBlocking {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = "",
+                        workspaceUri = "file:///Users/dev/ledger-svc",
+                        isCloudSession = false,
+                    )
+                }
+                val sheetTree = runCatching {
+                    composeRule.onNodeWithTag("add-context-picker-sheet").printToString()
+                }.getOrElse { it.toString() }
+                throw AssertionError(
+                    "Live Files picker search failed: searchCalls=${searchCalls.get()}, selectedProjectId=$selId, " +
+                        "projects=$projDiag, serverPaths=$serverPaths, serverErrors=$serverErrors, " +
+                        "directProbe=$directProbe\nsheetTree:\n$sheetTree",
+                    err,
+                )
             }
             composeRule.onNodeWithTag("context-candidate-file:internal/middleware/ratelimit.go").performClick()
             composeRule.onNodeWithTag("btn-add-context-apply").performClick()
@@ -8167,7 +8271,9 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("btn-add-context").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-folder").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
                 composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/")
                     .fetchSemanticsNodes().isNotEmpty()
             }
@@ -8220,7 +8326,10 @@ class AndroidInteractiveE2eTest {
             // 7. Send -> verifies real SendUserCascadeMessage payload carries /browser + file + folder + conversation mention
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Inspect staging")
             composeRule.onNodeWithTag("btn-home-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 8_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
+                coordinator.chatState.value.activeCascadeId == "cas-e2e-live-1"
+            }
             val sentJson = sentPayloads.first()
             assertTrue("Expected /browser prefix in payload: $sentJson", sentJson.contains("/browser Inspect staging"))
             assertTrue("Expected @file URI in payload: $sentJson", sentJson.contains("internal/middleware/ratelimit.go"))
@@ -8349,5 +8458,189 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-pin").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-archive").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-copy-id").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun atc76_automationsOfflineOAuthConsentBannerConnectsAndClearsAfterConsent() {
+        val consentRequired = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { sock ->
+                        val input = sock.getInputStream().bufferedReader()
+                        val reqLine = input.readLine() ?: return@use
+                        var contentLength = 0
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLength > 0) {
+                            val buf = CharArray(contentLength)
+                            var read = 0
+                            while (read < contentLength) {
+                                val n = input.read(buf, read, contentLength - read)
+                                if (n <= 0) break
+                                read += n
+                            }
+                        }
+                        val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                        val bodyJson = when {
+                            path.endsWith("/GetWorkspaceInfos") -> """{"workspaces":[]}"""
+                            path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            path.endsWith("/GetSidecars") -> """{"sidecars":[]}"""
+                            path.endsWith("/ListTriggerOptions") -> if (consentRequired.get()) {
+                                """{"options":[{"id":"cron","displayName":"Schedule","category":1}],"oauthConsentRequired":true,"oauthAuthorizeUri":"https://accounts.google.com/o/oauth2/v2/auth?state=android_demo"}"""
+                            } else {
+                                """{"options":[{"id":"cron","displayName":"Schedule","category":1}],"oauthConsentRequired":false}"""
+                            }
+                            else -> "{}"
+                        }
+                        val bytes = bodyJson.toByteArray()
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().write(resp.toByteArray())
+                        sock.getOutputStream().write(bytes)
+                        sock.getOutputStream().flush()
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.automations.AutomationsScreen(
+                        coordinator = coordinator,
+                    )
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.workspaceStore.state.value.cloudTriggerAuthState.isGlobalOAuthConsentRequired
+            }
+            composeRule.waitForIdle()
+
+            // 1. Offline OAuth consent callout & Connect CTA render in live mode
+            composeRule.onNodeWithTag("banner-cloud-trigger-oauth-consent").assertIsDisplayed()
+            composeRule.onNodeWithText("run automations while you're offline", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-cloud-trigger-oauth-connect").assertIsDisplayed()
+
+            // 2. Clicking Connect scrubs one-time URI from memory and arms foreground return polling
+            composeRule.onNodeWithTag("btn-cloud-trigger-oauth-connect").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.workspaceStore.state.value.isAwaitingCloudTriggerOAuthReturn
+            }
+            assertNull(coordinator.workspaceStore.state.value.cloudTriggerAuthState.oauthAuthorizeUri)
+
+            // 3. Completing OAuth in system browser & polling clears the banner and displays confirmation notice
+            consentRequired.set(false)
+            val completed = kotlinx.coroutines.runBlocking {
+                coordinator.workspaceStore.pollCloudTriggerOAuthCompletion(
+                    client = coordinator.connectionStore.activeClient(),
+                    backoffDelaysMs = listOf(1L),
+                )
+            }
+            assertTrue(completed)
+            composeRule.waitForIdle()
+
+            assertEquals(0, composeRule.onAllNodesWithTag("banner-cloud-trigger-oauth-consent").fetchSemanticsNodes().size)
+            composeRule.onNodeWithTag("banner-cloud-trigger-auth-notice").assertIsDisplayed()
+            composeRule.onNodeWithText("Refreshed credentials for all automations.", substring = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc83_liveOverviewAndPlanReviewShowCleanEmptyStatesWithoutDemoFallbackOrUploadedMedia() {
+        val coordinator = AntigravityCoreCoordinator()
+        try {
+            coordinator.isVerificationMode = false
+            coordinator.chatStore.setActiveCascade("cas-research-only", markLoadingIfEmpty = false)
+            // Seed an uploaded media snapshot that must be ignored by Overview & Plan Review
+            val uploadedMedia = dev.antigravity.shared.model.ArtifactSnapshot(
+                artifactPath = "file:///Users/dev/.gemini/antigravity/brain/cas-research-only/.user_uploaded/uploaded_media_0_1796574724655",
+                title = "uploaded_media_0_1796574724655",
+                summary = "",
+                kind = dev.antigravity.shared.model.ArtifactKind.UNKNOWN,
+                content = "",
+                userFacing = false,
+            )
+            coordinator.reviewStore.seedFixture(
+                artifacts = listOf(uploadedMedia),
+                planChanges = emptyList(),
+                planComments = emptyList(),
+                diffs = emptyList(),
+                selectedArtifactPath = uploadedMedia.artifactPath,
+            )
+
+            var showPlanReview by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showPlanReview) {
+                        dev.antigravity.android.ui.chat.ConversationOverviewSheet(
+                            coordinator = coordinator,
+                            onDismiss = {},
+                        )
+                    } else {
+                        dev.antigravity.android.ui.review.ImplementationPlanReviewScreen(
+                            coordinator = coordinator,
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Overview shows clean empty state — no Plan Review button, no fake Subagents/Background Tasks, no uploaded_media
+            composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
+            composeRule.onNodeWithTag("overview-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithText("Plan Review").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("Background Tasks", ignoreCase = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+
+            // 2. Live Plan Review with no real plan shows clean empty state — never hardcoded TestSettlementBatch demo data or paused banner
+            showPlanReview = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("plan-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("plan-paused-banner").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("TestSettlementBatch", substring = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
     }
 }

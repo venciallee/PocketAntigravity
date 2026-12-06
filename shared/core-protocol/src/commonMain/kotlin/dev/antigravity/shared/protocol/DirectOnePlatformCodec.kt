@@ -6,6 +6,9 @@ import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
+import dev.antigravity.shared.model.CloudTriggerAuthState
+import dev.antigravity.shared.model.CloudTriggerOption
+import dev.antigravity.shared.model.CloudTriggerRenewCredentialsResult
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.GitHubRepoItem
@@ -852,6 +855,134 @@ public object DirectOnePlatformCodec {
         writeBoolField(2, abortActiveRuns)
     }.toByteArray()
 
+    /**
+     * `google.gca.aicode.v1alpha.ListTriggerOptionsRequest`:
+     * field 1 (`string`): `agent_id` (optional; omitted for user-level automations).
+     */
+    public fun encodeListTriggerOptionsRequest(agentId: String? = null): ByteArray =
+        ProtoWriter().apply {
+            writeStringField(1, agentId?.trim()?.takeIf { it.isNotEmpty() })
+        }.toByteArray()
+
+    /**
+     * `google.gca.aicode.v1alpha.ListTriggerOptionsResponse`:
+     * - field 1 (`repeated TriggerOption`): `trigger_options`
+     * - field 2 (`bool`): `oauth_consent_required`
+     * - field 3 (`string`): `oauth_authorize_uri`
+     */
+    public fun decodeListTriggerOptionsResponse(data: ByteArray): CloudTriggerAuthState {
+        val r = Reader(data)
+        val options = mutableListOf<CloudTriggerOption>()
+        var oauthConsentRequired = false
+        var oauthAuthorizeUri: String? = null
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    decodeTriggerOptionProto(sub)?.let { options.add(it) }
+                }
+                field == 2 && wire == 0 -> oauthConsentRequired = (r.readVarint() ?: 0UL) != 0UL
+                field == 3 && wire == 2 -> {
+                    val uri = r.readString()?.trim()
+                    if (!uri.isNullOrEmpty()) oauthAuthorizeUri = uri
+                }
+                else -> r.skipField(wire)
+            }
+        }
+        return CloudTriggerAuthState(
+            options = options,
+            oauthConsentRequired = oauthConsentRequired,
+            oauthAuthorizeUri = if (oauthConsentRequired) oauthAuthorizeUri else null,
+        )
+    }
+
+    private fun decodeTriggerOptionProto(data: ByteArray): CloudTriggerOption? {
+        val r = Reader(data)
+        var id = ""
+        var displayName = ""
+        var description = ""
+        var category = 1
+        var oauthConsentRequired = false
+        var oauthAuthorizeUri: String? = null
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> id = r.readString().orEmpty().trim()
+                field == 2 && wire == 2 -> displayName = r.readString().orEmpty().trim()
+                field == 3 && wire == 2 -> description = r.readString().orEmpty().trim()
+                field == 4 && wire == 0 -> category = r.readVarint()?.toInt() ?: 1
+                field == 6 && wire == 0 -> oauthConsentRequired = (r.readVarint() ?: 0UL) != 0UL
+                field == 7 && wire == 2 -> {
+                    val uri = r.readString()?.trim()
+                    if (!uri.isNullOrEmpty()) oauthAuthorizeUri = uri
+                }
+                else -> r.skipField(wire)
+            }
+        }
+        if (id.isEmpty()) return null
+        return CloudTriggerOption(
+            id = id,
+            displayName = displayName.ifEmpty { id },
+            description = description,
+            category = category,
+            oauthConsentRequired = oauthConsentRequired,
+            oauthAuthorizeUri = if (oauthConsentRequired) oauthAuthorizeUri else null,
+        )
+    }
+
+    /**
+     * `google.gca.aicode.v1alpha.RenewTriggerCredentialsRequest`:
+     * - field 1 (`repeated string`): `trigger_ids` (empty renews all user triggers)
+     * - field 2 (`string`): `agent_id` (optional)
+     */
+    public fun encodeRenewTriggerCredentialsRequest(
+        triggerIds: List<String> = emptyList(),
+        agentId: String? = null,
+    ): ByteArray = ProtoWriter().apply {
+        for (id in triggerIds) {
+            val clean = stripCloudTriggerPrefix(id).trim()
+            if (clean.isNotEmpty()) {
+                writeStringField(1, clean)
+            }
+        }
+        writeStringField(2, agentId?.trim()?.takeIf { it.isNotEmpty() })
+    }.toByteArray()
+
+    /**
+     * `google.gca.aicode.v1alpha.RenewTriggerCredentialsResponse`:
+     * - field 1 (`int32`): `renewed_count`
+     * - field 2 (`int32`): `trigger_count`
+     * - field 3 (`google.protobuf.Timestamp`): `agent_credential_expire_time`
+     * - field 4 (`bool`): `agent_credential_refresh_required`
+     */
+    public fun decodeRenewTriggerCredentialsResponse(data: ByteArray): CloudTriggerRenewCredentialsResult {
+        val r = Reader(data)
+        var renewedCount = 0
+        var triggerCount = 0
+        var expireMs: Long? = null
+        var refreshRequired = false
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 0 -> renewedCount = r.readVarint()?.toInt() ?: 0
+                field == 2 && wire == 0 -> triggerCount = r.readVarint()?.toInt() ?: 0
+                field == 3 && wire == 2 -> {
+                    val ts = r.readLengthDelimited() ?: break
+                    expireMs = decodeTimestampEpochMs(ts)
+                }
+                field == 4 && wire == 0 -> refreshRequired = (r.readVarint() ?: 0UL) != 0UL
+                else -> r.skipField(wire)
+            }
+        }
+        return CloudTriggerRenewCredentialsResult(
+            renewedCount = renewedCount,
+            triggerCount = triggerCount,
+            agentCredentialExpireTimeEpochMs = expireMs,
+            agentCredentialRefreshRequired = refreshRequired,
+        )
+    }
+
     private fun encodeTriggerMessage(
         triggerId: String?,
         state: Int?,
@@ -906,6 +1037,7 @@ public object DirectOnePlatformCodec {
         var projectId: String? = null
         var interactionId: String? = null
         var lastErrorCid: String? = null
+        var credentialExpirationMs: Long? = null
         var lastFiredMs: Long? = null
         var lastErrorCode = 0
         var modelLabel: String? = null
@@ -957,6 +1089,10 @@ public object DirectOnePlatformCodec {
                     }
                 }
                 field == 13 && wire == 2 -> summary = r.readString().orEmpty().trim()
+                field == 14 && wire == 2 -> {
+                    val ts = r.readLengthDelimited() ?: break
+                    credentialExpirationMs = decodeTimestampEpochMs(ts)
+                }
                 field == 15 && wire == 2 -> {
                     AntigravityCloudDetector.nonSentinelCloudProjectId(r.readString())?.let {
                         projectId = it
@@ -1053,6 +1189,8 @@ public object DirectOnePlatformCodec {
             originInstanceUuid = CLOUD_TRIGGER_ORIGIN_UUID,
             repeatsLabel = scheduleLabel,
             timezoneLabel = timeZone,
+            optionId = optionId.takeIf { it.isNotEmpty() },
+            credentialExpirationTimeEpochMs = credentialExpirationMs,
         )
     }
 

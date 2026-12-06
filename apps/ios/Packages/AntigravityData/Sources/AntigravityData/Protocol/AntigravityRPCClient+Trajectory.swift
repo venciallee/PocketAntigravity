@@ -5777,10 +5777,7 @@ extension AntigravityRPCClient {
             if let explicit = clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
                 return explicit
             }
-            if deliveryStrategy != .unspecified {
-                return "msg-\(UUID().uuidString.lowercased())"
-            }
-            return nil
+            return "msg-\(UUID().uuidString.lowercased())"
         }()
         var items: [JSONValue] = [.object(["text": .string(message)])]
         var mediaItems: [JSONValue] = []
