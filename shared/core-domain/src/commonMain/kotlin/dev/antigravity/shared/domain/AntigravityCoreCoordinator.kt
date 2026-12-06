@@ -1174,8 +1174,8 @@ public class AntigravityCoreCoordinator(
                 return true
             }
             val selectedProjId = workspaceStore.state.value.selectedProjectId
-            if (selectedProjId.isNotBlank()) {
-                allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }?.let {
+            if (selectedProjId.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(selectedProjId)) {
+                allProjects.firstOrNull { !it.isNoProject && (it.id == selectedProjId || it.name == selectedProjId) }?.let {
                     if (it.runtime == ProjectRuntimeTarget.CLOUD) return true
                 }
             }
@@ -2402,8 +2402,12 @@ public class AntigravityCoreCoordinator(
         val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
         val selectedProjId = workspaceStore.state.value.selectedProjectId
-        val fallbackProj = allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }
-            ?: allProjects.firstOrNull { !it.isNoProject && (it.runtime == ProjectRuntimeTarget.CLOUD) == resolvedCloud }
+        val fallbackProj = if (AntigravityCloudDetector.isNoProjectSlug(selectedProjId)) {
+            null
+        } else {
+            allProjects.firstOrNull { !it.isNoProject && (it.id == selectedProjId || it.name == selectedProjId) }
+                ?: allProjects.firstOrNull { !it.isNoProject && (it.runtime == ProjectRuntimeTarget.CLOUD) == resolvedCloud }
+        }
         val fallbackProjectSlug = summary?.projectSlug ?: fallbackProj?.id.orEmpty()
         val fallbackWorkspaceUri = summary?.workspaceUri ?: fallbackProj?.workspaceUri.orEmpty()
 
@@ -4195,6 +4199,13 @@ public class AntigravityCoreCoordinator(
     }
 
     private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
+        val currentId = workspaceStore.state.value.selectedProjectId
+        if (AntigravityCloudDetector.isExplicitNoProjectSelection(currentId)) {
+            if (currentId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
+                workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+            }
+            return
+        }
         val connState = connectionStore.state.value
         val combined = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
@@ -4206,7 +4217,6 @@ public class AntigravityCoreCoordinator(
                 activeHost = connState.activeHost,
             )
         }
-        val currentId = workspaceStore.state.value.selectedProjectId
         if (scopedNonEmpty.any { it.id == currentId }) {
             return
         }

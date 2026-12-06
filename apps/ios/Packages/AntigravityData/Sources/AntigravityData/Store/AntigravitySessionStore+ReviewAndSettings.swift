@@ -908,6 +908,16 @@ extension AntigravitySessionStore {
 
     // MARK: - Persistent Sidebar Collapse & Appearance Preferences
 
+    public static let pinnedSectionCollapseId: String = "__pinned__"
+
+    public var isPinnedSectionCollapsed: Bool {
+        isProjectCollapsed(Self.pinnedSectionCollapseId)
+    }
+
+    public func togglePinnedSectionCollapsedPersisted() {
+        toggleProjectCollapsedPersisted(Self.pinnedSectionCollapseId)
+    }
+
     public func isProjectCollapsed(_ projectId: String) -> Bool {
         appearancePreferences.collapsedProjectIds.contains(projectId)
     }
