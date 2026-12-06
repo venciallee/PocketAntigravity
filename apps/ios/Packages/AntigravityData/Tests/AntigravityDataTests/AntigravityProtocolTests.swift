@@ -4659,6 +4659,79 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(store.connectionLifecyclePhase, .disconnected)
     }
 
+    @MainActor
+    func testOptimisticConnectingSanitizesRawUuidUpdatesHostnameProgressivelyAndSkipsRedundantCookieRead() async {
+        let rawUuid = "d25a1fd8-86d5-4478-b0aa-112233445566"
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: rawUuid, channel: .cloudRelay),
+            "Antigravity Desktop"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: "\(rawUuid)-v2", channel: .cloudRelay),
+            "Antigravity Desktop"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.friendlyPlaceholderHostName(from: "Studio Mac", channel: .cloudRelay),
+            "Studio Mac"
+        )
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        let liveCookieReadCount = AtomicTestInt(0)
+        store.liveCookieReader = { _ in
+            _ = liveCookieReadCount.increment()
+            return "SAPISID=from_webkit; SID=sid_webkit"
+        }
+
+        // 1. Optimistic connecting with raw UUID shows friendly placeholder instead of UUID
+        store.beginOptimisticConnectingSession(
+            hostName: rawUuid,
+            channel: .cloudRelay,
+            endpointURLString: "https://antigravity.google.com/r/\(rawUuid)",
+            instanceId: rawUuid
+        )
+        XCTAssertEqual(store.activeHost.hostname, "Antigravity Desktop")
+        XCTAssertTrue(store.isConnectingToBackend)
+
+        // 2. Progressive KMP snapshot during isConnectingToBackend updates hostname immediately
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isCloudOnline: false,
+                isConnecting: true,
+                requiresCloudSignIn: false,
+                statusText: "Syncing · Studio Mac...",
+                errorText: nil,
+                activeHostInstanceId: rawUuid,
+                activeHostName: "Studio Mac",
+                activeHostIsOnline: true,
+                isCloudRelay: true,
+                availableRelayInstances: [
+                    RelayInstanceInfo(uuid: rawUuid, name: "Studio Mac", version: "2.36.0", status: .connected)
+                ],
+                lastPingLatencyMs: nil
+            )
+        )
+        XCTAssertEqual(store.activeHost.hostname, "Studio Mac")
+        XCTAssertTrue(store.isConnectingToBackend)
+
+        // 3. Fresh sign-in cookie with SAPISID+SID skips redundant liveCookieReader call
+        _ = await store.connectCloudRelay(
+            relayURLString: "not-a-valid-url",
+            sessionCookie: "SAPISID=fresh_sapisid; SID=fresh_sid",
+            isRestoringSavedSession: false
+        )
+        XCTAssertEqual(liveCookieReadCount.get(), 0, "Invalid URL exits before cookie read; verify fresh valid URL path next")
+
+        // Verify valid URL with fresh cookie skips liveCookieReader (use invalid loopback port for fast local fail)
+        _ = await store.connectCloudRelay(
+            relayURLString: "https://127.0.0.1:1/r/\(rawUuid)",
+            sessionCookie: "SAPISID=fresh_sapisid; SID=fresh_sid",
+            isRestoringSavedSession: false
+        )
+        XCTAssertEqual(liveCookieReadCount.get(), 0, "Fresh sign-in with valid SAPISID+SID must skip redundant liveCookieReader XPC read")
+    }
+
     func testAntigravityRPCErrorProvidesLocalizedDescriptions() {
         let httpErr = AntigravityRPCError.httpError(statusCode: 503, body: "No active backend connection")
         XCTAssertTrue(httpErr.localizedDescription.contains("HTTP 503"))
