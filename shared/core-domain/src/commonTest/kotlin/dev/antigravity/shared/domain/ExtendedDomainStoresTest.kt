@@ -32,6 +32,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ExtendedDomainStoresTest {
@@ -696,7 +697,7 @@ class ExtendedDomainStoresTest {
         )
 
         coordinator.conversationSyncStore.updateSummaries {
-            listOf(onlineRunning, oldUnreadDone, offlineCloudPhantom) + offlinePhantomRuns
+            listOf(onlineRunning, oldUnreadDone) + offlinePhantomRuns
         }
 
         assertTrue(coordinator.hasActiveLiveTasks())
@@ -712,13 +713,24 @@ class ExtendedDomainStoresTest {
             listOf(
                 onlineRunning.copy(status = dev.antigravity.shared.model.CortexStepStatus.DONE),
                 oldUnreadDone,
-                offlineCloudPhantom,
             ) + offlinePhantomRuns
         }
         assertFalse(coordinator.hasActiveLiveTasks())
         val settledSnap = assertNotNull(coordinator.liveProgressSnapshot())
         assertEquals(0, settledSnap.runningTaskCount)
         assertEquals(1, settledSnap.completedTaskCount)
+
+        // When Cloud auth expires / all channels go offline, even Cloud IN_PROGRESS summaries are excluded
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(offlineCloudPhantom) + offlinePhantomRuns
+        }
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            error = dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized("session expired"),
+            preserveCloudOnline = false,
+        )
+        coordinator.markLiveTasksAcknowledged()
+        assertFalse(coordinator.hasActiveLiveTasks())
+        assertNull(coordinator.liveProgressSnapshot())
 
         // Active live sync cadence accelerates when tasks are running vs idle full sync
         assertEquals(
