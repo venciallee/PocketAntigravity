@@ -131,6 +131,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -601,6 +602,7 @@ fun AgentsHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1102,7 +1104,11 @@ fun AgentsHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .antigravityDismissKeyboardOnTap(
+                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                )
+                                .padding(horizontal = 32.dp)
+                                .testTag("home-hero-canvas"),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (showGreeting) {

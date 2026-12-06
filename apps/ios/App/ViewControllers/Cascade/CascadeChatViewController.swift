@@ -479,6 +479,7 @@ public struct CascadeChatViewController: View {
 
         VStack(spacing: 0) {
             chatTopNavigationBar
+                .antigravityDismissKeyboardOnTap()
 
             if isActiveSessionCloud {
                 Rectangle()
@@ -839,6 +840,9 @@ public struct CascadeChatViewController: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
+                .antigravityDismissKeyboardOnTap(
+                    isEnabled: !draftState.isAutocompletePopupVisible
+                )
                 .antigravityScrollToBottomOverlay(
                     isVisible: (isStaticESDDFixtureView || hasSettledInitialScroll)
                         && isContentOccludedBelowComposer
@@ -2338,6 +2342,9 @@ private final class ChatDraftUIState {
     var isMentionPopupDismissed: Bool = false
     /// Set by the composer "Actions" button when the draft cannot take a `/` trigger.
     var isSlashPopupForced: Bool = false
+    /// Published by `CascadeAutocompleteOverlay`; only flips when a popup opens or closes, so the
+    /// parent's tap-to-dismiss gate does not re-render the message list on every keystroke.
+    var isAutocompletePopupVisible: Bool = false
 
     init(draftText: String) {
         self.draftText = draftText
@@ -2471,6 +2478,7 @@ private struct CascadeAutocompleteOverlay: View {
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext(slashMatchesEmpty: chatSlashMatches.isEmpty)
         let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
+        let isPopupVisible = !chatSlashMatches.isEmpty || chatMentionContext != nil
         let popupMaxHeight = min(
             340,
             max(120, containerHeight - max(draftState.composerHeight, 104) - 24)
@@ -2528,6 +2536,11 @@ private struct CascadeAutocompleteOverlay: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
+        .onChange(of: isPopupVisible, initial: true) { _, visible in
+            if draftState.isAutocompletePopupVisible != visible {
+                draftState.isAutocompletePopupVisible = visible
+            }
+        }
     }
 }
 
