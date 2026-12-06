@@ -11671,7 +11671,7 @@ public class AntigravityKmpRpcClient(
                             )
                         ) {
                             is DirectOnePlatformUnaryResult.Ok -> {
-                                val decoded = DirectOnePlatformCodec.decodeForkConversationResponse(res.body)
+                                val decoded = DirectOnePlatformCodec.decodeForkConversationResponse(res.payload)
                                 val newId = decoded.newCascadeId.trim()
                                 if (newId.isEmpty()) {
                                     throw AntigravityRpcError.HttpError(
