@@ -1158,18 +1158,37 @@ fun AgentsHomeScreen(
                                 val heroGreetingText = remember(greetingDisplayName, lang) {
                                     UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
                                 }
-                                Text(
-                                    text = heroGreetingText,
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontSize = 30.sp,
-                                        lineHeight = 36.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.5).sp,
-                                    ),
-                                    color = colors.inkReading,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.testTag("home-greeting"),
-                                )
+                                val heroSubtitleText = remember(lang) {
+                                    UserGreetingFormatter.homeHeroSubtitle(language = lang)
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = heroGreetingText,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontSize = 30.sp,
+                                            lineHeight = 36.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.5).sp,
+                                        ),
+                                        color = colors.inkReading,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.testTag("home-greeting"),
+                                    )
+                                    Text(
+                                        text = heroSubtitleText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.Normal,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.testTag("home-greeting-subtitle"),
+                                    )
+                                }
                             }
                         }
 
