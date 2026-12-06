@@ -1663,16 +1663,20 @@ public struct ChatComposerView: View {
             )
         }
         store.composerAttachments = resolvedAttachments
+        let didDispatch: Bool
         if let onSubmitDraft {
             onSubmitDraft(trimmed)
+            didDispatch = true
         } else {
             store.composerDraftText = trimmed
-            store.sendCurrentDraft(
+            didDispatch = store.sendCurrentDraft(
                 bypassStreamingQueue: deliveryStrategyOverride == .nextInvocation,
                 deliveryStrategyOverride: deliveryStrategyOverride
             )
         }
-        setCurrentDraftText("")
-        attachedChipLabels.removeAll()
+        if didDispatch {
+            setCurrentDraftText("")
+            attachedChipLabels.removeAll()
+        }
     }
 }
