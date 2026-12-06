@@ -1038,6 +1038,8 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun discardPendingDraftConversation() {
+        val chat = chatStore.state.value
+        if (chat.pendingDraftConversation == null && chat.composerWorkflowCommand == null) return
         chatStore.discardPendingDraftConversation()
         workspaceStore.clearComposerChips()
     }
