@@ -8,17 +8,28 @@ import UIKit
 /// Pairs directly by scanning Antigravity Desktop's official Remote Control QR code (`https://antigravity.google.com/r/<id>`)
 /// over Google Cloud Relay across Wi-Fi & 5G.
 public struct RemotePairingViewController: View {
+    private struct PendingGoogleSignInPayload: Sendable {
+        let cookieHeader: String
+        let finalURLString: String?
+        let authUser: String?
+        let relayApiKey: String?
+    }
+
     @Bindable public var store: AntigravitySessionStore
     public var externalScannerTrigger: Binding<Bool>?
     public var onConnected: (() -> Void)?
     public var onBack: (() -> Void)?
     public var onDismiss: (() -> Void)?
+    public var onModalPresentationChanged: ((Bool) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
+    @State private var pendingGoogleSignInPayload: PendingGoogleSignInPayload? = nil
     @State private var isShowingQRScanner: Bool = false
+    @State private var isQRScannerSheetActive: Bool = false
     @State private var isShowingGoogleSignIn: Bool = false
+    @State private var isGoogleSignInSheetActive: Bool = false
     @State private var selectedPermissionsScopeRemote: Bool = false
 
     public init(
@@ -26,13 +37,26 @@ public struct RemotePairingViewController: View {
         externalScannerTrigger: Binding<Bool>? = nil,
         onConnected: (() -> Void)? = nil,
         onBack: (() -> Void)? = nil,
-        onDismiss: (() -> Void)? = nil
+        onDismiss: (() -> Void)? = nil,
+        onModalPresentationChanged: ((Bool) -> Void)? = nil
     ) {
         self.store = store
         self.externalScannerTrigger = externalScannerTrigger
         self.onConnected = onConnected
         self.onBack = onBack
         self.onDismiss = onDismiss
+        self.onModalPresentationChanged = onModalPresentationChanged
+    }
+
+    private var isPresentingAnyModalSheet: Bool {
+        isShowingQRScanner
+            || isQRScannerSheetActive
+            || isShowingGoogleSignIn
+            || isGoogleSignInSheetActive
+    }
+
+    private var isStorePaired: Bool {
+        store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
     }
 
     private var displayedHosts: [RelayInstanceInfo] {
@@ -675,9 +699,39 @@ public struct RemotePairingViewController: View {
                 externalScannerTrigger?.wrappedValue = false
             }
         }
+        .onChange(of: isShowingQRScanner) { _, showing in
+            if showing {
+                isQRScannerSheetActive = true
+            }
+            onModalPresentationChanged?(isPresentingAnyModalSheet)
+        }
+        .onChange(of: isShowingGoogleSignIn) { _, showing in
+            if showing {
+                isGoogleSignInSheetActive = true
+            }
+            onModalPresentationChanged?(isPresentingAnyModalSheet)
+        }
+        .onChange(of: isPresentingAnyModalSheet) { _, isPresenting in
+            onModalPresentationChanged?(isPresenting)
+        }
+        .onChange(of: isStorePaired) { _, paired in
+            guard paired, onModalPresentationChanged != nil else { return }
+            if isShowingQRScanner {
+                pendingScannedQRCode = nil
+                isShowingQRScanner = false
+            }
+            if isShowingGoogleSignIn && pendingGoogleSignInPayload == nil {
+                isShowingGoogleSignIn = false
+            }
+        }
+        .onDisappear {
+            onModalPresentationChanged?(false)
+        }
         .sheet(
             isPresented: $isShowingQRScanner,
             onDismiss: {
+                isQRScannerSheetActive = false
+                onModalPresentationChanged?(isPresentingAnyModalSheet)
                 if let scanned = pendingScannedQRCode {
                     pendingScannedQRCode = nil
                     handleScannedQRValue(scanned)
@@ -695,30 +749,31 @@ public struct RemotePairingViewController: View {
                 }
             )
         }
-        .sheet(isPresented: $isShowingGoogleSignIn) {
+        .sheet(
+            isPresented: $isShowingGoogleSignIn,
+            onDismiss: {
+                isGoogleSignInSheetActive = false
+                onModalPresentationChanged?(isPresentingAnyModalSheet)
+                if let payload = pendingGoogleSignInPayload {
+                    pendingGoogleSignInPayload = nil
+                    completeGoogleSignIn(payload)
+                }
+            }
+        ) {
             CloudRelaySignInSheet(
                 targetRelayURLString: pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL,
                 clearExistingSession: isGoogleAuthExpired,
                 onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                    isShowingGoogleSignIn = false
-                    let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
-                        scannedInput: pendingRelayURL,
-                        webViewFinalURL: finalURL
+                    pendingGoogleSignInPayload = PendingGoogleSignInPayload(
+                        cookieHeader: cookieHeader,
+                        finalURLString: finalURL,
+                        authUser: detectedAuthUser,
+                        relayApiKey: detectedRelayApiKey
                     )
-                    Task {
-                        let ok = await store.connectCloudRelay(
-                            relayURLString: effectiveURL,
-                            sessionCookie: cookieHeader,
-                            authUser: detectedAuthUser,
-                            relayApiKey: detectedRelayApiKey,
-                            ignoreCachedRelayApiKey: true
-                        )
-                        if ok {
-                            onConnected?()
-                        }
-                    }
+                    isShowingGoogleSignIn = false
                 },
                 onDismiss: {
+                    pendingGoogleSignInPayload = nil
                     isShowingGoogleSignIn = false
                 }
             )
@@ -1378,6 +1433,26 @@ public struct RemotePairingViewController: View {
         .padding(.top, 4)
     }
 
+    private func completeGoogleSignIn(_ payload: PendingGoogleSignInPayload) {
+        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+            scannedInput: pendingRelayURL,
+            webViewFinalURL: payload.finalURLString
+        )
+        let activeStore = store
+        let onConnectedCallback = onConnected
+        Task {
+            let ok = await activeStore.connectCloudRelay(
+                relayURLString: effectiveURL,
+                sessionCookie: payload.cookieHeader,
+                authUser: payload.authUser,
+                relayApiKey: payload.relayApiKey,
+                ignoreCachedRelayApiKey: true
+            )
+            if ok {
+                onConnectedCallback?()
+            }
+        }
+    }
     private func handleScannedQRValue(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
