@@ -6823,7 +6823,7 @@ class CoreDomainStoreTest {
                         name = "sample-svc",
                         pathDisplay = "/Users/dev/sample-svc",
                         workspaceUri = "file:///Users/dev/sample-svc",
-                        runtime = ProjectRuntimeTarget.MACBOOK_PRO,
+                        runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
                         hostName = "dev-mac",
                         activeBranch = "main",
                         originInstanceUuid = "inst-draft-clean-1",

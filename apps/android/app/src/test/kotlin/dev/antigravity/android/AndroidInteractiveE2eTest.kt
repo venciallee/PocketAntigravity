@@ -6049,7 +6049,7 @@ class AndroidInteractiveE2eTest {
             name = "sample-svc",
             pathDisplay = "/Users/dev/sample-svc",
             workspaceUri = "file:///Users/dev/sample-svc",
-            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MACBOOK_PRO,
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
             hostName = "dev-mac",
             activeBranch = "main",
         )
@@ -6099,9 +6099,9 @@ class AndroidInteractiveE2eTest {
         // 1. Existing session renders, while unsent empty draft is completely hidden from Projects & Pinned
         composeRule.onNodeWithText("Existing Drawer Session", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(
+            "Unsent empty local draft must never render as a conversation row in the sidebar drawer",
             0,
             composeRule.onAllNodesWithTag("conversation-row-$draftId").fetchSemanticsNodes().size,
-            "Unsent empty local draft must never render as a conversation row in the sidebar drawer",
         )
         composeRule.onNodeWithTag("sidebar-section-pinned").assertDoesNotExist()
 
