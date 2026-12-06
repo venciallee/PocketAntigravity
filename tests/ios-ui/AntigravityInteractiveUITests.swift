@@ -2339,11 +2339,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Restoring System appearance mode must mark appearance-mode-system as selected"
         )
 
-        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        // 9. Verify native iOS left-edge AND content-area right-swipe pop pushed Settings back to Home
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             sidebarButton.waitForExistence(timeout: 5),
             "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        sidebarButton.tap()
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
+        settingsNav.tap()
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Re-opening Settings from Sidebar must display pushed Settings screen"
+        )
+        performContentSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Content-area right-swipe on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        // 10. Verify Settings pushed from unpaired Welcome screen also supports both edge and content right-swipe back
+        let welcomeApp = XCUIApplication()
+        welcomeApp.launchArguments = ["--ui-showcase", "welcome"]
+        welcomeApp.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        welcomeApp.launch()
+
+        let welcomeSettingsBtn = welcomeApp.buttons["btn-welcome-settings"]
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 8),
+            "Welcome screen must render bottom-left Settings button"
+        )
+        welcomeSettingsBtn.tap()
+        let welcomePushedSettingsBack = welcomeApp.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            welcomePushedSettingsBack.waitForExistence(timeout: 5),
+            "Tapping Welcome Settings button must push Settings screen"
+        )
+        performEdgeSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Left-edge swipe-back on Settings pushed from Welcome must pop cleanly back to Welcome"
+        )
+
+        welcomeSettingsBtn.tap()
+        XCTAssertTrue(welcomePushedSettingsBack.waitForExistence(timeout: 5))
+        performContentSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Content-area right-swipe on Settings pushed from Welcome must pop cleanly back to Welcome"
         )
     }
 
@@ -2988,6 +3032,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
     private func performEdgeSwipeBack(in app: XCUIApplication) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.02, thenDragTo: end)
+    }
+
+    private func performContentSwipeBack(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
         start.press(forDuration: 0.02, thenDragTo: end)
     }
 
