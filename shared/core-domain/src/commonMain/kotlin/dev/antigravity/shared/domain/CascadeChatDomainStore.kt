@@ -1627,100 +1627,104 @@ public class CascadeChatDomainStore(
         _state.update { it.copy(inFlightForegroundSyncCascadeIds = it.inFlightForegroundSyncCascadeIds + cascadeId) }
 
         return try {
-            val remoteSteps = executeCoalescedStepFetch(
-                cascadeId = cascadeId,
-                forceNewRequest = forceRefresh,
-            ) {
-                activeClient.fetchAllTrajectorySteps(
+            // Run the network fetch, decode and merge off the caller thread, but only after the
+            // in-flight marker above is set synchronously so UI de-dupe guards observe it immediately.
+            withContext(workDispatcher) {
+                val remoteSteps = executeCoalescedStepFetch(
                     cascadeId = cascadeId,
-                    knownStepCount = knownStepCount,
-                    isCloud = isCloud,
-                    instanceUuidOverride = instanceUuidOverride,
-                    existingSteps = if (forceRefresh) emptyList() else confirmedServerSteps(cascadeId),
-                    onPartialSteps = { partial ->
-                        if (partial.isNotEmpty()) {
-                            val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
-                                partial.any { it.type == CortexStepType.USER_INPUT }
-                            val hasRenderable = partial.any { it.hasRenderableChatContent }
-                            val stillLoadingOlderPrefix = !hasRenderable ||
-                                !hasUserTurnOrOrigin ||
-                                CascadeStep.hasUnansweredLatestUserTurn(partial)
-                            applyLiveSteps(
-                                cascadeId = cascadeId,
-                                steps = partial,
-                                keepLoadingWhileBackfillingOlder = stillLoadingOlderPrefix,
-                            )
-                            val mergedPartial = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { partial }
-                            onPartialSteps?.invoke(mergedPartial)
-                        }
-                    },
-                    onPartialStatus = onPartialStatus,
-                )
-            }
-            val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-            val mergedSteps = if (remoteSteps.isNotEmpty()) {
-                val confirmedBase = confirmedServerSteps(cascadeId)
-                val confirmedMerged = mergeServerPrefix(confirmedBase, remoteSteps)
-                confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
-                val prefixMerged = mergeIncomingWithCachedPrefix(
-                    existing = confirmedBase,
-                    incoming = confirmedMerged,
-                    preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
-                    steerSourceSteps = latestStored,
-                )
-                mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
-            } else {
-                emptyList()
-            }
-            val remoteAdvanced = mergedSteps.size > existingSteps.size ||
-                (hasPendingOptimistic && !hasPendingOptimisticUserTurn(cascadeId))
-            if (mergedSteps.isNotEmpty()) {
-                if (mergedSteps != latestStored) {
-                    putSteps(cascadeId, mergedSteps)
-                }
-                val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
-                if (persistedSteps != existingSteps) {
-                    saveStepsToDisk(cascadeId, persistedSteps)
-                }
-                if (!hasPendingOptimisticUserTurn(cascadeId)) {
-                    val nextMarker = SyncedTrajectoryMarker(
-                        stepCount = maxOf(knownStepCount, mergedSteps.size),
-                        summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
-                    )
-                    syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
-                }
-            }
-            _state.update {
-                if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
-                    val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
-                    val keepFailedApprovalError = !remoteAdvanced &&
-                        it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
-                        mergedSteps.any { s -> s.isWaitingForUser }
-                    val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
-                    val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
-                    val stillWaitingForFirstVisibleStep = !hasRenderableNow &&
-                        (isActiveSummary || hasActiveOrPendingSteps(storedNow))
-                    val fallbackError = when {
-                        keepFailedSendError || keepFailedApprovalError -> it.stepLoadErrorText
-                        mergedSteps.isEmpty() && knownStepCount > 0 && storedNow.isEmpty() && !isActiveSummary ->
-                            "Could not load trajectory steps. Tap retry to reload."
-                        else -> null
-                    }
-                    it.copy(
-                        isLoadingSteps = stillWaitingForFirstVisibleStep,
-                        isSyncingLatestSteps = false,
-                        stepLoadErrorText = fallbackError,
-                        lastFailedSendByCascadeId = if (remoteAdvanced) {
-                            it.lastFailedSendByCascadeId - cascadeId
-                        } else {
-                            it.lastFailedSendByCascadeId
+                    forceNewRequest = forceRefresh,
+                ) {
+                    activeClient.fetchAllTrajectorySteps(
+                        cascadeId = cascadeId,
+                        knownStepCount = knownStepCount,
+                        isCloud = isCloud,
+                        instanceUuidOverride = instanceUuidOverride,
+                        existingSteps = if (forceRefresh) emptyList() else confirmedServerSteps(cascadeId),
+                        onPartialSteps = { partial ->
+                            if (partial.isNotEmpty()) {
+                                val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
+                                    partial.any { it.type == CortexStepType.USER_INPUT }
+                                val hasRenderable = partial.any { it.hasRenderableChatContent }
+                                val stillLoadingOlderPrefix = !hasRenderable ||
+                                    !hasUserTurnOrOrigin ||
+                                    CascadeStep.hasUnansweredLatestUserTurn(partial)
+                                applyLiveSteps(
+                                    cascadeId = cascadeId,
+                                    steps = partial,
+                                    keepLoadingWhileBackfillingOlder = stillLoadingOlderPrefix,
+                                )
+                                val mergedPartial = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { partial }
+                                onPartialSteps?.invoke(mergedPartial)
+                            }
                         },
+                        onPartialStatus = onPartialStatus,
                     )
-                } else {
-                    it
                 }
+                val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+                val mergedSteps = if (remoteSteps.isNotEmpty()) {
+                    val confirmedBase = confirmedServerSteps(cascadeId)
+                    val confirmedMerged = mergeServerPrefix(confirmedBase, remoteSteps)
+                    confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
+                    val prefixMerged = mergeIncomingWithCachedPrefix(
+                        existing = confirmedBase,
+                        incoming = confirmedMerged,
+                        preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
+                        steerSourceSteps = latestStored,
+                    )
+                    mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
+                } else {
+                    emptyList()
+                }
+                val remoteAdvanced = mergedSteps.size > existingSteps.size ||
+                    (hasPendingOptimistic && !hasPendingOptimisticUserTurn(cascadeId))
+                if (mergedSteps.isNotEmpty()) {
+                    if (mergedSteps != latestStored) {
+                        putSteps(cascadeId, mergedSteps)
+                    }
+                    val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
+                    if (persistedSteps != existingSteps) {
+                        saveStepsToDisk(cascadeId, persistedSteps)
+                    }
+                    if (!hasPendingOptimisticUserTurn(cascadeId)) {
+                        val nextMarker = SyncedTrajectoryMarker(
+                            stepCount = maxOf(knownStepCount, mergedSteps.size),
+                            summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
+                        )
+                        syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
+                    }
+                }
+                _state.update {
+                    if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
+                        val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                        val keepFailedApprovalError = !remoteAdvanced &&
+                            it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                            mergedSteps.any { s -> s.isWaitingForUser }
+                        val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
+                        val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
+                        val stillWaitingForFirstVisibleStep = !hasRenderableNow &&
+                            (isActiveSummary || hasActiveOrPendingSteps(storedNow))
+                        val fallbackError = when {
+                            keepFailedSendError || keepFailedApprovalError -> it.stepLoadErrorText
+                            mergedSteps.isEmpty() && knownStepCount > 0 && storedNow.isEmpty() && !isActiveSummary ->
+                                "Could not load trajectory steps. Tap retry to reload."
+                            else -> null
+                        }
+                        it.copy(
+                            isLoadingSteps = stillWaitingForFirstVisibleStep,
+                            isSyncingLatestSteps = false,
+                            stepLoadErrorText = fallbackError,
+                            lastFailedSendByCascadeId = if (remoteAdvanced) {
+                                it.lastFailedSendByCascadeId - cascadeId
+                            } else {
+                                it.lastFailedSendByCascadeId
+                            },
+                        )
+                    } else {
+                        it
+                    }
+                }
+                if (mergedSteps.isNotEmpty()) mergedSteps else remoteSteps
             }
-            if (mergedSteps.isNotEmpty()) mergedSteps else remoteSteps
         } catch (e: CancellationException) {
             if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                 _state.update {

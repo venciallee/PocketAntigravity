@@ -1767,21 +1767,22 @@ public class AntigravityCoreCoordinator(
         return result
     }
 
+    // syncSteps / forceSyncSteps / refreshLatestSteps intentionally do NOT hop to workDispatcher up front:
+    // CascadeChatDomainStore.syncSteps must mark the cascade in-flight synchronously on the caller (UI
+    // de-dupe guards read it right after launching), then it offloads fetch/decode to workDispatcher itself.
     @Throws(Throwable::class)
     public suspend fun syncSteps(
         cascadeId: String,
         knownStepCount: Int = 0,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
-    ): List<CascadeStep> = withContext(workDispatcher) {
-        syncStepsInternal(
-            cascadeId = cascadeId,
-            knownStepCount = knownStepCount,
-            isCloud = isCloud,
-            instanceUuidOverride = instanceUuidOverride,
-            forceRefresh = false,
-        )
-    }
+    ): List<CascadeStep> = syncStepsInternal(
+        cascadeId = cascadeId,
+        knownStepCount = knownStepCount,
+        isCloud = isCloud,
+        instanceUuidOverride = instanceUuidOverride,
+        forceRefresh = false,
+    )
 
     @Throws(Throwable::class)
     public suspend fun forceSyncSteps(
@@ -1789,16 +1790,14 @@ public class AntigravityCoreCoordinator(
         knownStepCount: Int = 0,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
-    ): List<CascadeStep> = withContext(workDispatcher) {
-        syncStepsInternal(
-            cascadeId = cascadeId,
-            knownStepCount = knownStepCount,
-            isCloud = isCloud,
-            instanceUuidOverride = instanceUuidOverride,
-            forceRefresh = true,
-            showLatestSyncIndicator = false,
-        )
-    }
+    ): List<CascadeStep> = syncStepsInternal(
+        cascadeId = cascadeId,
+        knownStepCount = knownStepCount,
+        isCloud = isCloud,
+        instanceUuidOverride = instanceUuidOverride,
+        forceRefresh = true,
+        showLatestSyncIndicator = false,
+    )
 
     @Throws(Throwable::class)
     public suspend fun refreshLatestSteps(
@@ -1806,16 +1805,14 @@ public class AntigravityCoreCoordinator(
         knownStepCount: Int = 0,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
-    ): List<CascadeStep> = withContext(workDispatcher) {
-        syncStepsInternal(
-            cascadeId = cascadeId,
-            knownStepCount = knownStepCount,
-            isCloud = isCloud,
-            instanceUuidOverride = instanceUuidOverride,
-            forceRefresh = true,
-            showLatestSyncIndicator = true,
-        )
-    }
+    ): List<CascadeStep> = syncStepsInternal(
+        cascadeId = cascadeId,
+        knownStepCount = knownStepCount,
+        isCloud = isCloud,
+        instanceUuidOverride = instanceUuidOverride,
+        forceRefresh = true,
+        showLatestSyncIndicator = true,
+    )
 
     public fun hasCachedSteps(cascadeId: String): Boolean =
         chatStore.hasCachedSteps(cascadeId)

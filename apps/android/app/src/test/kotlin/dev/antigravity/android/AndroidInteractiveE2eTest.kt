@@ -2361,9 +2361,11 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
 
-        // Local tab updates global localPermissionPreset
+        // Local tab updates global localPermissionPreset (preset writes run on the coordinator's work dispatcher)
         composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            coordinator.settingsStore.state.value.localPermissionPreset == AgentPermissionPreset.AUTO
+        }
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
@@ -2371,7 +2373,9 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            coordinator.settingsStore.state.value.remotePermissionPreset == AgentPermissionPreset.REQUEST_REVIEW
+        }
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
     }
