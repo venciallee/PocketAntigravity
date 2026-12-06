@@ -15,6 +15,12 @@ import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.StaticPowerStateProvider
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okio.ByteString.Companion.encodeUtf8
@@ -919,23 +925,23 @@ class CoreProtocolParityTest {
         // 3. AntigravityKmpRpcClient.searchWorkspaceFiles: live success + Cloud skip + 404/UNIMPLEMENTED negative cache
         var searchHitCount = 0
         var returnUnimplemented = false
-        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+        val mockEngine = MockEngine { request ->
             if (request.url.encodedPath.endsWith("/SearchWorkspaceFiles")) {
                 searchHitCount += 1
                 if (returnUnimplemented) {
-                    return@MockEngine io.ktor.client.engine.mock.respond(
+                    return@MockEngine respond(
                         content = """{"code":"unimplemented","message":"Method SearchWorkspaceFiles is not implemented"}""",
-                        status = io.ktor.http.HttpStatusCode.NotFound,
-                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
                 }
-                return@MockEngine io.ktor.client.engine.mock.respond(
+                return@MockEngine respond(
                     content = """{"recentFiles":[{"path":"README.md","displayName":"README.md","uri":"file:///Users/dev/app/README.md","isRecent":true}],"files":[{"path":"src/","displayName":"src/","uri":"file:///Users/dev/app/src/","isDirectory":true}]}""",
-                    status = io.ktor.http.HttpStatusCode.OK,
-                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             }
-            io.ktor.client.engine.mock.respond("{}", io.ktor.http.HttpStatusCode.OK)
+            respond("{}", HttpStatusCode.OK)
         }
         val host = dev.antigravity.shared.model.RemoteHostInstance(
             instanceId = "host-mention-e2e",
@@ -946,7 +952,7 @@ class CoreProtocolParityTest {
         val client = AntigravityKmpRpcClient(
             host = host,
             csrfToken = "csrf-test",
-            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+            httpClientOverride = HttpClient(mockEngine),
         )
         // Cloud workspace short-circuits with 0 RPC calls
         val cloudRes = client.searchWorkspaceFiles(query = "read", workspaceUri = "cloud://demo/repo")

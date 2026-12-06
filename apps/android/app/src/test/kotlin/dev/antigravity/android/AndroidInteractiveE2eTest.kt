@@ -6008,7 +6008,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("mention-filter-conversations").assertIsDisplayed()
             assertEquals(0, composeRule.onAllNodesWithTag("mention-filter-plugins").fetchSemanticsNodes().size)
             assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
-            assertEquals(hitsBeforeCloud, searchHits.get(), "Cloud session must never invoke SearchWorkspaceFiles")
+            assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
 
             // 7. Unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules/Conversations/Plugins usable
             returnSearchUnimplemented.set(true)
