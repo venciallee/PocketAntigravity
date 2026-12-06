@@ -21,6 +21,13 @@ public final class NotificationCoordinator: NSObject {
 
     public func attach(store: AntigravitySessionStore) {
         self.attachedStore = store
+        store.onLocalNotificationEvent = { [weak self, weak store] event in
+            guard let self else { return }
+            self.deliverIfNeeded(event: event, store: store)
+            if let store {
+                WatchConnectivityBridge.shared.sync(with: store, immediate: true)
+            }
+        }
         registerApprovalCategoryIfNeeded()
     }
 
@@ -59,27 +66,40 @@ public final class NotificationCoordinator: NSObject {
 
     public func requestAuthorizationIfNeeded(preferences: AppAppearancePreferences) {
         guard preferences.notificationsEnabled else { return }
+        let env = ProcessInfo.processInfo.environment
+        if env["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] == "1"
+            || env["XCTestConfigurationFilePath"] != nil {
+            return
+        }
         registerApprovalCategoryIfNeeded()
         #if canImport(UserNotifications) && os(iOS)
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        }
         #endif
     }
 
     public func deliverIfNeeded(
-        event: (id: String, title: String, body: String, cascadeId: String)?,
+        event: LocalNotificationEvent,
         store: AntigravitySessionStore? = nil
     ) {
-        guard let event, !deliveredEventIds.contains(event.id) else { return }
+        guard !deliveredEventIds.contains(event.id) else { return }
         deliveredEventIds.insert(event.id)
         registerApprovalCategoryIfNeeded()
 
         #if canImport(UserNotifications) && os(iOS)
         let activeStore = store ?? attachedStore
-        let summary = activeStore?.summaries.first(where: { $0.cascadeId == event.cascadeId })
+        let summary = activeStore?.summaries.first(where: {
+            $0.cascadeId == event.cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, event.cascadeId)
+        })
         let waitingStep = activeStore?.stepsByCascadeId[event.cascadeId]?.last(where: {
             $0.status == .waiting || $0.status == .blocked
         })
-        let isApproval = (summary?.status == .waiting || summary?.status == .blocked)
+        let isApproval = event.isApproval
+            || summary?.status == .waiting
+            || summary?.status == .blocked
             || event.title.localizedCaseInsensitiveContains("approv")
             || event.title.localizedCaseInsensitiveContains("command")
 
@@ -95,17 +115,20 @@ public final class NotificationCoordinator: NSObject {
         if isApproval {
             let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
             content.categoryIdentifier = WatchConnectivityCodec.approvalNotificationCategory
-            info["cascadeTitle"] = summary?.title ?? "Agent task"
-            info["stepIndex"] = waitingStep?.stepIndex ?? max(1, summary?.currentStepIndex ?? 1)
-            info["totalSteps"] = max(summary?.totalSteps ?? 1, waitingStep?.stepIndex ?? 1)
+            info["cascadeTitle"] = summary?.title ?? event.title
+            info["stepIndex"] = waitingStep?.stepIndex ?? max(1, event.stepIndex)
+            info["totalSteps"] = max(event.totalSteps, summary?.totalSteps ?? 1, waitingStep?.stepIndex ?? 1)
             info["promptTitle"] = isZh ? "确认执行命令？" : "Run this command?"
             info["commandLine"] = waitingStep?.runCommand?.proposedCommandLine
                 ?? waitingStep?.runCommand?.commandLine
+                ?? event.pendingActionPreview
+                ?? summary?.pendingInteractionTitle
                 ?? event.body
             if let cwd = waitingStep?.runCommand?.cwd.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
                 info["workingDirectory"] = cwd
             }
-            if let detail = waitingStep?.effectiveRequestedInteraction?.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+            if let detail = (waitingStep?.effectiveRequestedInteraction?.rawSummary ?? event.pendingActionPreview)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
                !detail.isEmpty {
                 info["detailSummary"] = detail
             }
@@ -116,6 +139,32 @@ public final class NotificationCoordinator: NSObject {
         let request = UNNotificationRequest(identifier: event.id, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
         #endif
+    }
+
+    public func deliverIfNeeded(
+        event: (id: String, title: String, body: String, cascadeId: String)?,
+        store: AntigravitySessionStore? = nil
+    ) {
+        guard let event else { return }
+        let activeStore = store ?? attachedStore
+        let summary = activeStore?.summaries.first(where: {
+            $0.cascadeId == event.cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, event.cascadeId)
+        })
+        let isApproval = (summary?.status == .waiting || summary?.status == .blocked)
+            || event.title.localizedCaseInsensitiveContains("approv")
+            || event.title.localizedCaseInsensitiveContains("command")
+        let structured = LocalNotificationEvent(
+            id: event.id,
+            cascadeId: event.cascadeId,
+            title: event.title,
+            body: event.body,
+            newStatus: isApproval ? .waiting : (summary?.status ?? .done),
+            isApproval: isApproval,
+            stepIndex: max(1, summary?.currentStepIndex ?? 1),
+            totalSteps: max(1, summary?.totalSteps ?? 1),
+            pendingActionPreview: summary?.pendingInteractionTitle
+        )
+        deliverIfNeeded(event: structured, store: store)
     }
 
     /// Surgically removes ONLY delivered notifications belonging to `cascadeId`, preserving
@@ -159,9 +208,25 @@ public final class NotificationCoordinator: NSObject {
         }
         switch actionIdentifier {
         case WatchConnectivityCodec.allowActionIdentifier:
-            store.approveWaitingCommandWithFaceID(stepIndex: stepIndex)
+            Task { @MainActor in
+                await store.resolveNotificationApprovalAction(
+                    cascadeId: cascadeId,
+                    stepIndex: stepIndex,
+                    allow: true
+                )
+                WatchConnectivityBridge.shared.sync(with: store, immediate: true)
+            }
+            return
         case WatchConnectivityCodec.denyActionIdentifier:
-            store.denyWaitingCommand(stepIndex: stepIndex)
+            Task { @MainActor in
+                await store.resolveNotificationApprovalAction(
+                    cascadeId: cascadeId,
+                    stepIndex: stepIndex,
+                    allow: false
+                )
+                WatchConnectivityBridge.shared.sync(with: store, immediate: true)
+            }
+            return
         case WatchConnectivityCodec.replyVoiceActionIdentifier:
             if let text = userText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 store.composerDraftText = text

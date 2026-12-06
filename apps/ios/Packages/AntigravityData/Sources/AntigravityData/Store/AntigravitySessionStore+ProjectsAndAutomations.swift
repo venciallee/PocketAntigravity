@@ -819,6 +819,8 @@ extension AntigravitySessionStore {
                 summaries.map { ($0.cascadeId, $0) },
                 uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
             )
+            let hadPriorSummaries = !existingById.isEmpty
+            var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
             var shouldResyncActiveCascade = false
             let now = Date()
             var matchedExistingIds = Set<String>()
@@ -909,6 +911,11 @@ extension AntigravitySessionStore {
                     } else if remote.lastUserViewTime == nil && existing.isUnread {
                         copy.isUnread = true
                     }
+                    if copy.status == .waiting || copy.status == .blocked {
+                        copy.pendingInteractionTitle = remote.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                    } else {
+                        copy.pendingInteractionTitle = nil
+                    }
                     if copy.cascadeId == activeCascadeId && (
                         hasNewActivity
                             || remote.status != existing.status
@@ -919,6 +926,13 @@ extension AntigravitySessionStore {
                     }
                 } else if copy.cascadeId == activeCascadeId {
                     shouldResyncActiveCascade = true
+                }
+                if let existing = matchedExisting {
+                    if existing.status != copy.status {
+                        pendingNotificationTransitions.append((previous: existing, updated: copy))
+                    }
+                } else if hadPriorSummaries && (copy.status == .waiting || copy.status == .blocked) {
+                    pendingNotificationTransitions.append((previous: nil, updated: copy))
                 }
                 if let viewedAt = locallyViewedAtByCascadeId[copy.cascadeId],
                    copy.updatedAt <= viewedAt {
@@ -1010,6 +1024,7 @@ extension AntigravitySessionStore {
                     cloudProjects: effectiveCloudProjects
                 )
                 summaries = mergedList
+                processSummaryNotificationTransitions(pendingNotificationTransitions)
                 reconcileSelectedProjectForCurrentHostScope()
                 if shouldResyncActiveCascade && !activeCascadeId.isEmpty {
                     syncStepsForCascade(

@@ -42,8 +42,9 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
                                 decision = InteractionDecision.Reject,
                             )
                         }
-                        context.getSystemService(NotificationManager::class.java)
-                            ?.cancel(AgentProgressForegroundService.NOTIFICATION_ID)
+                        val manager = context.getSystemService(NotificationManager::class.java)
+                        manager?.cancel(AgentProgressForegroundService.NOTIFICATION_ID)
+                        manager?.cancel(AndroidLiveUpdateBuilder.alertNotificationId(cascadeId))
                     } finally {
                         pendingResult.finish()
                     }
@@ -64,6 +65,8 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
                         runCatching {
                             coordinator.cancelActiveTurn(cascadeId)
                         }
+                        context.getSystemService(NotificationManager::class.java)
+                            ?.cancel(AndroidLiveUpdateBuilder.alertNotificationId(cascadeId))
                         AgentProgressForegroundService.stop(context)
                     } finally {
                         pendingResult.finish()

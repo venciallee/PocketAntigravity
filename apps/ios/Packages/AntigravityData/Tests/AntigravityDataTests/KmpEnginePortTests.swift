@@ -2847,6 +2847,69 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertNil(store.stepsByCascadeId[optimisticId])
         XCTAssertEqual(store.stepsByCascadeId[serverId]?.first?.isQueuedInOutbox, false)
     }
+
+    @MainActor
+    func testKmpSummaryStreamEmitsApprovalNotificationsForAllWaitingTransitions() async throws {
+        let engine = ConnectionRecoveryKmpEngineDouble(stepsToReturn: [])
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isAppInForeground = false
+
+        let run1 = CascadeSummary(
+            cascadeId: "cas-kmp-notif-1",
+            title: "Build Release",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 2,
+            updatedAt: Date()
+        )
+        let run2 = CascadeSummary(
+            cascadeId: "cas-kmp-notif-2",
+            title: "Merge PR",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 4,
+            updatedAt: Date()
+        )
+        store.summaries = [run1, run2]
+
+        var delivered: [LocalNotificationEvent] = []
+        store.onLocalNotificationEvent = { event in
+            delivered.append(event)
+        }
+
+        store.startKmpSummarySubscriptionIfNeeded()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        var wait1 = run1
+        wait1.status = .waiting
+        wait1.stepCount = 3
+        wait1.pendingInteractionTitle = "xcodebuild archive"
+        var wait2 = run2
+        wait2.status = .waiting
+        wait2.stepCount = 5
+        wait2.pendingInteractionTitle = "gh pr merge 42"
+
+        engine.yieldSummary([wait1, wait2])
+        for _ in 0..<20 where delivered.count < 2 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertEqual(delivered.count, 2, "KMP summary stream must emit local approval notifications for every waiting transition")
+        XCTAssertEqual(Set(delivered.map(\.cascadeId)), Set(["cas-kmp-notif-1", "cas-kmp-notif-2"]))
+        XCTAssertTrue(delivered.allSatisfy(\.isApproval))
+        XCTAssertEqual(delivered.first(where: { $0.cascadeId == "cas-kmp-notif-2" })?.pendingActionPreview, "gh pr merge 42")
+
+        // Re-emitting the identical waiting snapshot must be deduplicated
+        engine.yieldSummary([wait1, wait2])
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(delivered.count, 2)
+
+        store.suspendNetworkingForBackground()
+    }
 }
 
 private actor AutomationAndOutboxMigrationKmpEngineDouble: AntigravityKmpEnginePort {

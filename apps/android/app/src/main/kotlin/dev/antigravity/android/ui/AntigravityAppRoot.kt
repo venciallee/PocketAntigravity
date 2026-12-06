@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -78,6 +79,7 @@ import dev.antigravity.android.ui.home.AgentsSidebarDrawerContent
 import dev.antigravity.android.ui.home.ConversationContextSheetScreen
 import dev.antigravity.android.ui.home.DisplayOptionsOverlayScreen
 import dev.antigravity.android.ui.liveprogress.AndroidLiveUpdatesSpecGallery
+import dev.antigravity.android.ui.liveprogress.AndroidNotificationDispatcher
 import dev.antigravity.android.ui.liveprogress.defaultLiveProgressSpecSnapshot
 import dev.antigravity.android.ui.pairing.CloudRelaySignInScreen
 import dev.antigravity.android.ui.pairing.RemoteControlQrScannerDialog
@@ -169,6 +171,7 @@ fun AntigravityAppRoot(
     noticeAutoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
+    onRequestNotificationPermission: (forceFromUserToggle: Boolean) -> Unit = {},
 ) {
     // Synchronously configure coordinator for deterministic ESDD verification scenes before Frame 0
     remember(coordinator, initialVerifyScene, initialShowcaseScene) {
@@ -195,6 +198,7 @@ fun AntigravityAppRoot(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val appContext = LocalContext.current
 
     val appearance = settingsState.appearance
     val resolvedDark = darkThemeOverride ?: when (appearance.appearanceMode) {
@@ -204,6 +208,21 @@ fun AntigravityAppRoot(
     }
     LaunchedEffect(resolvedDark) {
         onResolvedDarkThemeChanged(resolvedDark)
+    }
+    LaunchedEffect(
+        initialVerifyScene,
+        initialShowcaseScene,
+        connectionState.hasPairedBackend,
+        appearance.notificationsEnabled,
+    ) {
+        if (initialVerifyScene == null &&
+            initialShowcaseScene == null &&
+            !coordinator.isVerificationMode &&
+            connectionState.hasPairedBackend &&
+            appearance.notificationsEnabled
+        ) {
+            onRequestNotificationPermission(false)
+        }
     }
 
     val startsWithSidebarOpen = initialVerifyScene == EsddVerifySceneCase.SIDEBAR_DRAWER
@@ -240,6 +259,13 @@ fun AntigravityAppRoot(
     var userExplicitlyOpenedPairing by remember { mutableStateOf(false) }
     var hasAutoOpenedCloudReauth by remember { mutableStateOf(false) }
     var stepSyncRetryNonce by remember { mutableStateOf(0) }
+
+    LaunchedEffect(currentRoute) {
+        val chatRoute = currentRoute as? AppRoute.CascadeChat
+        if (chatRoute != null && chatRoute.cascadeId.isNotBlank()) {
+            AndroidNotificationDispatcher.clearAlertNotification(appContext, chatRoute.cascadeId)
+        }
+    }
 
     LaunchedEffect(
         initialVerifyScene,
@@ -1159,6 +1185,7 @@ fun AntigravityAppRoot(
                         StructuredQuestionScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
+                            onRequestNotificationPermission = { onRequestNotificationPermission(true) },
                         )
                     }
 
@@ -1194,6 +1221,7 @@ fun AntigravityAppRoot(
                             isCloudProject = route.isCloudProject,
                             isGlobalCustomizations = route.isGlobalCustomizations,
                             onBack = { navigateBack() },
+                            onRequestNotificationPermission = { onRequestNotificationPermission(true) },
                         )
                     }
 
@@ -1213,6 +1241,7 @@ fun AntigravityAppRoot(
                                 }
                             },
                             onBack = { navigateBack() },
+                            onRequestNotificationPermission = { onRequestNotificationPermission(true) },
                         )
                     }
 

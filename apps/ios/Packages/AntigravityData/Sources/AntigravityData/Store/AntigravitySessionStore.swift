@@ -378,6 +378,14 @@ public final class AntigravitySessionStore {
     public var manuallyCancelledCascadeIds: Set<String> = []
     public var locallyCreatedEmptyCascadeIds: Set<String> = []
     public var lastNotificationEvent: (id: String, title: String, body: String, cascadeId: String)? = nil
+    /// Direct callback fired synchronously on `MainActor` for every eligible status-transition
+    /// notification (works both in foreground and during iOS background grace-window polling
+    /// without dropping sibling transitions in the same batch).
+    public var onLocalNotificationEvent: (@MainActor (LocalNotificationEvent) -> Void)? = nil
+    /// Tracks whether the iOS app scene is currently active in the foreground so alerts for the
+    /// open chat are suppressed only while actively viewed on screen.
+    public var isAppInForeground: Bool = true
+    internal var lastNotifiedAlertSignatureByCascadeId: [String: String] = [:]
 
     // MARK: - Live Backend Connectivity & Auth State
     public var isVerificationMode: Bool = false
@@ -1335,6 +1343,8 @@ public final class AntigravitySessionStore {
                     self.summaries.map { ($0.cascadeId, $0) },
                     uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
                 )
+                let hadPriorSummaries = !byId.isEmpty
+                var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
                 var shouldSyncActiveChat = false
 
                 for incoming in updatedSummaries {
@@ -1444,12 +1454,20 @@ public final class AntigravitySessionStore {
                             now: now
                         )
 
+                        if merged.status == .waiting || merged.status == .blocked {
+                            merged.pendingInteractionTitle = incoming.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                        } else {
+                            merged.pendingInteractionTitle = nil
+                        }
                         merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                             status: merged.status,
                             stepCount: merged.stepCount,
                             isUnread: merged.isUnread
                         )
                         byId[preferredCid] = merged
+                        if existing.status != merged.status {
+                            pendingNotificationTransitions.append((previous: existing, updated: merged))
+                        }
 
                         let existingLoadedStepsCount = (self.stepsByCascadeId[preferredCid] ?? self.stepsByCascadeId[matchedKey])?.count ?? 0
                         let hasUnfetchedSteps = merged.stepCount > existingLoadedStepsCount
@@ -1467,6 +1485,9 @@ public final class AntigravitySessionStore {
                             )
                         }
                         byId[cid] = fresh
+                        if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
+                            pendingNotificationTransitions.append((previous: nil, updated: fresh))
+                        }
                         if cid == self.activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(cid, self.activeCascadeId) {
                             let loadedCount = (self.stepsByCascadeId[cid] ?? self.stepsByCascadeId[self.activeCascadeId])?.count ?? 0
                             let freshIsActive = fresh.status == .inProgress
@@ -1495,6 +1516,7 @@ public final class AntigravitySessionStore {
                     cloudProjects: existingCloudProjects
                 )
                 self.summaries = nextSummaries
+                self.processSummaryNotificationTransitions(pendingNotificationTransitions)
 
                 if self.isLiveBackendConnected && self.activeHost.isOnline {
                     self.connectionLifecyclePhase = self.isCascadeStreaming ? .onlineStreaming : .onlineIdle

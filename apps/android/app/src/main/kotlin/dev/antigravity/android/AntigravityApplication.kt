@@ -2,6 +2,7 @@ package dev.antigravity.android
 
 import android.app.Application
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
+import dev.antigravity.android.ui.liveprogress.AndroidNotificationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,6 +17,7 @@ class AntigravityApplication : Application() {
         super.onCreate()
         AppGraph.init(this)
         val coordinator = AppGraph.coordinator(this)
+        AndroidNotificationDispatcher.startObserving(this, coordinator)
         AppGraph.appScope.launch(Dispatchers.Default) {
             try {
                 AndroidLiveUpdateBuilder.ensureChannels(this@AntigravityApplication)

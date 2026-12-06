@@ -1176,6 +1176,8 @@ extension AntigravitySessionStore {
         )
         if !decodedBatch.upserts.isEmpty {
             let now = Date()
+            let hadPriorSummaries = !summaries.isEmpty
+            var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
             for decoded in decodedBatch.upserts {
                 let cid = decoded.cascadeId
                 changedIds.insert(cid)
@@ -1279,21 +1281,19 @@ extension AntigravitySessionStore {
                         now: now
                     )
 
+                    if merged.status == .waiting || merged.status == .blocked {
+                        merged.pendingInteractionTitle = decoded.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                    } else {
+                        merged.pendingInteractionTitle = nil
+                    }
                     merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                         status: merged.status,
                         stepCount: merged.stepCount,
                         isUnread: merged.isUnread
                     )
                     summaries[idx] = merged
-                    if !isVerificationMode
-                        && existing.status != merged.status
-                        && activeRoute != .cascadeChat(cid) {
-                        evaluateNotificationTransition(
-                            cascadeId: cid,
-                            title: merged.title,
-                            previousStatus: existing.status,
-                            newStatus: merged.status
-                        )
+                    if existing.status != merged.status {
+                        pendingNotificationTransitions.append((previous: existing, updated: merged))
                     }
                     let existingLoadedCount = stepsByCascadeId[cid]?.count ?? 0
                     let hasUnfetchedSteps = merged.stepCount > existingLoadedCount
@@ -1311,6 +1311,9 @@ extension AntigravitySessionStore {
                         )
                     }
                     summaries.insert(fresh, at: 0)
+                    if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
+                        pendingNotificationTransitions.append((previous: nil, updated: fresh))
+                    }
                     if cid == activeCascadeId {
                         activeChatNeedsStepSync = true
                     }
@@ -1346,6 +1349,7 @@ extension AntigravitySessionStore {
                 cloudProjects: existingCloudProjects
             )
             summaries = updatedSummaries
+            processSummaryNotificationTransitions(pendingNotificationTransitions)
         }
 
         if !decodedBatch.deletes.isEmpty {

@@ -247,15 +247,24 @@ public object JsonStepAndSummaryDecoder {
             null -> CortexStepStatus.fromJsonName(statusRaw)
             else -> CortexStepStatus.fromCascadeRunStatusCode(code)
         }
-        if (status == CortexStepStatus.UNSPECIFIED) {
-            if (obj.bool("waitingForUser") == true ||
-                obj.bool("hasPendingInteraction") == true ||
-                obj.bool("needsUserAction") == true
-            ) {
-                status = CortexStepStatus.WAITING
-            } else if (obj.bool("isRunning") == true || obj.bool("running") == true) {
-                status = CortexStepStatus.IN_PROGRESS
-            }
+        val summaryRequestedInteraction = obj.obj("requestedInteraction")?.let { reqInt ->
+            decodeJsonRequestedInteraction(reqInt)
+        }
+        val hasExplicitWaitingFlag = obj.bool("waitingForUser") == true ||
+            obj.bool("hasPendingInteraction") == true ||
+            obj.bool("needsUserAction") == true ||
+            obj.bool("waitingForUserInput") == true ||
+            summaryRequestedInteraction != null
+        if (hasExplicitWaitingFlag &&
+            status != CortexStepStatus.ERROR &&
+            status != CortexStepStatus.CANCELLED &&
+            status != CortexStepStatus.BLOCKED
+        ) {
+            status = CortexStepStatus.WAITING
+        } else if (status == CortexStepStatus.UNSPECIFIED &&
+            (obj.bool("isRunning") == true || obj.bool("running") == true)
+        ) {
+            status = CortexStepStatus.IN_PROGRESS
         }
         val isActiveRun = status == CortexStepStatus.IN_PROGRESS ||
             status == CortexStepStatus.PENDING ||
@@ -463,7 +472,16 @@ public object JsonStepAndSummaryDecoder {
             isPinned = isPinned,
             isArchived = isArchived,
             isUnread = isUnread,
-            pendingInteractionTitle = obj.str("pendingInteractionTitle") ?: obj.str("pendingCommand"),
+            pendingInteractionTitle = nonEmpty(obj.str("pendingInteractionTitle"))
+                ?: nonEmpty(obj.str("pendingCommand"))
+                ?: summaryRequestedInteraction?.let { req ->
+                    nonEmpty(req.runCommand?.proposedCommandLine)
+                        ?: nonEmpty(req.askQuestion?.question)
+                        ?: req.permission?.let { "${it.action}(${it.target})" }
+                        ?: nonEmpty(req.filePermission?.absolutePathUri)
+                        ?: nonEmpty(req.mcpToolName)
+                        ?: nonEmpty(req.rawSummary)
+                },
             totalAdditions = obj.int("diffAdditions") ?: obj.int("totalAdditions") ?: 0,
             totalDeletions = obj.int("diffDeletions") ?: obj.int("totalDeletions") ?: 0,
             isCloud = isCloud,

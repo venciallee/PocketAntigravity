@@ -155,8 +155,12 @@ public struct AntigravityApp: App {
             }
             try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
+            activeStore.isAppInForeground = isForegroundAtLaunch
             LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
+            if activeStore.hasPairedBackend {
+                NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: activeStore.appearancePreferences)
+            }
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
         let env = ProcessInfo.processInfo.environment
@@ -231,9 +235,11 @@ public struct AntigravityApp: App {
             // Transitioning out of active foreground (Home swipe / app switch / screen lock):
             // request the Dynamic Island Live Activity while SpringBoard still allows foreground requests.
             if oldPhase == .active {
+                store.isAppInForeground = false
                 LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             }
         case .background:
+            store.isAppInForeground = false
             LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             LiveActivityCoordinator.shared.beginBackgroundLiveSyncIfNeeded(store: store) {
@@ -241,6 +247,7 @@ public struct AntigravityApp: App {
             }
         case .active:
             // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
+            store.isAppInForeground = true
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
@@ -517,8 +524,11 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
-            .onChange(of: store.hasPairedBackend) { _, _ in
+            .onChange(of: store.hasPairedBackend) { _, isPaired in
                 guard !isVerifyMode else { return }
+                if isPaired {
+                    NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: store.appearancePreferences)
+                }
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }

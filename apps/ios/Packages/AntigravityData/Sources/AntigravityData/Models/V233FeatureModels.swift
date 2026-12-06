@@ -2204,6 +2204,42 @@ public struct ConversationTurnSummary: Codable, Sendable, Equatable, Identifiabl
     }
 }
 
+/// Structured local notification payload emitted when a live conversation transitions
+/// into a user-notifiable state (approval required, run completed, or error).
+public struct LocalNotificationEvent: Sendable, Equatable {
+    public let id: String
+    public let cascadeId: String
+    public let title: String
+    public let body: String
+    public let newStatus: CortexStepStatus
+    public let isApproval: Bool
+    public let stepIndex: Int
+    public let totalSteps: Int
+    public let pendingActionPreview: String?
+
+    public init(
+        id: String,
+        cascadeId: String,
+        title: String,
+        body: String,
+        newStatus: CortexStepStatus,
+        isApproval: Bool,
+        stepIndex: Int = 1,
+        totalSteps: Int = 1,
+        pendingActionPreview: String? = nil
+    ) {
+        self.id = id
+        self.cascadeId = cascadeId
+        self.title = title
+        self.body = body
+        self.newStatus = newStatus
+        self.isApproval = isApproval
+        self.stepIndex = stepIndex
+        self.totalSteps = totalSteps
+        self.pendingActionPreview = pendingActionPreview
+    }
+}
+
 /// Evaluates whether a conversation status transition should emit a proactive push/local notification,
 /// and provides surgical per-conversation notification cleanup filtering (never clearing sibling tasks).
 public enum NotificationPolicy: Sendable {
@@ -2250,8 +2286,11 @@ public enum NotificationPolicy: Sendable {
         let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         return delivered.compactMap { item in
-            let matchesUserInfo = item.userInfoCascadeId == trimmed
+            let matchesUserInfo = item.userInfoCascadeId.map {
+                $0 == trimmed || AntigravityCloudDetector.matchesCascadeIdentifier($0, trimmed)
+            } ?? false
             let matchesThread = item.threadIdentifier == trimmed
+                || AntigravityCloudDetector.matchesCascadeIdentifier(item.threadIdentifier, trimmed)
             return (matchesUserInfo || matchesThread) ? item.identifier : nil
         }
     }

@@ -1305,14 +1305,22 @@ extension AntigravityRPCClient {
         } else {
             status = CortexStepStatus.from(jsonName: statusRaw)
         }
-        if status == .unspecified {
-            if obj["waitingForUser"]?.boolValue == true
-                || obj["hasPendingInteraction"]?.boolValue == true
-                || obj["needsUserAction"]?.boolValue == true {
-                status = .waiting
-            } else if obj["isRunning"]?.boolValue == true || obj["running"]?.boolValue == true {
-                status = .inProgress
-            }
+        let summaryRequestedInteraction: RequestedInteraction? = obj["requestedInteraction"]?.objectValue.flatMap {
+            Self.decodeJSONRequestedInteraction($0, fallbackCommandLine: nil, fallbackCwd: nil)
+        }
+        let hasExplicitWaitingFlag = obj["waitingForUser"]?.boolValue == true
+            || obj["hasPendingInteraction"]?.boolValue == true
+            || obj["needsUserAction"]?.boolValue == true
+            || obj["waitingForUserInput"]?.boolValue == true
+            || summaryRequestedInteraction != nil
+        if hasExplicitWaitingFlag
+            && status != .error
+            && status != .cancelled
+            && status != .blocked {
+            status = .waiting
+        } else if status == .unspecified
+            && (obj["isRunning"]?.boolValue == true || obj["running"]?.boolValue == true) {
+            status = .inProgress
         }
         let isActiveRun = status == .inProgress || status == .pending || status == .waiting
 
@@ -1541,6 +1549,32 @@ extension AntigravityRPCClient {
             || obj["isPinned"] != nil
             || obj["isArchived"] != nil
 
+        let pendingInteractionTitle: String? = {
+            if let direct = Self.nonEmptyString(obj["pendingInteractionTitle"]?.stringValue) {
+                return direct
+            }
+            if let cmd = Self.nonEmptyString(obj["pendingCommand"]?.stringValue) {
+                return cmd
+            }
+            guard let req = summaryRequestedInteraction else { return nil }
+            if let cmd = Self.nonEmptyString(req.runCommand?.proposedCommandLine) {
+                return cmd
+            }
+            if let question = Self.nonEmptyString(req.askQuestion?.question) {
+                return question
+            }
+            if let perm = req.permission {
+                return "\(perm.action)(\(perm.target))"
+            }
+            if let uri = Self.nonEmptyString(req.filePermission?.absolutePathUri) {
+                return uri
+            }
+            if let mcp = Self.nonEmptyString(req.mcpToolName) {
+                return mcp
+            }
+            return Self.nonEmptyString(req.rawSummary)
+        }()
+
         return CascadeSummary(
             cascadeId: cascadeId,
             title: title,
@@ -1557,6 +1591,7 @@ extension AntigravityRPCClient {
             isPinned: isPinned,
             isArchived: isArchived,
             isUnread: isUnread,
+            pendingInteractionTitle: pendingInteractionTitle,
             isCloud: isCloud,
             cloudProjectId: cloudProjectId,
             localProjectId: localProjectId,

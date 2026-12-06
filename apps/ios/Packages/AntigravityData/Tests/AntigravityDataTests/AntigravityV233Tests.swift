@@ -1939,4 +1939,123 @@ final class AntigravityV233Tests: XCTestCase {
             10.0
         )
     }
+
+    // MARK: - Waiting Flag Decoder Parity & Multi-Transition Local Notification Delivery
+
+    @MainActor
+    func testSwiftSummaryWaitingFlagPrecedenceAndNotificationDelivery() {
+        // 1. waitingForUser / requestedInteraction promotes CASCADE_RUN_STATUS_RUNNING -> .waiting
+        let runningWaitingObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-wait-1"),
+            "summary": .string("Merge release branch"),
+            "status": .string("CASCADE_RUN_STATUS_RUNNING"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(8),
+            "requestedInteraction": .object([
+                "runCommand": .object([
+                    "proposedCommandLine": .string("git push origin release"),
+                    "cwd": .string("/Users/dev/sample-svc")
+                ])
+            ])
+        ]
+        let decodedWaiting = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-wait-1",
+            value: .object(runningWaitingObj)
+        )
+        XCTAssertEqual(decodedWaiting?.status, .waiting)
+        XCTAssertEqual(decodedWaiting?.pendingInteractionTitle, "git push origin release")
+
+        // Terminal ERROR must NOT be overridden back to .waiting by a stale waitingForUser flag
+        let errorObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-err-2"),
+            "summary": .string("Failed build"),
+            "status": .string("CORTEX_STEP_STATUS_ERROR"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(2)
+        ]
+        let decodedError = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-err-2",
+            value: .object(errorObj)
+        )
+        XCTAssertEqual(decodedError?.status, .error)
+
+        // 2. NotificationPolicy clears both bare and conversations/-prefixed Cloud identifiers
+        let cloudDelivered: [NotificationPolicy.DeliveredNotificationMeta] = [
+            .init(identifier: "n-cloud-1", threadIdentifier: "conversations/abc-12345678", userInfoCascadeId: "conversations/abc-12345678"),
+            .init(identifier: "n-other", threadIdentifier: "conversations/xyz-99999999", userInfoCascadeId: "conversations/xyz-99999999")
+        ]
+        let cleared = NotificationPolicy.matchingIdentifiersToClear(
+            forCascadeId: "abc-12345678",
+            delivered: cloudDelivered
+        )
+        XCTAssertEqual(cleared, ["n-cloud-1"])
+
+        // 3. Direct callback fires for every sibling transition in a batch & delivers in background for open chat
+        let store = AntigravitySessionStore.makeLiveStore()
+        var received: [LocalNotificationEvent] = []
+        store.onLocalNotificationEvent = { event in
+            received.append(event)
+        }
+        let sumA = CascadeSummary(
+            cascadeId: "cas-batch-a",
+            title: "Task A",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 2
+        )
+        let sumB = CascadeSummary(
+            cascadeId: "cas-batch-b",
+            title: "Task B",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 3
+        )
+        store.summaries = [sumA, sumB]
+        store.activeCascadeId = "cas-batch-a"
+        store.activeRoute = .cascadeChat("cas-batch-a")
+        store.isAppInForeground = true
+
+        // In foreground, open chat A is suppressed while sibling chat B fires
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            )),
+            (previous: sumB, updated: CascadeSummary(
+                cascadeId: sumB.cascadeId,
+                title: sumB.title,
+                projectSlug: sumB.projectSlug,
+                workspaceUri: sumB.workspaceUri,
+                status: .waiting,
+                stepCount: 4,
+                pendingInteractionTitle: "gh pr merge 42"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b"])
+        XCTAssertEqual(received.first?.isApproval, true)
+        XCTAssertEqual(received.first?.pendingActionPreview, "gh pr merge 42")
+
+        // When backgrounded, open chat A MUST deliver its approval alert
+        store.isAppInForeground = false
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b", "cas-batch-a"])
+        XCTAssertEqual(received.last?.isApproval, true)
+    }
 }
