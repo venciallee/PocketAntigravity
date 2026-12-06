@@ -1517,15 +1517,37 @@ class CompanionState:
                                         encode_ld(1, encode_ld(1, clean_mention.encode("utf-8"))),
                                     ),
                                 )
+                for img in user_input.get("images") or []:
+                    if not isinstance(img, dict):
+                        continue
+                    b64_val = str(img.get("base64Data") or img.get("base64_data") or img.get("inlineData") or "").strip()
+                    mime = str(img.get("mimeType") or img.get("mime_type") or "").strip()
+                    caption_val = str(img.get("caption") or img.get("description") or img.get("label") or "").strip()
+                    uri_val = str(img.get("uri") or img.get("fileUri") or img.get("url") or "").strip()
+                    if not mime and (b64_val or uri_val or caption_val):
+                        mime = "image/jpeg"
+                    img_buf = bytearray()
+                    if b64_val:
+                        img_buf += encode_ld(1, b64_val.encode("utf-8"))
+                    if mime:
+                        img_buf += encode_ld(2, mime.encode("utf-8"))
+                    if caption_val:
+                        img_buf += encode_ld(3, caption_val.encode("utf-8"))
+                    if uri_val:
+                        img_buf += encode_ld(4, uri_val.encode("utf-8"))
+                    if img_buf:
+                        ui_buf += encode_ld(5, bytes(img_buf))
                 for media in user_input.get("media") or []:
                     if not isinstance(media, dict):
                         continue
                     mime = str(media.get("mimeType") or media.get("mime_type") or "").strip()
                     inline_b64 = media.get("inlineData") or media.get("inline_data") or media.get("inlineBase64Data")
                     uri_val = str(media.get("uri") or media.get("fileUri") or media.get("url") or "").strip()
+                    source_uri_val = str(media.get("sourceUri") or media.get("source_uri") or "").strip()
                     desc_val = str(media.get("description") or media.get("label") or "").strip()
+                    display_name_val = str(media.get("displayName") or media.get("display_name") or "").strip()
                     thumb_b64 = media.get("thumbnail") or media.get("thumbnailBase64Data")
-                    if not mime and (inline_b64 or uri_val or desc_val):
+                    if not mime and (inline_b64 or uri_val or source_uri_val or desc_val or display_name_val):
                         mime = "image/jpeg"
                     media_buf = bytearray()
                     if mime:
@@ -1544,6 +1566,10 @@ class CompanionState:
                             media_buf += encode_ld(6, base64.b64decode(thumb_b64.strip()))
                         except Exception:
                             pass
+                    if display_name_val:
+                        media_buf += encode_ld(9, display_name_val.encode("utf-8"))
+                    if source_uri_val:
+                        media_buf += encode_ld(25, source_uri_val.encode("utf-8"))
                     if media_buf:
                         ui_buf += encode_ld(9, bytes(media_buf))
                 if ui_buf:

@@ -846,7 +846,7 @@ public final class AntigravitySessionStore {
         }
 
         var consumedRemoteStepIndices = Set<Int>()
-        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
+        var carriedLocalStepByRemoteStepIndex: [Int: CascadeStep] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
             let isConfirmedOnServer: Bool
@@ -857,8 +857,8 @@ public final class AntigravitySessionStore {
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else {
@@ -872,8 +872,8 @@ public final class AntigravitySessionStore {
                     remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else {
@@ -886,8 +886,8 @@ public final class AntigravitySessionStore {
                         && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else {
@@ -900,13 +900,11 @@ public final class AntigravitySessionStore {
             }
         }
 
-        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+        let enrichedRemoteSteps: [CascadeStep] = carriedLocalStepByRemoteStepIndex.isEmpty
             ? mediaPreservedRemoteSteps
             : mediaPreservedRemoteSteps.map { remote in
-                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
-                var copy = remote
-                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
-                return copy
+                guard let localStep = carriedLocalStepByRemoteStepIndex[remote.stepIndex] else { return remote }
+                return StepMediaAttachment.mergeUserStepAttachments(remote: remote, local: localStep)
             }
 
         if remainingPending.count != pendingList.count {

@@ -1300,8 +1300,21 @@ public object ProtobufStepCodec {
                 fieldNumber == 5 && wireType == 2 -> {
                     val nested = readLengthDelimited(data, cursor)
                     if (nested != null) {
-                        val decoded = tryDecodeProtoImageData(nested, stepIndex, mediaItems.size)
-                            ?: tryDecodeProtoMedia(nested, stepIndex, mediaItems.size)
+                        val decoded = tryDecodeProtoImageData(nested, stepIndex, mediaItems.size, strictSchema = false)
+                            ?: tryDecodeProtoMedia(nested, stepIndex, mediaItems.size, strictSchema = false)
+                        if (decoded != null) {
+                            mediaItems.add(decoded)
+                            if (decoded.label !in mentions) {
+                                mentions.add(decoded.label)
+                            }
+                        }
+                    }
+                }
+                (fieldNumber == 6 || fieldNumber == 9) && wireType == 2 -> {
+                    val nested = readLengthDelimited(data, cursor)
+                    if (nested != null) {
+                        val decoded = tryDecodeProtoMedia(nested, stepIndex, mediaItems.size, strictSchema = false)
+                            ?: tryDecodeProtoImageData(nested, stepIndex, mediaItems.size, strictSchema = false)
                         if (decoded != null) {
                             mediaItems.add(decoded)
                             if (decoded.label !in mentions) {
@@ -1319,7 +1332,7 @@ public object ProtobufStepCodec {
                 wireType == 2 -> {
                     val nested = readLengthDelimited(data, cursor)
                     if (nested != null) {
-                        val decodedMedia = tryDecodeProtoMedia(nested, stepIndex, mediaItems.size)
+                        val decodedMedia = tryDecodeProtoMedia(nested, stepIndex, mediaItems.size, strictSchema = true)
                         if (decodedMedia != null) {
                             mediaItems.add(decodedMedia)
                             if (decodedMedia.label !in mentions) {
@@ -1339,8 +1352,9 @@ public object ProtobufStepCodec {
         data: ByteArray,
         stepIndex: Int,
         mediaIndex: Int,
+        strictSchema: Boolean = true,
     ): StepMediaAttachment? {
-        if (data.size < 6) return null
+        if (data.size < 4) return null
         val cursor = Cursor()
         var base64Data: String? = null
         var mimeType: String? = null
@@ -1371,12 +1385,16 @@ public object ProtobufStepCodec {
                     uri = nonEmpty(bytes.decodeToString())
                 }
                 else -> {
-                    if (wireType > 5 || fieldNumber <= 0 || fieldNumber > 32) return null
+                    if (wireType > 5 || fieldNumber <= 0 || (strictSchema && fieldNumber > 32)) return null
                     skipField(wireType, data, cursor)
                 }
             }
         }
-        val resolvedMime = mimeType ?: return null
+        val resolvedMime = mimeType
+            ?: StepMediaAttachment.inferMimeTypeFromPath(uri)
+            ?: StepMediaAttachment.inferMimeTypeFromPath(caption)
+            ?: if (!strictSchema && base64Data != null) "image/jpeg" else null
+            ?: return null
         if (base64Data == null && uri == null && caption == null) return null
         val label = caption
             ?: uri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -1395,8 +1413,9 @@ public object ProtobufStepCodec {
         data: ByteArray,
         stepIndex: Int,
         mediaIndex: Int,
+        strictSchema: Boolean = true,
     ): StepMediaAttachment? {
-        if (data.size < 6) return null
+        if (data.size < 4) return null
         val cursor = Cursor()
         var mimeType: String? = null
         var inlineBytes: ByteArray? = null
@@ -1436,7 +1455,7 @@ public object ProtobufStepCodec {
                 fieldNumber == 5 && wireType == 2 -> { // upstream Media.uri (string), or legacy image thumbnail bytes
                     val bytes = readLengthDelimited(data, cursor) ?: return null
                     if (bytes.isNotEmpty()) {
-                        if (looksLikeBinaryImageHeader(bytes)) {
+                        if (detectBinaryImageMime(bytes) != null) {
                             if (thumbnailBytes == null) thumbnailBytes = bytes
                         } else {
                             val candidate = nonEmpty(bytes.decodeToString())
@@ -1462,13 +1481,23 @@ public object ProtobufStepCodec {
                     }
                 }
                 else -> {
-                    if (wireType > 5 || fieldNumber <= 0 || fieldNumber > 40) return null
+                    if (wireType > 5 || fieldNumber <= 0 || (strictSchema && fieldNumber > 40)) return null
                     skipField(wireType, data, cursor)
                 }
             }
         }
         val resolvedUri = uri ?: sourceUri ?: legacyField3Uri
-        val resolvedMime = mimeType ?: return null
+        val resolvedMime = mimeType
+            ?: if (!strictSchema) {
+                inlineBytes?.let(::detectBinaryImageMime)
+                    ?: thumbnailBytes?.let(::detectBinaryImageMime)
+                    ?: StepMediaAttachment.inferMimeTypeFromPath(resolvedUri)
+                    ?: StepMediaAttachment.inferMimeTypeFromPath(displayName)
+                    ?: StepMediaAttachment.inferMimeTypeFromPath(description)
+            } else {
+                null
+            }
+            ?: return null
         if (inlineBytes == null && thumbnailBytes == null && resolvedUri == null && description == null && displayName == null) return null
         val label = displayName
             ?: description
@@ -1484,23 +1513,23 @@ public object ProtobufStepCodec {
         )
     }
 
-    private fun looksLikeBinaryImageHeader(bytes: ByteArray): Boolean {
-        if (bytes.size < 4) return false
+    private fun detectBinaryImageMime(bytes: ByteArray): String? {
+        if (bytes.size < 4) return null
         val b0 = bytes[0].toInt() and 0xFF
         val b1 = bytes[1].toInt() and 0xFF
         val b2 = bytes[2].toInt() and 0xFF
         val b3 = bytes[3].toInt() and 0xFF
-        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true // PNG
-        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true // JPEG
-        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true // GIF8
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return "image/png"
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return "image/jpeg"
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return "image/gif"
         if (bytes.size >= 12 && b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
             (bytes[8].toInt() and 0xFF) == 0x57 &&
             (bytes[9].toInt() and 0xFF) == 0x45 &&
             (bytes[10].toInt() and 0xFF) == 0x42 &&
             (bytes[11].toInt() and 0xFF) == 0x50
-        ) return true // WebP
-        if (b0 == 0x42 && b1 == 0x4D) return true // BMP
-        return false
+        ) return "image/webp"
+        if (b0 == 0x42 && b1 == 0x4D) return "image/bmp"
+        return null
     }
 
     private fun looksLikeMediaUriString(raw: String): Boolean {

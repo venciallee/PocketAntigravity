@@ -126,15 +126,26 @@ extension AntigravitySessionStore {
             return direct
         }
 
-        // Tier 4: Live backend RPC fetch (`ReadArtifactFile` -> `GetArtifactSnapshots` -> `GetRevisionArtifact`)
+        // Tier 4: Live backend RPC fetch (prefer KMP engine for fresh Cloud Relay cookies & Direct Cloud ReadFile, then Swift fallback)
         guard (hasPairedBackend || isLiveBackendConnected),
               isDeviceNetworkReachable,
-              !isNetworkingSuspended,
-              let client = rpcClient else {
+              !isNetworkingSuspended else {
             return nil
         }
 
         let effectiveCascadeId = cascadeId ?? activeCascadeId
+        if let engine = kmpEngine,
+           let kmpFetched = await engine.resolveEmbedResource(
+               uri: trimmed,
+               cascadeId: effectiveCascadeId
+           ) {
+            storeResolvedEmbedInCache(kmpFetched)
+            return kmpFetched
+        }
+
+        guard let client = rpcClient else {
+            return nil
+        }
         let originUuid = summaries.first(where: { $0.cascadeId == effectiveCascadeId })?.originInstanceUuid
         if let fetched = await client.fetchRemoteArtifactResource(
             uri: trimmed,

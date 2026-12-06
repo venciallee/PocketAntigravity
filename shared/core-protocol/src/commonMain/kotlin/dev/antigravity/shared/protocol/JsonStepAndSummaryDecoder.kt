@@ -720,27 +720,41 @@ public object JsonStepAndSummaryDecoder {
             ?.toMutableList()
             ?: mutableListOf()
         val attachedMedia = mutableListOf<StepMediaAttachment>()
-        fun appendDecodedMediaObject(mediaObj: JsonObject, idx: Int) {
-            val mime = nonEmpty(mediaObj.str("mimeType"))
-                ?: nonEmpty(mediaObj.str("mime_type"))
-                ?: "image/jpeg"
+        fun appendDecodedMediaObject(mediaObj: JsonObject, idx: Int, defaultPrefix: String = "media") {
             val inlineData = nonEmpty(mediaObj.str("inlineData"))
                 ?: nonEmpty(mediaObj.str("inline_data"))
                 ?: nonEmpty(mediaObj.str("inlineBase64Data"))
                 ?: nonEmpty(mediaObj.str("inline_base64_data"))
+                ?: nonEmpty(mediaObj.str("base64Data"))
+                ?: nonEmpty(mediaObj.str("base64_data"))
             val thumbnailData = nonEmpty(mediaObj.str("thumbnail"))
                 ?: nonEmpty(mediaObj.str("thumbnailBase64Data"))
                 ?: nonEmpty(mediaObj.str("thumbnail_base64_data"))
             val uri = nonEmpty(mediaObj.str("uri"))
+                ?: nonEmpty(mediaObj.str("sourceUri"))
+                ?: nonEmpty(mediaObj.str("source_uri"))
                 ?: nonEmpty(mediaObj.str("fileUri"))
                 ?: nonEmpty(mediaObj.str("file_uri"))
                 ?: nonEmpty(mediaObj.str("url"))
-            val desc = nonEmpty(mediaObj.str("description"))
+            val rawLabel = nonEmpty(mediaObj.str("displayName"))
+                ?: nonEmpty(mediaObj.str("display_name"))
+                ?: nonEmpty(mediaObj.str("description"))
+                ?: nonEmpty(mediaObj.str("caption"))
                 ?: nonEmpty(mediaObj.str("label"))
                 ?: uri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                ?: if (mime.startsWith("image/", ignoreCase = true)) "image-${idx + 1}" else "media-${idx + 1}"
+            val mime = nonEmpty(mediaObj.str("mimeType"))
+                ?: nonEmpty(mediaObj.str("mime_type"))
+                ?: StepMediaAttachment.inferMimeTypeFromPath(uri)
+                ?: StepMediaAttachment.inferMimeTypeFromPath(rawLabel)
+                ?: "image/jpeg"
+            val desc = rawLabel
+                ?: if (mime.startsWith("image/", ignoreCase = true) || defaultPrefix == "image") {
+                    "image-${idx + 1}"
+                } else {
+                    "media-${idx + 1}"
+                }
             if (desc !in mentions) mentions.add(desc)
-            val id = nonEmpty(mediaObj.str("id")) ?: "media-$stepIndex-$idx-$desc"
+            val id = nonEmpty(mediaObj.str("id")) ?: "$defaultPrefix-$stepIndex-$idx-$desc"
             if (attachedMedia.none { it.id == id || (it.label == desc && it.uri == uri && it.inlineBase64Data == inlineData) }) {
                 attachedMedia.add(
                     StepMediaAttachment(
@@ -814,7 +828,11 @@ public object JsonStepAndSummaryDecoder {
             }
             uiObj.arr("media")?.forEachIndexed { idx, mediaEl ->
                 val mediaObj = mediaEl as? JsonObject ?: return@forEachIndexed
-                appendDecodedMediaObject(mediaObj, idx)
+                appendDecodedMediaObject(mediaObj, idx, defaultPrefix = "media")
+            }
+            uiObj.arr("images")?.forEachIndexed { idx, imageEl ->
+                val imageObj = imageEl as? JsonObject ?: return@forEachIndexed
+                appendDecodedMediaObject(imageObj, idx, defaultPrefix = "image")
             }
 
             val userCfg = uiObj.obj("userConfig") ?: uiObj.obj("user_config") ?: uiObj.obj("lastUserConfig") ?: uiObj.obj("last_user_config")

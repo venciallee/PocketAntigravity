@@ -433,6 +433,32 @@ enum KmpModelConverters {
         )
     }
 
+    static func toSwiftResolvedEmbedResource(
+        _ kmp: AntigravityShared.ResolvedEmbedResource
+    ) -> AntigravityData.ResolvedEmbedResource {
+        let sourceName = KmpBridgeHelpers.shared.embedResourceSourceName(source: kmp.source)
+        let source: AntigravityData.EmbedResourceSource = {
+            switch sourceName {
+            case "TRAJECTORY_STEP": return .trajectoryStep
+            case "ARTIFACT_SNAPSHOT": return .artifactSnapshot
+            case "DIRECT_NETWORK": return .directNetwork
+            case "INLINE_DATA_URI": return .inlineDataURI
+            default: return .remoteHost
+            }
+        }()
+        let binaryData: Data? = KmpBridgeHelpers.shared
+            .encodeBytesToBase64(bytes: kmp.binaryData)
+            .flatMap { Data(base64Encoded: $0) }
+        return AntigravityData.ResolvedEmbedResource(
+            uri: kmp.uri,
+            normalizedPath: kmp.normalizedPath,
+            mimeType: kmp.mimeType,
+            textContent: kmp.textContent,
+            binaryData: binaryData,
+            source: source
+        )
+    }
+
     static func toSwiftRequestedInteraction(
         _ kmp: AntigravityShared.RequestedInteraction
     ) -> AntigravityData.RequestedInteraction {

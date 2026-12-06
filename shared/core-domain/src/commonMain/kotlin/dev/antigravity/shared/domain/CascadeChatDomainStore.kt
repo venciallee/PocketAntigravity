@@ -972,9 +972,10 @@ public class CascadeChatDomainStore(
             val merged = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
             if (merged != baselineSteps) {
                 putSteps(cascadeId, merged)
-                projectionStorage.saveSteps(cascadeId, merged)
+                val persisted = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { merged }
+                saveStepsToDisk(cascadeId, persisted)
             }
-            return merged
+            return _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { merged }
         }
         return baselineSteps
     }
@@ -1091,7 +1092,13 @@ public class CascadeChatDomainStore(
         // Never overwrite disk cache with a tail-only partial slice (`first().stepIndex > 0`)
         // or a corrupted/non-monotonic snapshot.
         if ((canonical.firstOrNull()?.stepIndex ?: 0) > 0) return
-        projectionStorage.saveSteps(cascadeId, canonical)
+        val inMemory = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val persisted = if (inMemory.isNotEmpty()) {
+            StepMediaAttachment.preserveLocalMediaAcrossSync(inMemory, canonical)
+        } else {
+            canonical
+        }
+        saveStepsToDisk(cascadeId, persisted)
         if (!hasPendingOptimisticUserTurn(cascadeId)) {
             val nextMarker = SyncedTrajectoryMarker(
                 stepCount = canonical.size,
@@ -1265,8 +1272,9 @@ public class CascadeChatDomainStore(
                 if (mergedSteps != latestStored) {
                     putSteps(cascadeId, mergedSteps)
                 }
-                if (mergedSteps != existingSteps) {
-                    projectionStorage.saveSteps(cascadeId, mergedSteps)
+                val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
+                if (persistedSteps != existingSteps) {
+                    saveStepsToDisk(cascadeId, persistedSteps)
                 }
                 if (!hasPendingOptimisticUserTurn(cascadeId)) {
                     val nextMarker = SyncedTrajectoryMarker(
@@ -2184,6 +2192,20 @@ public class CascadeChatDomainStore(
         putSteps(cascadeId, updated)
     }
 
+    private fun compactStepsForDisk(steps: List<CascadeStep>): List<CascadeStep> =
+        steps.map { step ->
+            if (step.isQueuedInOutbox || step.attachedMedia.isEmpty()) {
+                step
+            } else {
+                val compacted = step.attachedMedia.map { it.compactedForDiskCache() }
+                if (compacted == step.attachedMedia) step else step.copy(attachedMedia = compacted)
+            }
+        }
+
+    private suspend fun saveStepsToDisk(cascadeId: String, steps: List<CascadeStep>) {
+        projectionStorage.saveSteps(cascadeId, compactStepsForDisk(steps))
+    }
+
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
         val sanitized = CascadeStep.canonicalizeSteps(steps.map { it.sanitizingLegacyCorruptedMcpStep() })
         _state.update { prev ->
@@ -2261,7 +2283,7 @@ public class CascadeChatDomainStore(
             persistDrafts(homeDraft = migratedHome, conversationDrafts = migratedDrafts)
         }
         if (finalSteps.isNotEmpty()) {
-            projectionStorage.saveSteps(newId, finalSteps)
+            saveStepsToDisk(newId, finalSteps)
         }
         if (oldId.isNotBlank() && oldId != newId) {
             projectionStorage.removeSteps(oldId)
@@ -2289,7 +2311,7 @@ public class CascadeChatDomainStore(
             }
         }
         putSteps(cascadeId, updated)
-        projectionStorage.saveSteps(cascadeId, updated)
+        saveStepsToDisk(cascadeId, updated)
     }
 
     private fun normalizeOptimisticPrompt(text: String?): String =
@@ -2319,8 +2341,12 @@ public class CascadeChatDomainStore(
         remoteSteps: List<CascadeStep>,
     ): List<CascadeStep> {
         if (remoteSteps.isEmpty() || cascadeId.isEmpty()) return remoteSteps
+        val mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous = _state.value.stepsByCascadeId[cascadeId].orEmpty(),
+            incoming = remoteSteps,
+        )
         val pendingList = pendingOptimisticTurnsByCascadeId.value[cascadeId].orEmpty()
-        if (pendingList.isEmpty()) return remoteSteps
+        if (pendingList.isEmpty()) return mediaPreservedRemoteSteps
 
         val nowMs = currentTimeMillis()
         val hasFailedSend = _state.value.lastFailedSendByCascadeId.containsKey(cascadeId)
@@ -2329,53 +2355,53 @@ public class CascadeChatDomainStore(
         }
         if (validPending.isEmpty()) {
             pendingOptimisticTurnsByCascadeId.update { it - cascadeId }
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         val consumedRemoteStepIndices = mutableSetOf<Int>()
-        val carriedMediaByRemoteStepIndex = mutableMapOf<Int, List<StepMediaAttachment>>()
+        val carriedLocalStepByRemoteStepIndex = mutableMapOf<Int, CascadeStep>()
         val remainingPending = mutableListOf<PendingOptimisticUserTurn>()
         for (turn in validPending) {
             val isConfirmedOnServer = if (turn.baselineMaxStepIndex >= 0) {
-                val matchingUser = remoteSteps.firstOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.firstOrNull { remote ->
                     remote.stepIndex > turn.baselineMaxStepIndex &&
                         remote.type == CortexStepType.USER_INPUT &&
                         remote.stepIndex !in consumedRemoteStepIndices
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else {
-                    val remoteStartsAfterBaseline = (remoteSteps.firstOrNull()?.stepIndex ?: 0) > turn.baselineMaxStepIndex + 1
-                    val postSteps = remoteSteps.filter { it.stepIndex > turn.baselineMaxStepIndex }
+                    val remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.firstOrNull()?.stepIndex ?: 0) > turn.baselineMaxStepIndex + 1
+                    val postSteps = mediaPreservedRemoteSteps.filter { it.stepIndex > turn.baselineMaxStepIndex }
                     remoteStartsAfterBaseline && postSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
                 }
             } else if (turn.isBrandNewSession) {
-                val matchingUser = remoteSteps.firstOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.firstOrNull { remote ->
                     remote.type == CortexStepType.USER_INPUT && remote.stepIndex !in consumedRemoteStepIndices
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else {
-                    remoteSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
+                    mediaPreservedRemoteSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
                 }
             } else {
-                val matchingUser = remoteSteps.lastOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.lastOrNull { remote ->
                     remote.type == CortexStepType.USER_INPUT &&
                         remote.stepIndex !in consumedRemoteStepIndices &&
                         optimisticPromptMatchesRemote(remote.userInput, turn.normalizedPrompt)
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else {
@@ -2388,15 +2414,13 @@ public class CascadeChatDomainStore(
             }
         }
 
-        val enrichedRemoteSteps = if (carriedMediaByRemoteStepIndex.isEmpty()) {
-            remoteSteps
+        val enrichedRemoteSteps = if (carriedLocalStepByRemoteStepIndex.isEmpty()) {
+            mediaPreservedRemoteSteps
         } else {
-            remoteSteps.map { remote ->
-                val localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex]
-                if (localMedia != null) {
-                    remote.copy(
-                        attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote.attachedMedia, localMedia),
-                    )
+            mediaPreservedRemoteSteps.map { remote ->
+                val localStep = carriedLocalStepByRemoteStepIndex[remote.stepIndex]
+                if (localStep != null) {
+                    StepMediaAttachment.mergeUserStepAttachments(remote = remote, local = localStep)
                 } else {
                     remote
                 }

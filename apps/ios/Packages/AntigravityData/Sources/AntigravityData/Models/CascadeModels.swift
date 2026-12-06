@@ -491,6 +491,28 @@ public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Ident
             || !(thumbnailBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
+    public var hasFetchableRemoteURI: Bool {
+        guard let raw = uri?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return false
+        }
+        let lower = raw.lowercased()
+        return lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("file://")
+            || raw.hasPrefix("/")
+    }
+
+    public func compactedForDiskCache(maxInlineCharsWhenRemoteURI: Int = 128_000) -> StepMediaAttachment {
+        if hasFetchableRemoteURI,
+           !(thumbnailBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           (inlineBase64Data?.count ?? 0) > maxInlineCharsWhenRemoteURI {
+            var copy = self
+            copy.inlineBase64Data = nil
+            return copy
+        }
+        return self
+    }
+
     private static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg",
     ]
@@ -505,6 +527,37 @@ public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Ident
         return !ext.isEmpty && imageExtensions.contains(ext)
     }
 
+    public static func inferMimeTypeFromPath(_ pathOrName: String?) -> String? {
+        guard let raw = pathOrName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+        let withoutFragment = clean.split(separator: "#", maxSplits: 1).first.map(String.init) ?? clean
+        let ext = (withoutFragment as NSString).pathExtension.lowercased()
+        switch ext {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "heif": return "image/heif"
+        case "bmp": return "image/bmp"
+        case "svg": return "image/svg+xml"
+        case "pdf": return "application/pdf"
+        case "mp4", "mov", "webm", "mkv": return "video/mp4"
+        case "m4a", "mp3", "wav", "aac": return "audio/m4a"
+        default: return nil
+        }
+    }
+
+    private static func isGenericAutoLabel(_ label: String) -> Bool {
+        let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.isEmpty
+            || lower.hasPrefix("image-")
+            || lower.hasPrefix("media-")
+            || lower.hasPrefix("media_")
+    }
+
     public static func fromComposerChip(_ chip: ComposerAttachmentChip, index: Int = 0) -> StepMediaAttachment? {
         let isImageChip = chip.kind == .imageScreenshot
             || (chip.mimeType?.lowercased().hasPrefix("image/") == true)
@@ -516,6 +569,9 @@ public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Ident
         let mime: String = {
             if let explicit = chip.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
                 return explicit
+            }
+            if let inferred = inferMimeTypeFromPath(chip.label) {
+                return inferred
             }
             switch chip.kind {
             case .imageScreenshot: return "image/jpeg"
@@ -546,21 +602,119 @@ public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Ident
     ) -> [StepMediaAttachment] {
         guard !local.isEmpty else { return remote }
         guard !remote.isEmpty else { return local }
-        return remote.enumerated().map { idx, item in
-            if item.hasInlineVisualData { return item }
-            let matchedLocal = local.first(where: {
-                $0.hasInlineVisualData && $0.label.caseInsensitiveCompare(item.label) == .orderedSame
-            }) ?? (idx < local.count && local[idx].hasInlineVisualData ? local[idx] : nil)
-            guard let matchedLocal else { return item }
+        var consumedLocalIndices = Set<Int>()
+        var merged: [StepMediaAttachment] = remote.enumerated().map { idx, item in
+            let matchedLocalIdx: Int? = local.indices.first(where: { li in
+                !consumedLocalIndices.contains(li)
+                    && local[li].label.caseInsensitiveCompare(item.label) == .orderedSame
+                    && (local[li].hasInlineVisualData || !item.hasInlineVisualData)
+            }) ?? local.indices.first(where: { li in
+                guard !consumedLocalIndices.contains(li),
+                      let rUri = item.uri, !rUri.isEmpty,
+                      let lUri = local[li].uri, !lUri.isEmpty else { return false }
+                return lUri.caseInsensitiveCompare(rUri) == .orderedSame
+            }) ?? ((idx < local.count && !consumedLocalIndices.contains(idx)) ? idx : nil)
+
+            guard let matchedLocalIdx else { return item }
+            consumedLocalIndices.insert(matchedLocalIdx)
+            let localItem = local[matchedLocalIdx]
+            let preferredLabel: String
+            if isGenericAutoLabel(item.label) && !isGenericAutoLabel(localItem.label) {
+                preferredLabel = localItem.label
+            } else {
+                preferredLabel = item.label.isEmpty ? localItem.label : item.label
+            }
             return StepMediaAttachment(
                 id: item.id,
-                label: item.label,
-                mimeType: item.mimeType.isEmpty ? matchedLocal.mimeType : item.mimeType,
-                inlineBase64Data: item.inlineBase64Data ?? matchedLocal.inlineBase64Data,
-                thumbnailBase64Data: item.thumbnailBase64Data ?? matchedLocal.thumbnailBase64Data,
-                uri: item.uri ?? matchedLocal.uri
+                label: preferredLabel,
+                mimeType: item.mimeType.isEmpty ? localItem.mimeType : item.mimeType,
+                inlineBase64Data: item.inlineBase64Data ?? localItem.inlineBase64Data,
+                thumbnailBase64Data: item.thumbnailBase64Data ?? localItem.thumbnailBase64Data,
+                uri: item.uri ?? localItem.uri
             )
         }
+
+        for li in local.indices where !consumedLocalIndices.contains(li) {
+            let extra = local[li]
+            let alreadyPresent = merged.contains { existing in
+                existing.id == extra.id
+                    || (existing.label.caseInsensitiveCompare(extra.label) == .orderedSame && existing.uri == extra.uri)
+            }
+            if !alreadyPresent {
+                merged.append(extra)
+            }
+        }
+        return merged
+    }
+
+    public static func mergeUserStepAttachments(
+        remote: CascadeStep,
+        local: CascadeStep
+    ) -> CascadeStep {
+        let mergedMedia = mergeAttachmentLists(remote: remote.attachedMedia, local: local.attachedMedia)
+        var mergedMentions = remote.attachedMentions
+        func appendMentionIfMissing(_ candidate: String) {
+            let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            if !mergedMentions.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
+                mergedMentions.append(clean)
+            }
+        }
+        for media in mergedMedia {
+            appendMentionIfMissing(media.label)
+        }
+        if remote.attachedMentions.isEmpty {
+            for mention in local.attachedMentions {
+                appendMentionIfMissing(mention)
+            }
+        } else {
+            for mention in local.attachedMentions where hasImageExtension(mention) {
+                appendMentionIfMissing(mention)
+            }
+        }
+        if mergedMedia == remote.attachedMedia && mergedMentions == remote.attachedMentions {
+            return remote
+        }
+        var copy = remote
+        copy.attachedMedia = mergedMedia
+        copy.attachedMentions = mergedMentions
+        return copy
+    }
+
+    private static func normalizeUserPrompt(_ text: String?) -> String {
+        (text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    private static func isSyntheticAttachmentPrompt(_ normalized: String) -> Bool {
+        normalized.hasPrefix("inspect attached context:")
+    }
+
+    private static func promptsCompatible(localText: String?, remoteText: String?) -> Bool {
+        let localNorm = normalizeUserPrompt(localText)
+        let remoteNorm = normalizeUserPrompt(remoteText)
+        if localNorm.isEmpty && remoteNorm.isEmpty { return true }
+        if remoteNorm.isEmpty && isSyntheticAttachmentPrompt(localNorm) { return true }
+        if localNorm.isEmpty || remoteNorm.isEmpty { return false }
+        return localNorm == remoteNorm || remoteNorm.contains(localNorm) || localNorm.contains(remoteNorm)
+    }
+
+    private static func hasOverlappingAttachmentLabel(local: CascadeStep, remote: CascadeStep) -> Bool {
+        var localLabels = Set<String>()
+        for m in local.attachedMedia where !m.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            localLabels.insert(m.label.lowercased())
+        }
+        for mention in local.attachedMentions where !mention.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            localLabels.insert(mention.lowercased())
+        }
+        guard !localLabels.isEmpty else { return false }
+        return remote.attachedMedia.contains { localLabels.contains($0.label.lowercased()) }
+            || remote.attachedMentions.contains { localLabels.contains($0.lowercased()) }
     }
 
     public static func preserveLocalMediaAcrossSync(
@@ -568,28 +722,88 @@ public struct StepMediaAttachment: Codable, Equatable, Hashable, Sendable, Ident
         incoming: [CascadeStep]
     ) -> [CascadeStep] {
         guard !previous.isEmpty && !incoming.isEmpty else { return incoming }
-        let prevMediaSteps = previous.filter {
-            $0.type == .userInput && $0.attachedMedia.contains(where: \.hasInlineVisualData)
+        let prevUserSteps = previous.filter { $0.type == .userInput }
+        let prevRichSteps = prevUserSteps.filter { step in
+            !step.attachedMedia.isEmpty || step.attachedMentions.contains { hasImageExtension($0) }
         }
-        guard !prevMediaSteps.isEmpty else { return incoming }
-        let prevByIndex = Dictionary(uniqueKeysWithValues: prevMediaSteps.map { ($0.stepIndex, $0) })
-        return incoming.map { step in
-            guard step.type == .userInput else { return step }
-            let alreadyComplete = !step.attachedMedia.isEmpty && step.attachedMedia.allSatisfy(\.hasInlineVisualData)
-            if alreadyComplete { return step }
-            let matchedLocal = prevByIndex[step.stepIndex] ?? prevMediaSteps.first(where: { local in
-                let localText = (local.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let remoteText = (step.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let textMatches = !localText.isEmpty && localText == remoteText
-                let mentionMatches = local.attachedMedia.contains { m in
-                    step.attachedMentions.contains { $0.caseInsensitiveCompare(m.label) == .orderedSame }
+        guard !prevRichSteps.isEmpty else { return incoming }
+
+        let incomingUserSteps = incoming.filter { $0.type == .userInput }
+        guard !incomingUserSteps.isEmpty else { return incoming }
+
+        let prevRichByIndex = Dictionary(uniqueKeysWithValues: prevRichSteps.map { ($0.stepIndex, $0) })
+        var consumedLocalIndices = Set<Int>()
+        var matchedByRemoteIndex: [Int: CascadeStep] = [:]
+
+        // Pass 1: Exact stepIndex match when prompt is compatible or attachment labels overlap.
+        for remote in incomingUserSteps {
+            guard let local = prevRichByIndex[remote.stepIndex],
+                  !consumedLocalIndices.contains(local.stepIndex) else { continue }
+            if promptsCompatible(localText: local.userInput, remoteText: remote.userInput)
+                || hasOverlappingAttachmentLabel(local: local, remote: remote) {
+                consumedLocalIndices.insert(local.stepIndex)
+                matchedByRemoteIndex[remote.stepIndex] = local
+            }
+        }
+
+        // Pass 2: USER_INPUT turn ordinal match (survives server inserting CHECKPOINT / housekeeping steps).
+        if consumedLocalIndices.count < prevRichSteps.count {
+            for (ordinal, remote) in incomingUserSteps.enumerated() {
+                if matchedByRemoteIndex[remote.stepIndex] != nil { continue }
+                guard ordinal < prevUserSteps.count else { continue }
+                let local = prevUserSteps[ordinal]
+                guard prevRichByIndex[local.stepIndex] != nil,
+                      !consumedLocalIndices.contains(local.stepIndex) else { continue }
+                if promptsCompatible(localText: local.userInput, remoteText: remote.userInput)
+                    || hasOverlappingAttachmentLabel(local: local, remote: remote) {
+                    consumedLocalIndices.insert(local.stepIndex)
+                    matchedByRemoteIndex[remote.stepIndex] = local
                 }
-                return textMatches || mentionMatches
-            })
-            guard let matchedLocal else { return step }
-            var enriched = step
-            enriched.attachedMedia = mergeAttachmentLists(remote: step.attachedMedia, local: matchedLocal.attachedMedia)
-            return enriched
+            }
+        }
+
+        // Pass 3: Partial-slice fallback via overlapping media label or unique normalized prompt.
+        if consumedLocalIndices.count < prevRichSteps.count {
+            let remainingRemote = incomingUserSteps.filter { matchedByRemoteIndex[$0.stepIndex] == nil }
+            let remainingLocal = prevRichSteps.filter { !consumedLocalIndices.contains($0.stepIndex) }
+            var remotePromptCounts: [String: Int] = [:]
+            for r in remainingRemote {
+                let norm = normalizeUserPrompt(r.userInput)
+                if !norm.isEmpty { remotePromptCounts[norm, default: 0] += 1 }
+            }
+            var localPromptCounts: [String: Int] = [:]
+            for l in remainingLocal {
+                let norm = normalizeUserPrompt(l.userInput)
+                if !norm.isEmpty { localPromptCounts[norm, default: 0] += 1 }
+            }
+
+            for remote in remainingRemote {
+                if let byLabel = remainingLocal.first(where: { local in
+                    !consumedLocalIndices.contains(local.stepIndex)
+                        && hasOverlappingAttachmentLabel(local: local, remote: remote)
+                }) {
+                    consumedLocalIndices.insert(byLabel.stepIndex)
+                    matchedByRemoteIndex[remote.stepIndex] = byLabel
+                    continue
+                }
+                let remoteNorm = normalizeUserPrompt(remote.userInput)
+                if !remoteNorm.isEmpty,
+                   remotePromptCounts[remoteNorm] == 1,
+                   localPromptCounts[remoteNorm] == 1,
+                   let byUniquePrompt = remainingLocal.first(where: { local in
+                       !consumedLocalIndices.contains(local.stepIndex)
+                           && normalizeUserPrompt(local.userInput) == remoteNorm
+                   }) {
+                    consumedLocalIndices.insert(byUniquePrompt.stepIndex)
+                    matchedByRemoteIndex[remote.stepIndex] = byUniquePrompt
+                }
+            }
+        }
+
+        guard !matchedByRemoteIndex.isEmpty else { return incoming }
+        return incoming.map { step in
+            guard let matchedLocal = matchedByRemoteIndex[step.stepIndex] else { return step }
+            return mergeUserStepAttachments(remote: step, local: matchedLocal)
         }
     }
 }

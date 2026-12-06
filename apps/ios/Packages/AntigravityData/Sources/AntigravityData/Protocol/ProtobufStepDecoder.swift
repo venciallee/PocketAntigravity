@@ -1263,15 +1263,29 @@ public enum ProtobufStepCodec {
                 }
             case (5, 2): // repeated ImageData images (1=base64_data, 2=mime_type, 3=caption, 4=uri)
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    if let decodedImage = tryDecodeProtoImageData(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                    if let decodedImage = tryDecodeProtoImageData(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count, strictSchema: false) {
                         mediaItems.append(decodedImage)
                         if !mentions.contains(decodedImage.label) {
                             mentions.append(decodedImage.label)
                         }
-                    } else if let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                    } else if let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count, strictSchema: false) {
                         mediaItems.append(decodedMedia)
                         if !mentions.contains(decodedMedia.label) {
                             mentions.append(decodedMedia.label)
+                        }
+                    }
+                }
+            case (6, 2), (9, 2): // repeated Media media (upstream field 6, bridge field 9)
+                if let nested = readLengthDelimited(from: data, offset: &offset) {
+                    if let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count, strictSchema: false) {
+                        mediaItems.append(decodedMedia)
+                        if !mentions.contains(decodedMedia.label) {
+                            mentions.append(decodedMedia.label)
+                        }
+                    } else if let decodedImage = tryDecodeProtoImageData(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count, strictSchema: false) {
+                        mediaItems.append(decodedImage)
+                        if !mentions.contains(decodedImage.label) {
+                            mentions.append(decodedImage.label)
                         }
                     }
                 }
@@ -1284,7 +1298,7 @@ public enum ProtobufStepCodec {
             default:
                 if wireType == 2 {
                     if let nested = readLengthDelimited(from: data, offset: &offset),
-                       let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                       let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count, strictSchema: true) {
                         mediaItems.append(decodedMedia)
                         if !mentions.contains(decodedMedia.label) {
                             mentions.append(decodedMedia.label)
@@ -1304,9 +1318,10 @@ public enum ProtobufStepCodec {
     private static func tryDecodeProtoImageData(
         _ data: Data,
         stepIndex: Int,
-        mediaIndex: Int
+        mediaIndex: Int,
+        strictSchema: Bool = true
     ) -> StepMediaAttachment? {
-        guard data.count >= 6 else { return nil }
+        guard data.count >= 4 else { return nil }
         var offset = 0
         var base64Data: String?
         var mimeType: String?
@@ -1335,12 +1350,16 @@ public enum ProtobufStepCodec {
                 guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
                 uri = nonEmpty(String(data: bytes, encoding: .utf8))
             default:
-                guard wireType <= 5 && fieldNumber > 0 && fieldNumber <= 32 else { return nil }
+                guard wireType <= 5 && fieldNumber > 0 && (!strictSchema || fieldNumber <= 32) else { return nil }
                 skipField(wireType: wireType, data: data, offset: &offset)
             }
         }
 
-        guard let resolvedMime = mimeType,
+        let resolvedMime: String? = mimeType
+            ?? StepMediaAttachment.inferMimeTypeFromPath(uri)
+            ?? StepMediaAttachment.inferMimeTypeFromPath(caption)
+            ?? ((!strictSchema && base64Data != nil) ? "image/jpeg" : nil)
+        guard let resolvedMime,
               base64Data != nil || uri != nil || caption != nil else {
             return nil
         }
@@ -1364,9 +1383,10 @@ public enum ProtobufStepCodec {
     private static func tryDecodeProtoMedia(
         _ data: Data,
         stepIndex: Int,
-        mediaIndex: Int
+        mediaIndex: Int,
+        strictSchema: Bool = true
     ) -> StepMediaAttachment? {
-        guard data.count >= 6 else { return nil }
+        guard data.count >= 4 else { return nil }
         var offset = 0
         var mimeType: String?
         var inlineBytes: Data?
@@ -1404,7 +1424,7 @@ public enum ProtobufStepCodec {
             case (5, 2): // upstream Media.uri (string), or legacy raw image thumbnail bytes
                 guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
                 if !bytes.isEmpty {
-                    if Self.looksLikeBinaryImageHeader(bytes) {
+                    if Self.detectBinaryImageMime(bytes) != nil {
                         if thumbnailBytes == nil { thumbnailBytes = bytes }
                     } else if let candidate = nonEmpty(String(data: bytes, encoding: .utf8)),
                               Self.looksLikeMediaUriString(candidate) {
@@ -1424,13 +1444,20 @@ public enum ProtobufStepCodec {
                     sourceUri = candidate
                 }
             default:
-                guard wireType <= 5 && fieldNumber > 0 && fieldNumber <= 40 else { return nil }
+                guard wireType <= 5 && fieldNumber > 0 && (!strictSchema || fieldNumber <= 40) else { return nil }
                 skipField(wireType: wireType, data: data, offset: &offset)
             }
         }
 
         let resolvedUri = uri ?? sourceUri ?? legacyField3Uri
-        guard let resolvedMime = mimeType,
+        let inferredMime: String? = strictSchema
+            ? nil
+            : (inlineBytes.flatMap(Self.detectBinaryImageMime)
+                ?? thumbnailBytes.flatMap(Self.detectBinaryImageMime)
+                ?? StepMediaAttachment.inferMimeTypeFromPath(resolvedUri)
+                ?? StepMediaAttachment.inferMimeTypeFromPath(displayName)
+                ?? StepMediaAttachment.inferMimeTypeFromPath(description))
+        guard let resolvedMime = mimeType ?? inferredMime,
               inlineBytes != nil || thumbnailBytes != nil || resolvedUri != nil || description != nil || displayName != nil else {
             return nil
         }
@@ -1452,16 +1479,16 @@ public enum ProtobufStepCodec {
         )
     }
 
-    private static func looksLikeBinaryImageHeader(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
+    private static func detectBinaryImageMime(_ data: Data) -> String? {
+        guard data.count >= 4 else { return nil }
         let b = [UInt8](data.prefix(12))
-        if b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 { return true } // PNG
-        if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return true } // JPEG
-        if b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38 { return true } // GIF8
+        if b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 { return "image/png" }
+        if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }
+        if b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38 { return "image/gif" }
         if b.count >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46
-            && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50 { return true } // WebP
-        if b[0] == 0x42 && b[1] == 0x4D { return true } // BMP
-        return false
+            && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50 { return "image/webp" }
+        if b[0] == 0x42 && b[1] == 0x4D { return "image/bmp" }
+        return nil
     }
 
     private static func looksLikeMediaUriString(_ raw: String) -> Bool {

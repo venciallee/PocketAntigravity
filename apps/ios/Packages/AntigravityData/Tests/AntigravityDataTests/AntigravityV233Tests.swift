@@ -2284,4 +2284,162 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(store4.homeDraftText, "")
         XCTAssertTrue(store4.draftsByCascadeId.isEmpty)
     }
+
+    func testUserMediaProtoField569JsonImagesAndStrictOneToOneSyncAndDiskCompaction() async throws {
+        // 1. JSON decoding: userInput.media (displayName + sourceUri + omitted mime) + userInput.images
+        let jsonStepVal: JSONValue = .object([
+            "stepIndex": .int(0),
+            "type": .string("CORTEX_STEP_TYPE_USER_INPUT"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "userInput": .object([
+                "userResponse": .string("Inspect shots"),
+                "media": .array([
+                    .object([
+                        "inlineData": .string("iVBORw0KGgo="),
+                        "displayName": .string("photo-1.png"),
+                        "sourceUri": .string("file:///Users/dev/.gemini/brain/cas-media/.user_uploaded/photo-1.png"),
+                    ]),
+                ]),
+                "images": .array([
+                    .object([
+                        "base64Data": .string("R0lGODlh"),
+                        "caption": .string("photo-2.gif"),
+                    ]),
+                ]),
+            ]),
+        ])
+        let decodedJson = try XCTUnwrap(
+            AntigravityRPCClient.decodeJSONStep(jsonStepVal, cascadeId: "cas-media", fallbackIndex: 0)
+        )
+        XCTAssertEqual(decodedJson.attachedMedia.count, 2)
+        XCTAssertEqual(decodedJson.attachedMedia[0].label, "photo-1.png")
+        XCTAssertEqual(decodedJson.attachedMedia[0].mimeType, "image/png")
+        XCTAssertEqual(decodedJson.attachedMedia[0].uri, "file:///Users/dev/.gemini/brain/cas-media/.user_uploaded/photo-1.png")
+        XCTAssertEqual(decodedJson.attachedMedia[1].label, "photo-2.gif")
+        XCTAssertEqual(decodedJson.attachedMedia[1].mimeType, "image/gif")
+        XCTAssertEqual(decodedJson.attachedMedia[1].inlineBase64Data, "R0lGODlh")
+
+        // 2. Protobuf decoding: field 5 ImageData (no mime + >32 ext), field 6 Media (>40 ext + URI mime), field 9 Media (PNG magic bytes)
+        func pbVarint(_ value: UInt64) -> Data {
+            var v = value
+            var out = Data()
+            repeat {
+                var byte = UInt8(v & 0x7F)
+                v >>= 7
+                if v != 0 { byte |= 0x80 }
+                out.append(byte)
+            } while v != 0
+            return out
+        }
+        func pbTag(_ field: UInt64, _ wire: UInt64) -> Data { pbVarint((field << 3) | wire) }
+        func pbLd(_ field: UInt64, _ payload: Data) -> Data { pbTag(field, 2) + pbVarint(UInt64(payload.count)) + payload }
+        func pbStr(_ field: UInt64, _ text: String) -> Data { pbLd(field, Data(text.utf8)) }
+
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let imageField5 = pbStr(1, "iVBORw0KGgo=") + pbStr(3, "photo-1.png") + pbTag(45, 0) + pbVarint(1)
+        let mediaField6 = pbStr(5, "file:///Users/dev/.gemini/brain/cas-proto/.user_uploaded/photo-2.png")
+            + pbStr(9, "photo-2.png")
+            + pbTag(55, 0) + pbVarint(1)
+        let mediaField9 = pbLd(2, pngBytes) + pbStr(4, "photo-3.png")
+        let uiMsg = pbStr(2, "Inspect proto shots")
+            + pbLd(5, imageField5)
+            + pbLd(6, mediaField6)
+            + pbLd(9, mediaField9)
+        let stepMsg = pbTag(1, 0) + pbVarint(14) + pbTag(4, 0) + pbVarint(3) + pbLd(19, uiMsg)
+        let decodedProto = ProtobufStepCodec.decodeStepsResponse(pbLd(1, stepMsg), cascadeId: "cas-proto")
+        XCTAssertEqual(decodedProto.count, 1)
+        XCTAssertEqual(decodedProto[0].attachedMedia.map(\.label), ["photo-1.png", "photo-2.png", "photo-3.png"])
+        XCTAssertEqual(decodedProto[0].attachedMedia.map(\.mimeType), ["image/png", "image/png", "image/png"])
+        XCTAssertEqual(decodedProto[0].attachedMedia[2].inlineBase64Data, "iVBORw0KGgo=")
+
+        // 3. Strict 1-to-1 sync preservation across shifted index + partial remote media without bleeding onto duplicate-text Turn 2
+        let localTurn1 = CascadeStep(
+            cascadeId: "cas-sync",
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Check again",
+            attachedMentions: ["photo-1.jpg", "photo-2.jpg"],
+            attachedMedia: [
+                StepMediaAttachment(id: "p1", label: "photo-1.jpg", mimeType: "image/jpeg", inlineBase64Data: "AAA="),
+                StepMediaAttachment(id: "p2", label: "photo-2.jpg", mimeType: "image/jpeg", inlineBase64Data: "BBB="),
+            ]
+        )
+        let localTurn2 = CascadeStep(
+            cascadeId: "cas-sync",
+            stepIndex: 2,
+            type: .userInput,
+            status: .done,
+            userInput: "Check again"
+        )
+        let remoteShifted = [
+            CascadeStep(cascadeId: "cas-sync", stepIndex: 0, type: .checkpoint, status: .done),
+            CascadeStep(
+                cascadeId: "cas-sync",
+                stepIndex: 1,
+                type: .userInput,
+                status: .done,
+                userInput: "Check again",
+                attachedMedia: [
+                    StepMediaAttachment(id: "srv-1", label: "image-1", mimeType: "image/jpeg", uri: "file:///Users/dev/media_1.jpg"),
+                ]
+            ),
+            CascadeStep(
+                cascadeId: "cas-sync",
+                stepIndex: 3,
+                type: .userInput,
+                status: .done,
+                userInput: "Check again"
+            ),
+        ]
+        let preserved = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous: [localTurn1, localTurn2],
+            incoming: remoteShifted
+        )
+        XCTAssertEqual(preserved[1].attachedMedia.map(\.label), ["photo-1.jpg", "photo-2.jpg"])
+        XCTAssertEqual(preserved[1].attachedMedia[0].uri, "file:///Users/dev/media_1.jpg")
+        XCTAssertEqual(preserved[1].attachedMedia.map(\.inlineBase64Data), ["AAA=", "BBB="])
+        XCTAssertTrue(preserved[2].attachedMedia.isEmpty, "Turn 2 with identical text must not inherit Turn 1's photos")
+
+        // 4. LocalProjectionStore disk compaction keeps in-memory inline payload while compacting oversized remote-backed media on disk
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-media-compact-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store1 = LocalProjectionStore(storageDirectory: dir)
+        let hugeInline = String(repeating: "A", count: 150_000)
+        let stepToPersist = CascadeStep(
+            cascadeId: "cas-disk",
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Disk test",
+            attachedMedia: [
+                StepMediaAttachment(
+                    id: "m1",
+                    label: "photo-1.jpg",
+                    mimeType: "image/jpeg",
+                    inlineBase64Data: hugeInline,
+                    thumbnailBase64Data: "thumb1=",
+                    uri: "file:///Users/dev/photo-1.jpg"
+                ),
+                StepMediaAttachment(
+                    id: "m2",
+                    label: "photo-2.jpg",
+                    mimeType: "image/jpeg",
+                    inlineBase64Data: "R0lGODlh",
+                    thumbnailBase64Data: nil,
+                    uri: nil
+                ),
+            ]
+        )
+        await store1.saveProjectedSteps([stepToPersist], for: "cas-disk")
+        let inMemLoaded = await store1.loadProjectedSteps(cascadeId: "cas-disk")
+        XCTAssertEqual(inMemLoaded.first?.attachedMedia[0].inlineBase64Data?.count, 150_000)
+
+        let coldStore = LocalProjectionStore(storageDirectory: dir)
+        let loadedFromDisk = await coldStore.loadProjectedSteps(cascadeId: "cas-disk")
+        XCTAssertNil(loadedFromDisk.first?.attachedMedia[0].inlineBase64Data)
+        XCTAssertEqual(loadedFromDisk.first?.attachedMedia[0].thumbnailBase64Data, "thumb1=")
+        XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
+    }
 }
