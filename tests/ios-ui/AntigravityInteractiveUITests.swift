@@ -1854,6 +1854,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(systemButton.waitForExistence(timeout: 5), "appearance-mode-system must exist in Settings")
         XCTAssertTrue(darkButton.waitForExistence(timeout: 5), "appearance-mode-dark must exist in Settings")
         XCTAssertTrue(lightButton.waitForExistence(timeout: 5), "appearance-mode-light must exist in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-obsidian"].exists, "Theme swatch presets must not render in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-nord"].exists, "Theme swatch presets must not render in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-everforest"].exists, "Theme swatch presets must not render in Settings")
 
         // 2. Switch to Light Mode in Settings
         scrollUntilHittable(lightButton, in: app, avoidBottomInset: 40)

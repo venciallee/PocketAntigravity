@@ -17,7 +17,6 @@ import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.shared.model.AgentPermissionPreset
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
@@ -62,13 +61,11 @@ class DesignSystemAndPlatformUnitTest {
     }
 
     @Test
-    fun themeTokensPreserveLockedSemanticStatusAcrossPresetsAndDarkLight() {
+    fun themeTokensPreserveLockedSemanticStatusAcrossDarkAndLight() {
         val darkObsidian = AntigravityDesignTokens.extendedColors(
-            preset = AppThemePreset.OBSIDIAN,
             darkTheme = true,
         )
         val lightObsidian = AntigravityDesignTokens.extendedColors(
-            preset = AppThemePreset.OBSIDIAN,
             darkTheme = false,
         )
         assertEquals(0xFF111113.toInt(), darkObsidian.canvasBackgroundHex)
