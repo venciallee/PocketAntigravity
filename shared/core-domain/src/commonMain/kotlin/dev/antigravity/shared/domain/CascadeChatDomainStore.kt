@@ -992,10 +992,12 @@ public class CascadeChatDomainStore(
             if (prev.activeCascadeId != cascadeId) {
                 prev
             } else {
-                val hasSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
+                val existingSteps = prev.stepsByCascadeId[cascadeId].orEmpty()
+                val needsVisibleLoading = existingSteps.isEmpty() ||
+                    CascadeStep.hasUnansweredLatestUserTurn(existingSteps)
                 val isDraft = isOptimisticLocalDraftId(cascadeId)
                 prev.copy(
-                    isLoadingSteps = if (isLoading && !isDraft) !hasSteps else false,
+                    isLoadingSteps = if (isLoading && !isDraft) needsVisibleLoading else false,
                     stepLoadErrorText = if (isLoading || isDraft) null else prev.stepLoadErrorText,
                 )
             }
@@ -1162,13 +1164,15 @@ public class CascadeChatDomainStore(
                     marker != null &&
                     summaryUpdatedAtEpochMs > 0L &&
                     marker.summaryUpdatedAtEpochMs >= summaryUpdatedAtEpochMs)
+        val hasUnansweredUserTurn = CascadeStep.hasUnansweredLatestUserTurn(existingSteps)
         if (!forceRefresh &&
             existingSteps.isNotEmpty() &&
             !CascadeStep.hasSuspiciousStepOrdering(existingSteps) &&
             (existingSteps.firstOrNull()?.stepIndex ?: 0) == 0 &&
             canSkipIdleRefresh &&
             satisfiesKnownCountOrSyncedMarker &&
-            !hasActiveOrPendingSteps(existingSteps)
+            !hasActiveOrPendingSteps(existingSteps) &&
+            !hasUnansweredUserTurn
         ) {
             val updatedAtUnchanged = marker == null ||
                 summaryUpdatedAtEpochMs <= 0L ||
@@ -1196,7 +1200,7 @@ public class CascadeChatDomainStore(
         }
 
         val needsHistoryBackfillIndicator = existingSteps.isEmpty() ||
-            ((forceRefresh || knownStepCount > existingSteps.size) &&
+            ((forceRefresh || knownStepCount > existingSteps.size || hasUnansweredUserTurn) &&
                 !isActiveSummary &&
                 !hasActiveOrPendingSteps(existingSteps) &&
                 !hasPendingOptimistic)
@@ -1233,7 +1237,9 @@ public class CascadeChatDomainStore(
                             val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
                                 partial.any { it.type == CortexStepType.USER_INPUT }
                             val hasRenderable = partial.any { it.hasRenderableChatContent }
-                            val stillLoadingOlderPrefix = !hasRenderable || !hasUserTurnOrOrigin
+                            val stillLoadingOlderPrefix = !hasRenderable ||
+                                !hasUserTurnOrOrigin ||
+                                CascadeStep.hasUnansweredLatestUserTurn(partial)
                             applyLiveSteps(
                                 cascadeId = cascadeId,
                                 steps = partial,
