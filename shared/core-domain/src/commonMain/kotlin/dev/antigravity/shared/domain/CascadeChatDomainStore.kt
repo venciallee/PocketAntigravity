@@ -1591,8 +1591,7 @@ public class CascadeChatDomainStore(
             _state.update {
                 if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                     val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
-                    val keepFailedApprovalError = !remoteAdvanced &&
-                        it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                    val keepFailedApprovalError = it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
                         mergedSteps.any { s -> s.isWaitingForUser }
                     val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
                     val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
@@ -3082,7 +3081,11 @@ public class CascadeChatDomainStore(
             }
         }
         putSteps(cascadeId, updated)
-        saveStepsToDisk(cascadeId, updated)
+        val hasCompletePrefix = updated.isNotEmpty() &&
+            (updated.first().stepIndex == 0 || isOptimisticLocalDraftId(cascadeId))
+        if (hasCompletePrefix) {
+            saveStepsToDisk(cascadeId, updated)
+        }
     }
 
     private fun normalizeOptimisticPrompt(text: String?): String =
