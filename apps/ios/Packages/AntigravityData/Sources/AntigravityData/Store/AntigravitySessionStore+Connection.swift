@@ -232,7 +232,19 @@ extension AntigravitySessionStore {
         var seenWorkspaceKeys = Set<String>()
 
         for shard in shards {
-            for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
+            for rawSummary in shard.summaries where !Self.esddFixtureCascadeIds.contains(rawSummary.cascadeId) {
+                var s = rawSummary
+                // Disk-cached projections capture whatever transient running/pending status existed at
+                // last persist time. Demote to idle until an online host confirms a live run on handshake,
+                // preventing offline hosts or rotated legacy shards from resurrecting phantom running tasks.
+                if s.status == .inProgress || s.status == .pending {
+                    s.status = .unspecified
+                    s.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
+                        status: .unspecified,
+                        stepCount: s.stepCount,
+                        isUnread: s.isUnread
+                    )
+                }
                 if let existing = mergedSummariesById[s.cascadeId] {
                     if s.updatedAt > existing.updatedAt || s.stepCount > existing.stepCount {
                         mergedSummariesById[s.cascadeId] = s

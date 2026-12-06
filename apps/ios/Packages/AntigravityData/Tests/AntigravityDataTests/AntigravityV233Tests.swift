@@ -1779,4 +1779,165 @@ final class AntigravityV233Tests: XCTestCase {
             .cancelled
         )
     }
+
+    @MainActor
+    func testTC36_LiveActivityOfflineHostExclusionDiskHydrationDemotionAndActiveSyncCadence() async throws {
+        // 1. Disk shard hydration demotes persisted transient `.inProgress` / `.pending` statuses
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityLiveActivityHydration-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let staleHostShard = HostProjectionSnapshot(
+            hostKey: "host:offline-mac-uuid",
+            instanceId: "offline-mac-uuid",
+            hostname: "Offline-Mac",
+            isCloud: false,
+            summaries: [
+                CascadeSummary(
+                    cascadeId: "cas-disk-running",
+                    title: "Disk stale running",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/code/sample-svc",
+                    status: .inProgress,
+                    stepCount: 4,
+                    originInstanceUuid: "offline-mac-uuid",
+                    originHostName: "Offline-Mac"
+                ),
+                CascadeSummary(
+                    cascadeId: "cas-disk-pending",
+                    title: "Disk stale pending",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/code/sample-svc",
+                    status: .pending,
+                    stepCount: 1,
+                    originInstanceUuid: "offline-mac-uuid",
+                    originHostName: "Offline-Mac"
+                ),
+                CascadeSummary(
+                    cascadeId: "cas-disk-done",
+                    title: "Disk settled done",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/code/sample-svc",
+                    status: .done,
+                    stepCount: 7,
+                    originInstanceUuid: "offline-mac-uuid",
+                    originHostName: "Offline-Mac"
+                )
+            ]
+        )
+        await projection.saveHostProjection(staleHostShard)
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        await store.hydratePersistedHostProjectionsIfNeeded(deferStepWarmup: true)
+        XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == "cas-disk-running" })?.status, .unspecified)
+        XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == "cas-disk-pending" })?.status, .unspecified)
+        XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == "cas-disk-done" })?.status, .done)
+
+        // 2. Live reachability gating excludes offline local hosts and offline/reauth Cloud runs
+        let onlineHost = RemoteHostInstance(
+            instanceId: "online-mac-1",
+            hostname: "Dev-MacBook",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+            isOnline: true
+        )
+        let offlineHost = RemoteHostInstance(
+            instanceId: "offline-mac-2",
+            hostname: "Sleeping-Mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-2")!,
+            isOnline: false
+        )
+        store.hosts = [onlineHost, offlineHost]
+        store.activeHost = onlineHost
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.isCloudOnline = false
+        store.isCloudReauthRequired = false
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: onlineHost.instanceId, name: onlineHost.hostname, status: .connected),
+            RelayInstanceInfo(uuid: offlineHost.instanceId, name: offlineHost.hostname, status: .disconnected)
+        ]
+
+        let offlinePhantom = CascadeSummary(
+            cascadeId: "cas-offline-run",
+            title: "Offline phantom run",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            status: .inProgress,
+            stepCount: 5,
+            originInstanceUuid: offlineHost.instanceId,
+            originHostName: offlineHost.hostname
+        )
+        let offlineCloudRun = CascadeSummary(
+            cascadeId: "v1/default/jetski/cloud-run",
+            title: "Cloud run while offline",
+            projectSlug: "cloud-repo",
+            workspaceUri: "cloud://cloud-repo",
+            status: .inProgress,
+            stepCount: 2,
+            isCloud: true,
+            originHostName: "Antigravity"
+        )
+        let onlineRun = CascadeSummary(
+            cascadeId: "cas-online-run",
+            title: "Real online run",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            status: .inProgress,
+            stepCount: 3,
+            originInstanceUuid: onlineHost.instanceId,
+            originHostName: onlineHost.hostname
+        )
+
+        store.summaries = [offlinePhantom, offlineCloudRun]
+        XCTAssertFalse(store.isHostOnline(for: offlinePhantom))
+        XCTAssertFalse(store.isHostOnline(for: offlineCloudRun))
+        XCTAssertFalse(store.hasActiveLiveTasks, "Offline host and offline Cloud phantoms must never trigger Live Activity")
+
+        // Watch projector also zeros runningCount on offline hosts
+        let watchSnap = WatchCompanionProjector.project(from: store)
+        XCTAssertEqual(watchSnap.devices.first(where: { $0.id == offlineHost.instanceId })?.runningCount, 0)
+        XCTAssertEqual(watchSnap.devices.first(where: { $0.id == "cloud" })?.runningCount, 0)
+
+        // Adding a real online run immediately flips hasActiveLiveTasks to true
+        store.summaries = [onlineRun, offlinePhantom, offlineCloudRun]
+        XCTAssertTrue(store.isHostOnline(for: onlineRun))
+        XCTAssertTrue(store.hasActiveLiveTasks)
+
+        // Cloud online + no reauth makes Cloud runs eligible; reauth required revokes eligibility
+        store.summaries = [offlineCloudRun]
+        store.isCloudOnline = true
+        XCTAssertTrue(store.isHostOnline(for: offlineCloudRun))
+        XCTAssertTrue(store.hasActiveLiveTasks)
+        store.isCloudReauthRequired = true
+        XCTAssertFalse(store.isHostOnline(for: offlineCloudRun))
+        XCTAssertFalse(store.hasActiveLiveTasks)
+
+        // 3. Active live sync cadence matches KMP policy (10s/20s Cloud Relay, 5s/10s Direct LAN)
+        XCTAssertEqual(
+            ConnectionPowerPolicy.activeLiveSyncInterval(channel: .cloudRelay, isLowPowerMode: false),
+            10.0
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.activeLiveSyncInterval(channel: .cloudRelay, isLowPowerMode: true),
+            20.0
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.activeLiveSyncInterval(channel: .directHost, isLowPowerMode: false),
+            5.0
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.activeLiveSyncInterval(channel: .directHost, isLowPowerMode: true),
+            10.0
+        )
+    }
 }

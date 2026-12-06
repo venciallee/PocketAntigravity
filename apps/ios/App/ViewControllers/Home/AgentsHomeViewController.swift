@@ -1470,7 +1470,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                 guard !summary.isArchived && !summary.isPinned else { return false }
             }
             if store.displayOptions.filterScopeLabel == "Active only" {
-                guard summary.status == .inProgress || summary.status == .waiting else { return false }
+                guard summary.status == .inProgress
+                    || summary.status == .pending
+                    || summary.status == .waiting
+                    || summary.status == .blocked else { return false }
             }
             return true
         }

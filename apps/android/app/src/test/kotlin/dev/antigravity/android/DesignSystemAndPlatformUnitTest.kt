@@ -197,6 +197,22 @@ class DesignSystemAndPlatformUnitTest {
         assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
 
+        // Active live sync interval stays strictly faster than idle full sync on both channels
+        assertEquals(
+            10.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                isLowPowerMode = false,
+            ),
+        )
+        assertEquals(
+            5.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                isLowPowerMode = false,
+            ),
+        )
+
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()
         assertFalse(dismissTracker.isSuppressed("cas-rate-limiter", stepIndex = 4))

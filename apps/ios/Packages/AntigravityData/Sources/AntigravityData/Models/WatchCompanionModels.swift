@@ -1601,7 +1601,7 @@ public enum WatchCompanionProjector {
                     name: host.hostname,
                     kind: kind,
                     isOnline: online,
-                    runningCount: store.runningCount(for: scope),
+                    runningCount: online ? store.runningCount(for: scope) : 0,
                     lastSeenLabel: online ? nil : "seen recently",
                     isSelected: isSelected
                 )
@@ -1635,7 +1635,7 @@ public enum WatchCompanionProjector {
                     name: "Cloud",
                     kind: .cloud,
                     isOnline: cloudOnline,
-                    runningCount: cloudRunning,
+                    runningCount: cloudOnline ? cloudRunning : 0,
                     lastSeenLabel: cloudOnline ? nil : "offline",
                     isSelected: cloudSelected
                 )
