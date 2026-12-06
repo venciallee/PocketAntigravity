@@ -7,7 +7,7 @@ import UIKit
 /// State `UE01_AGENTS_HOME`: Minimalist New Conversation Home (`docs/ue/ios/Main.png`).
 /// - Top bar: Left sidebar trigger (`btn-sidebar`), centered Host Switcher capsule (`host-switcher-pill`),
 ///   right Global Search trigger (`btn-global-search`).
-/// - Center: Dynamic hero greeting (`Welcome back, <name>. Where should we pick up?`, or nameless fallback).
+/// - Center: Dynamic hero greeting (`Welcome back, <name>. What can I help with?`, or nameless fallback).
 /// - Bottom: Compact amber `Needs approval` banner (when an agent awaits approval) + docked outer
 ///   project/branch selector wrapping `ChatComposerView`.
 public struct AgentsHomeViewController: View {

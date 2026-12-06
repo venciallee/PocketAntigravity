@@ -69,6 +69,7 @@ public data class CascadeChatState(
     public val stepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
     public val displayItemsByCascadeId: Map<String, List<CascadeDisplayItem>> = emptyMap(),
     public val isLoadingSteps: Boolean = false,
+    public val isSyncingLatestSteps: Boolean = false,
     public val stepLoadErrorText: String? = null,
     public val pendingOutboxCount: Int = 0,
     public val lastDispatchedInteraction: CascadeUserInteractionPayload? = null,
@@ -164,7 +165,11 @@ public class CascadeChatDomainStore(
         return _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
     }
 
-    public fun setActiveCascade(cascadeId: String, markLoadingIfEmpty: Boolean = false) {
+    public fun setActiveCascade(
+        cascadeId: String,
+        markLoadingIfEmpty: Boolean = false,
+        markSyncingLatest: Boolean = false,
+    ) {
         onActiveCascadeChanged?.invoke(cascadeId)
         val peekedSteps = if (cascadeId.isNotBlank() && _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()) {
             projectionStorage.peekCachedSteps(cascadeId)
@@ -193,6 +198,11 @@ public class CascadeChatDomainStore(
                 markLoadingIfEmpty && cascadeId.isNotBlank() -> true
                 else -> prev.activeCascadeId == cascadeId && prev.isLoadingSteps
             }
+            val nextSyncingLatest = when {
+                isDraft || cascadeId.isBlank() -> false
+                markSyncingLatest -> true
+                else -> prev.activeCascadeId == cascadeId && prev.isSyncingLatestSteps
+            }
             val keepFailedSendError = prev.activeCascadeId == cascadeId &&
                 prev.lastFailedSendByCascadeId.containsKey(cascadeId)
             val clearPendingDraft = cascadeId.isNotBlank() && prev.pendingDraftConversation != null
@@ -201,6 +211,7 @@ public class CascadeChatDomainStore(
                 stepsByCascadeId = hydratedStepsMap,
                 displayItemsByCascadeId = hydratedDisplayMap,
                 isLoadingSteps = nextLoading,
+                isSyncingLatestSteps = nextSyncingLatest,
                 stepLoadErrorText = if (keepFailedSendError) prev.stepLoadErrorText else null,
                 pendingDraftConversation = if (clearPendingDraft) null else prev.pendingDraftConversation,
                 composerWorkflowCommand = if (clearPendingDraft) null else prev.composerWorkflowCommand,
@@ -208,10 +219,32 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun setSyncingLatestSteps(cascadeId: String, isSyncing: Boolean) {
+        _state.update { prev ->
+            if (prev.activeCascadeId != cascadeId) {
+                prev
+            } else {
+                val isDraft = isOptimisticLocalDraftId(cascadeId)
+                val nextSyncing = isSyncing && !isDraft && cascadeId.isNotBlank()
+                if (prev.isSyncingLatestSteps == nextSyncing && (!nextSyncing || prev.stepLoadErrorText == null)) {
+                    prev
+                } else {
+                    prev.copy(
+                        isSyncingLatestSteps = nextSyncing,
+                        stepLoadErrorText = if (nextSyncing || isDraft) null else prev.stepLoadErrorText,
+                    )
+                }
+            }
+        }
+    }
+
     public fun clearLoadingState(cascadeId: String? = null) {
         _state.update { prev ->
             if (cascadeId == null || prev.activeCascadeId == cascadeId) {
-                prev.copy(isLoadingSteps = false)
+                prev.copy(
+                    isLoadingSteps = false,
+                    isSyncingLatestSteps = false,
+                )
             } else {
                 prev
             }
@@ -252,6 +285,7 @@ public class CascadeChatDomainStore(
                 structuredQuestions = questions,
                 activeQuestionStepIndex = clampedQuestionIdx,
                 isLoadingSteps = false,
+                isSyncingLatestSteps = false,
                 stepLoadErrorText = null,
             )
         }
@@ -279,6 +313,7 @@ public class CascadeChatDomainStore(
                 composerWorkflowCommand = normalizedWorkflow,
                 draftInputText = draftText ?: prev.draftInputText,
                 isLoadingSteps = false,
+                isSyncingLatestSteps = false,
                 stepLoadErrorText = null,
             )
         }
@@ -303,6 +338,7 @@ public class CascadeChatDomainStore(
                     composerWorkflowCommand = null,
                     draftInputText = "",
                     isLoadingSteps = false,
+                    isSyncingLatestSteps = false,
                     stepLoadErrorText = null,
                 )
             }
@@ -878,11 +914,16 @@ public class CascadeChatDomainStore(
         _state.update {
             if (it.activeCascadeId == cascadeId) {
                 val nextLoading = if (keepLoadingWhileBackfillingOlder) it.isLoadingSteps else false
-                if (it.isLoadingSteps == nextLoading && it.stepLoadErrorText == null) {
+                val nextSyncingLatest = if (keepLoadingWhileBackfillingOlder) it.isSyncingLatestSteps else false
+                if (it.isLoadingSteps == nextLoading &&
+                    it.isSyncingLatestSteps == nextSyncingLatest &&
+                    it.stepLoadErrorText == null
+                ) {
                     it
                 } else {
                     it.copy(
                         isLoadingSteps = nextLoading,
+                        isSyncingLatestSteps = nextSyncingLatest,
                         stepLoadErrorText = null,
                     )
                 }
@@ -914,6 +955,7 @@ public class CascadeChatDomainStore(
         summaryStatus: CortexStepStatus? = null,
         summaryUpdatedAtEpochMs: Long = 0L,
         forceRefresh: Boolean = false,
+        showLatestSyncIndicator: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
         onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
@@ -987,6 +1029,7 @@ public class CascadeChatDomainStore(
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
                         it.copy(
                             isLoadingSteps = false,
+                            isSyncingLatestSteps = false,
                             stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
                         )
                     } else {
@@ -1002,12 +1045,13 @@ public class CascadeChatDomainStore(
                 !isActiveSummary &&
                 !hasActiveOrPendingSteps(existingSteps) &&
                 !hasPendingOptimistic)
-        if (needsHistoryBackfillIndicator) {
+        if (needsHistoryBackfillIndicator || showLatestSyncIndicator) {
             _state.update {
                 if (it.activeCascadeId == cascadeId) {
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
                     it.copy(
-                        isLoadingSteps = true,
+                        isLoadingSteps = if (needsHistoryBackfillIndicator) true else it.isLoadingSteps,
+                        isSyncingLatestSteps = if (showLatestSyncIndicator) true else it.isSyncingLatestSteps,
                         stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
                     )
                 } else {
@@ -1086,6 +1130,7 @@ public class CascadeChatDomainStore(
                     }
                     it.copy(
                         isLoadingSteps = stillWaitingForFirstVisibleStep,
+                        isSyncingLatestSteps = false,
                         stepLoadErrorText = fallbackError,
                         lastFailedSendByCascadeId = if (remoteAdvanced) {
                             it.lastFailedSendByCascadeId - cascadeId
@@ -1102,7 +1147,10 @@ public class CascadeChatDomainStore(
             if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
-                        it.copy(isLoadingSteps = false)
+                        it.copy(
+                            isLoadingSteps = false,
+                            isSyncingLatestSteps = false,
+                        )
                     } else {
                         it
                     }
@@ -1123,6 +1171,7 @@ public class CascadeChatDomainStore(
                     }
                     it.copy(
                         isLoadingSteps = false,
+                        isSyncingLatestSteps = false,
                         stepLoadErrorText = nextErrorText,
                     )
                 } else {

@@ -270,16 +270,26 @@ public struct CascadeChatViewController: View {
             &+ (streamingFlag &* 53)
     }
 
+    private var isActivelyConnectingForChat: Bool {
+        guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
+        guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        guard !store.isUnsentLocalNewConversation(store.activeCascadeId) else { return false }
+        return !store.isLiveBackendConnected
+            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
+    }
+
     private var isShowingHistoryLoadPill: Bool {
         guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        if store.isUnsentLocalNewConversation(store.activeCascadeId) {
+            return false
+        }
+        if isActivelyConnectingForChat || store.isSyncingLatestSteps {
+            return true
+        }
         if store.displayItems.isEmpty {
-            if store.isUnsentLocalNewConversation(store.activeCascadeId) {
-                return false
-            }
             return store.isLoadingSteps
                 || store.isCascadeStreaming
-                || (!store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting))
         }
         return store.isLoadingSteps && !store.isCascadeStreaming
     }
@@ -292,13 +302,19 @@ public struct CascadeChatViewController: View {
             )
         }
         guard isShowingHistoryLoadPill else { return nil }
-        if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
+        if isActivelyConnectingForChat {
             let cleanHost = effectiveHeaderHostLabel
                 .replacingOccurrences(of: "Connecting · ", with: "")
                 .replacingOccurrences(of: "连接中 · ", with: "")
             return (
                 lang.t("Connecting to \(cleanHost)...", "正在连接 \(cleanHost)..."),
                 "chat-loading-steps"
+            )
+        }
+        if store.isSyncingLatestSteps {
+            return (
+                lang.t("Syncing latest messages...", "正在同步最新消息..."),
+                "chat-syncing-latest-pill"
             )
         }
         if store.displayItems.isEmpty {
@@ -872,7 +888,12 @@ public struct CascadeChatViewController: View {
                                     store.retryLastFailedSend()
                                 } else {
                                     store.stepLoadErrorText = nil
-                                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                    store.syncStepsForCascade(
+                                        store.activeCascadeId,
+                                        pollUntilIdle: true,
+                                        forceRefresh: true,
+                                        showLatestSyncIndicator: true
+                                    )
                                 }
                             }
                             .font(.system(size: 12, weight: .semibold))
@@ -998,7 +1019,12 @@ public struct CascadeChatViewController: View {
             if nowConnected && !store.activeCascadeId.isEmpty
                 && !store.isUnsentLocalNewConversation(store.activeCascadeId)
                 && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
-                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                store.syncStepsForCascade(
+                    store.activeCascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: store.isSyncingLatestSteps
+                )
                 store.flushNextQueuedMessageIfIdle()
             }
         }
