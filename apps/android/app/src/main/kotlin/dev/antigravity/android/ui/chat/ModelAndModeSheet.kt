@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,7 +49,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,7 +58,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -111,7 +110,6 @@ import kotlinx.coroutines.launch
  * a flat single-layer Thinking Effort strip, expandable `More models`, unavailable/paid-plan
  * section with third-party Google App guidance, and a compact 2-column quota strip (`5h Limit` / `Weekly`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelAndModeSheetScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -326,18 +324,18 @@ fun ModelAndModeSheetScreen(
                 }
             }
 
-            AnimatedContent(
-                targetState = showUsagePage,
-                transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
-                label = "modelSheetSubpageTransition",
-                modifier = Modifier.fillMaxWidth(),
-            ) { showingUsage ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(bodyScrollState)
-                        .padding(bottom = 22.dp),
-                ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(bodyScrollState)
+                    .padding(bottom = 22.dp),
+            ) {
+                AnimatedContent(
+                    targetState = showUsagePage,
+                    transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
+                    label = "modelSheetSubpageTransition",
+                    modifier = Modifier.fillMaxWidth(),
+                ) { showingUsage ->
                     if (showingUsage) {
                         Column(
                             modifier = Modifier
@@ -841,7 +839,7 @@ private fun OrchestratorFeatureCard(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(),
+                indication = LocalIndication.current,
                 onClick = { onSelectModel(orchestrator.modelId) },
             )
             .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -965,8 +963,7 @@ private fun ModelPickerRow(
                     dampingRatio = if (designProfile.usesExpressiveMotion) 0.82f else 0.92f,
                     stiffness = 420f,
                 ),
-            )
-            .testTag("model-row-${model.modelId}"),
+            ),
         shape = cardShape,
         color = containerColor,
         border = borderStroke,
@@ -979,11 +976,12 @@ private fun ModelPickerRow(
                 .clip(cardShape)
                 .clickable(
                     interactionSource = interactionSource,
-                    indication = ripple(),
+                    indication = LocalIndication.current,
                     onClick = onSelectModel,
                 )
                 .defaultMinSize(minHeight = 48.dp)
-                .padding(horizontal = 14.dp, vertical = if (isSelected) 13.dp else 11.dp),
+                .padding(horizontal = 14.dp, vertical = if (isSelected) 13.dp else 11.dp)
+                .testTag("model-row-${model.modelId}"),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             Row(
