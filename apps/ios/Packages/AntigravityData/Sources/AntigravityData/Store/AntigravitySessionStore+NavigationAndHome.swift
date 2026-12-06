@@ -241,12 +241,13 @@ extension AntigravitySessionStore {
     }
 
     /// Returns `true` for a persisted summary that represents an unsent empty local draft
-    /// (zero steps and not actively running/pending).
+    /// (zero steps and not actively running/pending/failed).
     internal static func isUnsentPersistedLocalDraft(_ summary: CascadeSummary) -> Bool {
         guard isOptimisticLocalDraftId(summary.cascadeId) else { return false }
         return summary.stepCount <= 0
             && summary.status != .inProgress
             && summary.status != .pending
+            && summary.status != .error
     }
 
     /// Returns `true` ONLY for an unsent brand-new conversation created on this device
@@ -258,6 +259,9 @@ extension AntigravitySessionStore {
         if cascadeId.isEmpty {
             return true
         }
+        if lastFailedSendByCascadeId[cascadeId] != nil || retryingOutboxByCascadeId[cascadeId] != nil {
+            return false
+        }
         let withinOptimisticSend = optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false
         if withinOptimisticSend {
             return false
@@ -266,7 +270,7 @@ extension AntigravitySessionStore {
             return false
         }
         if let summary = summaries.first(where: { $0.cascadeId == cascadeId }),
-           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending {
+           summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending || summary.status == .error {
             return false
         }
         if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
@@ -287,7 +291,11 @@ extension AntigravitySessionStore {
         stepSyncGeneration &+= 1
         isLoadingSteps = false
         isSyncingLatestSteps = false
-        stepLoadErrorText = nil
+        if let failed = lastFailedSendByCascadeId[activeCascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else {
+            stepLoadErrorText = nil
+        }
     }
 
     /// Returns `true` when `cascadeId` is a brand-new local/unsynced empty conversation (rather than an
@@ -319,6 +327,16 @@ extension AntigravitySessionStore {
             return true
         }
         return false
+    }
+
+    /// Unified drawer-level syncing flag covering initial handshake, host switching,
+    /// background/foreground full sync, and scoped drawer refresh.
+    public var isDrawerSyncing: Bool {
+        guard !isVerificationMode, hasPairedBackend else { return false }
+        return isConnectingToBackend
+            || isSwitchingHost
+            || isRefreshingSummaries
+            || isRefreshingSelectedHost
     }
 
     /// True while a scoped refresh is in flight for the specified local host.
@@ -1193,6 +1211,27 @@ extension AntigravitySessionStore {
         return await task.value
     }
 
+    /// Refreshes the sidebar conversation list on drawer open when the previous sync was incomplete,
+    /// no conversations are loaded yet, or the last complete sync is older than `minIntervalSeconds`.
+    @discardableResult
+    public func refreshConversationsForDrawerIfNeeded(
+        minIntervalSeconds: TimeInterval = 8.0
+    ) async -> Bool {
+        guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return false }
+        guard hasPairedBackend, !isConnectingToBackend, !isSwitchingHost, !isRefreshingSummaries, !isRefreshingSelectedHost else {
+            return false
+        }
+        guard hostRefreshExecutorOverrideForTesting != nil || kmpEngine != nil || rpcClient != nil else { return false }
+        let isStale = Date().timeIntervalSince(lastFullSyncAt) >= minIntervalSeconds
+        if !hasIncompleteSummarySync && !summaries.isEmpty && !isStale {
+            return false
+        }
+        return await refreshConversationsForHostScope(
+            selectedHostScope,
+            forceFullSync: hasIncompleteSummarySync || summaries.isEmpty
+        )
+    }
+
     internal func executeScopedHostRefresh(
         _ scope: AgentsHostFilterScope,
         forceFullSync: Bool
@@ -1210,14 +1249,24 @@ extension AntigravitySessionStore {
                     skipRelayListRefresh: false
                 )
                 let succeededUuids = Set(kmpSync.succeededInstanceUuids)
+                let authoritativeUuids = Set(kmpSync.effectiveAuthoritativeSummaryInstanceUuids)
                 var refreshedNames = Set(
                     kmpSync.availableRelayInstances
                         .filter { succeededUuids.contains($0.uuid) }
                         .map(\.name)
                 )
-                if case .localHost(let targetId, let targetName) = scope,
-                   succeededUuids.contains(targetId) {
-                    refreshedNames.insert(targetName)
+                var authoritativeNames = Set(
+                    kmpSync.availableRelayInstances
+                        .filter { authoritativeUuids.contains($0.uuid) }
+                        .map(\.name)
+                )
+                if case .localHost(let targetId, let targetName) = scope {
+                    if succeededUuids.contains(targetId) {
+                        refreshedNames.insert(targetName)
+                    }
+                    if authoritativeUuids.contains(targetId) {
+                        authoritativeNames.insert(targetName)
+                    }
                 }
                 let targetReachable: Bool = {
                     switch scope {
@@ -1259,7 +1308,10 @@ extension AntigravitySessionStore {
                     refreshedLocalHostNames: refreshedNames,
                     refreshedCloud: kmpSync.cloudSucceeded,
                     targetReachable: targetReachable,
-                    latencyMs: kmpSync.latencyMs
+                    latencyMs: kmpSync.latencyMs,
+                    hasMoreCloudPages: kmpSync.hasMoreCloudPages,
+                    authoritativeSummaryLocalHostUuids: authoritativeUuids,
+                    authoritativeSummaryLocalHostNames: authoritativeNames
                 )
             } else {
                 guard let client = rpcClient else { return false }
@@ -1375,7 +1427,6 @@ extension AntigravitySessionStore {
 
         consecutiveSyncFailures = 0
         lastBackendActivityAt = Date()
-        lastFullSyncAt = Date()
 
         var replacedLocalUuids = result.refreshedLocalHostUuids
         var replacedLocalHostNames = result.refreshedLocalHostNames
@@ -1398,6 +1449,53 @@ extension AntigravitySessionStore {
                 return replacedLocalHostNames.contains(host)
             }
             return replacedLocalUuids.contains(activeHost.instanceId)
+        }
+
+        var authoritativeLocalUuids = result.effectiveAuthoritativeSummaryLocalHostUuids
+        var authoritativeLocalHostNames = result.effectiveAuthoritativeSummaryLocalHostNames
+        if case .localHost(let targetId, let targetName) = scope,
+           !authoritativeLocalUuids.isEmpty {
+            authoritativeLocalUuids.insert(targetId)
+            authoritativeLocalHostNames.insert(targetName)
+        }
+        for inst in result.relayInstances where authoritativeLocalUuids.contains(inst.uuid) {
+            authoritativeLocalHostNames.insert(inst.name)
+        }
+        for h in hosts where authoritativeLocalUuids.contains(h.instanceId) {
+            authoritativeLocalHostNames.insert(h.hostname)
+        }
+
+        func isAuthoritativeReplacedLocal(originUuid: String?, originHostName: String?) -> Bool {
+            if let uuid = originUuid, !uuid.isEmpty {
+                return authoritativeLocalUuids.contains(uuid)
+            }
+            if let host = originHostName, !host.isEmpty {
+                return authoritativeLocalHostNames.contains(host)
+            }
+            return authoritativeLocalUuids.contains(activeHost.instanceId)
+        }
+
+        let isRelayChannel = activeHost.channel == .cloudRelay
+        let missingLocalSummaries: Bool = {
+            guard isRelayChannel else { return false }
+            switch scope {
+            case .antigravityCloud:
+                return false
+            case .localHost(let targetId, _):
+                return result.targetReachable && !authoritativeLocalUuids.contains(targetId)
+            case .allHosts:
+                let reachableRelays = result.relayInstances.isEmpty ? availableRelayInstances : result.relayInstances
+                return replacedLocalUuids.contains(where: { !authoritativeLocalUuids.contains($0) })
+                    || reachableRelays.contains(where: { $0.status.isReachable && !authoritativeLocalUuids.contains($0.uuid) })
+            }
+        }()
+        let missingCloudSummaries = isRelayChannel
+            && (scope == .allHosts || scope == .antigravityCloud)
+            && !result.refreshedCloud
+            && !result.cloudWarmingUp
+        hasIncompleteSummarySync = missingLocalSummaries || missingCloudSummaries
+        if !hasIncompleteSummarySync {
+            lastFullSyncAt = Date()
         }
 
         let incomingWsKeys = Set(result.workspaces.map { ws in
@@ -1592,7 +1690,7 @@ extension AntigravitySessionStore {
                 } else if let oldestReturnedCloudDate, existing.updatedAt <= oldestReturnedCloudDate {
                     mergedList.append(existing)
                 }
-            } else if !isReplacedLocal(
+            } else if !isAuthoritativeReplacedLocal(
                 originUuid: existing.originInstanceUuid,
                 originHostName: existing.originHostName
             ) {
@@ -2057,9 +2155,23 @@ extension AntigravitySessionStore {
         activeRoute = .cascadeChat(cascadeId)
         unreadStreamingStepCount = 0
         isAutoScrollPinnedToBottom = true
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        }
         if hasPairedBackend || isLiveBackendConnected {
             if isUnsentLocalNewConversation(cascadeId) {
                 cancelActiveStepSyncAndResetLoading()
+                if Self.isOptimisticLocalDraftId(cascadeId), (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                    let storeRef = projectionStore
+                    Task { [weak self] in
+                        let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                        guard !cached.isEmpty, let self else { return }
+                        if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                            self.stepsByCascadeId[cascadeId] = cached
+                            self.harvestEmbedResources(from: cached)
+                        }
+                    }
+                }
                 return
             }
             let selectedSummary = summaries.first(where: { $0.cascadeId == cascadeId })

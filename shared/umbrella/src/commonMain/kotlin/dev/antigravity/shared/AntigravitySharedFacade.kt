@@ -1,8 +1,10 @@
 package dev.antigravity.shared
 
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.FileBackedProjectionStorage
 import dev.antigravity.shared.domain.InMemoryProjectionStorage
 import dev.antigravity.shared.domain.ProjectionStoragePort
+import dev.antigravity.shared.domain.SyncFileBlobStore
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownBlock
 import dev.antigravity.shared.model.CascadeStep
@@ -62,12 +64,32 @@ public object AntigravitySharedFacade {
         powerStateProvider: PowerStateProviding,
         preferencesStore: KeyValuePreferencesStore,
         liveCookieProvider: SyncLiveCookieProvider?,
+    ): AntigravityCoreCoordinator = createCoordinatorWithSyncPorts(
+        secretStore = secretStore,
+        networkMonitor = networkMonitor,
+        powerStateProvider = powerStateProvider,
+        preferencesStore = preferencesStore,
+        liveCookieProvider = liveCookieProvider,
+        fileBlobStore = null,
+    )
+
+    public fun createCoordinatorWithSyncPorts(
+        secretStore: SyncSecretStore,
+        networkMonitor: NetworkReachabilityMonitoring,
+        powerStateProvider: PowerStateProviding,
+        preferencesStore: KeyValuePreferencesStore,
+        liveCookieProvider: SyncLiveCookieProvider?,
+        fileBlobStore: SyncFileBlobStore?,
     ): AntigravityCoreCoordinator = AntigravityCoreCoordinator(
         secretStore = SyncSecretStoreAdapter(secretStore),
         networkMonitor = networkMonitor,
         powerStateProvider = powerStateProvider,
         preferencesStore = preferencesStore,
-        projectionStorage = InMemoryProjectionStorage(),
+        projectionStorage = if (fileBlobStore != null) {
+            FileBackedProjectionStorage(fileBlobStore)
+        } else {
+            InMemoryProjectionStorage()
+        },
         autoPreloadConversations = false,
         enableForegroundHeartbeatLoop = false,
         enablePostConnectHydration = false,

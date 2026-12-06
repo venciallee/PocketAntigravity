@@ -409,14 +409,13 @@ extension AntigravitySessionStore {
                 let cachedAutomations = (await storeRef.loadAutomations()).filter {
                     !Self.esddFixtureAutomationIds.contains($0.id)
                 }
-                let outboxCount = await storeRef.loadPendingOutbox().count
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     if self.automations.isEmpty && !cachedAutomations.isEmpty {
                         self.automations = cachedAutomations
                     }
-                    self.pendingOutboxCount = outboxCount
                 }
+                await self?.hydratePersistedDeliveryState()
             }
         } else {
             let cachedAutomations = (await projectionStore.loadAutomations()).filter {
@@ -425,7 +424,7 @@ extension AntigravitySessionStore {
             if automations.isEmpty && !cachedAutomations.isEmpty {
                 automations = cachedAutomations
             }
-            pendingOutboxCount = await projectionStore.loadPendingOutbox().count
+            await hydratePersistedDeliveryState()
         }
 
         if let saved = savedCredentials {
@@ -1609,6 +1608,13 @@ extension AntigravitySessionStore {
         hostSwitchTask = nil
         kmpConnectionStateTask?.cancel()
         kmpConnectionStateTask = nil
+        kmpChatDeliveryStateTask?.cancel()
+        kmpChatDeliveryStateTask = nil
+        kmpTrackedFailedSendCascadeIds.removeAll()
+        kmpPendingOutboxCount = 0
+        retryingOutboxByCascadeId.removeAll()
+        outboxAutoReplayTask?.cancel()
+        outboxAutoReplayTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         preloadPersistDebounceTask?.cancel()
@@ -1663,6 +1669,7 @@ extension AntigravitySessionStore {
         lastFullSyncAt = .distantPast
         lastCloudActiveSyncAt = .distantPast
         lastBackgroundedAt = nil
+        hasIncompleteSummarySync = false
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
         connectionLifecyclePhase = .disconnected
@@ -1744,16 +1751,143 @@ extension AntigravitySessionStore {
         await kmpEngine?.disconnectAndClearCredentials()
     }
 
+    // MARK: - Connection Diagnostics & Short-Background Grace Window
+
+    public func recordConnectionDiagnostic(code: String, detail: String) {
+        let sanitized = Self.sanitizeDiagnosticDetail(detail)
+        let event = ConnectionDiagnosticEvent(
+            timestamp: Date(),
+            code: String(code.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)),
+            detail: sanitized
+        )
+        recentConnectionDiagnostics.append(event)
+        if recentConnectionDiagnostics.count > 25 {
+            recentConnectionDiagnostics.removeFirst(recentConnectionDiagnostics.count - 25)
+        }
+    }
+
+    public func connectionDiagnosticsReport() -> String {
+        var lines: [String] = []
+        if let kmpReport = kmpEngine?.connectionDiagnosticsReport,
+           !kmpReport.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append(kmpReport)
+        } else {
+            let channelLabel = activeHost.channel == .cloudRelay ? "Cloud Relay" : "Direct LAN"
+            let transportLabel: String = {
+                if isUsingShortPollingFallback { return "HTTP Short-Polling Fallback" }
+                if isSummaryStreamHealthy { return "Push Stream Active" }
+                if isLiveBackendConnected { return "Unary HTTP / Reconnecting Stream" }
+                return "Idle"
+            }()
+            let networkLabel = !isDeviceNetworkReachable
+                ? "Unavailable"
+                : (isNetworkExpensiveOrConstrained ? "Cellular / Constrained" : "Reachable")
+            lines.append("Channel: \(channelLabel)")
+            lines.append("Status: \(connectionStatusText)")
+            lines.append("Transport: \(transportLabel)")
+            lines.append("Network: \(networkLabel) | Suspended: \(isNetworkingSuspended)")
+        }
+        if !recentConnectionDiagnostics.isEmpty {
+            let now = Date()
+            lines.append("iOS Session Events (\(recentConnectionDiagnostics.count)):")
+            for event in recentConnectionDiagnostics.reversed() {
+                let ageSec = max(0, Int(now.timeIntervalSince(event.timestamp)))
+                lines.append("  [-\(ageSec)s] \(event.code): \(event.detail)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    internal static func sanitizeDiagnosticDetail(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let patterns: [(String, String)] = [
+            ("(?i)(cookie|authorization|x-codeium-csrf-token|sapisidhash)\\s*[:=]\\s*[^,;\\s]+", "$1=[redacted]"),
+            ("(?i)(SAPISID|SID|HSID|SSID|APISID|SIDCC|__Secure-[^=\\s]+)=[^;\\s]+", "$1=[redacted]"),
+            ("AIza[0-9A-Za-z_\\-]{20,}", "[api-key-redacted]"),
+            ("(?i)Bearer\\s+[A-Za-z0-9._\\-]+", "Bearer [redacted]")
+        ]
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
+            }
+        }
+        return String(text.prefix(140))
+    }
+
+    /// Cancels any pending short-background suspension timer (e.g. user switched back within 12s).
+    public func cancelPendingBackgroundSuspension() {
+        pendingBackgroundSuspensionTask?.cancel()
+        pendingBackgroundSuspensionTask = nil
+    }
+
+    /// Defers background networking suspension by `shortBackgroundGraceSeconds` (12s default)
+    /// so brief app switches (2FA, messaging, copy-paste) keep warm HTTP/2 connections and push
+    /// streams alive without triggering cold reconnects.
+    public func scheduleBackgroundSuspensionWithGrace(onSuspended: (@MainActor () -> Void)? = nil) {
+        guard !isVerificationMode else {
+            onSuspended?()
+            return
+        }
+        guard !isNetworkingSuspended else {
+            onSuspended?()
+            return
+        }
+        cancelPendingBackgroundSuspension()
+        let grace = shortBackgroundGraceSeconds
+        guard grace > 0 else {
+            suspendNetworkingForBackground()
+            onSuspended?()
+            return
+        }
+        recordConnectionDiagnostic(code: "bg-grace-start", detail: "Holding warm connection for \(Int(grace))s")
+        pendingBackgroundSuspensionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(grace * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingBackgroundSuspensionTask = nil
+            self.suspendNetworkingForBackground()
+            onSuspended?()
+        }
+    }
+
+    /// Triggers a throttled, non-blocking recovery probe when the user interacts with host controls
+    /// while the session is sitting in `offlineBackoff`, so they never stare at a stale countdown.
+    public func triggerPassiveOfflineRecoveryIfNeeded(minIntervalSeconds: TimeInterval = 3.0) {
+        guard !isVerificationMode,
+              hasPairedBackend,
+              !isNetworkingSuspended,
+              !isConnectingToBackend,
+              isDeviceNetworkReachable,
+              !isCloudReauthRequired,
+              connectionLifecyclePhase.isOfflineBackoff else {
+            return
+        }
+        let now = Date()
+        guard now.timeIntervalSince(lastPassiveOfflineRecoveryAttemptAt) >= minIntervalSeconds else {
+            return
+        }
+        lastPassiveOfflineRecoveryAttemptAt = now
+        recordConnectionDiagnostic(code: "passive-recovery", detail: "User interaction accelerated offline backoff")
+        Task { [weak self] in
+            await self?.reconnectNow(userInitiated: false)
+        }
+    }
+
     // MARK: - Foreground / Screen-Off Lifecycle & Network Path Control
 
     /// Immediately suspends all streams, heartbeats, backoff timers, step polling, and `NWPathMonitor`
     /// when the device locks, sleeps, or enters the background so battery & radio overhead is zero.
     public func suspendNetworkingForBackground() {
+        cancelPendingBackgroundSuspension()
         guard !isVerificationMode else { return }
         guard !isNetworkingSuspended else { return }
         lastBackgroundedAt = Date()
         flushPendingStepsPersistence()
         isNetworkingSuspended = true
+        recordConnectionDiagnostic(code: "bg-suspend", detail: "Suspended streams and timers for background")
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
         for task in inFlightHostRefreshTasks.values {
@@ -1763,6 +1897,10 @@ extension AntigravitySessionStore {
         refreshingHostScopeKeys.removeAll()
         kmpConnectionStateTask?.cancel()
         kmpConnectionStateTask = nil
+        kmpChatDeliveryStateTask?.cancel()
+        kmpChatDeliveryStateTask = nil
+        outboxAutoReplayTask?.cancel()
+        outboxAutoReplayTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         summaryPollingTask?.cancel()
@@ -1781,11 +1919,13 @@ extension AntigravitySessionStore {
     /// Resumes connectivity cleanly when the screen unlocks or the app returns to `.active`:
     /// performs a single fresh reconciliation pass and restarts push streams + low-power scheduler.
     public func resumeNetworkingFromForeground() async {
+        cancelPendingBackgroundSuspension()
         guard !isVerificationMode else { return }
         let wasSuspended = isNetworkingSuspended
         let backgroundElapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
         lastBackgroundedAt = nil
         isNetworkingSuspended = false
+        recordConnectionDiagnostic(code: "fg-resume", detail: "Resuming foreground networking (wasSuspended=\(wasSuspended))")
         startNetworkPathMonitoringIfNeeded()
 
         if isPresentingCloudReauthSheet {
@@ -1844,6 +1984,7 @@ extension AntigravitySessionStore {
         }
 
         await kmpEngine?.onForeground()
+        await hydratePersistedDeliveryState()
         refreshTrackedPullRequestStatuses(forceRefresh: false)
         if kmpEngine != nil && (hasPairedBackend || isLiveBackendConnected) {
             startKmpConnectionStateSubscriptionIfNeeded()
@@ -1891,6 +2032,7 @@ extension AntigravitySessionStore {
         }
         if !didResetPoolEarly && ((wasSuspended && !isBriefOnlineResume) || !isLiveBackendConnected) {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
+            await kmpEngine?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
         }
         if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
             Task { [weak self] in
@@ -1905,7 +2047,7 @@ extension AntigravitySessionStore {
             await refreshWorkspacesAndSummaries(
                 forceFullSync: !isBriefOnlineResume,
                 includeAutomations: selectedTab == .automations,
-                verifyRelayEndToEnd: !isBriefOnlineResume
+                verifyRelayEndToEnd: !isBriefOnlineResume && activeHost.channel != .cloudRelay
             )
         }
         if userDisplayName == nil &&
@@ -2004,6 +2146,7 @@ extension AntigravitySessionStore {
 
         if !status.isSatisfied {
             // Device lost IP connectivity (e.g. elevator / Airplane Mode): stop all timers & streams (0 packets)
+            recordConnectionDiagnostic(code: "network-lost", detail: "Device network path unsatisfied")
             cancelAllSummaryStreams()
             summaryPollingTask?.cancel()
             summaryPollingTask = nil
@@ -2030,9 +2173,18 @@ extension AntigravitySessionStore {
         }()
 
         if recoveredFromNoNetwork || interfaceSwitched {
+            recordConnectionDiagnostic(
+                code: recoveredFromNoNetwork ? "network-recovered" : "network-handoff",
+                detail: "Path \(status.interfaceFingerprint ?? "unknown") (expensive=\(status.isExpensiveOrConstrained))"
+            )
             cancelAllSummaryStreams()
+            let settleSeconds = interfaceSwitched ? networkHandoffSettleSeconds : 0.0
             Task { [weak self] in
-                await self?.reconnectNow(userInitiated: false)
+                if settleSeconds > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled, !self.isNetworkingSuspended, self.isDeviceNetworkReachable else { return }
+                await self.reconnectNow(userInitiated: false)
             }
         }
     }
@@ -3177,7 +3329,6 @@ extension AntigravitySessionStore {
         reconnectAttemptCount = 0
         nextReconnectAt = nil
         lastBackendActivityAt = Date()
-        lastFullSyncAt = Date()
         lastStreamReopenAttemptAt = .distantPast
         isDeviceNetworkReachable = true
         isOptimisticInitialPairing = false
@@ -3213,42 +3364,69 @@ extension AntigravitySessionStore {
             : []
         let existingWorkspacesBeforeConnect = wasAlreadyPaired ? workspaces : []
 
-        var refreshedHostKeys = Set<String>()
+        let hasExplicitAuthoritative = handshake.authoritativeSummaryInstanceUuids != nil
+        let authoritativeLocalUuids = Set(handshake.effectiveAuthoritativeSummaryInstanceUuids)
+        var refreshedSummaryHostKeys = Set<String>()
+        var refreshedWorkspaceHostKeys = Set<String>()
         let hasLocalIncomingData = handshake.workspaces.contains(where: { !$0.isCloud })
             || handshake.summaries.contains(where: { !$0.isCloud })
         if handshake.initialSyncCompleted {
             if updatedHost.channel == .cloudRelay {
+                if !authoritativeLocalUuids.isEmpty {
+                    for uuid in authoritativeLocalUuids where !uuid.isEmpty && uuid != "unpaired" {
+                        refreshedSummaryHostKeys.insert("host:\(uuid)")
+                    }
+                } else if !hasExplicitAuthoritative && hasLocalIncomingData {
+                    for inst in handshake.availableRelayInstances where inst.status.isReachable {
+                        refreshedSummaryHostKeys.insert("host:\(inst.uuid)")
+                    }
+                    if hostOnline && !updatedHost.instanceId.isEmpty && updatedHost.instanceId != "unpaired" {
+                        refreshedSummaryHostKeys.insert("host:\(updatedHost.instanceId)")
+                    }
+                }
                 if !handshake.succeededInstanceUuids.isEmpty {
                     for uuid in handshake.succeededInstanceUuids where !uuid.isEmpty && uuid != "unpaired" {
-                        refreshedHostKeys.insert("host:\(uuid)")
+                        refreshedWorkspaceHostKeys.insert("host:\(uuid)")
                     }
                 } else if hasLocalIncomingData {
                     for inst in handshake.availableRelayInstances where inst.status.isReachable {
-                        refreshedHostKeys.insert("host:\(inst.uuid)")
+                        refreshedWorkspaceHostKeys.insert("host:\(inst.uuid)")
                     }
                     if hostOnline && !updatedHost.instanceId.isEmpty && updatedHost.instanceId != "unpaired" {
-                        refreshedHostKeys.insert("host:\(updatedHost.instanceId)")
+                        refreshedWorkspaceHostKeys.insert("host:\(updatedHost.instanceId)")
                     }
                 }
-                if handshake.summaries.contains(where: \.isCloud) {
-                    refreshedHostKeys.insert("cloud")
+                if handshake.effectiveCloudSummariesSucceeded {
+                    refreshedSummaryHostKeys.insert("cloud")
+                    refreshedWorkspaceHostKeys.insert("cloud")
+                } else if !handshake.cloudProjects.isEmpty {
+                    refreshedWorkspaceHostKeys.insert("cloud")
                 }
             } else {
                 if hostOnline || !handshake.succeededInstanceUuids.isEmpty || hasLocalIncomingData {
-                    refreshedHostKeys.insert(
-                        Self.projectionHostKey(
-                            isCloud: false,
-                            instanceId: updatedHost.instanceId,
-                            hostname: updatedHost.hostname,
-                            fallbackHostId: updatedHost.instanceId,
-                            fallbackHostName: updatedHost.hostname
-                        )
+                    let directKey = Self.projectionHostKey(
+                        isCloud: false,
+                        instanceId: updatedHost.instanceId,
+                        hostname: updatedHost.hostname,
+                        fallbackHostId: updatedHost.instanceId,
+                        fallbackHostName: updatedHost.hostname
                     )
+                    refreshedSummaryHostKeys.insert(directKey)
+                    refreshedWorkspaceHostKeys.insert(directKey)
                 }
-                if handshake.summaries.contains(where: \.isCloud) {
-                    refreshedHostKeys.insert("cloud")
+                if handshake.effectiveCloudSummariesSucceeded {
+                    refreshedSummaryHostKeys.insert("cloud")
+                    refreshedWorkspaceHostKeys.insert("cloud")
                 }
             }
+        }
+        let missingReachableSummaryHosts = updatedHost.channel == .cloudRelay && (
+            !handshake.initialSyncCompleted
+                || handshake.availableRelayInstances.contains(where: { $0.status.isReachable && !authoritativeLocalUuids.contains($0.uuid) })
+        )
+        hasIncompleteSummarySync = missingReachableSummaryHosts
+        if !missingReachableSummaryHosts {
+            lastFullSyncAt = Date()
         }
 
         let existingBeforeConnectById = Dictionary(
@@ -3345,7 +3523,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedSummaryHostKeys.contains(key)
         }
         let preservedOfflineProjects = existingProjectsBeforeConnect.filter { existing in
             let key = Self.projectionHostKey(
@@ -3355,7 +3533,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedWorkspaceHostKeys.contains(key)
         }
         let preservedOfflineWorkspaces = existingWorkspacesBeforeConnect.filter { existing in
             let key = Self.projectionHostKey(
@@ -3365,7 +3543,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: updatedHost.instanceId,
                 fallbackHostName: updatedHost.hostname
             )
-            return !refreshedHostKeys.contains(key)
+            return !refreshedWorkspaceHostKeys.contains(key)
         }
 
         let mergedWorkspaces = handshake.workspaces + preservedOfflineWorkspaces
@@ -3453,7 +3631,7 @@ extension AntigravitySessionStore {
             automations = []
         }
 
-        let keysToPersist = refreshedHostKeys
+        let keysToPersist = refreshedSummaryHostKeys.union(refreshedWorkspaceHostKeys)
         let isCloudRelay = updatedHost.channel == .cloudRelay
         let shouldRefreshAutomations = (selectedTab == .automations)
         let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))

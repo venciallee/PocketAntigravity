@@ -658,6 +658,20 @@ extension AntigravitySessionStore {
                         hostname: activeHost.hostname,
                         error: authErr
                     )
+                    return
+                }
+                if Self.isBackendOfflineError(authErr) {
+                    // Avoid double-counting a single 5GA/transport blip across probe + sync in the same call.
+                    recordConnectionDiagnostic(code: "probe-transient-error", detail: authErr.localizedDescription)
+                    consecutiveSyncFailures += 1
+                    let threshold = ConnectionPowerPolicy.offlineFailureThreshold(
+                        channel: activeHost.channel,
+                        error: authErr
+                    )
+                    if consecutiveSyncFailures >= threshold {
+                        markBackendOffline(error: authErr)
+                    }
+                    return
                 }
             } catch {
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
@@ -667,6 +681,20 @@ extension AntigravitySessionStore {
                         hostname: activeHost.hostname,
                         error: error
                     )
+                    return
+                }
+                if Self.isBackendOfflineError(error) {
+                    // Avoid double-counting a single 5GA/transport blip across probe + sync in the same call.
+                    recordConnectionDiagnostic(code: "probe-transient-error", detail: error.localizedDescription)
+                    consecutiveSyncFailures += 1
+                    let threshold = ConnectionPowerPolicy.offlineFailureThreshold(
+                        channel: activeHost.channel,
+                        error: error
+                    )
+                    if consecutiveSyncFailures >= threshold {
+                        markBackendOffline(error: error)
+                    }
+                    return
                 }
             }
         }
@@ -703,6 +731,7 @@ extension AntigravitySessionStore {
                 cloudWarmingUp: Bool,
                 availableRelayInstances: [RelayInstanceInfo],
                 succeededInstanceUuids: Set<String>,
+                authoritativeSummaryInstanceUuids: Set<String>,
                 cloudSucceeded: Bool,
                 hasMoreCloudPages: Bool
             )
@@ -718,6 +747,7 @@ extension AntigravitySessionStore {
                     cloudWarmingUp: kmpSync.cloudWarmingUp,
                     availableRelayInstances: kmpSync.availableRelayInstances,
                     succeededInstanceUuids: Set(kmpSync.succeededInstanceUuids),
+                    authoritativeSummaryInstanceUuids: Set(kmpSync.effectiveAuthoritativeSummaryInstanceUuids),
                     cloudSucceeded: kmpSync.cloudSucceeded,
                     hasMoreCloudPages: kmpSync.hasMoreCloudPages
                 )
@@ -743,6 +773,7 @@ extension AntigravitySessionStore {
                     cloudWarmingUp: raw.cloudWarmingUp,
                     availableRelayInstances: raw.availableRelayInstances,
                     succeededInstanceUuids: raw.succeededInstanceUuids,
+                    authoritativeSummaryInstanceUuids: raw.authoritativeSummaryInstanceUuids,
                     cloudSucceeded: raw.cloudSucceeded,
                     hasMoreCloudPages: hasMoreCloudPages
                 )
@@ -840,12 +871,30 @@ extension AntigravitySessionStore {
             consecutiveSyncFailures = 0
             let syncCompletedAt = Date()
             lastBackendActivityAt = syncCompletedAt
-            if effectiveScope == .antigravityCloud {
-                lastCloudActiveSyncAt = syncCompletedAt
-            } else {
-                lastFullSyncAt = syncCompletedAt
-            }
             cloudAgentWarmingUp = federated.cloudWarmingUp
+            let missingTargetedLocalSummaries: Bool = {
+                guard isRelay && includeLocal else { return false }
+                if let targetInstanceUuid {
+                    let reachable = federated.availableRelayInstances.contains(where: { $0.uuid == targetInstanceUuid && $0.status.isReachable })
+                        || federated.succeededInstanceUuids.contains(targetInstanceUuid)
+                    return reachable && !federated.authoritativeSummaryInstanceUuids.contains(targetInstanceUuid)
+                }
+                return federated.succeededInstanceUuids.contains(where: { !federated.authoritativeSummaryInstanceUuids.contains($0) })
+                    || federated.availableRelayInstances.contains(where: { $0.status.isReachable && !federated.authoritativeSummaryInstanceUuids.contains($0.uuid) })
+            }()
+            let cloudExpected = !includeLocal
+                || !federated.cloudProjects.isEmpty
+                || isCloudOnline
+                || summaries.contains(where: { $0.isCloud })
+            let missingCloudSummaries = isRelay && includeCloud && cloudExpected && !isCloudReauthRequired && !federated.cloudSucceeded && !federated.cloudWarmingUp
+            hasIncompleteSummarySync = missingTargetedLocalSummaries || missingCloudSummaries
+            if !hasIncompleteSummarySync {
+                if effectiveScope == .antigravityCloud {
+                    lastCloudActiveSyncAt = syncCompletedAt
+                } else {
+                    lastFullSyncAt = syncCompletedAt
+                }
+            }
             if isRelay && federated.cloudSucceeded {
                 isCloudOnline = !isCloudReauthRequired
                 if isCloudOnlyConnected {
@@ -886,6 +935,31 @@ extension AntigravitySessionStore {
                     return replacedLocalHostNames.contains(host)
                 }
                 return replacedLocalUuids.contains(activeHost.instanceId)
+            }
+
+            var authoritativeSummaryLocalUuids = federated.authoritativeSummaryInstanceUuids
+            if isRelay, case .localHost(let targetId, _) = effectiveScope, !federated.authoritativeSummaryInstanceUuids.isEmpty {
+                authoritativeSummaryLocalUuids.insert(targetId)
+            }
+            var authoritativeSummaryLocalHostNames = Set<String>()
+            for inst in federated.availableRelayInstances where authoritativeSummaryLocalUuids.contains(inst.uuid) {
+                authoritativeSummaryLocalHostNames.insert(inst.name)
+            }
+            for h in hosts where authoritativeSummaryLocalUuids.contains(h.instanceId) {
+                authoritativeSummaryLocalHostNames.insert(h.hostname)
+            }
+            if authoritativeSummaryLocalUuids.contains(activeHost.instanceId) {
+                authoritativeSummaryLocalHostNames.insert(activeHost.hostname)
+            }
+
+            func isAuthoritativeReplacedLocal(originUuid: String?, originHostName: String?) -> Bool {
+                if let uuid = originUuid, !uuid.isEmpty {
+                    return authoritativeSummaryLocalUuids.contains(uuid)
+                }
+                if let host = originHostName, !host.isEmpty {
+                    return authoritativeSummaryLocalHostNames.contains(host)
+                }
+                return authoritativeSummaryLocalUuids.contains(activeHost.instanceId)
             }
 
             let remoteSummaries = federated.summaries
@@ -1112,7 +1186,7 @@ extension AntigravitySessionStore {
                         } else if let oldestReturnedCloudDate, existing.updatedAt <= oldestReturnedCloudDate {
                             mergedList.append(existing)
                         }
-                    } else if !isReplacedLocal(
+                    } else if !isAuthoritativeReplacedLocal(
                         originUuid: existing.originInstanceUuid,
                         originHostName: existing.originHostName
                     ) {

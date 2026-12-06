@@ -110,7 +110,15 @@ public data class BackendHandshakeResult(
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
     public val hasMoreCloudPages: Boolean = false,
-)
+    public val authoritativeSummaryInstanceUuids: List<String>? = null,
+    public val cloudSummariesSucceeded: Boolean? = null,
+) {
+    public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
+        authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+
+    public fun effectiveCloudSummariesSucceeded(): Boolean =
+        cloudSummariesSucceeded ?: summaries.any { it.isCloud }
+}
 
 @Serializable
 public data class HostReachabilityProbeResult(
@@ -134,7 +142,11 @@ public data class FederatedWorkspaceSyncResult(
     public val cloudSucceeded: Boolean = false,
     public val latencyMs: Int = 0,
     public val hasMoreCloudPages: Boolean = false,
-)
+    public val authoritativeSummaryInstanceUuids: List<String>? = null,
+) {
+    public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
+        authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+}
 
 @Serializable
 public data class RelayResolutionResult(
@@ -196,6 +208,17 @@ public class AntigravityKmpRpcClient(
         )
 
         private val localDesktopOnlyMethods = setOf("OpenWorkspaceInFinder", "ReadArtifactFile")
+        internal val IDEMPOTENT_READ_ONLY_PROXY_METHODS: Set<String> = setOf(
+            "GetWorkspaceInfos",
+            "GetAllCascadeTrajectories",
+            "GetCascadeTrajectorySteps",
+            "GetCascadeTrajectory",
+            "GetUserStatus",
+            "GetPermissionSettings",
+            "GetCascadeModelConfigs",
+            "GetAvailableModels",
+            "GetAllCustomAgentConfigs",
+        )
         internal val NON_CRITICAL_METADATA_RPC_METHODS: Set<String> = setOf(
             "GetUserStatus",
             "GetCascadeModelConfigs",
@@ -741,6 +764,7 @@ public class AntigravityKmpRpcClient(
     internal var transientTunnelRetryDelayMs: Long = if (!ownsHttpClients) 25L else 1_600L
     internal var directCloudEnsureEnvPollIntervalMs: Long = if (!ownsHttpClients) 15L else 1_000L
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
+    internal var transportRetryDelayMs: Long = if (!ownsHttpClients) 0L else 250L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
     @kotlin.concurrent.Volatile
@@ -892,7 +916,10 @@ public class AntigravityKmpRpcClient(
     private var managedHttpClient: ManagedPlatformHttpClient? = if (httpClientOverride == null) {
         createManagedPlatformHttpClient(
             endpointHost = endpointHost,
-            config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
+            config = tlsConfig.copy(
+                requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L),
+                isStreaming = false,
+            ),
         )
     } else {
         null
@@ -900,7 +927,10 @@ public class AntigravityKmpRpcClient(
     private var managedStreamingHttpClient: ManagedPlatformHttpClient? = if (httpClientOverride == null) {
         createManagedPlatformHttpClient(
             endpointHost = endpointHost,
-            config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
+            config = tlsConfig.copy(
+                requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 600_000L),
+                isStreaming = true,
+            ),
         )
     } else {
         null
@@ -914,21 +944,32 @@ public class AntigravityKmpRpcClient(
     // background JetboxSubscribeToSummaries streams stay isolated on streamingHttpClient.
     @kotlin.concurrent.Volatile
     private var interactiveStreamHttpClient: HttpClient = httpClient
-    private val retiredHttpClients = mutableListOf<HttpClient>()
+    private val retiredUnaryHttpClients = mutableListOf<HttpClient>()
+    private val retiredStreamingHttpClients = mutableListOf<HttpClient>()
     private var lastTransportPoolResetAtMs: Long = 0L
     @kotlin.concurrent.Volatile
     public var transportPoolResetCount: Int = 0
+        private set
+    @kotlin.concurrent.Volatile
+    public var unaryPoolResetCount: Int = 0
+        private set
+    @kotlin.concurrent.Volatile
+    public var streamingPoolResetCount: Int = 0
         private set
 
     /**
      * Evicts idle / half-open HTTP/2 keep-alive connections after mobile background suspension,
      * explicit `Reconnect Now`, or core RPC transport timeouts so follow-up probes do not stall
      * on a zombie TCP socket until `-1001`.
+     *
+     * Pass `includeStreaming = false` on unary RPC timeouts/retries so draining a stalled unary
+     * socket never tears down an active long-lived `JetboxSubscribeToSummaries` stream.
      */
     @Throws(Throwable::class)
     public suspend fun resetTransportConnectionPool(
         reason: String = "reconnect",
         force: Boolean = false,
+        includeStreaming: Boolean = true,
     ) {
         val nowMs = currentTimeMillis()
         val clientsToClose = mutableListOf<HttpClient>()
@@ -939,44 +980,63 @@ public class AntigravityKmpRpcClient(
             }
             lastTransportPoolResetAtMs = nowMs
             transportPoolResetCount += 1
+            unaryPoolResetCount += 1
+            if (includeStreaming) {
+                streamingPoolResetCount += 1
+            }
             didReset = true
             if (!ownsHttpClients) {
                 return@withLock
             }
             val unary = managedHttpClient
             val stream = managedStreamingHttpClient
-            if (unary?.canEvictInPlace == true && stream?.canEvictInPlace == true) {
+            if (unary?.canEvictInPlace == true && (!includeStreaming || stream?.canEvictInPlace == true)) {
                 unary.evictIdleConnections()
-                stream.evictIdleConnections()
-            } else {
-                // Close any previously retired Darwin sessions (now drained past the debounce window)
-                // before retiring the current sessions and constructing fresh TLS 1.3 + HTTP/2 pools.
-                clientsToClose.addAll(retiredHttpClients)
-                retiredHttpClients.clear()
-                retiredHttpClients.add(httpClient)
-                if (streamingHttpClient !== httpClient) {
-                    retiredHttpClients.add(streamingHttpClient)
+                if (includeStreaming) {
+                    stream?.evictIdleConnections()
                 }
+            } else {
+                // Close any previously retired unary Darwin sessions (now drained past the debounce
+                // window) before retiring the current unary session and constructing a fresh pool.
+                clientsToClose.addAll(retiredUnaryHttpClients)
+                retiredUnaryHttpClients.clear()
+                retiredUnaryHttpClients.add(httpClient)
                 val nextUnary = createManagedPlatformHttpClient(
                     endpointHost = endpointHost,
-                    config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
-                )
-                val nextStream = createManagedPlatformHttpClient(
-                    endpointHost = endpointHost,
-                    config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
+                    config = tlsConfig.copy(
+                        requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L),
+                        isStreaming = false,
+                    ),
                 )
                 managedHttpClient = nextUnary
-                managedStreamingHttpClient = nextStream
                 httpClient = nextUnary.client
-                streamingHttpClient = nextStream.client
                 interactiveStreamHttpClient = nextUnary.client
+
+                if (includeStreaming) {
+                    clientsToClose.addAll(retiredStreamingHttpClients)
+                    retiredStreamingHttpClients.clear()
+                    if (streamingHttpClient !== httpClient) {
+                        retiredStreamingHttpClients.add(streamingHttpClient)
+                    }
+                    val nextStream = createManagedPlatformHttpClient(
+                        endpointHost = endpointHost,
+                        config = tlsConfig.copy(
+                            requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 600_000L),
+                            isStreaming = true,
+                        ),
+                    )
+                    managedStreamingHttpClient = nextStream
+                    streamingHttpClient = nextStream.client
+                }
             }
         }
         for (stale in clientsToClose) {
             runCatching { stale.close() }
         }
         if (didReset) {
-            logProtocolDiagnostic("Transport pool reset reason=$reason owns=$ownsHttpClients count=$transportPoolResetCount")
+            logProtocolDiagnostic(
+                "Transport pool reset reason=$reason includeStreaming=$includeStreaming owns=$ownsHttpClients count=$transportPoolResetCount",
+            )
         }
     }
 
@@ -1580,13 +1640,13 @@ public class AntigravityKmpRpcClient(
     @Throws(Throwable::class)
     public suspend fun listRelayInstances(
         authUserOverride: String? = null,
-        timeoutMs: Long = 7_000L,
+        timeoutMs: Long = 8_500L,
     ): List<RelayInstanceInfo> {
         val activeAuthUser = authUserOverride ?: stateMutex.withLock { currentAuthUser }
         val url = "$relayOrigin${SapisidHashGenerator.API_SERVICE_PREFIX}/ListInstances"
         val listStartMs = currentTimeMillis()
 
-        suspend fun perform(apiKey: String?, attemptTimeoutMs: Long = timeoutMs): Pair<HttpResponse, ByteArray> {
+        suspend fun performRaw(apiKey: String?, attemptTimeoutMs: Long = timeoutMs): Pair<HttpResponse, ByteArray>? {
             val headers = SapisidHashGenerator.buildApiServiceHeaders(
                 cookieHeader = currentSessionCookieHeader().orEmpty(),
                 origin = relayOrigin,
@@ -1611,7 +1671,11 @@ public class AntigravityKmpRpcClient(
                 val bytes = response.bodyAsBytes()
                 recordResponseSetCookies(relayOrigin, response)
                 response to bytes
-            } ?: run {
+            }
+        }
+
+        suspend fun perform(apiKey: String?, attemptTimeoutMs: Long = timeoutMs): Pair<HttpResponse, ByteArray> {
+            return performRaw(apiKey, attemptTimeoutMs) ?: run {
                 recordHandshakeTrace("list(u=$activeAuthUser):timeout(${attemptTimeoutMs}ms)")
                 throw AntigravityRpcError.HttpError(
                     504,
@@ -1625,15 +1689,46 @@ public class AntigravityKmpRpcClient(
         triedKeys.add(activeApiKey.orEmpty())
 
         recordHandshakeTrace("list(u=$activeAuthUser):req")
+        // Self-heal half-open 5G/CG-NAT HTTP/2 sockets on client-side transport drop or client
+        // timeout by resetting ONLY the unary pool and retrying once on a fresh TCP connection.
+        // Real server HTTP responses (including server-returned 504) are returned directly by
+        // `performRaw` without throwing and never trigger this retry.
         var (response, rawBytes) = try {
-            perform(activeApiKey)
+            val firstAttempt = performRaw(activeApiKey, timeoutMs)
+            if (firstAttempt != null) {
+                firstAttempt
+            } else {
+                recordHandshakeTrace("list(u=$activeAuthUser):timeout_retry(${timeoutMs}ms)")
+                resetTransportConnectionPool(
+                    reason = "list_instances_timeout_retry",
+                    force = true,
+                    includeStreaming = false,
+                )
+                if (transportRetryDelayMs > 0L) delay(transportRetryDelayMs)
+                perform(activeApiKey, timeoutMs)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: AntigravityRpcError) {
             throw e
         } catch (e: Throwable) {
-            recordHandshakeTrace("list(u=$activeAuthUser):err(${e::class.simpleName})")
-            throw e
+            recordHandshakeTrace("list(u=$activeAuthUser):err_retry(${e::class.simpleName})")
+            resetTransportConnectionPool(
+                reason = "list_instances_transport_retry",
+                force = true,
+                includeStreaming = false,
+            )
+            if (transportRetryDelayMs > 0L) delay(transportRetryDelayMs)
+            try {
+                perform(activeApiKey, timeoutMs)
+            } catch (retryErr: CancellationException) {
+                throw retryErr
+            } catch (retryErr: AntigravityRpcError) {
+                throw retryErr
+            } catch (retryErr: Throwable) {
+                recordHandshakeTrace("list(u=$activeAuthUser):err(${retryErr::class.simpleName})")
+                throw retryErr
+            }
         }
         var statusCode = response.status.value
         var respHeaders = response.flattenHeaders()
@@ -1816,7 +1911,7 @@ public class AntigravityKmpRpcClient(
         val primaryUser = candidateAuthUsers.first()
         var stopFallbacks = false
         try {
-            val primaryInstances = listRelayInstances(authUserOverride = primaryUser, timeoutMs = 7_000L)
+            val primaryInstances = listRelayInstances(authUserOverride = primaryUser, timeoutMs = 8_500L)
             evaluateCandidateResult(primaryUser, primaryInstances)?.let {
                 recordHandshakeTrace("resolve:ok(u=$primaryUser,n=${primaryInstances.size})")
                 return it
@@ -2365,10 +2460,10 @@ public class AntigravityKmpRpcClient(
                                 .map { it.uuid }
                                 .toSet()
                         }
-                        val succeededSet = synced.succeededInstanceUuids.toSet()
+                        val authoritativeSet = synced.effectiveAuthoritativeSummaryInstanceUuids().toSet()
                         val allTargetedReachableHydrated = expectedReachableUuids.isEmpty() ||
-                            expectedReachableUuids.all { it in succeededSet }
-                        initialSyncCompleted = (synced.succeededInstanceUuids.isNotEmpty() || synced.cloudSucceeded) &&
+                            expectedReachableUuids.all { it in authoritativeSet }
+                        initialSyncCompleted = (authoritativeSet.isNotEmpty() || synced.cloudSucceeded) &&
                             allTargetedReachableHydrated
                         recordHandshakeTrace("sync:ok(sum=${synced.summaries.size},ws=${synced.workspaces.size})")
                         val currentSelected = selectedUuid
@@ -2415,6 +2510,7 @@ public class AntigravityKmpRpcClient(
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
                             hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
+                            authoritativeSummaryInstanceUuids = emptyList(),
                         )
                     }
                 } finally {
@@ -2476,6 +2572,8 @@ public class AntigravityKmpRpcClient(
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
             hasMoreCloudPages = federated.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids = federated.effectiveAuthoritativeSummaryInstanceUuids(),
+            cloudSummariesSucceeded = federated.cloudSucceeded,
         )
     }
 
@@ -3021,7 +3119,25 @@ public class AntigravityKmpRpcClient(
             val triedKeys = mutableSetOf<String>()
             triedKeys.add(activeApiKey.orEmpty())
 
-            var (response, rawBytes) = postWithKey(activeApiKey)
+            var (response, rawBytes) = try {
+                postWithKey(activeApiKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AntigravityRpcError) {
+                throw e
+            } catch (e: Throwable) {
+                if (method in IDEMPOTENT_READ_ONLY_PROXY_METHODS) {
+                    resetTransportConnectionPool(
+                        reason = "proxy_transport_retry_$method",
+                        force = true,
+                        includeStreaming = false,
+                    )
+                    if (transportRetryDelayMs > 0L) delay(transportRetryDelayMs)
+                    postWithKey(activeApiKey)
+                } else {
+                    throw e
+                }
+            }
             var code = response.status.value
             var respHeaders = response.flattenHeaders()
 
@@ -3153,7 +3269,11 @@ public class AntigravityKmpRpcClient(
                 invalidateRelayInstanceVerification(initialTargetUuid)
             }
             if (isTransportTimeout && !isNonCriticalMetadataRpc) {
-                resetTransportConnectionPool(reason = "proxy_timeout_$method", force = false)
+                resetTransportConnectionPool(
+                    reason = "proxy_timeout_$method",
+                    force = false,
+                    includeStreaming = false,
+                )
             }
             if (ignoreCachedOfflineStatus) throw e
             if (isNonCriticalMetadataRpc && isTransportTimeout) throw e
@@ -3467,6 +3587,7 @@ public class AntigravityKmpRpcClient(
                 succeededInstanceUuids = listOf(host.instanceId),
                 cloudSucceeded = summaries.any { it.isCloud },
                 latencyMs = elapsedMs,
+                authoritativeSummaryInstanceUuids = listOf(host.instanceId),
             )
         }
 
@@ -3545,6 +3666,7 @@ public class AntigravityKmpRpcClient(
         val mergedWorkspaces = linkedMapOf<String, WorkspaceInfo>()
         val mergedSummaries = linkedMapOf<String, CascadeSummary>()
         val succeededUuids = mutableListOf<String>()
+        val authoritativeSummaryUuids = mutableListOf<String>()
         var firstLocalError: Throwable? = null
         var authError: AntigravityRpcError.Unauthorized? = null
 
@@ -3559,6 +3681,7 @@ public class AntigravityKmpRpcClient(
 
         val boundedRelayCallTimeoutMs = minOf(perCallTimeoutMs ?: 8_000L, 8_000L)
         val secondaryPeerHandshakeBudgetMs = minOf(boundedRelayCallTimeoutMs, 2_500L)
+        val boundedTrajectoriesTimeoutMs = minOf(perCallTimeoutMs ?: 14_000L, 14_000L)
         val cloudProjectsBudgetMs = if (isInitialHandshake) {
             minOf(boundedRelayCallTimeoutMs, 3_500L)
         } else if (perCallTimeoutMs != null) {
@@ -3641,10 +3764,15 @@ public class AntigravityKmpRpcClient(
                 } else {
                     boundedRelayCallTimeoutMs
                 }
+                val instTrajectoriesTimeoutMs = if (isInitialHandshake && !isPrimaryTarget) {
+                    secondaryPeerHandshakeBudgetMs
+                } else {
+                    boundedTrajectoriesTimeoutMs
+                }
                 val shouldFetchLocalJetbox = includeJetboxSnapshot &&
                     (targets.size <= 1 || inst.uuid == primaryLocalUuid)
                 async {
-                    val fetchedOutcome = withSafeTimeoutOrNull(instCallTimeoutMs + 250L) {
+                    val fetchedOutcome = withSafeTimeoutOrNull(maxOf(instCallTimeoutMs, instTrajectoriesTimeoutMs) + 250L) {
                         coroutineScope {
                             val wsDeferred = async {
                                 try {
@@ -3679,7 +3807,7 @@ public class AntigravityKmpRpcClient(
                                         getAllCascadeTrajectories(
                                             instanceUuidOverride = inst.uuid,
                                             originHostName = inst.name,
-                                            perCallTimeoutMs = instCallTimeoutMs,
+                                            perCallTimeoutMs = instTrajectoriesTimeoutMs,
                                         )
                                     )
                                 } catch (e: CancellationException) {
@@ -3739,6 +3867,7 @@ public class AntigravityKmpRpcClient(
             }
 
             val trajList = outcome.trajResult.getOrNull()
+            val hasAuthoritativeSummaries = trajList != null && (trajList.isNotEmpty() || outcome.jbSummaries.isEmpty())
             val instOk = outcome.wsOk || trajList != null || outcome.jbSummaries.isNotEmpty()
             val originalMarkedOffline = latestAfterFetch.any { it.uuid == outcome.inst.uuid && !it.status.isReachable }
             val activeAfterFailover = if (originalMarkedOffline) {
@@ -3751,6 +3880,9 @@ public class AntigravityKmpRpcClient(
 
             if (instOk) {
                 succeededUuids.add(effectiveInstUuid)
+                if (hasAuthoritativeSummaries) {
+                    authoritativeSummaryUuids.add(effectiveInstUuid)
+                }
             } else {
                 val isDefinitelyUnregistered = originalMarkedOffline ||
                     (outcome.wsError != null && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(outcome.wsError)) ||
@@ -3835,8 +3967,7 @@ public class AntigravityKmpRpcClient(
             }
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
-        val resolvedCloudSucceeded = includeCloud &&
-            (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud })
+        val resolvedCloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty())
         return FederatedWorkspaceSyncResult(
             workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
@@ -3846,6 +3977,7 @@ public class AntigravityKmpRpcClient(
             cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
             hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
+            authoritativeSummaryInstanceUuids = authoritativeSummaryUuids,
         )
     }
 
@@ -14115,10 +14247,14 @@ public class AntigravityKmpRpcClient(
             if (interactiveStreamHttpClient !== httpClient) {
                 runCatching { interactiveStreamHttpClient.close() }
             }
-            for (retired in retiredHttpClients) {
+            for (retired in retiredUnaryHttpClients) {
                 runCatching { retired.close() }
             }
-            retiredHttpClients.clear()
+            retiredUnaryHttpClients.clear()
+            for (retired in retiredStreamingHttpClients) {
+                runCatching { retired.close() }
+            }
+            retiredStreamingHttpClients.clear()
         }
     }
 

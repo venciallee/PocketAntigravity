@@ -2850,8 +2850,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
 
         chatInput.typeText("cloud steer")
-        let midTurnSteerBar = app.descendants(matching: .any)["composer-midturn-steer-bar"].firstMatch
-        XCTAssertTrue(midTurnSteerBar.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display mid-turn Queue/Steer bar")
+        let midTurnSteerPill = app.descendants(matching: .any)["composer-btn-steer-now"].firstMatch
+        XCTAssertTrue(midTurnSteerPill.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display the inline mid-turn Steer pill")
         let countBeforeCloudQueue = server.sentMessageBodiesSnapshot().count
         XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
         sendButton.tap()

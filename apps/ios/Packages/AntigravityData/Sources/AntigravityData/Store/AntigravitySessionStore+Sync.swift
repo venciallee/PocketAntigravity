@@ -142,6 +142,15 @@ extension AntigravitySessionStore {
                               self.summaryStreamGeneration == generation,
                               self.hostSwitchGeneration == boundHostGen else { break }
                         self.hasReceivedLocalStreamEvent = true
+                        self.consecutiveSwiftSummaryStreamErrors = 0
+                        if self.isSwiftSummaryStreamInShortPollingFallback {
+                            self.isSwiftSummaryStreamInShortPollingFallback = false
+                            self.nextSwiftSummaryStreamRetryAt = .distantPast
+                            self.recordConnectionDiagnostic(
+                                code: "stream-recovered",
+                                detail: "Summary push stream recovered from HTTP short-polling fallback"
+                            )
+                        }
                         self.lastBackendActivityAt = Date()
                         self.applyJetboxSummaryEvent(
                             event,
@@ -172,10 +181,27 @@ extension AntigravitySessionStore {
                                 return false
                             }()
                             let droppedAt = Date()
+                            let isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
                             if !isAuthError {
+                                if !isUnregistered {
+                                    self.consecutiveSwiftSummaryStreamErrors += 1
+                                    if self.consecutiveSwiftSummaryStreamErrors >= ConnectionPowerPolicy.streamShortPollDegradationThreshold {
+                                        if !self.isSwiftSummaryStreamInShortPollingFallback {
+                                            self.isSwiftSummaryStreamInShortPollingFallback = true
+                                            self.recordConnectionDiagnostic(
+                                                code: "stream-fallback-http-poll",
+                                                detail: "Summary push stream degraded; using unary HTTP short-polling fallback"
+                                            )
+                                        }
+                                        self.nextSwiftSummaryStreamRetryAt = Date().addingTimeInterval(
+                                            ConnectionPowerPolicy.streamShortPollDegradedRetrySeconds
+                                        )
+                                        return
+                                    }
+                                }
                                 // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
                                 // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
-                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
                                 guard !Task.isCancelled,
                                       self.summaryStreamGeneration == generation,
                                       self.hostSwitchGeneration == boundHostGen,
@@ -468,6 +494,7 @@ extension AntigravitySessionStore {
                     let localFullSyncInterval = nowNeedsFastLocalSync ? activeSyncInterval : onlineFullSyncInterval
                     let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= localFullSyncInterval
                         || !streamHealthy
+                        || self.hasIncompleteSummarySync
                     let needsCloudOnlySync = !needsFullSync
                         && nowNeedsFastCloudSync
                         && Date().timeIntervalSince(max(self.lastFullSyncAt, self.lastCloudActiveSyncAt)) >= activeSyncInterval
@@ -978,17 +1005,61 @@ extension AntigravitySessionStore {
             }
             guard self.hostSwitchGeneration == generation else { return }
             let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
-            applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHost)
+            var effectiveProbe = probe
 
-            if !probe.isSelectedHostOnline {
-                let hasReachablePeers = probe.availableRelayInstances.contains(where: \.status.isReachable)
+            // Soft-offline protection: absorb single transient Cloud Relay DISCONNECTED blips
+            // on an already-online host via one confirmation recheck before flipping the UI offline.
+            if !effectiveProbe.isSelectedHostOnline && !wasOfflineBeforeProbe && isRelay && isDeviceNetworkReachable {
+                recordConnectionDiagnostic(
+                    code: "soft-offline-pending",
+                    detail: "Heartbeat reported host offline; rechecking before UI flip"
+                )
+                let confirmDelay = softOfflineConfirmDelaySeconds
+                if confirmDelay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(confirmDelay * 1_000_000_000))
+                }
+                guard !Task.isCancelled,
+                      self.hostSwitchGeneration == generation,
+                      !self.isNetworkingSuspended,
+                      self.isDeviceNetworkReachable else {
+                    return
+                }
+                if let kmpEngine {
+                    effectiveProbe = try await kmpEngine.probeHostReachability(
+                        allowCrossHostFallback: allowCrossHost,
+                        verifyEndToEnd: false
+                    )
+                } else if let client = rpcClient {
+                    effectiveProbe = try await client.probeHostReachability(
+                        timeoutInterval: probeTimeout,
+                        allowCrossHostFallback: allowCrossHost
+                    )
+                }
+                guard self.hostSwitchGeneration == generation else { return }
+                if effectiveProbe.isSelectedHostOnline {
+                    recordConnectionDiagnostic(
+                        code: "soft-offline-absorbed",
+                        detail: "Transient heartbeat DISCONNECTED blip absorbed on recheck"
+                    )
+                } else {
+                    recordConnectionDiagnostic(
+                        code: "host-offline-confirmed",
+                        detail: "Host confirmed offline on heartbeat recheck"
+                    )
+                }
+            }
+
+            applyRelayProbeMetadata(effectiveProbe, allowCrossHostFallback: allowCrossHost)
+
+            if !effectiveProbe.isSelectedHostOnline {
+                let hasReachablePeers = effectiveProbe.availableRelayInstances.contains(where: \.status.isReachable)
                 markBackendOffline(
                     error: AntigravityRPCError.httpError(
                         statusCode: 503,
                         body: "\(activeHost.hostname) is offline"
                     ),
                     preservePeerOnlineStates: hasReachablePeers,
-                    preserveCloudOnline: probe.isCloudReachable
+                    preserveCloudOnline: effectiveProbe.isCloudReachable
                 )
                 return
             }
@@ -1004,7 +1075,7 @@ extension AntigravitySessionStore {
                 connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
             }
 
-            if probe.relayTopologyChanged {
+            if effectiveProbe.relayTopologyChanged {
                 cancelAllSummaryStreams()
                 lastStreamReopenAttemptAt = .distantPast
                 ensureActiveSummaryStreamRunning()
@@ -1029,11 +1100,12 @@ extension AntigravitySessionStore {
                             || (isRelay && availableRelayInstances.contains { $0.status.isReachable && localSummaryStreamTasks[$0.uuid] == nil })
                     }()
                     let missingCloudStream = (cloudSummaryStreamTask == nil)
-                    if missingLocalStream || missingCloudStream {
+                    let allowStreamReopen = !isSwiftSummaryStreamInShortPollingFallback || Date() >= nextSwiftSummaryStreamRetryAt
+                    if allowStreamReopen && (missingLocalStream || missingCloudStream) {
                         ensureSummaryEnvelopeStreamRunning()
                     }
                 }
-                if allowFullReconciliation {
+                if allowFullReconciliation || isUsingShortPollingFallback {
                     await refreshWorkspacesAndSummaries(
                         forceFullSync: false,
                         includeAutomations: false,
@@ -1890,15 +1962,31 @@ extension AntigravitySessionStore {
 
         let keepApprovalFailure = (stepLoadErrorText?.hasPrefix("Approval failed:") == true)
             && (stepsByCascadeId[cascadeId]?.contains(where: \.isWaitingForUser) == true)
-        if lastFailedSendByCascadeId[cascadeId] == nil && !keepApprovalFailure {
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else if !keepApprovalFailure {
             stepLoadErrorText = nil
         }
 
-        // Local optimistic IDs (`cas-<8hex>`) have not been materialized on the server via `StartCascade` yet.
-        // Never show a stuck "Loading conversation history..." spinner or `not_found` error on them.
-        if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
+        // Local optimistic IDs (`cas-<8hex>` / `cascade-new-*`) have not been materialized on the server
+        // via `StartCascade` yet. Still load any disk-persisted steps (e.g. failed or queued offline messages)
+        // so returning to the chat never renders a blank screen.
+        if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
+            || cascadeId.hasPrefix("cascade-new-") {
             isLoadingSteps = false
             isSyncingLatestSteps = false
+            if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                let storeRef = projectionStore
+                Task { [weak self] in
+                    let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                    guard !cached.isEmpty, let self else { return }
+                    if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                        self.stepsByCascadeId[cascadeId] = cached
+                        self.harvestEmbedResources(from: cached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: cached, persist: false)
+                    }
+                }
+            }
             return
         }
 

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
@@ -1215,6 +1216,38 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24c_embedCardHeaderShowsWorkspaceRelativePathAndLongPressCopiesFullPath() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri provides "file:///Users/dev/demo-agent",
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownAgentEmbedCard(
+                        src = "file:///Users/dev/demo-agent/docs/specs/report.docx",
+                        explicitTitle = null,
+                        kind = dev.antigravity.shared.markdown.MarkdownEmbedKind.DOCUMENT,
+                        isStreamingIncomplete = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header shows the workspace-relative path, never the absolute host path.
+        composeRule.onNodeWithTag("embed-display-path").assertTextEquals(" · docs/specs/report.docx")
+
+        // Long-press copies the full path for use on the computer.
+        composeRule.onNodeWithTag("embed-display-path").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(
+            "/Users/dev/demo-agent/docs/specs/report.docx",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
     }
 
     @Test
@@ -2971,30 +3004,63 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS)
+        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS) and no stacked steer bar
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming displays the Mid-Turn Queue/Steer action bar
+        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Tapping Queue enqueues the message and shows the Queued strip with 1-tap Steer button
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
+        coordinator.settingsStore.updateAppearance {
+            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val queuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").assertIsDisplayed()
+        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Typing another draft then tapping Steer on the queued item promotes it without losing the current draft
+        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
+        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+
+        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
         coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
         composeRule.waitForIdle()
-        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
+        assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
         assertEquals("Keep my active draft", coordinator.chatState.value.draftInputText)
         assertTrue(
             coordinator.chatState.value.stepsByCascadeId[cid].orEmpty().any {
@@ -3002,6 +3068,12 @@ class AndroidInteractiveE2eTest {
                     it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
             },
         )
+
+        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
+        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -3087,7 +3159,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
         assertEquals(1, reconnectClickCount)
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
     }
 
@@ -6483,7 +6555,7 @@ class AndroidInteractiveE2eTest {
             )
             coordinator.chatStore.setDraftInputText("steer auth dir")
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
             val sendsBeforeQueue = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -6950,6 +7022,136 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-project-picker")
                 .assertTextContains("demo-service", substring = true)
             composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc80_failedSendDrawerRedDotInlineRetryAndDismissInteraction() {
+        val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+        val coordinator = AntigravityCoreCoordinator(
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val okCid = "conv-ok-1"
+        val failedCid = "cas-a1b2c3d4"
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = okCid,
+                    title = "Healthy Session",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_700_000_000_000L,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = failedCid,
+                    title = "Audit Android failure UX",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.ERROR,
+                    stepCount = 1,
+                    updatedAtEpochMs = 1_700_000_001_000L,
+                ),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            storage.saveFailedSend(
+                dev.antigravity.shared.domain.FailedSendRequest(
+                    cascadeId = failedCid,
+                    stepIndex = 0,
+                    message = "Audit Android failure UX",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    isOptimisticDraft = true,
+                    errorMessage = "dev-mac is offline",
+                    attemptCount = 4,
+                ),
+            )
+            coordinator.hydratePersistedDeliveryState()
+        }
+        coordinator.chatStore.setActiveCascade(failedCid)
+
+        try {
+            var showChat by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showChat) {
+                        dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                            coordinator = coordinator,
+                            onNewConversation = {},
+                            onOpenAutomations = {},
+                            onOpenCustomizations = {},
+                            onOpenDisplayOptions = {},
+                            onOpenNewProject = {},
+                            onOpenConversation = { cid ->
+                                coordinator.chatStore.setActiveCascade(cid)
+                                showChat = true
+                            },
+                            onLongPressConversation = {},
+                            onOpenSettings = {},
+                            activeHighlightCascadeId = okCid,
+                        )
+                    } else {
+                        dev.antigravity.android.ui.chat.CascadeChatScreen(
+                            coordinator = coordinator,
+                            onBack = { showChat = false },
+                            onOpenDiffReview = {},
+                            onOpenPlanReview = {},
+                            onOpenAddContext = {},
+                            onOpenModelAndMode = {},
+                            onOpenOverview = {},
+                            onOpenSideQuestion = {},
+                            onOpenSwarmBoard = {},
+                            onOpenVoiceMode = {},
+                            onBiometricPrompt = { _, _ -> },
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Drawer renders glowing red dot exclusively for the failed conversation
+            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid").fetchSemanticsNodes().size)
+
+            // 2. Opening the failed conversation shows the unsent user bubble with inline !, reason, Retry, and Delete
+            composeRule.onNodeWithTag("conversation-row-$failedCid").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("btn-user-failed-exclamation").assertIsDisplayed()
+            composeRule.onNodeWithTag("step-user-failed-reason").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-retry").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").assertIsDisplayed()
+            assertEquals(
+                "Inline failed user bubble must suppress duplicate bottom error banner",
+                0,
+                composeRule.onAllNodesWithTag("chat-step-load-error-banner").fetchSemanticsNodes().size,
+            )
+
+            // 3. Tapping Delete dismisses the failed send, removes the orphan draft, and returns to drawer with red dot cleared
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(null, coordinator.chatState.value.lastFailedSendByCascadeId[failedCid])
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid").fetchSemanticsNodes().size)
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }

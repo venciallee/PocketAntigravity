@@ -244,6 +244,37 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         return s
     }
 
+    /// Short path for preview headers. A local file under `workspaceURI` shows its workspace-relative
+    /// path (`docs/specs/report.docx`), and any other local file shows `parent/file`, so absolute host
+    /// paths never appear. Web and sidecar URLs show their last segment. `data:` URIs show nothing.
+    public static func displayPath(for rawPathOrURI: String, workspaceURI: String? = nil) -> String {
+        let trimmed = rawPathOrURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("data:") { return "" }
+        let path = slashPath(trimmed)
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let last = segments.last else { return "" }
+        guard isLocalPathOrFileURI(trimmed) else { return last }
+        if let ws = workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ws.isEmpty, isLocalPathOrFileURI(ws) {
+            let root = slashPath(ws)
+            if !root.isEmpty {
+                if path == root { return last }
+                if path.hasPrefix(root + "/") { return String(path.dropFirst(root.count + 1)) }
+            }
+        }
+        return segments.suffix(2).joined(separator: "/")
+    }
+
+    private static func isLocalPathOrFileURI(_ raw: String) -> Bool {
+        raw.lowercased().hasPrefix("file://") || !raw.contains("://")
+    }
+
+    private static func slashPath(_ raw: String) -> String {
+        var s = normalizePath(raw).replacingOccurrences(of: "\\", with: "/")
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
     public static func toFileURIIfLocalPath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
