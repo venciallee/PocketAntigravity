@@ -684,10 +684,18 @@ public actor LocalProjectionStore {
 
     public func saveProjectedSteps(_ steps: [CascadeStep], for cascadeId: String) {
         recordInMemoryStepCache(steps, for: cascadeId)
+        let diskSteps: [CascadeStep] = steps.map { step in
+            guard !step.isQueuedInOutbox, !step.attachedMedia.isEmpty else { return step }
+            let compacted = step.attachedMedia.map { $0.compactedForDiskCache() }
+            if compacted == step.attachedMedia { return step }
+            var copy = step
+            copy.attachedMedia = compacted
+            return copy
+        }
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
         let fileName = "steps_\(safeKey).json"
         let file = storageDirectory.appendingPathComponent(fileName)
-        if let data = try? JSONEncoder().encode(steps) {
+        if let data = try? JSONEncoder().encode(diskSteps) {
             writeAtomically(data, to: file)
             prunePersistedStepFilesIfNeeded(protectingFileName: fileName, writtenByteSize: data.count)
         }

@@ -331,6 +331,24 @@ public data class StepMediaAttachment(
     public val hasInlineVisualData: Boolean
         get() = !inlineBase64Data.isNullOrBlank() || !thumbnailBase64Data.isNullOrBlank()
 
+    public val hasFetchableRemoteUri: Boolean
+        get() = uri?.trim()?.let { u ->
+            u.startsWith("http://", ignoreCase = true) ||
+                u.startsWith("https://", ignoreCase = true) ||
+                u.startsWith("file://", ignoreCase = true) ||
+                u.startsWith("/")
+        } == true
+
+    public fun compactedForDiskCache(maxInlineCharsWhenRemoteUri: Int = 128_000): StepMediaAttachment {
+        if (hasFetchableRemoteUri &&
+            !thumbnailBase64Data.isNullOrBlank() &&
+            (inlineBase64Data?.length ?: 0) > maxInlineCharsWhenRemoteUri
+        ) {
+            return copy(inlineBase64Data = null)
+        }
+        return this
+    }
+
     public companion object {
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg")
 
@@ -342,18 +360,49 @@ public data class StepMediaAttachment(
             return clean.substring(dot + 1).lowercase() in IMAGE_EXTENSIONS
         }
 
+        public fun inferMimeTypeFromPath(pathOrName: String?): String? {
+            if (pathOrName.isNullOrBlank()) return null
+            val clean = pathOrName.substringBefore('?').substringBefore('#').trim()
+            val dot = clean.lastIndexOf('.')
+            if (dot < 0 || dot >= clean.length - 1) return null
+            return when (clean.substring(dot + 1).lowercase()) {
+                "png" -> "image/png"
+                "jpg", "jpeg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "heic" -> "image/heic"
+                "heif" -> "image/heif"
+                "bmp" -> "image/bmp"
+                "svg" -> "image/svg+xml"
+                "pdf" -> "application/pdf"
+                "mp4", "mov", "webm", "mkv" -> "video/mp4"
+                "m4a", "mp3", "wav", "aac" -> "audio/m4a"
+                else -> null
+            }
+        }
+
+        private fun isGenericAutoLabel(label: String): Boolean {
+            val lower = label.trim().lowercase()
+            return lower.isEmpty() ||
+                lower.startsWith("image-") ||
+                lower.startsWith("media-") ||
+                lower.startsWith("media_")
+        }
+
         public fun fromComposerChip(chip: ComposerAttachmentChip, index: Int = 0): StepMediaAttachment? {
             val isImageChip = chip.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT ||
                 chip.mimeType?.startsWith("image/", ignoreCase = true) == true ||
                 hasImageExtension(chip.label)
             if (!isImageChip && chip.inlinePayload.isNullOrBlank()) return null
-            val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: when (chip.kind) {
-                ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT -> "image/jpeg"
-                ComposerAttachmentChip.Kind.PDF_DOCUMENT -> "application/pdf"
-                ComposerAttachmentChip.Kind.AUDIO_CLIP -> "audio/m4a"
-                ComposerAttachmentChip.Kind.VIDEO_CLIP -> "video/mp4"
-                else -> "application/octet-stream"
-            }
+            val mime = chip.mimeType?.takeIf { it.isNotBlank() }
+                ?: inferMimeTypeFromPath(chip.label)
+                ?: when (chip.kind) {
+                    ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT -> "image/jpeg"
+                    ComposerAttachmentChip.Kind.PDF_DOCUMENT -> "application/pdf"
+                    ComposerAttachmentChip.Kind.AUDIO_CLIP -> "audio/m4a"
+                    ComposerAttachmentChip.Kind.VIDEO_CLIP -> "video/mp4"
+                    else -> "application/octet-stream"
+                }
             val safeUri = chip.targetUri?.takeIf {
                 it.startsWith("http://", ignoreCase = true) ||
                     it.startsWith("https://", ignoreCase = true) ||
@@ -371,8 +420,8 @@ public data class StepMediaAttachment(
         }
 
         /**
-         * Preserves inline image payloads from local/optimistic [USER_INPUT] steps when remote
-         * trajectory snapshots omit `inlineData` or `media` bytes on the confirmed server step.
+         * Merges remote and local [StepMediaAttachment] lists without dropping items or stripping
+         * local inline image data when the server omits `inlineData` or renames uploaded files.
          */
         public fun mergeAttachmentLists(
             remote: List<StepMediaAttachment>,
@@ -380,49 +429,215 @@ public data class StepMediaAttachment(
         ): List<StepMediaAttachment> {
             if (local.isEmpty()) return remote
             if (remote.isEmpty()) return local
-            return remote.mapIndexed { idx, r ->
-                if (r.hasInlineVisualData) return@mapIndexed r
-                val matchedLocal = local.firstOrNull { l ->
-                    l.hasInlineVisualData && l.label.equals(r.label, ignoreCase = true)
-                } ?: local.getOrNull(idx)?.takeIf { it.hasInlineVisualData }
-                if (matchedLocal != null) {
+            val consumedLocalIndices = mutableSetOf<Int>()
+            val merged = remote.mapIndexed { idx, r ->
+                val matchedLocalIdx = local.indices.firstOrNull { li ->
+                    li !in consumedLocalIndices &&
+                        local[li].label.equals(r.label, ignoreCase = true) &&
+                        (local[li].hasInlineVisualData || !r.hasInlineVisualData)
+                } ?: local.indices.firstOrNull { li ->
+                    li !in consumedLocalIndices &&
+                        !r.uri.isNullOrBlank() &&
+                        !local[li].uri.isNullOrBlank() &&
+                        local[li].uri.equals(r.uri, ignoreCase = true)
+                } ?: if (idx < local.size && idx !in consumedLocalIndices) idx else null
+
+                if (matchedLocalIdx != null) {
+                    consumedLocalIndices.add(matchedLocalIdx)
+                    val l = local[matchedLocalIdx]
+                    val preferredLabel = if (isGenericAutoLabel(r.label) && !isGenericAutoLabel(l.label)) {
+                        l.label
+                    } else {
+                        r.label.ifBlank { l.label }
+                    }
                     r.copy(
-                        inlineBase64Data = r.inlineBase64Data ?: matchedLocal.inlineBase64Data,
-                        thumbnailBase64Data = r.thumbnailBase64Data ?: matchedLocal.thumbnailBase64Data,
-                        mimeType = r.mimeType.ifBlank { matchedLocal.mimeType },
+                        label = preferredLabel,
+                        mimeType = r.mimeType.ifBlank { l.mimeType },
+                        inlineBase64Data = r.inlineBase64Data ?: l.inlineBase64Data,
+                        thumbnailBase64Data = r.thumbnailBase64Data ?: l.thumbnailBase64Data,
+                        uri = r.uri ?: l.uri,
                     )
                 } else {
                     r
                 }
+            }.toMutableList()
+
+            for (li in local.indices) {
+                if (li in consumedLocalIndices) continue
+                val extra = local[li]
+                val alreadyPresent = merged.any { existing ->
+                    existing.id == extra.id ||
+                        (existing.label.equals(extra.label, ignoreCase = true) && existing.uri == extra.uri)
+                }
+                if (!alreadyPresent) {
+                    merged.add(extra)
+                }
+            }
+            return merged
+        }
+
+        /**
+         * Carries both [CascadeStep.attachedMedia] and any missing attachment labels in
+         * [CascadeStep.attachedMentions] from a local optimistic/cached user step onto a confirmed remote step.
+         */
+        public fun mergeUserStepAttachments(
+            remote: CascadeStep,
+            local: CascadeStep,
+        ): CascadeStep {
+            val mergedMedia = mergeAttachmentLists(remote.attachedMedia, local.attachedMedia)
+            val mergedMentions = remote.attachedMentions.toMutableList()
+            fun appendMentionIfMissing(candidate: String) {
+                val clean = candidate.trim()
+                if (clean.isNotEmpty() && mergedMentions.none { it.equals(clean, ignoreCase = true) }) {
+                    mergedMentions.add(clean)
+                }
+            }
+            for (media in mergedMedia) {
+                appendMentionIfMissing(media.label)
+            }
+            if (remote.attachedMentions.isEmpty()) {
+                for (mention in local.attachedMentions) {
+                    appendMentionIfMissing(mention)
+                }
+            } else {
+                for (mention in local.attachedMentions) {
+                    if (hasImageExtension(mention)) {
+                        appendMentionIfMissing(mention)
+                    }
+                }
+            }
+            return if (mergedMedia == remote.attachedMedia && mergedMentions == remote.attachedMentions) {
+                remote
+            } else {
+                remote.copy(
+                    attachedMedia = mergedMedia,
+                    attachedMentions = mergedMentions,
+                )
             }
         }
 
+        private fun normalizeUserPrompt(text: String?): String =
+            text.orEmpty()
+                .trim()
+                .lines()
+                .joinToString(" ") { it.trim() }
+                .trim()
+                .lowercase()
+
+        private fun isSyntheticAttachmentPrompt(normalized: String): Boolean =
+            normalized.startsWith("inspect attached context:")
+
+        private fun promptsCompatible(localText: String?, remoteText: String?): Boolean {
+            val localNorm = normalizeUserPrompt(localText)
+            val remoteNorm = normalizeUserPrompt(remoteText)
+            if (localNorm.isEmpty() && remoteNorm.isEmpty()) return true
+            if (remoteNorm.isEmpty() && isSyntheticAttachmentPrompt(localNorm)) return true
+            if (localNorm.isEmpty() || remoteNorm.isEmpty()) return false
+            return localNorm == remoteNorm || remoteNorm.contains(localNorm) || localNorm.contains(remoteNorm)
+        }
+
+        private fun hasOverlappingAttachmentLabel(local: CascadeStep, remote: CascadeStep): Boolean {
+            val localLabels = buildSet {
+                local.attachedMedia.forEach { if (it.label.isNotBlank()) add(it.label.lowercase()) }
+                local.attachedMentions.forEach { if (it.isNotBlank()) add(it.lowercase()) }
+            }
+            if (localLabels.isEmpty()) return false
+            return remote.attachedMedia.any { it.label.lowercase() in localLabels } ||
+                remote.attachedMentions.any { it.lowercase() in localLabels }
+        }
+
+        /**
+         * Preserves local/cached user-turn media attachments across remote trajectory refreshes
+         * using strict 1-to-1 consumption so shifted step indices and image-only turns retain
+         * their photos while repeated identical prompts never bleed photos across turns.
+         */
         public fun preserveLocalMediaAcrossSync(
             previous: List<CascadeStep>,
             incoming: List<CascadeStep>,
         ): List<CascadeStep> {
             if (previous.isEmpty() || incoming.isEmpty()) return incoming
-            val prevMediaSteps = previous.filter { step ->
-                step.type == CortexStepType.USER_INPUT && step.attachedMedia.any { it.hasInlineVisualData }
+            val prevUserSteps = previous.filter { it.type == CortexStepType.USER_INPUT }
+            val prevRichSteps = prevUserSteps.filter { step ->
+                step.attachedMedia.isNotEmpty() || step.attachedMentions.any { hasImageExtension(it) }
             }
-            if (prevMediaSteps.isEmpty()) return incoming
-            val prevByIndex = prevMediaSteps.associateBy { it.stepIndex }
-            return incoming.map { step ->
-                if (step.type != CortexStepType.USER_INPUT) return@map step
-                val alreadyHasInline = step.attachedMedia.isNotEmpty() && step.attachedMedia.all { it.hasInlineVisualData }
-                if (alreadyHasInline) return@map step
-                val matchedLocal = prevByIndex[step.stepIndex]
-                    ?: prevMediaSteps.firstOrNull { local ->
-                        val localText = local.userInput?.trim().orEmpty()
-                        val remoteText = step.userInput?.trim().orEmpty()
-                        val textMatches = localText.isNotEmpty() && localText == remoteText
-                        val mentionMatches = local.attachedMedia.any { m ->
-                            step.attachedMentions.any { it.equals(m.label, ignoreCase = true) }
-                        }
-                        textMatches || mentionMatches
+            if (prevRichSteps.isEmpty()) return incoming
+
+            val incomingUserSteps = incoming.filter { it.type == CortexStepType.USER_INPUT }
+            if (incomingUserSteps.isEmpty()) return incoming
+
+            val prevRichByIndex = prevRichSteps.associateBy { it.stepIndex }
+            val consumedLocalIndices = mutableSetOf<Int>()
+            val matchedByRemoteIndex = mutableMapOf<Int, CascadeStep>()
+
+            // Pass 1: Exact stepIndex match when prompt text is compatible or attachment labels overlap.
+            for (remote in incomingUserSteps) {
+                val local = prevRichByIndex[remote.stepIndex] ?: continue
+                if (local.stepIndex in consumedLocalIndices) continue
+                if (promptsCompatible(local.userInput, remote.userInput) || hasOverlappingAttachmentLabel(local, remote)) {
+                    consumedLocalIndices.add(local.stepIndex)
+                    matchedByRemoteIndex[remote.stepIndex] = local
+                }
+            }
+
+            // Pass 2: USER_INPUT turn ordinal match (handles server inserting CHECKPOINT / housekeeping steps).
+            if (consumedLocalIndices.size < prevRichSteps.size) {
+                for ((ordinal, remote) in incomingUserSteps.withIndex()) {
+                    if (remote.stepIndex in matchedByRemoteIndex) continue
+                    val local = prevUserSteps.getOrNull(ordinal) ?: continue
+                    if (local.stepIndex !in prevRichByIndex || local.stepIndex in consumedLocalIndices) continue
+                    if (promptsCompatible(local.userInput, remote.userInput) || hasOverlappingAttachmentLabel(local, remote)) {
+                        consumedLocalIndices.add(local.stepIndex)
+                        matchedByRemoteIndex[remote.stepIndex] = local
                     }
+                }
+            }
+
+            // Pass 3: Partial-slice fallback via overlapping media label or unique normalized prompt.
+            if (consumedLocalIndices.size < prevRichSteps.size) {
+                val remainingRemote = incomingUserSteps.filter { it.stepIndex !in matchedByRemoteIndex }
+                val remainingLocal = prevRichSteps.filter { it.stepIndex !in consumedLocalIndices }
+                val remotePromptCounts = remainingRemote
+                    .map { normalizeUserPrompt(it.userInput) }
+                    .filter { it.isNotEmpty() }
+                    .groupingBy { it }
+                    .eachCount()
+                val localPromptCounts = remainingLocal
+                    .map { normalizeUserPrompt(it.userInput) }
+                    .filter { it.isNotEmpty() }
+                    .groupingBy { it }
+                    .eachCount()
+
+                for (remote in remainingRemote) {
+                    val byLabel = remainingLocal.firstOrNull { local ->
+                        local.stepIndex !in consumedLocalIndices && hasOverlappingAttachmentLabel(local, remote)
+                    }
+                    if (byLabel != null) {
+                        consumedLocalIndices.add(byLabel.stepIndex)
+                        matchedByRemoteIndex[remote.stepIndex] = byLabel
+                        continue
+                    }
+                    val remoteNorm = normalizeUserPrompt(remote.userInput)
+                    if (remoteNorm.isNotEmpty() &&
+                        remotePromptCounts[remoteNorm] == 1 &&
+                        localPromptCounts[remoteNorm] == 1
+                    ) {
+                        val byUniquePrompt = remainingLocal.firstOrNull { local ->
+                            local.stepIndex !in consumedLocalIndices &&
+                                normalizeUserPrompt(local.userInput) == remoteNorm
+                        }
+                        if (byUniquePrompt != null) {
+                            consumedLocalIndices.add(byUniquePrompt.stepIndex)
+                            matchedByRemoteIndex[remote.stepIndex] = byUniquePrompt
+                        }
+                    }
+                }
+            }
+
+            if (matchedByRemoteIndex.isEmpty()) return incoming
+            return incoming.map { step ->
+                val matchedLocal = matchedByRemoteIndex[step.stepIndex]
                 if (matchedLocal != null) {
-                    step.copy(attachedMedia = mergeAttachmentLists(step.attachedMedia, matchedLocal.attachedMedia))
+                    mergeUserStepAttachments(remote = step, local = matchedLocal)
                 } else {
                     step
                 }

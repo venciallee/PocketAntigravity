@@ -232,9 +232,59 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
     func disconnectAndClearCredentials() async {
         disconnectCount += 1
     }
+
+    private(set) var resolveEmbedCalls: [(uri: String, cascadeId: String?)] = []
+    var stubbedEmbedResource: ResolvedEmbedResource?
+
+    func setStubbedEmbedResource(_ resource: ResolvedEmbedResource?) {
+        stubbedEmbedResource = resource
+    }
+
+    func resolveEmbedResource(uri: String, cascadeId: String?) async -> ResolvedEmbedResource? {
+        resolveEmbedCalls.append((uri: uri, cascadeId: cascadeId))
+        return stubbedEmbedResource
+    }
 }
 
 final class KmpEnginePortTests: XCTestCase {
+
+    @MainActor
+    func testResolveEmbedResourceDelegatesToInjectedKmpEngineAndCachesResult() async throws {
+        let engine = RecordingKmpEngineDouble()
+        let expectedBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let targetUri = "file:///Users/dev/.gemini/brain/cas-kmp-img/.user_uploaded/photo-1.png"
+        await engine.setStubbedEmbedResource(
+            ResolvedEmbedResource(
+                uri: targetUri,
+                normalizedPath: "/Users/dev/.gemini/brain/cas-kmp-img/.user_uploaded/photo-1.png",
+                mimeType: "image/png",
+                textContent: nil,
+                binaryData: expectedBytes,
+                source: .remoteHost
+            )
+        )
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18787",
+            csrfToken: "csrf-kmp-embed",
+            hostName: "KMP-MacBook"
+        )
+        XCTAssertTrue(connected)
+        store.activeCascadeId = "cas-kmp-img"
+
+        let first = await store.resolveEmbedResource(uri: targetUri)
+        XCTAssertEqual(first?.binaryData, expectedBytes)
+        XCTAssertEqual(first?.mimeType, "image/png")
+        let callsAfterFirst = await engine.resolveEmbedCalls
+        XCTAssertEqual(callsAfterFirst.count, 1)
+        XCTAssertEqual(callsAfterFirst.first?.cascadeId, "cas-kmp-img")
+
+        // Second lookup hits in-memory cache without re-invoking KMP engine
+        let second = await store.resolveEmbedResource(uri: targetUri)
+        XCTAssertEqual(second?.binaryData, expectedBytes)
+        let callsAfterSecond = await engine.resolveEmbedCalls
+        XCTAssertEqual(callsAfterSecond.count, 1)
+    }
 
     @MainActor
     func testSessionStoreDelegatesCoreFlowsToInjectedKmpEngine() async throws {

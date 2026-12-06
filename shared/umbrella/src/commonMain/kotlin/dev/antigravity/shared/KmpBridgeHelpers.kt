@@ -10,6 +10,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DownloadUrlInteractionSpec
+import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ExecuteUrlInteractionSpec
 import dev.antigravity.shared.model.FilePermissionInteractionSpec
 import dev.antigravity.shared.model.GitHubPullRequestInfo
@@ -440,6 +441,28 @@ public object KmpBridgeHelpers {
         is AntigravityRpcError.DecodingError -> throwable.detail
         is AntigravityRpcError.InteractionRejected -> throwable.detail
         else -> throwable.message ?: "Unknown error"
+    }
+
+    public fun embedResourceSourceName(source: EmbedResourceSource): String = source.name
+
+    public fun encodeBytesToBase64(bytes: ByteArray?): String? {
+        if (bytes == null || bytes.isEmpty()) return null
+        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+            sb.append(table[(b0 ushr 2) and 0x3F])
+            sb.append(table[((b0 and 0x03) shl 4) or ((b1 ushr 4) and 0x0F)])
+            sb.append(if (hasB1) table[((b1 and 0x0F) shl 2) or ((b2 ushr 6) and 0x03)] else '=')
+            sb.append(if (hasB2) table[b2 and 0x3F] else '=')
+            i += 3
+        }
+        return sb.toString()
     }
 
     public fun makeGitHubPullRequestInfo(

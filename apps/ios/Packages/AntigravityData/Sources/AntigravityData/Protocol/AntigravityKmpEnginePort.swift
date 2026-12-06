@@ -406,6 +406,13 @@ public protocol AntigravityKmpEnginePort: Sendable {
         forceRefresh: Bool
     ) async -> [GitHubPullRequestInfo]
 
+    /// Resolves a host-local `file://` image/artifact URI, `data:` URI, or remote resource via KMP
+    /// (`ReadFile` / `ReadArtifactFile` / `GetArtifactSnapshots` / `GetRevisionArtifact`).
+    func resolveEmbedResource(
+        uri: String,
+        cascadeId: String?
+    ) async -> ResolvedEmbedResource?
+
     /// Marks a Pull Request as opened externally so foreground return forces a fresh status check.
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo)
 
@@ -823,6 +830,10 @@ public extension AntigravityKmpEnginePort {
     }
 
     func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]? {
+        nil
+    }
+
+    func resolveEmbedResource(uri: String, cascadeId: String?) async -> ResolvedEmbedResource? {
         nil
     }
 }

@@ -7581,13 +7581,17 @@ public class AntigravityCoreCoordinator(
         val originUuid = conversationSyncStore.state.value.summaries
             .firstOrNull { it.cascadeId == effectiveCascadeId }
             ?.originInstanceUuid
-        val fetched = runCatching {
+        val fetched = try {
             client.fetchRemoteArtifactResource(
                 uri = trimmed,
                 cascadeId = effectiveCascadeId,
                 instanceUuidOverride = originUuid,
             )
-        }.getOrNull() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
         cacheResolvedEmbedResource(trimmed, fetched)
         return fetched
     }

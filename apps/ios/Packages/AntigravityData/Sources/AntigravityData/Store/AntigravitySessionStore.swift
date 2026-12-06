@@ -1003,7 +1003,7 @@ public final class AntigravitySessionStore {
 
         var consumedRemoteStepIndices = Set<Int>()
         var steeredRemoteStepIndices = Set<Int>()
-        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
+        var carriedLocalStepByRemoteStepIndex: [Int: CascadeStep] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
             let isSteerTurn = turn.step.deliveryStrategy.isSteer
@@ -1017,8 +1017,8 @@ public final class AntigravitySessionStore {
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
                     if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else if isSteerTurn {
@@ -1037,8 +1037,8 @@ public final class AntigravitySessionStore {
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
                     if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else {
@@ -1053,8 +1053,8 @@ public final class AntigravitySessionStore {
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
                     if isSteerTurn { steeredRemoteStepIndices.insert(matchingUser.stepIndex) }
-                    if !turn.step.attachedMedia.isEmpty {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if !turn.step.attachedMedia.isEmpty || !turn.step.attachedMentions.isEmpty {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     isConfirmedOnServer = true
                 } else {
@@ -1067,13 +1067,11 @@ public final class AntigravitySessionStore {
             }
         }
 
-        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+        let enrichedRemoteSteps: [CascadeStep] = carriedLocalStepByRemoteStepIndex.isEmpty
             ? mediaPreservedRemoteSteps
             : mediaPreservedRemoteSteps.map { remote in
-                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
-                var copy = remote
-                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
-                return copy
+                guard let localStep = carriedLocalStepByRemoteStepIndex[remote.stepIndex] else { return remote }
+                return StepMediaAttachment.mergeUserStepAttachments(remote: remote, local: localStep)
             }
 
         let taggedRemoteSteps: [CascadeStep] = steeredRemoteStepIndices.isEmpty

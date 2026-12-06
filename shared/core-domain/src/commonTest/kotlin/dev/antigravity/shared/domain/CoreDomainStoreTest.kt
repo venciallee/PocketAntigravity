@@ -9068,6 +9068,103 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testMultiPhotoOptimisticTurnPreservesBothImagesAcrossSyncAndCompactsDiskCache() = runTest {
+        val storage = InMemoryProjectionStorage()
+        val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+        val cid = "cas-photo-persist"
+        val p1 = dev.antigravity.shared.model.ComposerAttachmentChip(
+            id = "p1",
+            kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+            label = "photo-1.jpg",
+            targetUri = "attachment://photo/p1/photo-1.jpg",
+            mimeType = "image/jpeg",
+            inlinePayload = "iVBORw0KGgo=",
+        )
+        val p2 = dev.antigravity.shared.model.ComposerAttachmentChip(
+            id = "p2",
+            kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+            label = "photo-2.jpg",
+            targetUri = "attachment://photo/p2/photo-2.jpg",
+            mimeType = "image/jpeg",
+            inlinePayload = "R0lGODlh",
+        )
+
+        chatStore.sendMessage(
+            client = null,
+            cascadeId = cid,
+            message = "Analyze disconnect cause",
+            attachments = listOf(p1, p2),
+            isDeviceNetworkReachable = false,
+            isVerificationMode = false,
+        )
+        val initialUser = chatStore.state.value.stepsByCascadeId[cid]?.firstOrNull()
+        assertNotNull(initialUser)
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), initialUser.attachedMedia.map { it.label })
+
+        val remoteTurn1 = listOf(
+            CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.CHECKPOINT, status = CortexStepStatus.DONE),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Analyze disconnect cause",
+                attachedMentions = emptyList(),
+                attachedMedia = emptyList(),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Investigating..."),
+            ),
+        )
+        chatStore.applyLiveSteps(cid, remoteTurn1)
+        val afterFirstSync = chatStore.state.value.stepsByCascadeId[cid].orEmpty().first { it.type == CortexStepType.USER_INPUT }
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), afterFirstSync.attachedMedia.map { it.label })
+        assertEquals(listOf("iVBORw0KGgo=", "R0lGODlh"), afterFirstSync.attachedMedia.map { it.inlineBase64Data })
+        assertTrue("photo-1.jpg" in afterFirstSync.attachedMentions && "photo-2.jpg" in afterFirstSync.attachedMentions)
+
+        // Subsequent remote snapshot after optimistic turn retires still retains both photos
+        chatStore.applyLiveSteps(cid, remoteTurn1)
+        val afterSecondSync = chatStore.state.value.stepsByCascadeId[cid].orEmpty().first { it.type == CortexStepType.USER_INPUT }
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), afterSecondSync.attachedMedia.map { it.label })
+
+        // Persist snapshot compacts huge inline payload on disk ONLY when fetchable remote URI + thumbnail exist
+        val hugeInline = "A".repeat(150_000)
+        val withRemoteUriAndThumb = listOf(
+            CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.CHECKPOINT, status = CortexStepStatus.DONE),
+            afterSecondSync.copy(
+                attachedMedia = listOf(
+                    dev.antigravity.shared.model.StepMediaAttachment(
+                        id = "m1",
+                        label = "photo-1.jpg",
+                        mimeType = "image/jpeg",
+                        inlineBase64Data = hugeInline,
+                        thumbnailBase64Data = "thumb1=",
+                        uri = "file:///Users/dev/.gemini/brain/cas-photo-persist/.user_uploaded/photo-1.jpg",
+                    ),
+                    dev.antigravity.shared.model.StepMediaAttachment(
+                        id = "m2",
+                        label = "photo-2.jpg",
+                        mimeType = "image/jpeg",
+                        inlineBase64Data = "R0lGODlh",
+                        thumbnailBase64Data = null,
+                        uri = null,
+                    ),
+                ),
+            ),
+        )
+        chatStore.applyLiveSteps(cid, withRemoteUriAndThumb)
+        chatStore.persistLiveStepsSnapshot(cid, withRemoteUriAndThumb)
+        val saved = storage.loadSteps(cid).first { it.type == CortexStepType.USER_INPUT }
+        assertNull(saved.attachedMedia[0].inlineBase64Data, "Large inline data with remote URI + thumbnail should compact on disk")
+        assertEquals("thumb1=", saved.attachedMedia[0].thumbnailBase64Data)
+        assertEquals("R0lGODlh", saved.attachedMedia[1].inlineBase64Data, "Attachment without remote URI must keep inline data on disk")
+    }
+
+    @Test
     fun testDuplicateMessagePreventionAcross504TimeoutOutboxProbeAndSparseLiveStream() = runTest {
         withContext(Dispatchers.Default) {
             fun varint(v: Int): ByteArray {
