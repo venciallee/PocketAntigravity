@@ -725,7 +725,7 @@ extension AntigravitySessionStore {
         if let cached = displayItemsCacheByCascadeId[cid] {
             return cached
         }
-        let built = CascadeDisplayItem.buildDisplayItems(from: steps)
+        let built = CascadeDisplayItem.buildDisplayItems(from: CascadeStep.canonicalizeSteps(steps))
         displayItemsCacheByCascadeId[cid] = built
         return built
     }
@@ -752,13 +752,28 @@ extension AntigravitySessionStore {
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
         }
-        if CascadeStep.hasTrailingActiveStep(in: activeSteps) {
-            return true
-        }
         if let summary = activeSummary {
             if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {
                 return false
             }
+        }
+        let now = Date()
+        let withinOptimistic = (optimisticActiveUntilByCascadeId[activeCascadeId].map { $0 > now } ?? false)
+            && !activeSteps.isEmpty
+            && !hasQueuedOutbox
+            && lastFailedSendByCascadeId[activeCascadeId] == nil
+            && !CascadeStep.hasTerminalTurnOutcome(in: activeSteps)
+        let summarySettledIdle = activeSummary?.status == .done || activeSummary?.status == .unspecified
+        let hasActiveTrailing: Bool = {
+            if summarySettledIdle && !withinOptimistic {
+                return CascadeStep.hasFreshActiveTrailingStep(in: activeSteps, now: now)
+            }
+            return CascadeStep.hasActiveTrailingStep(in: activeSteps)
+        }()
+        if hasActiveTrailing {
+            return true
+        }
+        if let summary = activeSummary {
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
@@ -774,15 +789,7 @@ extension AntigravitySessionStore {
                 return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
-           optimisticUntil > Date(),
-           !activeSteps.isEmpty,
-           !hasQueuedOutbox,
-           lastFailedSendByCascadeId[activeCascadeId] == nil,
-           !CascadeStep.hasTerminalTurnOutcome(in: activeSteps) {
-            return true
-        }
-        return false
+        return withinOptimistic
     }
 
     /// `true` when the active conversation is actively running model/tool execution (and NOT paused
@@ -1863,7 +1870,6 @@ extension AntigravitySessionStore {
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
             if !isUnsentLocalNewConversation(cascadeId) {
-                composerDraftText = ""
                 composerAttachments = []
                 isSlashPopupDismissedManually = false
             }
@@ -2209,6 +2215,7 @@ extension AntigravitySessionStore {
         let removedSteps = stepsByCascadeId.removeValue(forKey: cascadeId)
         clearPendingPinOverride(cascadeId: cascadeId)
         clearPendingUnreadOverride(cascadeId: cascadeId)
+        removeDraft(forCascadeId: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId

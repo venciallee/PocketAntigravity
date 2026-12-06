@@ -559,9 +559,21 @@ public struct CollapsibleThoughtRowView: View {
                     if isStreaming {
                         AntigravityRunningArcIndicatorView(isAnimated: true)
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let elapsed = Int(max(Double(durationSeconds), context.date.timeIntervalSince(startedAt ?? context.date)))
-                            let sec = max(1, elapsed)
-                            Text(lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…"))
+                            let rawElapsed: Int? = {
+                                if let startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+                                    let delta = Int(context.date.timeIntervalSince(startedAt))
+                                    // Guard against stale/historical timestamps producing absurd timers (e.g. 5653s).
+                                    if delta >= 0 && delta <= 1800 {
+                                        return max(durationSeconds, max(1, delta))
+                                    }
+                                    return durationSeconds > 1 ? durationSeconds : nil
+                                }
+                                return durationSeconds > 1 ? durationSeconds : nil
+                            }()
+                            let label = rawElapsed.map { sec in
+                                lang.t("Thinking · \(sec)s…", "思考中 · \(sec)秒…")
+                            } ?? lang.t("Thinking…", "思考中…")
+                            Text(label)
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         }
@@ -1137,9 +1149,10 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    AntigravityFileIconView(
+                                        path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                        size: 18
+                                    )
                                     if ca.hasResolvedFilePath {
                                         Text(ca.fileName)
                                             .font(.system(size: 12.5, design: .monospaced))
@@ -1178,9 +1191,11 @@ public struct CascadeEvidenceGroupCardView: View {
                                 store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "doc.text.magnifyingglass")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    AntigravityFileIconView(
+                                        path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                        isDirectory: step.type == .listDirectory,
+                                        size: 18
+                                    )
                                     Text(vf.fileName)
                                         .font(.system(size: 12.5, design: .monospaced))
                                         .foregroundStyle(AntigravityTheme.inkReading)
@@ -1355,6 +1370,8 @@ public struct CascadeStepCellView: View {
 
             case .plannerResponse, .notifyUser:
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
+                    && store.isCascadeStreaming
+                    && isTrailingItem
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
                 let isStreamingThought = isTrailingItem
@@ -1503,9 +1520,10 @@ public struct CascadeStepCellView: View {
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            AntigravityFileIconView(
+                                path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                size: 18
+                            )
                             if ca.hasResolvedFilePath {
                                 Text(lang.t("Edited", "已编辑"))
                                     .font(.system(size: 13))
@@ -1557,9 +1575,11 @@ public struct CascadeStepCellView: View {
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            AntigravityFileIconView(
+                                path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                isDirectory: step.type == .listDirectory,
+                                size: 18
+                            )
                             Text(vf.fileName)
                                 .font(.system(size: 13, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkReading)

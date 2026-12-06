@@ -1857,7 +1857,8 @@ extension AntigravityRPCClient {
     /// with sparse `indices`, `steps`, and `totalLength`, plus defensive fallback layouts).
     public static func decodeAgentStateStepsUpdate(
         _ event: [String: JSONValue],
-        cascadeId: String
+        cascadeId: String,
+        requestedStartIndex: Int? = nil
     ) -> AgentStateStepsUpdate {
         let updateObj = event["update"]?.objectValue
             ?? event["agentStateUpdate"]?.objectValue
@@ -1905,14 +1906,13 @@ extension AntigravityRPCClient {
         }
 
         let pageBounds = stepsUpdate?["pageBounds"]?.objectValue ?? stepsUpdate?["page_bounds"]?.objectValue
-        let baseOffset = parseIntValue(stepsUpdate?["offset"])
+        let explicitBaseOffset = parseIntValue(stepsUpdate?["offset"])
             ?? parseIntValue(stepsUpdate?["startIndex"])
             ?? parseIntValue(stepsUpdate?["start_index"])
             ?? parseIntValue(stepsUpdate?["stepOffset"])
             ?? parseIntValue(stepsUpdate?["step_offset"])
             ?? parseIntValue(pageBounds?["startIndex"])
             ?? parseIntValue(pageBounds?["start_index"])
-            ?? 0
 
         let totalLength = parseIntValue(stepsUpdate?["totalLength"])
             ?? parseIntValue(stepsUpdate?["total_length"])
@@ -1924,15 +1924,32 @@ extension AntigravityRPCClient {
             ?? parseIntValue(updateObj["total_length"])
 
         let useExplicitIndices = !indices.isEmpty && indices.count == rawSteps.count
-        var decoded: [CascadeStep] = []
-        decoded.reserveCapacity(rawSteps.count)
-        for (idx, stepVal) in rawSteps.enumerated() {
-            let targetIdx = useExplicitIndices ? indices[idx] : (baseOffset + idx)
-            if var step = decodeJSONStep(stepVal, cascadeId: cascadeId, fallbackIndex: targetIdx) {
-                if useExplicitIndices && step.stepIndex != targetIdx {
-                    step.stepIndex = targetIdx
+        let resolvedBaseOffset: Int? = {
+            if useExplicitIndices { return 0 }
+            if let explicitBaseOffset { return explicitBaseOffset }
+            if let reqStart = requestedStartIndex, reqStart > 0 {
+                if let totalLength, rawSteps.count == totalLength {
+                    return 0
                 }
-                decoded.append(step)
+                if totalLength == nil || reqStart + rawSteps.count <= (totalLength ?? 0) {
+                    return reqStart
+                }
+                return nil
+            }
+            return 0
+        }()
+
+        var decoded: [CascadeStep] = []
+        if let resolvedBaseOffset {
+            decoded.reserveCapacity(rawSteps.count)
+            for (idx, stepVal) in rawSteps.enumerated() {
+                let targetIdx = useExplicitIndices ? indices[idx] : (resolvedBaseOffset + idx)
+                if var step = decodeJSONStep(stepVal, cascadeId: cascadeId, fallbackIndex: targetIdx) {
+                    if useExplicitIndices && step.stepIndex != targetIdx {
+                        step.stepIndex = targetIdx
+                    }
+                    decoded.append(step)
+                }
             }
         }
 

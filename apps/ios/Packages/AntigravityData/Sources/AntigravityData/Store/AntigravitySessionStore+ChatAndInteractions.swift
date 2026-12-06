@@ -900,21 +900,23 @@ extension AntigravitySessionStore {
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
-        if activeCascadeId != cid {
-            activeCascadeId = cid
+        withSuppressedDraftPersistence {
+            if activeCascadeId != cid {
+                activeCascadeId = cid
+            }
+            stepLoadErrorText = nil
+            composerWorkflowCommand = nil
+            composerDraftText = failed.message
+            composerAttachments = failed.attachments
+            sendCurrentDraft(
+                bypassStreamingQueue: true,
+                skipUpgradeWait: true,
+                deliveryStrategyOverride: failed.deliveryStrategy == .unspecified ? nil : failed.deliveryStrategy
+            )
+            composerDraftText = preservedDraft
+            composerAttachments = preservedAttachments
+            composerWorkflowCommand = preservedWorkflow
         }
-        stepLoadErrorText = nil
-        composerWorkflowCommand = nil
-        composerDraftText = failed.message
-        composerAttachments = failed.attachments
-        sendCurrentDraft(
-            bypassStreamingQueue: true,
-            skipUpgradeWait: true,
-            deliveryStrategyOverride: failed.deliveryStrategy == .unspecified ? nil : failed.deliveryStrategy
-        )
-        composerDraftText = preservedDraft
-        composerAttachments = preservedAttachments
-        composerWorkflowCommand = preservedWorkflow
     }
 
     /// Retries a turn that terminated with a Desktop `CORTEX_STEP_TYPE_ERROR_MESSAGE` step,
@@ -931,14 +933,16 @@ extension AntigravitySessionStore {
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
-        stepLoadErrorText = nil
-        composerWorkflowCommand = nil
-        composerAttachments = []
-        composerDraftText = retryPrompt
-        sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
-        composerDraftText = preservedDraft
-        composerAttachments = preservedAttachments
-        composerWorkflowCommand = preservedWorkflow
+        withSuppressedDraftPersistence {
+            stepLoadErrorText = nil
+            composerWorkflowCommand = nil
+            composerAttachments = []
+            composerDraftText = retryPrompt
+            sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+            composerDraftText = preservedDraft
+            composerAttachments = preservedAttachments
+            composerWorkflowCommand = preservedWorkflow
+        }
     }
 
     internal static func formatSendBannerMessage(_ detail: String) -> String {
@@ -1042,6 +1046,7 @@ extension AntigravitySessionStore {
         }) {
             summaryToPersist = existingNew
         }
+        migrateDraft(from: oldId, to: newId)
         if activeCascadeId == oldId || activeCascadeId.isEmpty {
             activeCascadeId = newId
             if case .cascadeChat = activeRoute {
@@ -2027,17 +2032,19 @@ extension AntigravitySessionStore {
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
         let strategy: MessageDeliveryStrategy = isCascadeStreaming ? .nextInvocation : .unspecified
-        composerWorkflowCommand = nil
-        composerDraftText = next.text
-        composerAttachments = next.attachments
-        sendCurrentDraft(
-            bypassStreamingQueue: true,
-            skipUpgradeWait: true,
-            deliveryStrategyOverride: strategy
-        )
-        composerDraftText = preservedDraft
-        composerAttachments = preservedAttachments
-        composerWorkflowCommand = preservedWorkflow
+        withSuppressedDraftPersistence {
+            composerWorkflowCommand = nil
+            composerDraftText = next.text
+            composerAttachments = next.attachments
+            sendCurrentDraft(
+                bypassStreamingQueue: true,
+                skipUpgradeWait: true,
+                deliveryStrategyOverride: strategy
+            )
+            composerDraftText = preservedDraft
+            composerAttachments = preservedAttachments
+            composerWorkflowCommand = preservedWorkflow
+        }
     }
 
     public func flushNextQueuedMessageIfIdle() {
@@ -2053,13 +2060,15 @@ extension AntigravitySessionStore {
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
-        composerWorkflowCommand = nil
-        composerDraftText = next.text
-        composerAttachments = next.attachments
-        sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
-        composerDraftText = preservedDraft
-        composerAttachments = preservedAttachments
-        composerWorkflowCommand = preservedWorkflow
+        withSuppressedDraftPersistence {
+            composerWorkflowCommand = nil
+            composerDraftText = next.text
+            composerAttachments = next.attachments
+            sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+            composerDraftText = preservedDraft
+            composerAttachments = preservedAttachments
+            composerWorkflowCommand = preservedWorkflow
+        }
     }
 
     public var conversationTurns: [ConversationTurnSummary] {

@@ -558,4 +558,127 @@ final class WatchCompanionTests: XCTestCase {
             "Rate limiter wants to run a command. Tap or double tap to approve."
         )
     }
+
+    @MainActor
+    func testWatchAndIosStatusReconciliationIgnoreZombieStepsAndPreserveCanonicalOrder() {
+        let now = Date()
+        let ninetyFourMinAgo = now.addingTimeInterval(-5653)
+        let twoMinAgo = now.addingTimeInterval(-120)
+        let cid = "cas-watch-zombie-order"
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        let demoHost = RemoteHostInstance(
+            instanceId: "demo-mac-1",
+            hostname: "Demo MacBook",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/demo-mac-1")!,
+            isOnline: true,
+            latencyMs: 28
+        )
+        store.hosts = [demoHost]
+        store.activeHost = demoHost
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Keyboard fix",
+                projectSlug: "demo",
+                workspaceUri: "file:///Users/dev/demo",
+                branchName: "main",
+                status: .unspecified, // CASCADE_RUN_STATUS_IDLE
+                stepCount: 16,
+                currentStepIndex: 16,
+                totalSteps: 16,
+                updatedAt: twoMinAgo,
+                relativeTimeLabel: "2m ago",
+                statusSubtitle: "Idle · 16 steps"
+            )
+        ]
+        // Out-of-order steps + a 94-minute-old zombie IN_PROGRESS thinking step + 14 trailing tool steps
+        var steps: [CascadeStep] = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 2,
+                type: .notifyUser,
+                status: .done,
+                createdAt: twoMinAgo,
+                plannerResponse: PlannerResponsePayload(response: "CI passed and PR is ready.")
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                createdAt: ninetyFourMinAgo,
+                userInput: "Fix home keyboard avoidance"
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .inProgress,
+                createdAt: ninetyFourMinAgo,
+                plannerResponse: PlannerResponsePayload(response: "", thinking: "Old reasoning")
+            )
+        ]
+        for idx in 3...15 {
+            steps.append(
+                CascadeStep(
+                    cascadeId: cid,
+                    stepIndex: idx,
+                    type: .generic,
+                    status: idx == 15 ? .inProgress : .done,
+                    createdAt: ninetyFourMinAgo,
+                    fallbackSummary: "Historical tool \(idx)"
+                )
+            )
+        }
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+
+        // 1. iOS reconciliation & isCascadeStreaming must NOT flip idle summary back to running
+        let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .unspecified,
+            remoteSteps: CascadeStep.canonicalizeSteps(steps),
+            withinOptimisticSendWindow: false,
+            now: now
+        )
+        XCTAssertEqual(reconciled.status, .unspecified)
+        XCTAssertFalse(reconciled.stillActive)
+        XCTAssertFalse(store.isCascadeStreaming)
+
+        // 2. Sparse mid-history merge must NOT truncate trailing steps
+        let canonical = CascadeStep.canonicalizeSteps(steps)
+        let sparseUpdate = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 5,
+                type: .generic,
+                status: .done,
+                createdAt: ninetyFourMinAgo,
+                fallbackSummary: "Updated tool 5"
+            )
+        ]
+        let merged = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+            existing: canonical,
+            incoming: sparseUpdate,
+            totalLengthHint: 16,
+            isSnapshotComplete: false
+        )
+        XCTAssertEqual(merged.count, 16)
+        XCTAssertEqual(merged.map(\.stepIndex), Array(0...15))
+        XCTAssertEqual(merged[5].fallbackSummary, "Updated tool 5")
+
+        // 3. Watch projection must keep idle status, sort messages canonically, include notifyUser, and survive >12 trailing tools
+        let snapshot = WatchCompanionProjector.project(from: store)
+        let watchSession = snapshot.sessions.first(where: { $0.cascadeId == cid })
+        XCTAssertNotNil(watchSession)
+        XCTAssertEqual(watchSession?.status, .idle)
+        XCTAssertEqual(watchSession?.recentMessages.map(\.text), [
+            "Fix home keyboard avoidance",
+            "CI passed and PR is ready."
+        ])
+    }
 }

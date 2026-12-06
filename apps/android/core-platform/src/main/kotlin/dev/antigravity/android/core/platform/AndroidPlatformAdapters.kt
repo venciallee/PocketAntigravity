@@ -346,7 +346,10 @@ class AndroidPreferencesStore(
 ) : KeyValuePreferencesStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
-    override fun getString(key: String): String? = prefs.getString(key, null)
+    override fun getString(key: String): String? {
+        AntigravityPerfTrace.recordPreferencesReadIfMainThread()
+        return prefs.getString(key, null)
+    }
 
     override fun putString(key: String, value: String?) {
         prefs.edit().apply {
