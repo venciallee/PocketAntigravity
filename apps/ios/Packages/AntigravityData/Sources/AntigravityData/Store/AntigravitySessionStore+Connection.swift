@@ -2041,13 +2041,18 @@ extension AntigravitySessionStore {
             }
         }
 
+        let shouldBackgroundSyncAutomations: Bool = {
+            if selectedTab == .automations { return true }
+            guard let lastSync = lastAutomationsSyncAt else { return true }
+            return Date().timeIntervalSince(lastSync) >= 120.0
+        }()
         let shouldSkipBriefFullSync = isBriefOnlineResume
             && selectedTab != .automations
             && Date().timeIntervalSince(lastFullSyncAt) < briefResumeSkipFullSyncSeconds
         if !shouldSkipBriefFullSync {
             await refreshWorkspacesAndSummaries(
                 forceFullSync: !isBriefOnlineResume,
-                includeAutomations: selectedTab == .automations,
+                includeAutomations: shouldBackgroundSyncAutomations,
                 verifyRelayEndToEnd: !isBriefOnlineResume && activeHost.channel != .cloudRelay
             )
         }
@@ -3609,6 +3614,10 @@ extension AntigravitySessionStore {
         settledEmptyTitleCascadeIds.removeAll()
         preloadAttemptedAtByCascadeId.removeAll()
         syncedConfigCascadeIds.removeAll()
+        activeArtifacts = []
+        selectedArtifactPath = ""
+        planComments = []
+        conversationOverview = ConversationOverviewSnapshot()
         activeTurnDiffs = []
         if !isEditingPendingDraft {
             pendingDraftConversation = nil
@@ -3635,7 +3644,8 @@ extension AntigravitySessionStore {
 
         let keysToPersist = refreshedSummaryHostKeys.union(refreshedWorkspaceHostKeys)
         let isCloudRelay = updatedHost.channel == .cloudRelay
-        let shouldRefreshAutomations = (selectedTab == .automations)
+        let shouldRefreshAutomations = (selectedTab == .automations) || !isVerificationMode
+        let refreshAutomationsSilently = (selectedTab != .automations)
         let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))
             && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
         Task { [weak self] in
@@ -3672,7 +3682,7 @@ extension AntigravitySessionStore {
                     }
                     if shouldRefreshAutomations {
                         group.addTask { [weak self] in
-                            await self?.refreshAutomations()
+                            await self?.refreshAutomations(silent: refreshAutomationsSilently)
                         }
                     }
                     group.addTask { [weak self] in
@@ -3684,7 +3694,7 @@ extension AntigravitySessionStore {
                     }
                     if shouldRefreshAutomations {
                         group.addTask { [weak self] in
-                            await self?.refreshAutomations()
+                            await self?.refreshAutomations(silent: refreshAutomationsSilently)
                         }
                     }
                     group.addTask { [weak self] in
@@ -3692,7 +3702,7 @@ extension AntigravitySessionStore {
                     }
                 } else if isCloudRelay && shouldRefreshAutomations {
                     group.addTask { [weak self] in
-                        await self?.refreshAutomations()
+                        await self?.refreshAutomations(silent: refreshAutomationsSilently)
                     }
                 }
             }

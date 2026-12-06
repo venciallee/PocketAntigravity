@@ -222,9 +222,37 @@ internal struct MarkdownImageBlockView: View {
     let store: AntigravitySessionStore?
 
     @Environment(\.appLanguage) private var lang
-    @State private var resolved: ResolvedEmbedResource? = nil
-    @State private var isLoading: Bool = false
+    @State private var resolved: ResolvedEmbedResource?
+    @State private var isLoading: Bool
     @State private var showFullScreen: Bool = false
+
+    init(
+        alt: String,
+        src: String,
+        title: String?,
+        store: AntigravitySessionStore?
+    ) {
+        self.alt = alt
+        self.src = src
+        self.title = title
+        self.store = store
+
+        let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let isHttp = lower.hasPrefix("https://") || lower.hasPrefix("http://")
+        let initialResolved: ResolvedEmbedResource? = {
+            guard !isHttp, !trimmed.isEmpty else { return nil }
+            if let cached = store?.cachedEmbedResource(for: trimmed) {
+                return cached
+            }
+            if lower.hasPrefix("data:") {
+                return ResolvedEmbedResource.decodeDataURI(trimmed)
+            }
+            return nil
+        }()
+        self._resolved = State(initialValue: initialResolved)
+        self._isLoading = State(initialValue: !isHttp && !trimmed.isEmpty && initialResolved == nil)
+    }
 
     private var captionText: String {
         let primary = !alt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -278,7 +306,11 @@ internal struct MarkdownImageBlockView: View {
                 )
             } else if let data = resolved?.binaryData {
                 #if canImport(UIKit)
-                if let uiImg = UIImage(data: data) {
+                if let uiImg = AntigravityImageCache.thumbnail(
+                    cacheKey: "md-img:\(src):\(data.count)",
+                    binaryData: data,
+                    maxPixelSide: 960
+                ) {
                     Image(uiImage: uiImg)
                         .resizable()
                         .scaledToFit()
@@ -299,7 +331,7 @@ internal struct MarkdownImageBlockView: View {
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                 }
                 .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
                 .background(AntigravityTheme.surfaceCard)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
@@ -313,7 +345,19 @@ internal struct MarkdownImageBlockView: View {
             }
         }
         .task(id: src) {
-            guard !lower.hasPrefix("https://") && !lower.hasPrefix("http://") else { return }
+            guard !lower.hasPrefix("https://") && !lower.hasPrefix("http://") else {
+                isLoading = false
+                return
+            }
+            if let cached = store?.cachedEmbedResource(for: src) {
+                resolved = cached
+                isLoading = false
+                return
+            }
+            if resolved != nil {
+                isLoading = false
+                return
+            }
             isLoading = true
             defer { isLoading = false }
             if let store {

@@ -1487,8 +1487,9 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var copiedFeedbackMessage: String? = nil
     @State private var copiedFeedbackTask: Task<Void, Never>? = nil
     @State private var stickyTracker = DrawerStickyTracker()
+    @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
 
-    private static let drawerScrollCoordinateSpace = "drawer-scroll"
+    private static let drawerContentCoordinateSpace = "drawer-scroll-content"
 
     public init(
         store: AntigravitySessionStore,
@@ -2356,17 +2357,19 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                     .padding(.bottom, 6)
 
+                    let stickyBoundaryIds = flatLayout.stickyIndexMap.boundaryEntryIds
                     ForEach(flatLayout.entries) { entry in
-                        drawerFlatEntryView(entry)
-                            .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-                                let frame = proxy.frame(in: .named(Self.drawerScrollCoordinateSpace))
-                                return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-                            } action: { bounds in
-                                stickyTracker.updateEntryFrame(id: entry.id, bounds: bounds)
-                            }
-                            .onDisappear {
-                                stickyTracker.removeEntryFrame(id: entry.id)
-                            }
+                        if stickyBoundaryIds.contains(entry.id) {
+                            drawerFlatEntryView(entry)
+                                .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
+                                    let frame = proxy.frame(in: .named(Self.drawerContentCoordinateSpace))
+                                    return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+                                } action: { bounds in
+                                    stickyTracker.updateContentFrame(id: entry.id, bounds: bounds)
+                                }
+                        } else {
+                            drawerFlatEntryView(entry)
+                        }
                     }
 
                     let hasAnyVisibleDrawerContent = !pinnedRows.isEmpty
@@ -2390,6 +2393,19 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 }
                 .padding(.bottom, 16)
+                .coordinateSpace(name: Self.drawerContentCoordinateSpace)
+            }
+            .onScrollGeometryChange(for: Double.self) { geometry in
+                Double(geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { _, offsetY in
+                stickyTracker.updateScrollOffset(offsetY)
+            }
+            .onScrollPhaseChange { _, newPhase in
+                preloadCoalescer.setScrolling(newPhase != .idle) { ids in
+                    for id in ids {
+                        store.requestPreloadForVisibleConversation(id)
+                    }
+                }
             }
             .refreshable {
                 guard usesLiveData, store.hasPairedBackend else { return }
@@ -2399,7 +2415,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                     await store.reconnectNow(userInitiated: true)
                 }
             }
-            .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
             .onChange(of: flatLayout.stickyIndexMap, initial: true) { _, indexMap in
                 stickyTracker.updateIndexMap(indexMap)
             }
@@ -2850,7 +2865,9 @@ public struct AgentsSidebarDrawerPanelView: View {
             drawerConversationItem(row, indentLevel: 0)
                 .padding(.top, 2)
                 .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
+                    preloadCoalescer.handleVisible(id: row.id) { id in
+                        store.requestPreloadForVisibleConversation(id)
+                    }
                 }
 
         case .projectsSectionHeader(let groupBy):
@@ -2893,14 +2910,18 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 }
                 .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
+                    preloadCoalescer.handleVisible(id: row.id) { id in
+                        store.requestPreloadForVisibleConversation(id)
+                    }
                 }
 
         case .flatConversation(let row):
             drawerConversationItem(row, indentLevel: 0)
                 .padding(.top, 2)
                 .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
+                    preloadCoalescer.handleVisible(id: row.id) { id in
+                        store.requestPreloadForVisibleConversation(id)
+                    }
                 }
 
         case .recentsHeader(let groupId, let displayName, let count, let isCollapsed):
@@ -2921,7 +2942,9 @@ public struct AgentsSidebarDrawerPanelView: View {
             drawerConversationItem(row, indented: false)
                 .padding(.top, 2)
                 .onAppear {
-                    store.requestPreloadForVisibleConversation(row.id)
+                    preloadCoalescer.handleVisible(id: row.id) { id in
+                        store.requestPreloadForVisibleConversation(id)
+                    }
                 }
         }
     }

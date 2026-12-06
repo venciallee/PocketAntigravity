@@ -650,6 +650,79 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(store.conversationOverview.pullRequests.first?.state, .merged)
     }
 
+    @MainActor
+    func testConversationOverviewFiltersUploadedMediaAndResetsOnConversationSwitch() async {
+        // 1. Extensionless uploaded media must never be classified as .implementationPlan or shown as user-visible
+        let uploadedKind = ArtifactSnapshot.inferKind(
+            rawKindStr: nil,
+            path: "file:///Users/dev/.gemini/antigravity/brain/cas-a/.user_uploaded/uploaded_media_0_1796574724655"
+        )
+        XCTAssertEqual(uploadedKind.kind, .unsupportedAsset)
+        XCTAssertTrue(ArtifactSnapshot.isInternalOrUploadedPath("uploaded_media_0_1796574724655"))
+        XCTAssertTrue(ArtifactSnapshot.isInternalOrUploadedPath("/Users/dev/.gemini/antigravity/brain/cas-a/scratch/tmp"))
+
+        let uploadedSnap = ArtifactSnapshot(
+            artifactPath: "file:///Users/dev/.gemini/antigravity/brain/cas-a/.user_uploaded/uploaded_media_0_1796574724655",
+            title: "uploaded_media_0_1796574724655",
+            summary: "",
+            kind: .unsupportedAsset,
+            content: "",
+            userFacing: true
+        )
+        XCTAssertFalse(uploadedSnap.isUserVisibleArtifact)
+
+        let realPlanSnap = ArtifactSnapshot(
+            artifactPath: "file:///Users/dev/.gemini/antigravity/brain/cas-a/implementation_plan.md",
+            title: "implementation_plan.md",
+            summary: "Plan",
+            kind: .implementationPlan,
+            content: "# Real Plan",
+            userFacing: true
+        )
+        XCTAssertTrue(realPlanSnap.isUserVisibleArtifact)
+
+        let merged = ArtifactSnapshot.mergeUserVisible(remote: [uploadedSnap, realPlanSnap], steps: [])
+        XCTAssertEqual(merged.map(\.artifactPath), [realPlanSnap.artifactPath])
+
+        // 2. Switching conversations clears activeArtifacts, selectedArtifactPath, planComments & conversationOverview
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.summaries = [
+            CascadeSummary(cascadeId: "cas-a", title: "First Chat", workspaceUri: "file:///Users/dev/app", status: .done, stepCount: 1),
+            CascadeSummary(cascadeId: "cas-b", title: "Second Chat", workspaceUri: "file:///Users/dev/app", status: .done, stepCount: 1)
+        ]
+        store.activeCascadeId = "cas-a"
+        store.activeArtifacts = [realPlanSnap]
+        store.selectedArtifactPath = realPlanSnap.artifactPath
+        _ = store.addPlanComment(targetFilePath: realPlanSnap.artifactPath, quotedSpan: "Plan", body: "Looks good")
+        store.conversationOverview = ConversationOverviewSnapshot(
+            reviewAdditions: 42,
+            reviewDeletions: 5,
+            modifiedFiles: ["Sources/Foo.swift"],
+            subagents: [SubagentPayload(subagentId: "sub-1", role: "Helper", typeName: "self", modelLabel: "Gemini", status: .done, summary: "Done")],
+            backgroundTasks: [BackgroundTaskItem(id: "bg-1", title: "Task", commandSummary: "cmd", status: .done, elapsedLabel: "1s")],
+            goals: [ConversationGoalItem(id: "g-1", title: "Goal", status: .done, progressText: "1/1")],
+            artifacts: [realPlanSnap],
+            documentLinks: [],
+            pullRequests: []
+        )
+
+        store.selectCascade("cas-b")
+        XCTAssertTrue(store.activeArtifacts.isEmpty)
+        XCTAssertEqual(store.selectedArtifactPath, "")
+        XCTAssertTrue(store.planComments.isEmpty)
+        XCTAssertTrue(store.conversationOverview.modifiedFiles.isEmpty)
+        XCTAssertTrue(store.conversationOverview.artifacts.isEmpty)
+        XCTAssertTrue(store.conversationOverview.backgroundTasks.isEmpty)
+        XCTAssertTrue(store.conversationOverview.goals.isEmpty)
+
+        // 3. Refreshing overview on empty chat stays cleanly empty without resurrecting stale data
+        await store.refreshConversationOverview()
+        XCTAssertTrue(store.conversationOverview.modifiedFiles.isEmpty)
+        XCTAssertTrue(store.conversationOverview.artifacts.isEmpty)
+        XCTAssertTrue(store.conversationOverview.backgroundTasks.isEmpty)
+        XCTAssertTrue(store.conversationOverview.goals.isEmpty)
+    }
+
     // MARK: - TC-23: Slash Commands, Typo-Tolerant Mentions & Persisted Preferences
 
     @MainActor
@@ -2920,6 +2993,132 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNil(loadedFromDisk.first?.attachedMedia[0].inlineBase64Data)
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[0].thumbnailBase64Data, "thumb1=")
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
+    }
+
+    // MARK: - Waiting Summary Decoding, Preload Hydration & Approval Display Formatting
+
+    @MainActor
+    func testWaitingStepsSummaryDecodingAndPreloadHydrationProtection() {
+        // 1. JSON summary decoder recognizes proto field 8 (`waitingSteps`) & `needsInput` even when primary runStatus is IDLE
+        let waitingStepsPayload: JSONValue = .object([
+            "cascadeId": .string("cas-sidecar-wait"),
+            "summary": .string("Daily water reminder"),
+            "status": .string("CASCADE_RUN_STATUS_IDLE"),
+            "stepCount": .int(6),
+            "waitingSteps": .array([
+                .object([
+                    "stepIndex": .int(5),
+                    "requestedInteraction": .object([
+                        "permission": .object([
+                            "action": .string("write_file"),
+                            "target": .string("/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json")
+                        ])
+                    ])
+                ])
+            ])
+        ])
+        let decoded = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-sidecar-wait",
+            value: waitingStepsPayload
+        )
+        XCTAssertEqual(decoded?.status, .waiting)
+        XCTAssertEqual(
+            decoded?.pendingInteractionTitle,
+            "write_file(/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json)"
+        )
+
+        // 2. ApprovalDisplayFormatter formats Antigravity-Browser-aligned question titles and clean `~/` paths
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.abbreviateHomePath("/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"),
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json"
+        )
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.permissionQuestionTitle(
+                action: "write_file",
+                fallbackDescription: "Writing sidecar.json",
+                language: .english
+            ),
+            "Allow write access to this path?"
+        )
+        XCTAssertEqual(
+            ApprovalDisplayFormatter.formattedPermissionTarget(
+                action: "write_file",
+                target: "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"
+            ),
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json"
+        )
+
+        // 3. Background step hydration promotes `.waiting` on summary and protects it from stale IDLE Jetbox events
+        let store = AntigravitySessionStore.makeLiveStore()
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let idleSummary = CascadeSummary(
+            cascadeId: "cas-preload-wait",
+            title: "Daily water reminder",
+            projectSlug: "Recents",
+            workspaceUri: "",
+            status: .unspecified,
+            stepCount: 4,
+            updatedAt: baseDate,
+            isUnread: false,
+            hasResolvedTitle: true
+        )
+        store.summaries = [idleSummary]
+        let steps = [
+            CascadeStep(
+                cascadeId: "cas-preload-wait",
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "/automation remind me at 9pm"
+            ),
+            CascadeStep(
+                cascadeId: "cas-preload-wait",
+                stepIndex: 1,
+                type: .generic,
+                status: .waiting,
+                requestedInteraction: RequestedInteraction(
+                    kind: .permission,
+                    permission: PermissionInteractionSpec(
+                        action: "write_file",
+                        target: "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json",
+                        actionDescription: "Writing sidecar.json"
+                    )
+                )
+            )
+        ]
+        store.applyHydratedMetadataIfNeeded(cascadeId: "cas-preload-wait", steps: steps, persist: false)
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+        XCTAssertEqual(store.summaries.first?.pendingInteractionTitle, "Writing sidecar.json")
+        XCTAssertTrue(store.summaries.first?.isUnread == true)
+
+        // Stale IDLE push at same stepCount & timestamp must preserve `.waiting`
+        let staleJetboxEvent: [String: JSONValue] = [
+            "updates": .object([
+                "cas-preload-wait": .object([
+                    "summary": .string("Daily water reminder"),
+                    "status": .string("CASCADE_RUN_STATUS_IDLE"),
+                    "stepCount": .int(4),
+                    "lastModifiedTime": .string(ISO8601DateFormatter().string(from: baseDate))
+                ])
+            ])
+        ]
+        store.applyJetboxSummaryEvent(staleJetboxEvent)
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+
+        // Advancing stepCount clears `.waiting` cleanly
+        let advancedEvent: [String: JSONValue] = [
+            "updates": .object([
+                "cas-preload-wait": .object([
+                    "summary": .string("Daily water reminder"),
+                    "status": .string("CASCADE_RUN_STATUS_DONE"),
+                    "stepCount": .int(5),
+                    "lastModifiedTime": .string(ISO8601DateFormatter().string(from: baseDate.addingTimeInterval(10)))
+                ])
+            ])
+        ]
+        store.applyJetboxSummaryEvent(advancedEvent)
+        XCTAssertEqual(store.summaries.first?.status, .done)
+        XCTAssertNil(store.summaries.first?.pendingInteractionTitle)
     }
 }
 

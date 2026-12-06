@@ -1392,6 +1392,11 @@ fun RichArtifactViewerSheet(
                     ArtifactKind.WALKTHROUGH,
                     ArtifactKind.TASK_LIST,
                     -> {
+                        val effectiveMarkdown = artifact.content.ifBlank { resolvedResource?.textContent.orEmpty() }
+                        val metaLine = buildList {
+                            add("v${artifact.version}")
+                            if (artifact.summary.isNotBlank()) add(artifact.summary)
+                        }.joinToString(" · ")
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1403,12 +1408,41 @@ fun RichArtifactViewerSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "v${artifact.version} · ${artifact.summary}",
+                                text = metaLine,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                             )
                         }
-                        MarkdownContentView(markdown = artifact.content)
+                        if (effectiveMarkdown.isBlank() && isLoadingResource) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accentPeriwinkle,
+                                )
+                                Text(
+                                    text = tr("Loading artifact…", "正在加载产物内容…"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        } else if (effectiveMarkdown.isBlank()) {
+                            AntigravitySurfaceCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(14.dp),
+                            ) {
+                                Text(
+                                    text = tr("Content unavailable.", "暂无法加载内容。"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        } else {
+                            MarkdownContentView(markdown = effectiveMarkdown)
+                        }
                     }
                 }
             }

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -191,6 +193,7 @@ import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppLanguage
+import dev.antigravity.shared.model.ApprovalDisplayFormatter
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.android.core.ui.motion.antigravityInteractiveScrollDismissIme
@@ -282,6 +285,104 @@ internal fun evaluateChatPullToRefreshPolicy(
         canStartRefresh = canStart,
         isRefreshControlEnabled = controlEnabled,
     )
+}
+
+internal const val CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE: Int = 60
+
+internal data class ChatTailWindowResolution(
+    val hiddenPrefixCount: Int,
+    val nextAnchoredTopItemId: String?,
+    val nextAnchoredHiddenPrefixCount: Int,
+    val didBackfillHistoryPrepend: Boolean,
+)
+
+/**
+ * Mirrors iOS `ChatTailWindowPolicy`: pins the top boundary of the rendered slice by
+ * [anchoredTopItemId] so appending new messages or streaming steps at the tail never evicts
+ * items from the top of `LazyColumn`, while re-anchoring cleanly on history backfill prepends.
+ */
+internal fun resolveChatTailWindow(
+    itemIds: List<String>,
+    anchoredTopItemId: String?,
+    anchoredHiddenPrefixCount: Int,
+    previousTotalCount: Int,
+    pageSize: Int = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+    disableWindowing: Boolean = false,
+): ChatTailWindowResolution {
+    val safePageSize = pageSize.coerceAtLeast(1)
+    if (itemIds.isEmpty()) {
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = 0,
+            nextAnchoredTopItemId = null,
+            nextAnchoredHiddenPrefixCount = 0,
+            didBackfillHistoryPrepend = false,
+        )
+    }
+    if (disableWindowing) {
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = 0,
+            nextAnchoredTopItemId = itemIds[0],
+            nextAnchoredHiddenPrefixCount = 0,
+            didBackfillHistoryPrepend = false,
+        )
+    }
+    if (anchoredTopItemId != null) {
+        val foundIdx = itemIds.indexOf(anchoredTopItemId)
+        if (foundIdx >= 0) {
+            val prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
+            if (prependedAboveAnchor >= 3) {
+                val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount = startIdx,
+                    nextAnchoredTopItemId = itemIds[startIdx],
+                    nextAnchoredHiddenPrefixCount = startIdx,
+                    didBackfillHistoryPrepend = true,
+                )
+            }
+            val remainingVisible = itemIds.size - foundIdx
+            if (foundIdx > 0 && remainingVisible < minOf(safePageSize, 15) && itemIds.size < previousTotalCount) {
+                val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount = startIdx,
+                    nextAnchoredTopItemId = itemIds[startIdx],
+                    nextAnchoredHiddenPrefixCount = startIdx,
+                    didBackfillHistoryPrepend = false,
+                )
+            }
+            return ChatTailWindowResolution(
+                hiddenPrefixCount = foundIdx,
+                nextAnchoredTopItemId = anchoredTopItemId,
+                nextAnchoredHiddenPrefixCount = foundIdx,
+                didBackfillHistoryPrepend = false,
+            )
+        }
+        val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+        val didPrepend = (itemIds.size - previousTotalCount >= 3) && itemIds[0] != anchoredTopItemId
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = startIdx,
+            nextAnchoredTopItemId = itemIds[startIdx],
+            nextAnchoredHiddenPrefixCount = startIdx,
+            didBackfillHistoryPrepend = didPrepend,
+        )
+    }
+    val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+    return ChatTailWindowResolution(
+        hiddenPrefixCount = startIdx,
+        nextAnchoredTopItemId = itemIds[startIdx],
+        nextAnchoredHiddenPrefixCount = startIdx,
+        didBackfillHistoryPrepend = false,
+    )
+}
+
+internal fun expandOlderChatTailWindow(
+    itemIds: List<String>,
+    currentHiddenPrefixCount: Int,
+    pageSize: Int = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+): Pair<Int, String?> {
+    if (itemIds.isEmpty()) return 0 to null
+    val clampedCurrent = currentHiddenPrefixCount.coerceIn(0, itemIds.lastIndex)
+    val nextStartIdx = (clampedCurrent - pageSize.coerceAtLeast(1)).coerceAtLeast(0)
+    return nextStartIdx to itemIds[nextStartIdx]
 }
 
 /**
@@ -559,12 +660,8 @@ fun CascadeChatScreen(
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
         orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
     }
-    var isQueueInlineExpanded by remember(activeCascadeId) { mutableStateOf(false) }
     var showQueuedMessagesSheet by remember(activeCascadeId) { mutableStateOf(false) }
     LaunchedEffect(activeQueuedMessages.size) {
-        if (activeQueuedMessages.size < 2 && isQueueInlineExpanded) {
-            isQueueInlineExpanded = false
-        }
         if (activeQueuedMessages.isEmpty() && showQueuedMessagesSheet) {
             showQueuedMessagesSheet = false
         }
@@ -1267,95 +1364,115 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
-                // Compact Waiting Approval Strip (live mode, mirrors iOS 1-tap Approve without modal sheet)
-                val waitingForStrip = if (!coordinator.isVerificationMode) pendingWaitingStep else null
-                if (waitingForStrip != null) {
-                    val stripInteraction = waitingForStrip.effectiveRequestedInteraction
-                    val isDesktopOnlyGate = stripInteraction?.isUnrecognizedWireMember == true &&
-                        stripInteraction.rawMemberKey.isNullOrBlank()
-                    val isQuestionGate = stripInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
-                        stripInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                            .testTag("chat-waiting-approval-strip"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceAmberTint,
-                        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.35f)),
-                    ) {
-                        Row(
+                // Docked Antigravity-Browser-style Approval Card (live mode):
+                // Renders a single neutral approval card directly above the composer (no duplicate amber strip).
+                // Structured question/elicitation gates keep a compact strip to open the question sheet.
+                val waitingForDock = if (!coordinator.isVerificationMode) pendingWaitingStep else null
+                if (waitingForDock != null) {
+                    val dockInteraction = waitingForDock.effectiveRequestedInteraction
+                    val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                        dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
+                    if (dockInteraction != null && !isQuestionGate) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
                         ) {
-                            Box(
+                            GenericFallbackInteractionCard(
+                                step = waitingForDock,
+                                requested = dockInteraction,
+                                onResolve = { decision ->
+                                    dispatchWaitingInteractionDecision(
+                                        step = waitingForDock,
+                                        decision = decision,
+                                    )
+                                },
+                                onRejectWithFeedback = { feedback ->
+                                    dispatchWaitingInteractionDecision(
+                                        step = waitingForDock,
+                                        decision = InteractionDecision.Reject,
+                                    )
+                                    val trimmed = feedback.trim()
+                                    if (trimmed.isNotEmpty() && activeCascadeId.isNotBlank()) {
+                                        isAutoScrollPinnedToBottom = true
+                                        userSendScrollNonce += 1
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            try {
+                                                coordinator.sendMessage(
+                                                    cascadeId = activeCascadeId,
+                                                    message = trimmed,
+                                                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                                                    attachments = emptyList(),
+                                                    modelId = settingsState.selectedModelId,
+                                                    effort = settingsState.selectedEffort,
+                                                    mode = settingsState.selectedMode,
+                                                    agentPersona = settingsState.selectedAgentPersona,
+                                                    isCloud = resolvedIsCloud,
+                                                    cloudProjectId = activeSummary?.cloudProjectId,
+                                                    permissionPreset = activePermissionPreset,
+                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                    isOptimisticDraft = false,
+                                                    localProjectId = activeSummary?.localProjectId,
+                                                    deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+                                                )
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                                // Surfaced via chatStore.stepLoadErrorText
+                                            }
+                                        }
+                                    }
+                                },
+                                onRefresh = { onRetryLoadSteps() },
+                            )
+                        }
+                    } else if (isQuestionGate) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .testTag("chat-waiting-approval-strip"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Row(
                                 modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.statusWaiting),
-                            )
-                            Text(
-                                text = tr(
-                                    "Approval needed · Step ${waitingForStrip.stepIndex + 1}",
-                                    "需要审批 · 第 ${waitingForStrip.stepIndex + 1} 步",
-                                ),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.statusWaiting,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!isDesktopOnlyGate && !isQuestionGate) {
-                                Button(
-                                    onClick = {
-                                        dispatchWaitingInteractionDecision(
-                                            step = waitingForStrip,
-                                            decision = InteractionDecision.AllowOnce,
-                                        )
-                                    },
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .testTag("btn-status-review-approval"),
-                                    shape = RoundedCornerShape(100.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.statusWaiting,
-                                        contentColor = colors.inkOnAmberCta,
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accentPeriwinkle),
+                                )
+                                Text(
+                                    text = tr(
+                                        "Question pending · Step ${waitingForDock.stepIndex + 1}",
+                                        "待回答问题 · 第 ${waitingForDock.stepIndex + 1} 步",
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = tr("Approve", "批准"),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                    )
-                                }
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkReading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
                 }
 
-                // Compact Queued Follow-Up Tray:
-                // Single breathable bar by default; 2+ items collapse into 1 summary bar with inline expand/collapse & native Bottom Sheet.
+                // Dimmed right-aligned queued message bubble (tap -> native M3 menu -> Bottom Sheet)
                 if (activeQueuedMessages.isNotEmpty()) {
                     QueuedMessagesTray(
                         items = activeQueuedMessages,
                         isStreaming = isCascadeStreaming,
-                        isExpanded = isQueueInlineExpanded,
-                        onToggleExpand = { isQueueInlineExpanded = !isQueueInlineExpanded },
                         onOpenSheet = {
                             keyboardController?.hide()
                             focusManager.clearFocus()
@@ -1364,6 +1481,9 @@ fun CascadeChatScreen(
                         onEditItem = { queued -> restoreQueuedToComposer(queued) },
                         onSteerItem = { queued -> steerOrSendQueued(queued) },
                         onRemoveItem = { queued -> coordinator.removeQueuedMessage(queued.id) },
+                        onClearAll = {
+                            activeQueuedMessages.forEach { coordinator.removeQueuedMessage(it.id) }
+                        },
                         modifier = Modifier
                             .padding(horizontal = 14.dp)
                             .padding(top = 8.dp, bottom = 2.dp),
@@ -1448,20 +1568,35 @@ fun CascadeChatScreen(
             }
         },
     ) { innerPadding ->
-        var visibleTailLimit by remember(activeCascadeId) { mutableIntStateOf(60) }
+        var anchoredTopItemId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
+        var anchoredHiddenPrefixCount by remember(activeCascadeId) { mutableIntStateOf(0) }
+        var lastTotalDisplayItemCount by remember(activeCascadeId) { mutableIntStateOf(0) }
         var isLoadingOlderMessages by remember(activeCascadeId) { mutableStateOf(false) }
         var isPullRefreshing by remember(activeCascadeId) { mutableStateOf(false) }
         var hasSettledInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }
         var olderMessagesLoadNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
         val pullRefreshState = rememberPullToRefreshState()
 
-        val hiddenPrefixCount = if (coordinator.isVerificationMode) {
-            0
-        } else {
-            (displayItems.size - visibleTailLimit).coerceAtLeast(0)
+        val allItemIds = remember(displayItems) { displayItems.map { it.id } }
+        val tailWindow = remember(
+            allItemIds,
+            anchoredTopItemId,
+            anchoredHiddenPrefixCount,
+            lastTotalDisplayItemCount,
+            coordinator.isVerificationMode,
+        ) {
+            resolveChatTailWindow(
+                itemIds = allItemIds,
+                anchoredTopItemId = anchoredTopItemId,
+                anchoredHiddenPrefixCount = anchoredHiddenPrefixCount,
+                previousTotalCount = lastTotalDisplayItemCount,
+                pageSize = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+                disableWindowing = coordinator.isVerificationMode,
+            )
         }
-        val renderedItems = remember(displayItems, visibleTailLimit, coordinator.isVerificationMode) {
-            if (hiddenPrefixCount > 0) displayItems.takeLast(visibleTailLimit) else displayItems
+        val hiddenPrefixCount = tailWindow.hiddenPrefixCount
+        val renderedItems = remember(displayItems, hiddenPrefixCount) {
+            if (hiddenPrefixCount > 0) displayItems.drop(hiddenPrefixCount) else displayItems
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
@@ -2446,17 +2581,11 @@ fun CascadeChatScreen(
                         }
                 }
 
-                var previousRenderedCount by remember(activeCascadeId) { mutableIntStateOf(0) }
-                var previousFirstRenderedId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
-
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
-                    val currentCount = renderedItems.size
-                    val currentFirstId = renderedItems.firstOrNull()?.id
-                    val didBackfillHistoryPrepend = (currentCount - previousRenderedCount >= 3) &&
-                        previousFirstRenderedId != null &&
-                        currentFirstId != previousFirstRenderedId
-                    previousRenderedCount = currentCount
-                    previousFirstRenderedId = currentFirstId
+                    val didBackfillHistoryPrepend = tailWindow.didBackfillHistoryPrepend
+                    anchoredTopItemId = tailWindow.nextAnchoredTopItemId
+                    anchoredHiddenPrefixCount = tailWindow.nextAnchoredHiddenPrefixCount
+                    lastTotalDisplayItemCount = displayItems.size
 
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
@@ -2477,19 +2606,23 @@ fun CascadeChatScreen(
 
                 LaunchedEffect(activeCascadeId, olderMessagesLoadNonce) {
                     if (olderMessagesLoadNonce <= 0 || isPullRefreshing) return@LaunchedEffect
-                    val currentHidden = (displayItems.size - visibleTailLimit).coerceAtLeast(0)
+                    val currentHidden = hiddenPrefixCount
                     if (currentHidden <= 0) return@LaunchedEffect
                     isLoadingOlderMessages = true
                     isAutoScrollPinnedToBottom = false
-                    val prevRenderedCount = renderedItems.size
                     val anchorIndex = listState.firstVisibleItemIndex
                     val anchorOffset = listState.firstVisibleItemScrollOffset
                     try {
-                        val nextLimit = visibleTailLimit + 60
-                        val nextRenderedCount = displayItems.size.coerceAtMost(nextLimit)
-                        val addedCount = (nextRenderedCount - prevRenderedCount).coerceAtLeast(0)
-                        val sentinelRemoved = nextLimit >= displayItems.size
-                        visibleTailLimit = nextLimit
+                        val (nextHidden, nextAnchorId) = expandOlderChatTailWindow(
+                            itemIds = allItemIds,
+                            currentHiddenPrefixCount = currentHidden,
+                            pageSize = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+                        )
+                        val addedCount = (currentHidden - nextHidden).coerceAtLeast(0)
+                        val sentinelRemoved = nextHidden == 0
+                        anchoredTopItemId = nextAnchorId
+                        anchoredHiddenPrefixCount = nextHidden
+                        lastTotalDisplayItemCount = displayItems.size
                         if (addedCount > 0) {
                             val adjustedIndex = (anchorIndex + addedCount - if (sentinelRemoved) 1 else 0)
                                 .coerceAtLeast(0)
@@ -2524,7 +2657,7 @@ fun CascadeChatScreen(
                                 !isPullRefreshing &&
                                 !isAutoScrollPinnedToBottom &&
                                 programmaticScrollDepth == 0 &&
-                                (displayItems.size - visibleTailLimit) > 0
+                                hiddenPrefixCount > 0
                             ) {
                                 olderMessagesLoadNonce += 1
                             }
@@ -2661,6 +2794,12 @@ fun CascadeChatScreen(
                                     canRetryError = !isCascadeStreaming &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
                                     isVerificationMode = coordinator.isVerificationMode,
+                                    isDockedLiveApproval = !coordinator.isVerificationMode &&
+                                        pendingWaitingStep?.stepIndex == step.stepIndex &&
+                                        step.effectiveRequestedInteraction?.let { req ->
+                                            req.kind != RequestedInteraction.MemberKind.ASK_QUESTION &&
+                                                req.kind != RequestedInteraction.MemberKind.ELICITATION
+                                        } == true,
                                     onRetryErrorTurn = {
                                         isAutoScrollPinnedToBottom = true
                                         userSendScrollNonce += 1
@@ -3364,6 +3503,7 @@ private fun CascadeStepItemView(
     canRetryError: Boolean = false,
     onRetryErrorTurn: () -> Unit = {},
     isVerificationMode: Boolean = false,
+    isDockedLiveApproval: Boolean = false,
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
@@ -3384,6 +3524,38 @@ private fun CascadeStepItemView(
 ) {
     val effectiveInteraction = step.effectiveRequestedInteraction
     when {
+        // 0. Live active waiting step whose approval card is docked directly above the composer:
+        // render a calm transcript status line matching Antigravity Browser (zero duplicate cards).
+        isDockedLiveApproval && step.isWaitingForUser && effectiveInteraction != null -> {
+            val colors = LocalAntigravityColors.current
+            val activityTitle = effectiveInteraction.permission?.actionDescription?.trim()?.takeIf { it.isNotEmpty() }
+                ?: step.displayToolSummary?.trim()?.takeIf { it.isNotEmpty() }
+                ?: tr("Action pending approval", "等待操作审批")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .testTag("row-step-waiting-status-${step.stepIndex}"),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = activityTitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = tr("Waiting for user input.", "等待你的确认。"),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    color = colors.inkMuted,
+                )
+            }
+        }
+
         // 1. Run Command Approval / Output Card (must take precedence over generic gate,
         // except when upstream 2.38 requests a scoped PERMISSION interaction such as unsandboxed/command)
         (step.type == CortexStepType.RUN_COMMAND &&
@@ -4340,6 +4512,7 @@ private fun PlannerResponseStepView(
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isVerificationMode: Boolean = false,
+    isDockedLiveApproval: Boolean = false,
     isTrailingItem: Boolean = true,
     isSessionStreaming: Boolean = true,
 ) {
@@ -4890,6 +5063,7 @@ private fun TaskBoundaryProgressCard(taskBoundary: TaskBoundaryPayload) {
 private fun CommandApprovalCard(
     step: CascadeStep,
     isVerificationMode: Boolean = false,
+    isDockedLiveApproval: Boolean = false,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
 ) {
@@ -5037,27 +5211,28 @@ private fun CommandApprovalCard(
 }
 
 /**
- * Unified Antigravity-Browser-aligned inline approval card for all non-RunCommand waiting gates
- * (`PERMISSION` including `command`/`unsandboxed`, `FILE_PERMISSION`, `MCP`, browser/URL actions,
- * workflows, deployments, and forward-compatible unknown schemas).
+ * Unified Antigravity-Browser-aligned approval card for waiting interaction gates
+ * (`PERMISSION` incl. file/command/unsandboxed, `FILE_PERMISSION`, `RUN_COMMAND`, `MCP`,
+ * browser/URL actions, workflows, deployments, and forward-compatible unknown schemas).
  */
 @Composable
 private fun GenericFallbackInteractionCard(
     step: CascadeStep,
     requested: RequestedInteraction,
     onResolve: (InteractionDecision) -> Unit,
+    onRejectWithFeedback: (String) -> Unit = { onResolve(InteractionDecision.Reject) },
     onRefresh: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    var scopeMenuExpanded by remember(step.stepIndex) { mutableStateOf(false) }
+    val isZh = LocalAppLanguage.current.isChinese
 
     if (requested.isUnrecognizedWireMember && requested.rawMemberKey.isNullOrBlank()) {
         AntigravitySurfaceCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("card-generic-gate-${step.stepIndex}"),
-            containerColor = colors.surfaceAmberTint,
-            borderColor = colors.statusWaiting.copy(alpha = 0.40f),
+            containerColor = colors.surfaceCard,
+            borderColor = colors.cardBorder,
             cornerRadius = 18.dp,
             contentPadding = PaddingValues(14.dp),
         ) {
@@ -5069,13 +5244,13 @@ private fun GenericFallbackInteractionCard(
                 Icon(
                     imageVector = Icons.Rounded.Computer,
                     contentDescription = null,
-                    tint = colors.statusWaiting,
+                    tint = colors.inkSecondary,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = tr("New Approval Type · Approve on Desktop", "新审批类型 · 请在桌面端处理"),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.statusWaiting,
+                    text = tr("Approve on Desktop", "请在桌面端处理此审批"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkReading,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -5084,7 +5259,7 @@ private fun GenericFallbackInteractionCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = colors.surfaceCodeBlock,
                 ) {
                     Text(
@@ -5128,18 +5303,25 @@ private fun GenericFallbackInteractionCard(
     }
 
     val permSpec = requested.permission
-    val permLowerAction = permSpec?.action?.lowercase().orEmpty()
+    val permAction = permSpec?.action?.trim().orEmpty()
+    val permLowerAction = permAction.lowercase()
     val isCommandPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
         (permLowerAction == "command" || permLowerAction == "unsandboxed")
     val isUnsandboxedPerm = isCommandPerm && permLowerAction == "unsandboxed"
+    val isFilePerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
+        ApprovalDisplayFormatter.isFileAction(permAction)
 
     val cardIcon = when (requested.kind) {
+        RequestedInteraction.MemberKind.RUN_COMMAND -> Icons.Rounded.Terminal
         RequestedInteraction.MemberKind.PERMISSION -> when {
             isUnsandboxedPerm -> Icons.Rounded.Warning
             isCommandPerm -> Icons.Rounded.Terminal
+            permLowerAction == "list_dir" || permLowerAction == "create_directory" -> Icons.Rounded.Folder
+            isFilePerm -> Icons.Rounded.Description
             else -> Icons.Rounded.Shield
         }
-        RequestedInteraction.MemberKind.FILE_PERMISSION -> Icons.Rounded.Description
+        RequestedInteraction.MemberKind.FILE_PERMISSION ->
+            if (requested.filePermission?.isDirectory == true) Icons.Rounded.Folder else Icons.Rounded.Description
         RequestedInteraction.MemberKind.MCP -> Icons.Rounded.Build
         RequestedInteraction.MemberKind.EXECUTE_URL,
         RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
@@ -5156,28 +5338,25 @@ private fun GenericFallbackInteractionCard(
     }
 
     val title = when (requested.kind) {
-        RequestedInteraction.MemberKind.PERMISSION -> {
-            val desc = permSpec?.actionDescription?.trim().orEmpty()
-            when {
-                desc.isNotEmpty() -> desc
-                isUnsandboxedPerm -> tr("Run unsandboxed command?", "在沙箱外运行此命令？")
-                isCommandPerm -> tr("Run this command?", "运行此命令？")
-                else -> {
-                    val pluginSuffix = permSpec?.pluginName?.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
-                    tr("Permission Request$pluginSuffix", "权限请求$pluginSuffix")
-                }
-            }
-        }
+        RequestedInteraction.MemberKind.RUN_COMMAND ->
+            tr("Allow running this command?", "允许运行此命令？")
+        RequestedInteraction.MemberKind.PERMISSION ->
+            ApprovalDisplayFormatter.permissionQuestionTitle(
+                action = permAction,
+                fallbackDescription = permSpec?.actionDescription,
+                pluginName = permSpec?.pluginName,
+                isZh = isZh,
+            )
         RequestedInteraction.MemberKind.FILE_PERMISSION -> {
             if (requested.filePermission?.isDirectory == true) {
-                tr("Folder Access Approval", "文件夹访问审批")
+                tr("Allow access to this folder?", "允许访问此文件夹？")
             } else {
-                tr("File Access Approval", "文件访问审批")
+                tr("Allow access to this path?", "允许访问此路径？")
             }
         }
         RequestedInteraction.MemberKind.MCP -> {
             val server = requested.mcpServerName ?: step.mcpToolCall?.serverName ?: "MCP"
-            tr("MCP Tool Approval · $server", "MCP 工具审批 · $server")
+            tr("Allow $server tool action?", "允许调用 $server 工具？")
         }
         RequestedInteraction.MemberKind.EXECUTE_URL,
         RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
@@ -5188,18 +5367,18 @@ private fun GenericFallbackInteractionCard(
         RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP,
         RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP -> {
             val domain = requested.executeUrl?.domain?.takeIf { it.isNotBlank() } ?: tr("Browser", "浏览器")
-            tr("Browser Action · $domain", "浏览器操作 · $domain")
+            tr("Allow browser action on $domain?", "允许在 $domain 执行浏览器操作？")
         }
-        RequestedInteraction.MemberKind.READ_URL_CONTENT -> tr("Fetch External URL?", "读取外部网页？")
+        RequestedInteraction.MemberKind.READ_URL_CONTENT -> tr("Allow fetching this URL?", "允许读取此网页？")
         RequestedInteraction.MemberKind.DOWNLOAD_URL -> {
             val file = requested.downloadUrl?.fileName?.takeIf { it.isNotBlank() } ?: "file"
-            tr("Browser Download · $file", "浏览器下载 · $file")
+            tr("Allow downloading $file?", "允许下载 $file？")
         }
-        RequestedInteraction.MemberKind.BROWSER_UPLOAD -> tr("One-Time Upload Confirmation", "单次文件上传确认")
-        RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> tr("Approve Dynamic Workflow Script", "批准动态工作流脚本")
-        RequestedInteraction.MemberKind.SEND_COMMAND_INPUT -> tr("Send Terminal Input?", "发送终端输入？")
-        RequestedInteraction.MemberKind.DEPLOY -> tr("Confirm Deployment?", "确认部署？")
-        RequestedInteraction.MemberKind.RUN_EXTENSION_CODE -> tr("Run Extension Action?", "运行扩展操作？")
+        RequestedInteraction.MemberKind.BROWSER_UPLOAD -> tr("Allow uploading files?", "允许上传文件？")
+        RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> tr("Allow running workflow script?", "允许运行动态工作流脚本？")
+        RequestedInteraction.MemberKind.SEND_COMMAND_INPUT -> tr("Allow sending terminal input?", "允许发送终端输入？")
+        RequestedInteraction.MemberKind.DEPLOY -> tr("Allow this deployment?", "允许执行部署？")
+        RequestedInteraction.MemberKind.RUN_EXTENSION_CODE -> tr("Allow extension action?", "允许执行扩展操作？")
         else -> {
             val readableRawName = step.rawTypeName?.takeUnless { it.startsWith("STEP_TYPE_", ignoreCase = true) }
             formatForwardStepTitle(step.requestedInteraction?.rawMemberKey ?: readableRawName ?: requested.rawMemberKey)
@@ -5207,28 +5386,30 @@ private fun GenericFallbackInteractionCard(
     }
 
     val detail = when (requested.kind) {
+        RequestedInteraction.MemberKind.RUN_COMMAND -> {
+            requested.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+                ?: step.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
+                ?: step.runCommand?.commandLine?.takeIf { it.isNotBlank() }
+                ?: tr("Confirm pending terminal command", "确认待执行的终端命令")
+        }
         RequestedInteraction.MemberKind.PERMISSION -> {
-            val target = permSpec?.target?.trim().orEmpty()
-            val action = permSpec?.action?.trim().orEmpty()
-            when {
-                isCommandPerm && target.isNotEmpty() -> target
-                target.isNotEmpty() && target != "*" -> "$action: $target"
-                action.isNotEmpty() -> action
-                else -> requested.rawSummary.orEmpty()
-            }
+            val formatted = ApprovalDisplayFormatter.formattedPermissionTarget(
+                action = permAction,
+                target = permSpec?.target.orEmpty(),
+            )
+            formatted.ifBlank { requested.rawSummary.orEmpty() }
         }
         RequestedInteraction.MemberKind.FILE_PERMISSION -> {
             val rawPath = requested.filePermission?.absolutePathUri
                 ?: step.viewFile?.fileUri
                 ?: step.codeAction?.targetFileUri
                 ?: ""
-            rawPath.removePrefix("file://").ifBlank {
+            ApprovalDisplayFormatter.abbreviateHomePath(rawPath).ifBlank {
                 tr("Confirm access to workspace or external file", "确认访问工作区或外部文件")
             }
         }
         RequestedInteraction.MemberKind.MCP -> {
-            val tool = requested.mcpToolName ?: step.mcpToolCall?.toolName ?: "tool"
-            tr("Invoke $tool", "调用 $tool")
+            requested.mcpToolName ?: step.mcpToolCall?.toolName ?: "tool"
         }
         RequestedInteraction.MemberKind.DOWNLOAD_URL -> {
             val origin = requested.downloadUrl?.origin.orEmpty()
@@ -5272,6 +5453,7 @@ private fun GenericFallbackInteractionCard(
     val supportsScopedAllow = when (requested.kind) {
         RequestedInteraction.MemberKind.PERMISSION ->
             permSpec?.persistSuggestionType != PersistSuggestionType.BLOCKED
+        RequestedInteraction.MemberKind.RUN_COMMAND,
         RequestedInteraction.MemberKind.FILE_PERMISSION,
         RequestedInteraction.MemberKind.MCP,
         RequestedInteraction.MemberKind.EXECUTE_URL,
@@ -5287,12 +5469,82 @@ private fun GenericFallbackInteractionCard(
         else -> false
     }
 
+    // 0 = allowOnce, 1 = allowInConversation, 2 = alwaysAllow, 3 = reject
+    var selectedOption by remember(step.stepIndex) { mutableStateOf(0) }
+    var rejectReasonText by remember(step.stepIndex) { mutableStateOf("") }
+
+    data class ApprovalChoice(
+        val number: Int,
+        val key: Int,
+        val label: String,
+        val hint: String?,
+        val tag: String,
+    )
+
+    val choices = buildList {
+        add(
+            ApprovalChoice(
+                number = 1,
+                key = 0,
+                label = tr("Yes, allow this time", "允许本次"),
+                hint = null,
+                tag = "btn-approval-option-once-${step.stepIndex}",
+            ),
+        )
+        if (supportsScopedAllow) {
+            add(
+                ApprovalChoice(
+                    number = 2,
+                    key = 1,
+                    label = tr("Yes, and always allow in this conversation", "本对话内始终允许"),
+                    hint = null,
+                    tag = "btn-approval-option-chat-${step.stepIndex}",
+                ),
+            )
+            add(
+                ApprovalChoice(
+                    number = 3,
+                    key = 2,
+                    label = tr("Yes, and always allow", "始终允许"),
+                    hint = null,
+                    tag = "btn-approval-option-always-${step.stepIndex}",
+                ),
+            )
+        }
+        add(
+            ApprovalChoice(
+                number = size + 1,
+                key = 3,
+                label = tr("No", "拒绝"),
+                hint = tr("(tell the agent what to do instead)", "（可告诉 Agent 改怎么做）"),
+                tag = "btn-approval-option-deny-${step.stepIndex}",
+            ),
+        )
+    }
+
+    fun submitSelection() {
+        when (selectedOption) {
+            0 -> onResolve(InteractionDecision.AllowOnce)
+            1 -> onResolve(InteractionDecision.AllowInConversation)
+            2 -> onResolve(InteractionDecision.AlwaysAllow)
+            else -> {
+                val feedback = rejectReasonText.trim()
+                rejectReasonText = ""
+                if (feedback.isNotEmpty()) {
+                    onRejectWithFeedback(feedback)
+                } else {
+                    onResolve(InteractionDecision.Reject)
+                }
+            }
+        }
+    }
+
     AntigravitySurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("card-generic-gate-${step.stepIndex}"),
-        containerColor = colors.surfaceAmberTint,
-        borderColor = colors.statusWaiting.copy(alpha = 0.35f),
+        containerColor = colors.surfaceCard,
+        borderColor = colors.cardBorder,
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(14.dp),
     ) {
@@ -5304,13 +5556,16 @@ private fun GenericFallbackInteractionCard(
             Icon(
                 imageVector = cardIcon,
                 contentDescription = null,
-                tint = colors.statusWaiting,
+                tint = if (isUnsandboxedPerm) colors.statusWaiting else colors.inkSecondary,
                 modifier = Modifier.size(18.dp),
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.statusWaiting,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colors.inkReading,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -5321,7 +5576,7 @@ private fun GenericFallbackInteractionCard(
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = colors.surfaceCodeBlock,
             border = BorderStroke(1.dp, colors.cardBorder),
         ) {
@@ -5330,126 +5585,197 @@ private fun GenericFallbackInteractionCard(
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.5.sp,
-                    lineHeight = 19.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = colors.inkReading,
-                maxLines = 5,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             )
         }
 
         if (!secondaryNote.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = secondaryNote,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            FilledTonalButton(
-                onClick = { onResolve(InteractionDecision.Reject) },
-                modifier = Modifier
-                    .then(if (supportsScopedAllow) Modifier.widthIn(min = 88.dp) else Modifier.weight(1f))
-                    .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                    .testTag("btn-generic-gate-deny-${step.stepIndex}"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.inkReading,
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Text(tr("Deny", "拒绝"), style = MaterialTheme.typography.labelLarge)
-            }
-
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = { onResolve(InteractionDecision.AllowOnce) },
+            choices.forEach { option ->
+                val isSelected = selectedOption == option.key
+                Surface(
                     modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                        .testTag("btn-generic-gate-allow-${step.stepIndex}"),
-                    shape = if (supportsScopedAllow) {
-                        RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 3.dp, bottomEnd = 3.dp)
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { selectedOption = option.key }
+                        .testTag(option.tag),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) colors.surfaceSelectionTint else Color.Transparent,
+                    border = if (isSelected) {
+                        BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.28f))
                     } else {
-                        RoundedCornerShape(12.dp)
+                        null
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.statusWaiting,
-                        contentColor = colors.inkOnAmberCta,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("Allow", "允许"), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                }
-
-                if (supportsScopedAllow) {
-                    Box {
-                        Button(
-                            onClick = { scopeMenuExpanded = true },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AntigravityDesignTokens.MinTouchTarget,
-                                    minHeight = AntigravityDesignTokens.MinTouchTarget,
-                                )
-                                .testTag("btn-generic-gate-more-${step.stepIndex}"),
-                            shape = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 12.dp, bottomEnd = 12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.statusWaiting.copy(alpha = 0.92f),
-                                contentColor = colors.inkOnAmberCta,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(21.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isSelected) colors.surfaceElevated else colors.surfaceCodeBlock,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) colors.accentPeriwinkle.copy(alpha = 0.45f) else colors.cardBorder,
                             ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = tr("More allow options", "更多允许选项"),
-                                modifier = Modifier.size(18.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = option.number.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (isSelected) colors.inkReading else colors.inkSecondary,
+                                )
+                            }
                         }
-                        DropdownMenu(
-                            expanded = scopeMenuExpanded,
-                            onDismissRequest = { scopeMenuExpanded = false },
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            DropdownMenuItem(
-                                text = { Text(tr("Allow in this chat", "本对话允许")) },
-                                onClick = {
-                                    scopeMenuExpanded = false
-                                    onResolve(InteractionDecision.AllowInConversation)
-                                },
-                                modifier = Modifier.testTag("menu-allow-in-chat-${step.stepIndex}"),
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                ),
+                                color = colors.inkReading,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            DropdownMenuItem(
-                                text = { Text(tr("Always allow", "始终允许")) },
-                                onClick = {
-                                    scopeMenuExpanded = false
-                                    onResolve(InteractionDecision.AlwaysAllow)
-                                },
-                                modifier = Modifier.testTag("menu-always-allow-${step.stepIndex}"),
-                            )
+                            if (!option.hint.isNullOrBlank()) {
+                                Text(
+                                    text = option.hint,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        if (selectedOption == 3) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceCodeBlock,
+                border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+                BasicTextField(
+                    value = rejectReasonText,
+                    onValueChange = { rejectReasonText = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        color = colors.inkReading,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .testTag("field-approval-reject-reason-${step.stepIndex}"),
+                    decorationBox = { innerTextField ->
+                        if (rejectReasonText.isEmpty()) {
+                            Text(
+                                text = tr(
+                                    "Tell the agent what to do instead (optional)",
+                                    "告诉 Agent 改怎么做（可选）",
+                                ),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        innerTextField()
+                    },
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = {
+                    rejectReasonText = ""
+                    onResolve(InteractionDecision.Reject)
+                },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .testTag("btn-generic-gate-deny-${step.stepIndex}"),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = tr("Deny", "拒绝"),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.inkSecondary,
+                )
+            }
+
+            Button(
+                onClick = { submitSelection() },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 38.dp)
+                    .testTag("btn-generic-gate-allow-${step.stepIndex}"),
+                shape = RoundedCornerShape(100.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accentPeriwinkle,
+                    contentColor = colors.inkOnPrimaryCta,
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = if (selectedOption == 3) tr("Send", "发送") else tr("Submit", "提交"),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }
@@ -6625,9 +6951,9 @@ private fun ChatComposerCard(
                                 isVoiceRecording || isVoiceFinishing ->
                                     tr("Listening…", "正在聆听…")
                                 isMidTurnStreaming && defaultMidTurnIsSteer ->
-                                    tr("Steer the agent or add a follow-up...", "输入引导指令或追问...")
+                                    tr("Steer the agent...", "输入引导指令...")
                                 isMidTurnStreaming ->
-                                    tr("Queue a follow-up or steer...", "输入排队追问或点击引导...")
+                                    tr("Queue a message...", "输入排队消息...")
                                 else ->
                                     tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作")
                             },
@@ -6824,64 +7150,6 @@ private fun ChatComposerCard(
                                 )
                             },
                         )
-                    },
-                    trailingBeforeSendContent = if (isMidTurnStreaming && canSendNow) {
-                        {
-                            val isAlternateQueue = defaultMidTurnIsSteer
-                            Surface(
-                                onClick = {
-                                    onSendWithStrategy(
-                                        if (isAlternateQueue) {
-                                            MessageDeliveryStrategy.WHEN_IDLE
-                                        } else {
-                                            MessageDeliveryStrategy.NEXT_INVOCATION
-                                        },
-                                    )
-                                },
-                                shape = CircleShape,
-                                color = if (isAlternateQueue) {
-                                    colors.surfacePopover
-                                } else {
-                                    colors.accentPeriwinkle.copy(alpha = 0.15f)
-                                },
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (isAlternateQueue) {
-                                        colors.cardBorder
-                                    } else {
-                                        colors.accentPeriwinkle.copy(alpha = 0.32f)
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .testTag(if (isAlternateQueue) "composer-btn-queue-now" else "composer-btn-steer-now"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isAlternateQueue) Icons.Rounded.Schedule else Icons.Rounded.Bolt,
-                                        contentDescription = null,
-                                        tint = if (isAlternateQueue) colors.inkSecondary else colors.accentPeriwinkle,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = if (isAlternateQueue) tr("Queue", "排队") else tr("Steer", "引导"),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = if (isAlternateQueue) colors.inkSecondary else colors.accentPeriwinkle,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        null
                     },
                     sendDropdownMenuContent = {
                         DropdownMenu(

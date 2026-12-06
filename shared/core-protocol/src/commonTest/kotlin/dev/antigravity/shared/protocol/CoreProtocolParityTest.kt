@@ -1421,6 +1421,60 @@ class CoreProtocolParityTest {
             )
         )
         assertEquals(CortexStepStatus.ERROR, errSummary.status)
+
+        // waitingSteps (proto field 8 in JSON) promotes IDLE/RUNNING summary to WAITING and extracts nested requestedInteraction title
+        val waitingStepsJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-sidecar-wait-4",
+              "summary": "Daily water reminder",
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "stepCount": 6,
+              "waitingSteps": [
+                {
+                  "stepIndex": 5,
+                  "requestedInteraction": {
+                    "permission": {
+                      "action": "write_file",
+                      "target": "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val waitingStepsSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-sidecar-wait-4",
+                value = waitingStepsJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingStepsSummary.status)
+        assertEquals(
+            "write_file(/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json)",
+            waitingStepsSummary.pendingInteractionTitle,
+        )
+
+        // needsInput boolean flag promotes IDLE summary to WAITING
+        val needsInputJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-needs-input-5",
+              "summary": "Schedule task",
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "needsInput": true,
+              "stepCount": 4
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val needsInputSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-needs-input-5",
+                value = needsInputJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, needsInputSummary.status)
     }
 
     @Test
@@ -1569,5 +1623,46 @@ class CoreProtocolParityTest {
         assertEquals("file:///Users/dev/.gemini/brain/cas-sync/media_1.jpg", preserved[1].attachedMedia[0].uri)
         assertEquals(listOf("AAA=", "BBB="), preserved[1].attachedMedia.map { it.inlineBase64Data })
         assertTrue(preserved[2].attachedMedia.isEmpty(), "Turn 2 with identical text must NOT inherit Turn 1's photos")
+    }
+
+    @Test
+    fun testUploadedMediaAndExtensionlessFilesNeverMisclassifiedAsImplementationPlan() {
+        val snapJson = kotlinx.serialization.json.buildJsonObject {
+            put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactName", kotlinx.serialization.json.JsonPrimitive("uploaded_media_0_1796574724655"))
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/.gemini/antigravity/brain/cas-1/.user_uploaded/uploaded_media_0_1796574724655"))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactName", kotlinx.serialization.json.JsonPrimitive("uploaded_media_1_1796574724655"))
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/.gemini/antigravity/brain/cas-1/uploaded_media_1_1796574724655"))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/.gemini/antigravity/brain/cas-1/scratch/temp_blob"))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactName", kotlinx.serialization.json.JsonPrimitive("implementation_plan.md"))
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/.gemini/antigravity/brain/cas-1/implementation_plan.md"))
+                    put("content", kotlinx.serialization.json.JsonPrimitive("# Real Plan"))
+                })
+            })
+        }
+
+        val parsed = V233RpcPayloadCodec.parseArtifactSnapshots(snapJson)
+        assertEquals(4, parsed.size)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.UNKNOWN, parsed[0].kind)
+        assertFalse(parsed[0].isUserVisibleArtifact)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.UNKNOWN, parsed[1].kind)
+        assertFalse(parsed[1].isUserVisibleArtifact)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.UNKNOWN, parsed[2].kind)
+        assertFalse(parsed[2].isUserVisibleArtifact)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.IMPLEMENTATION_PLAN, parsed[3].kind)
+        assertTrue(parsed[3].isUserVisibleArtifact)
+
+        val merged = dev.antigravity.shared.model.ArtifactSnapshot.mergeUserVisible(
+            remote = parsed,
+            steps = emptyList(),
+        )
+        assertEquals(listOf("file:///Users/dev/.gemini/antigravity/brain/cas-1/implementation_plan.md"), merged.map { it.artifactPath })
     }
 }

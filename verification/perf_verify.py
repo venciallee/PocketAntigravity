@@ -430,6 +430,67 @@ def run_static_perf_audit(budgets: dict[str, Any], *, strict: bool) -> SectionRe
         )
     )
 
+    ios_home_file = (
+        REPO_ROOT
+        / "apps"
+        / "ios"
+        / "App"
+        / "ViewControllers"
+        / "Home"
+        / "AgentsHomeViewController.swift"
+    )
+    ios_home_src = ios_home_file.read_text(encoding="utf-8") if ios_home_file.is_file() else ""
+    ios_per_row_viewport_scroll = 1 if (
+        "stickyTracker.updateEntryFrame(" in ios_home_src
+        or "onScrollGeometryChange" not in ios_home_src
+    ) else 0
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S3",
+            metric="iosDrawerPerRowViewportScrollObserver",
+            value=float(ios_per_row_viewport_scroll),
+            unit="count",
+            target=0.0,
+            status="PASS" if ios_per_row_viewport_scroll == 0 else "FAIL",
+            detail="iOS drawer must use single onScrollGeometryChange + static content-space boundary frames (never per-row viewport onGeometryChange)",
+        )
+    )
+
+    android_home_file = (
+        REPO_ROOT
+        / "apps"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "dev"
+        / "antigravity"
+        / "android"
+        / "ui"
+        / "home"
+        / "AgentsHomeScreen.kt"
+    )
+    android_home_src = android_home_file.read_text(encoding="utf-8") if android_home_file.is_file() else ""
+    android_drawer_scroll_antipatterns = 0
+    if "cachedSectionHeaderHeightsPx = sectionHeaderHeightsPx.toMap()" in android_home_src:
+        android_drawer_scroll_antipatterns += 1
+    if ".offset { IntOffset(0, stickyState.tier1OffsetYPx)" in android_home_src:
+        android_drawer_scroll_antipatterns += 1
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S3",
+            metric="androidDrawerScrollAntiPatterns",
+            value=float(android_drawer_scroll_antipatterns),
+            unit="count",
+            target=0.0,
+            status="PASS" if android_drawer_scroll_antipatterns == 0 else "FAIL",
+            detail="Android DrawerStickyHeaderOverlay must avoid per-scroll .toMap() copies and layout-phase .offset push-out",
+        )
+    )
+
     ios_voice = REPO_ROOT / "apps" / "ios" / "App" / "Views" / "Composer" / "ChatComposerView.swift"
     android_voice = (
         REPO_ROOT

@@ -633,4 +633,46 @@ class CoreModelParityTest {
         assertTrue(doc.isDocument)
         assertFalse(doc.isImage)
     }
+
+    @Test
+    fun testApprovalDisplayFormatterFormatsBrowserAlignedTitlesAndPaths() {
+        assertEquals(
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json",
+            ApprovalDisplayFormatter.abbreviateHomePath("/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"),
+        )
+        assertEquals(
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json",
+            ApprovalDisplayFormatter.abbreviateHomePath("file:///home/dev/.gemini/config/sidecars/daily-reminder/sidecar.json"),
+        )
+        assertEquals(
+            "Allow write access to this path?",
+            ApprovalDisplayFormatter.permissionQuestionTitle(
+                action = "write_file",
+                fallbackDescription = "Writing sidecar.json",
+                isZh = false,
+            ),
+        )
+        assertEquals(
+            "允许写入此路径？",
+            ApprovalDisplayFormatter.permissionQuestionTitle(
+                action = "write_file",
+                fallbackDescription = "Writing sidecar.json",
+                isZh = true,
+            ),
+        )
+        assertEquals(
+            "~/.gemini/config/sidecars/daily-reminder/sidecar.json",
+            ApprovalDisplayFormatter.formattedPermissionTarget(
+                action = "write_file",
+                target = "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json",
+            ),
+        )
+        assertEquals(
+            "git status",
+            ApprovalDisplayFormatter.formattedPermissionTarget(
+                action = "command",
+                target = "git status",
+            ),
+        )
+    }
 }

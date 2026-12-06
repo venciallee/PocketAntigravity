@@ -61,6 +61,126 @@ public struct ChatPullToRefreshPolicy: Equatable, Sendable {
     }
 }
 
+/// Pure tail-window resolution policy for long chat timelines.
+///
+/// Anchors the top boundary of the rendered slice by `anchoredTopItemId` instead of taking a
+/// sliding `suffix(visibleTailLimit)` on every render, so appending new user messages or streaming
+/// steps at the tail NEVER evicts items from the top of `LazyVStack` / `LazyColumn` (preventing
+/// top-shift blank viewports and scroll jumps), while still re-anchoring cleanly when a historical
+/// prefix backfills above an optimistic message or when the user explicitly pages older messages.
+public struct ChatTailWindowResolution: Equatable, Sendable {
+    public let hiddenPrefixCount: Int
+    public let nextAnchoredTopItemId: String?
+    public let nextAnchoredHiddenPrefixCount: Int
+    public let didBackfillHistoryPrepend: Bool
+
+    public init(
+        hiddenPrefixCount: Int,
+        nextAnchoredTopItemId: String?,
+        nextAnchoredHiddenPrefixCount: Int,
+        didBackfillHistoryPrepend: Bool
+    ) {
+        self.hiddenPrefixCount = hiddenPrefixCount
+        self.nextAnchoredTopItemId = nextAnchoredTopItemId
+        self.nextAnchoredHiddenPrefixCount = nextAnchoredHiddenPrefixCount
+        self.didBackfillHistoryPrepend = didBackfillHistoryPrepend
+    }
+}
+
+public enum ChatTailWindowPolicy {
+    public static let defaultPageSize: Int = 60
+
+    public static func resolve(
+        itemIds: [String],
+        anchoredTopItemId: String?,
+        anchoredHiddenPrefixCount: Int,
+        previousTotalCount: Int,
+        pageSize: Int = defaultPageSize,
+        disableWindowing: Bool = false
+    ) -> ChatTailWindowResolution {
+        let safePageSize = max(1, pageSize)
+        guard !itemIds.isEmpty else {
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: 0,
+                nextAnchoredTopItemId: nil,
+                nextAnchoredHiddenPrefixCount: 0,
+                didBackfillHistoryPrepend: false
+            )
+        }
+        if disableWindowing {
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: 0,
+                nextAnchoredTopItemId: itemIds[0],
+                nextAnchoredHiddenPrefixCount: 0,
+                didBackfillHistoryPrepend: false
+            )
+        }
+
+        if let anchorId = anchoredTopItemId {
+            if let foundIdx = itemIds.firstIndex(of: anchorId) {
+                let prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
+                if prependedAboveAnchor >= 3 {
+                    // Historical messages backfilled above the current anchor (e.g. sent while loading).
+                    let startIdx = max(0, itemIds.count - safePageSize)
+                    return ChatTailWindowResolution(
+                        hiddenPrefixCount: startIdx,
+                        nextAnchoredTopItemId: itemIds[startIdx],
+                        nextAnchoredHiddenPrefixCount: startIdx,
+                        didBackfillHistoryPrepend: true
+                    )
+                }
+                // Keep the top boundary pinned so tail appends never evict the oldest rendered row.
+                // Only pull the top boundary back if a large revert shrank the visible slice drastically.
+                let remainingVisible = itemIds.count - foundIdx
+                if foundIdx > 0 && remainingVisible < min(safePageSize, 15) && itemIds.count < previousTotalCount {
+                    let startIdx = max(0, itemIds.count - safePageSize)
+                    return ChatTailWindowResolution(
+                        hiddenPrefixCount: startIdx,
+                        nextAnchoredTopItemId: itemIds[startIdx],
+                        nextAnchoredHiddenPrefixCount: startIdx,
+                        didBackfillHistoryPrepend: false
+                    )
+                }
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount: foundIdx,
+                    nextAnchoredTopItemId: anchorId,
+                    nextAnchoredHiddenPrefixCount: foundIdx,
+                    didBackfillHistoryPrepend: false
+                )
+            }
+
+            // Anchor item is gone (e.g. optimistic step re-indexed during history backfill or reverted).
+            let startIdx = max(0, itemIds.count - safePageSize)
+            let didPrepend = (itemIds.count - previousTotalCount >= 3) && (itemIds[0] != anchorId)
+            return ChatTailWindowResolution(
+                hiddenPrefixCount: startIdx,
+                nextAnchoredTopItemId: itemIds[startIdx],
+                nextAnchoredHiddenPrefixCount: startIdx,
+                didBackfillHistoryPrepend: didPrepend
+            )
+        }
+
+        let startIdx = max(0, itemIds.count - safePageSize)
+        return ChatTailWindowResolution(
+            hiddenPrefixCount: startIdx,
+            nextAnchoredTopItemId: itemIds[startIdx],
+            nextAnchoredHiddenPrefixCount: startIdx,
+            didBackfillHistoryPrepend: false
+        )
+    }
+
+    public static func expandOlderPage(
+        itemIds: [String],
+        currentHiddenPrefixCount: Int,
+        pageSize: Int = defaultPageSize
+    ) -> (hiddenPrefixCount: Int, anchoredTopItemId: String?) {
+        guard !itemIds.isEmpty else { return (0, nil) }
+        let clampedCurrent = min(max(0, currentHiddenPrefixCount), itemIds.count - 1)
+        let nextStartIdx = max(0, clampedCurrent - max(1, pageSize))
+        return (nextStartIdx, itemIds[nextStartIdx])
+    }
+}
+
 /// Summary push streams, federated host/workspace synchronization, heartbeat, offline backoff, and step polling.
 extension AntigravitySessionStore {
     internal func ensureSummaryEnvelopeStreamRunning() {
@@ -1404,7 +1524,20 @@ extension AntigravitySessionStore {
                         merged.originHostName = existing.originHostName
                     }
 
-                    let rawDecodedStatus = decoded.status
+                    let stepCountAdvanced = merged.stepCount > prevStepCount
+                    let timestampAdvanced = decoded.updatedAt.timeIntervalSince(existing.updatedAt) > 0.5
+                    let isWaitingConfirmedBySteps = (existing.status == .waiting || existing.status == .blocked)
+                        && merged.status == .unspecified
+                        && !stepCountAdvanced
+                        && !timestampAdvanced
+                        && stepConfirmedWaitingCascadeIds.contains(cid)
+                    if isWaitingConfirmedBySteps {
+                        merged.status = existing.status
+                    } else if stepCountAdvanced || timestampAdvanced || (merged.status != .waiting && merged.status != .blocked) {
+                        stepConfirmedWaitingCascadeIds.remove(cid)
+                    }
+
+                    let rawDecodedStatus = merged.status
                     if let optimisticExpiry = optimisticActiveUntilByCascadeId[cid],
                        optimisticExpiry > now,
                        merged.status != .waiting && merged.status != .blocked && merged.status != .error && merged.status != .cancelled {
@@ -1414,7 +1547,6 @@ extension AntigravitySessionStore {
                     let latestViewed = [existing.lastUserViewTime, decoded.lastUserViewTime].compactMap { $0 }.max()
                     merged.lastUserViewTime = latestViewed
 
-                    let stepCountAdvanced = merged.stepCount > prevStepCount
                     let rawLeftActiveRun = (existing.status == .inProgress || existing.status == .pending)
                         && rawDecodedStatus != .inProgress
                         && rawDecodedStatus != .pending
@@ -1422,7 +1554,6 @@ extension AntigravitySessionStore {
                         || rawDecodedStatus == .error
                         || rawDecodedStatus == .cancelled
                         || rawLeftActiveRun
-                    let timestampAdvanced = decoded.updatedAt.timeIntervalSince(existing.updatedAt) > 0.5
                     let isActivelyRunningOrWaiting = merged.status == .inProgress
                         || merged.status == .pending
                         || merged.status == .waiting
@@ -2566,6 +2697,15 @@ extension AntigravitySessionStore {
                                 }
                             }
                             self.summaries[sumIdx].status = reconciled.status
+                            if reconciled.status == .waiting || reconciled.status == .blocked {
+                                self.stepConfirmedWaitingCascadeIds.insert(cascadeId)
+                                if let waitingStep = Self.latestWaitingStepInLatestTurn(in: effectiveRemoteSteps),
+                                   let title = Self.extractPendingInteractionTitle(from: waitingStep) {
+                                    self.summaries[sumIdx].pendingInteractionTitle = title
+                                }
+                            } else {
+                                self.stepConfirmedWaitingCascadeIds.remove(cascadeId)
+                            }
                             stillActive = reconciled.stillActive
                             if !reconciled.stillActive {
                                 self.optimisticActiveUntilByCascadeId.removeValue(forKey: cascadeId)
@@ -2970,7 +3110,48 @@ extension AntigravitySessionStore {
         return summary.title
     }
 
-    /// Applies hydrated title/stepCount metadata from locally cached or remotely fetched steps.
+    internal static func latestWaitingStepInLatestTurn(in steps: [CascadeStep]) -> CascadeStep? {
+        let terminal = CascadeStep.latestTurnTerminalStatus(in: steps)
+        guard terminal != .error && terminal != .cancelled else { return nil }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
+                return steps[(lastUserIdx + 1)...]
+            }
+            return steps[...]
+        }()
+        return turnTail.last(where: { $0.status == .waiting || $0.status == .blocked })
+    }
+
+    internal static func extractPendingInteractionTitle(from step: CascadeStep) -> String? {
+        let req = step.effectiveRequestedInteraction
+        if let cmd = req?.runCommand?.proposedCommandLine.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            return cmd
+        }
+        if let q = req?.askQuestion?.question.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            return q
+        }
+        if let perm = req?.permission {
+            if let desc = perm.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                return desc
+            }
+            return "\(perm.action)(\(perm.target))"
+        }
+        if let uri = req?.filePermission?.absolutePathUri.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty {
+            return uri
+        }
+        if let mcp = req?.mcpToolName?.trimmingCharacters(in: .whitespacesAndNewlines), !mcp.isEmpty {
+            return mcp
+        }
+        if let raw = req?.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if let cmd = step.runCommand?.commandLine.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            return cmd
+        }
+        return nil
+    }
+
+    /// Applies hydrated title/stepCount/waiting-approval metadata from locally cached or remotely fetched steps.
     internal func applyHydratedMetadataIfNeeded(
         cascadeId: String,
         steps: [CascadeStep],
@@ -2992,6 +3173,32 @@ extension AntigravitySessionStore {
             hydratingCascadeIds.remove(cascadeId)
             settledEmptyTitleCascadeIds.remove(cascadeId)
             changed = true
+        }
+        if let waitingStep = Self.latestWaitingStepInLatestTurn(in: steps) {
+            stepConfirmedWaitingCascadeIds.insert(cascadeId)
+            if summaries[sumIdx].status != .waiting && summaries[sumIdx].status != .blocked {
+                summaries[sumIdx].status = .waiting
+                changed = true
+            }
+            if activeRoute != .cascadeChat(cascadeId) && !summaries[sumIdx].isUnread {
+                summaries[sumIdx].isUnread = true
+                changed = true
+            }
+            if let pendingTitle = Self.extractPendingInteractionTitle(from: waitingStep),
+               summaries[sumIdx].pendingInteractionTitle != pendingTitle {
+                summaries[sumIdx].pendingInteractionTitle = pendingTitle
+                changed = true
+            }
+        } else if !steps.isEmpty {
+            stepConfirmedWaitingCascadeIds.remove(cascadeId)
+            let terminal = CascadeStep.latestTurnTerminalStatus(in: steps)
+            if (summaries[sumIdx].status == .waiting || summaries[sumIdx].status == .blocked),
+               (terminal == .done || terminal == .error || terminal == .cancelled),
+               let settled = terminal {
+                summaries[sumIdx].status = settled
+                summaries[sumIdx].pendingInteractionTitle = nil
+                changed = true
+            }
         }
         if changed {
             summaries[sumIdx].statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
