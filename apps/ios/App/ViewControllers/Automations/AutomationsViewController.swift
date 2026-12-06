@@ -1572,8 +1572,18 @@ private struct AutomationEditorSheetView: View {
         return (selectedProjectToken, preservedId, false)
     }
 
+    private var hasValidPrompt: Bool {
+        !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var canSubmit: Bool {
-        !isSubmitting && !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isSubmitting && hasValidPrompt
+    }
+
+    /// Keep primary CTA contrast (`accentPeriwinkle` + `inkOnPrimaryCTA` spinner) while submitting
+    /// instead of dropping to `surfaceSelectionTint`, which makes the spinner nearly invisible.
+    private var isSubmitButtonProminent: Bool {
+        canSubmit || isSubmitting
     }
 
     var body: some View {
@@ -1621,23 +1631,24 @@ private struct AutomationEditorSheetView: View {
                 Group {
                     if isSubmitting {
                         ProgressView()
+                            .controlSize(.small)
                             .tint(AntigravityTheme.inkOnPrimaryCTA)
-                            .scaleEffect(0.8)
                     } else {
                         Text(editingItem == nil ? lang.t("Create", "创建") : lang.t("Save", "保存"))
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canSubmit ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.textMuted)
+                            .foregroundStyle(isSubmitButtonProminent ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.textMuted)
                     }
                 }
                 .padding(.horizontal, 16)
                 .frame(minWidth: 74, minHeight: 36)
                 .background(
                     Capsule()
-                        .fill(canSubmit ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceSelectionTint)
+                        .fill(isSubmitButtonProminent ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceSelectionTint)
                 )
             }
             .buttonStyle(.plain)
             .disabled(!canSubmit)
+            .accessibilityIdentifier("btn-automation-editor-submit")
         }
     }
 
