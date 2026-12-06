@@ -1149,9 +1149,10 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    AntigravityFileIconView(
+                                        path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                        size: 18
+                                    )
                                     if ca.hasResolvedFilePath {
                                         Text(ca.fileName)
                                             .font(.system(size: 12.5, design: .monospaced))
@@ -1190,9 +1191,11 @@ public struct CascadeEvidenceGroupCardView: View {
                                 store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "doc.text.magnifyingglass")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    AntigravityFileIconView(
+                                        path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                        isDirectory: step.type == .listDirectory,
+                                        size: 18
+                                    )
                                     Text(vf.fileName)
                                         .font(.system(size: 12.5, design: .monospaced))
                                         .foregroundStyle(AntigravityTheme.inkReading)
@@ -1517,9 +1520,10 @@ public struct CascadeStepCellView: View {
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            AntigravityFileIconView(
+                                path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                                size: 18
+                            )
                             if ca.hasResolvedFilePath {
                                 Text(lang.t("Edited", "已编辑"))
                                     .font(.system(size: 13))
@@ -1571,9 +1575,11 @@ public struct CascadeStepCellView: View {
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            AntigravityFileIconView(
+                                path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                                isDirectory: step.type == .listDirectory,
+                                size: 18
+                            )
                             Text(vf.fileName)
                                 .font(.system(size: 13, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkReading)
