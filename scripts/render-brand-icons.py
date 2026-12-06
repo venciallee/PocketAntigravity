@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Render 100% original Pocket AGY iOS 18 AppIcon (Light, Dark, Tinted 1024x1024 opaque sRGB)
-and in-app About/Copyright icon preview assets.
+"""Render 100% original Pocket AGY iOS AppIcon (Default, Dark, Tinted 1024x1024 opaque sRGB),
+Apple Watch AppIcon, in-app preview badges, Android mipmaps, and Google Play 512x512 icon.
 
 Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
-Contains 100% original geometric vector artwork aligned with the Matte Obsidian (#090A0D),
-Periwinkle (#8EB4FF), and Warm Amber (#EBB365) UE design tokens — zero third-party or
+Contains 100% original geometric vector artwork aligned with "Make Things Simple and Safe" —
+Deep Indigo-Obsidian (#090D18 -> #182542), Electric Cobalt-to-Ice-White continuous orbital arc
+(#1E46D8 -> #9BC2FF -> #F8FCFF), and Titanium White (#FAFCFF) — zero third-party or
 Google LLC trademarked graphic assets.
 """
 import base64
@@ -134,7 +135,7 @@ def render_html_to_rgb_png(chromium_bin: str, html: str, size: int = 1024) -> Im
             proc.kill()
 
 
-DARK_HTML_TEMPLATE = """<!DOCTYPE html>
+DEFAULT_HTML_TEMPLATE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
@@ -145,8 +146,8 @@ DARK_HTML_TEMPLATE = """<!DOCTYPE html>
     height: 1024px;
     overflow: hidden;
     background:
-      radial-gradient(circle at 50% 42%, rgba(142, 180, 255, 0.16) 0%, rgba(142, 180, 255, 0.0) 62%),
-      linear-gradient(180deg, #151823 0%, #090A0D 100%);
+      radial-gradient(circle at 50% 48%, rgba(82, 136, 255, 0.24) 0%, rgba(49, 91, 224, 0.11) 36%, rgba(9, 13, 24, 0.0) 64%),
+      linear-gradient(180deg, #182542 0%, #0F172D 52%, #090D18 100%);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -160,7 +161,7 @@ DARK_HTML_TEMPLATE = """<!DOCTYPE html>
 </html>
 """
 
-LIGHT_HTML_TEMPLATE = """<!DOCTYPE html>
+DARK_HTML_TEMPLATE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
@@ -171,30 +172,17 @@ LIGHT_HTML_TEMPLATE = """<!DOCTYPE html>
     height: 1024px;
     overflow: hidden;
     background:
-      radial-gradient(circle at 50% 35%, #FFFFFF 0%, #EDF2FC 68%, #DFE8FA 100%);
+      radial-gradient(circle at 50% 48%, rgba(91, 146, 255, 0.28) 0%, rgba(47, 91, 224, 0.12) 34%, rgba(6, 8, 15, 0.0) 62%),
+      linear-gradient(180deg, #121B31 0%, #0A0F1E 55%, #06080F 100%);
     display: flex;
     align-items: center;
     justify-content: center;
   }}
-  .disc {{
-    width: 828px;
-    height: 828px;
-    border-radius: 50%;
-    background:
-      radial-gradient(circle at 50% 38%, #1C2130 0%, #0D1017 100%);
-    box-shadow:
-      0 28px 64px rgba(18, 32, 68, 0.22),
-      0 6px 18px rgba(18, 32, 68, 0.12),
-      inset 0 2px 3px rgba(255, 255, 255, 0.18);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }}
-  .disc svg {{ width: 920px; height: 920px; flex: none; }}
+  svg {{ width: 1024px; height: 1024px; display: block; }}
 </style>
 </head>
 <body>
-  <div class="disc">{svg}</div>
+{svg}
 </body>
 </html>
 """
@@ -219,21 +207,19 @@ TINTED_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
-  <circle cx="512" cy="512" r="324"
-    stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="48" stroke-linecap="round"
-    stroke-dasharray="224 66.822 224 1600"
-    transform="rotate(337.143 512 512)" />
-  <circle cx="512" cy="512" r="324"
-    stroke="#FFFFFF" stroke-width="48" stroke-linecap="round"
-    stroke-dasharray="224 66.822 224 66.822 224 66.822 224 66.822 224 700"
-    transform="rotate(80 512 512)" />
-  <circle cx="512" cy="512" r="214" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="10" />
-  <path d="M418 446L498 512L418 578"
-    stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round" />
-  <line x1="534" y1="576" x2="618" y2="576"
-    stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" />
-  <circle cx="778.4" cy="327.6" r="48" fill="#000000" />
-  <circle cx="778.4" cy="327.6" r="35" fill="#FFFFFF" />
+  <defs>
+    <linearGradient id="tintedArc" x1="795.5" y1="703.2" x2="853.8" y2="500.1" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4C4C4C" />
+      <stop offset="50%" stop-color="#B0B0B0" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+  </defs>
+  <path d="M795.53 703.24 A342 342 0 1 1 853.79 500.06"
+    stroke="url(#tintedArc)" stroke-width="58" stroke-linecap="round" />
+  <path d="M392 434L480 510L392 586"
+    stroke="#FFFFFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="516" y1="588" x2="636" y2="588"
+    stroke="#FFFFFF" stroke-width="38" stroke-linecap="round" />
 </svg>
 </body>
 </html>
@@ -246,18 +232,23 @@ def main() -> None:
 
     appicon_dir = repo_root / "apps" / "ios" / "App" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset"
     preview_dir = repo_root / "apps" / "ios" / "App" / "Resources" / "Assets.xcassets" / "AntigravityAppIconPreview.imageset"
+    watch_appicon_dir = repo_root / "apps" / "ios" / "Watch" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset"
     appicon_dir.mkdir(parents=True, exist_ok=True)
     preview_dir.mkdir(parents=True, exist_ok=True)
+    watch_appicon_dir.mkdir(parents=True, exist_ok=True)
 
     chromium = find_chromium()
 
-    light_img = render_html_to_rgb_png(
+    default_img = render_html_to_rgb_png(
         chromium,
-        LIGHT_HTML_TEMPLATE.format(svg=master_svg),
+        DEFAULT_HTML_TEMPLATE.format(svg=master_svg),
         size=1024,
     )
-    light_path = appicon_dir / "AppIcon.png"
-    light_img.save(light_path, format="PNG", optimize=True)
+    default_path = appicon_dir / "AppIcon.png"
+    default_img.save(default_path, format="PNG", optimize=True)
+
+    watch_path = watch_appicon_dir / "AppIcon.png"
+    default_img.save(watch_path, format="PNG", optimize=True)
 
     dark_img = render_html_to_rgb_png(
         chromium,
@@ -275,11 +266,11 @@ def main() -> None:
     tinted_path = appicon_dir / "AppIcon-Tinted.png"
     tinted_img.save(tinted_path, format="PNG", optimize=True)
 
-    # Use the signature Matte Obsidian dark icon badge inside the dark-mode Settings screen
-    dark_img.resize((128, 128), Image.Resampling.LANCZOS).save(
+    # In-app brand badge preview inside Welcome & Settings screens
+    default_img.resize((128, 128), Image.Resampling.LANCZOS).save(
         preview_dir / "AntigravityAppIconPreview@2x.png", format="PNG", optimize=True
     )
-    dark_img.resize((192, 192), Image.Resampling.LANCZOS).save(
+    default_img.resize((192, 192), Image.Resampling.LANCZOS).save(
         preview_dir / "AntigravityAppIconPreview@3x.png", format="PNG", optimize=True
     )
 
@@ -295,24 +286,24 @@ def main() -> None:
     for folder, size in android_densities.items():
         target_dir = android_res_dir / folder
         target_dir.mkdir(parents=True, exist_ok=True)
-        resized = dark_img.resize((size, size), Image.Resampling.LANCZOS)
+        resized = default_img.resize((size, size), Image.Resampling.LANCZOS)
         resized.save(target_dir / "ic_launcher.png", format="PNG", optimize=True)
         resized.save(target_dir / "ic_launcher_round.png", format="PNG", optimize=True)
 
     badge_dir = android_res_dir / "drawable-nodpi"
     badge_dir.mkdir(parents=True, exist_ok=True)
-    dark_img.resize((192, 192), Image.Resampling.LANCZOS).save(
+    default_img.resize((192, 192), Image.Resampling.LANCZOS).save(
         badge_dir / "ic_brand_badge.png", format="PNG", optimize=True
     )
 
     play_store_dir = repo_root / "docs" / "store" / "google-play"
     play_store_dir.mkdir(parents=True, exist_ok=True)
     play_icon_path = play_store_dir / "ic_play_store_512.png"
-    dark_img.resize((512, 512), Image.Resampling.LANCZOS).save(
+    default_img.resize((512, 512), Image.Resampling.LANCZOS).save(
         play_icon_path, format="PNG", optimize=True
     )
 
-    for p in (light_path, dark_path, tinted_path):
+    for p in (default_path, dark_path, tinted_path, watch_path):
         with Image.open(p) as verify_im:
             assert verify_im.size == (1024, 1024), f"Unexpected size {verify_im.size} for {p}"
             assert verify_im.mode == "RGB", f"Expected alpha-free RGB mode for {p}, got {verify_im.mode}"
