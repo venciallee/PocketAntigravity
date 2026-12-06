@@ -347,7 +347,10 @@ class AndroidPreferencesStore(
 ) : KeyValuePreferencesStore {
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
-    override fun getString(key: String): String? = prefs.getString(key, null)
+    override fun getString(key: String): String? {
+        AntigravityPerfTrace.recordPreferencesReadIfMainThread()
+        return prefs.getString(key, null)
+    }
 
     override fun putString(key: String, value: String?) {
         prefs.edit().apply {
@@ -370,6 +373,9 @@ class AndroidProjectionStorage(
     private val effectiveMaxPersistedStepsBytes: Long = maxPersistedStepsBytes.coerceAtLeast(64L * 1024L)
     private val fileLocks = ConcurrentHashMap<String, Mutex>()
     private val stepsPruneLock = Mutex()
+    // Guarded by stepsPruneLock. Lazily populated from disk once so routine saveSteps calls
+    // avoid rescanning projectionsDir on every write when file count and byte budgets are healthy.
+    private var persistedStepFileBytesByName: MutableMap<String, Long>? = null
     private val stepsCacheLock = Any()
     private val stepsMemoryCache = object : LinkedHashMap<String, List<CascadeStep>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CascadeStep>>?): Boolean =
@@ -472,29 +478,83 @@ class AndroidProjectionStorage(
         }
     }
 
+    override fun peekCachedSteps(cascadeId: String): List<CascadeStep>? {
+        if (cascadeId.isBlank()) return null
+        return synchronized(stepsCacheLock) {
+            stepsMemoryCache[cascadeId]?.takeIf { it.isNotEmpty() }
+        }
+    }
+
     override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
         synchronized(stepsCacheLock) {
             stepsMemoryCache[cascadeId] = steps
         }
         val fileName = stepsFileName(cascadeId)
+        val encoded = PlatformJson.encodeToString(steps)
+        val writtenBytes = encoded.toByteArray(Charsets.UTF_8).size.toLong()
         withContext(Dispatchers.IO) {
             lockFor(fileName).withLock {
-                writeText(fileName, PlatformJson.encodeToString(steps))
+                writeText(fileName, encoded)
             }
-            prunePersistedStepFilesIfNeeded(protectingFileName = fileName)
+            prunePersistedStepFilesIfNeeded(
+                protectingFileName = fileName,
+                writtenBytes = writtenBytes,
+            )
         }
     }
 
-    private suspend fun prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+    override suspend fun removeSteps(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        synchronized(stepsCacheLock) {
+            stepsMemoryCache.remove(cascadeId)
+        }
+        val fileName = stepsFileName(cascadeId)
+        withContext(Dispatchers.IO) {
+            lockFor(fileName).withLock {
+                delete(fileName)
+            }
+            stepsPruneLock.withLock {
+                persistedStepFileBytesByName?.remove(fileName)
+            }
+        }
+    }
+
+    private suspend fun prunePersistedStepFilesIfNeeded(
+        protectingFileName: String,
+        writtenBytes: Long,
+    ) {
         stepsPruneLock.withLock {
-            val files = projectionsDir.listFiles { file ->
-                file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
-            } ?: return@withLock
-            var totalBytes = files.sumOf { it.length() }
-            var remainingCount = files.size
+            val index = persistedStepFileBytesByName ?: buildPersistedStepFileIndex().also {
+                persistedStepFileBytesByName = it
+            }
+            index[protectingFileName] = writtenBytes
+
+            var totalBytes = 0L
+            for (bytes in index.values) {
+                totalBytes += bytes
+            }
+            var remainingCount = index.size
             if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
                 return@withLock
             }
+
+            // Over budget: scan disk once for authoritative modification timestamps and exact sizes.
+            val files = projectionsDir.listFiles { file ->
+                file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
+            } ?: return@withLock
+            val refreshed = HashMap<String, Long>(files.size)
+            totalBytes = 0L
+            for (file in files) {
+                val len = file.length()
+                refreshed[file.name] = len
+                totalBytes += len
+            }
+            remainingCount = files.size
+            if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
+                persistedStepFileBytesByName = refreshed
+                return@withLock
+            }
+
             val sortedOldestFirst = files.sortedWith(
                 compareBy<File> { it.lastModified() }.thenBy { it.name },
             )
@@ -507,9 +567,22 @@ class AndroidProjectionStorage(
                 if (runCatching { file.delete() }.getOrDefault(false)) {
                     remainingCount -= 1
                     totalBytes = (totalBytes - fileBytes).coerceAtLeast(0L)
+                    refreshed.remove(file.name)
                 }
             }
+            persistedStepFileBytesByName = refreshed
         }
+    }
+
+    private fun buildPersistedStepFileIndex(): MutableMap<String, Long> {
+        val files = projectionsDir.listFiles { file ->
+            file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
+        } ?: return HashMap()
+        val index = HashMap<String, Long>(files.size)
+        for (file in files) {
+            index[file.name] = file.length()
+        }
+        return index
     }
 
     override suspend fun loadPendingOutbox(): List<DurableOutboxEntry> = withContext(Dispatchers.IO) {
@@ -608,6 +681,9 @@ class AndroidProjectionStorage(
                         runCatching { file.deleteRecursively() }
                     }
                 }
+            }
+            stepsPruneLock.withLock {
+                persistedStepFileBytesByName = null
             }
         }
     }

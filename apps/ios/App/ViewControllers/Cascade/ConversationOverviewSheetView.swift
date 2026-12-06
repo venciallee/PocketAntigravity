@@ -352,9 +352,7 @@ public struct ConversationOverviewSheetView: View {
                         store.presentedSheet = .fileDiffPreview(filePath: file, stepIndex: nil)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkMuted)
+                            AntigravityFileIconView(path: file, size: 18)
                             Text(file)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkLabel)
