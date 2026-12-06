@@ -1185,7 +1185,6 @@ fun AntigravityAppRoot(
                         StructuredQuestionScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
-                            onRequestNotificationPermission = { onRequestNotificationPermission(true) },
                         )
                     }
 
@@ -1221,7 +1220,6 @@ fun AntigravityAppRoot(
                             isCloudProject = route.isCloudProject,
                             isGlobalCustomizations = route.isGlobalCustomizations,
                             onBack = { navigateBack() },
-                            onRequestNotificationPermission = { onRequestNotificationPermission(true) },
                         )
                     }
 
