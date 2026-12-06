@@ -986,9 +986,9 @@ public struct CascadeEvidenceGroupCardView: View {
     }
 
     private var isActivelyRunning: Bool {
-        (!store.isVerificationMode || store.isLiveBackendConnected)
+        isTrailingItem
             && store.isCascadeStreaming
-            && isTrailingItem
+            && (!store.isVerificationMode || store.isLiveBackendConnected)
             && steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
     }
 
@@ -1265,7 +1265,9 @@ public struct CascadeStepCellView: View {
                     && isTrailingItem
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
-                let isStreamingThought = stepIsActive
+                let isStreamingThought = isTrailingItem
+                    && store.isCascadeStreaming
+                    && stepIsActive
                     && prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && shouldAnimateLive
 

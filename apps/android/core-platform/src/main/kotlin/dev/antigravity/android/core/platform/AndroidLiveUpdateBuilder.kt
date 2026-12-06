@@ -85,6 +85,7 @@ object AndroidLiveUpdateBuilder {
     private const val COLOR_RUNNING: Int = 0xFF7DA7FF.toInt()
     private const val COLOR_WAITING: Int = 0xFFEBB365.toInt()
     private const val COLOR_DONE: Int = 0xFF57C88A.toInt()
+    private const val COLOR_STALE: Int = 0xFF94A3B8.toInt()
     private const val COLOR_TRACK: Int = 0xFF2A3142.toInt()
 
     fun ensureChannels(context: Context) {
@@ -323,15 +324,16 @@ object AndroidLiveUpdateBuilder {
             CHANNEL_LIVE_PROGRESS
         }
 
-        val smallIcon = when {
-            spec.isStale -> android.R.drawable.ic_media_pause
-            snapshot.phase == LiveProgressPhase.RUNNING -> android.R.drawable.stat_notify_sync
-            snapshot.phase == LiveProgressPhase.WAITING_APPROVAL -> android.R.drawable.ic_dialog_alert
-            else -> android.R.drawable.stat_sys_download_done
+        val accentColor = when {
+            spec.isStale -> COLOR_STALE
+            snapshot.phase == LiveProgressPhase.WAITING_APPROVAL -> COLOR_WAITING
+            snapshot.phase == LiveProgressPhase.COMPLETED -> COLOR_DONE
+            else -> COLOR_RUNNING
         }
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(smallIcon)
+            .setSmallIcon(R.drawable.ic_stat_brand)
+            .setColor(accentColor)
             .setContentTitle(spec.title)
             .setContentText(spec.subtitle)
             .setSubText("${snapshot.workspaceName} · ${snapshot.hostName}")

@@ -1348,6 +1348,21 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         return false
     }
 
+    /// Returns the 0-based array index of the earliest non-outbox step that is still in a
+    /// non-terminal state (`.inProgress`, `.pending`, `.waiting`, or `.blocked`), or `nil` if all
+    /// steps have settled. Incremental delta sync backtracks to this index so async/background
+    /// steps that finish after newer steps are appended never stay stuck at `.inProgress`.
+    public static func earliestNonTerminalStepIndex(in steps: [CascadeStep]) -> Int? {
+        steps.firstIndex(where: { step in
+            !step.isQueuedInOutbox && (
+                step.status == .inProgress
+                    || step.status == .pending
+                    || step.status == .waiting
+                    || step.status == .blocked
+            )
+        })
+    }
+
     /// Returns the genuinely active trailing step in the latest turn, if any.
     /// Buried historical steps that retained `.inProgress`/`.pending` after subsequent tool calls or
     /// completed assistant replies are ignored so stale server step statuses never hijack UI state.
@@ -1393,6 +1408,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
 
     public static func hasActiveTrailingStep(in steps: [CascadeStep]) -> Bool {
         activeTrailingStep(in: steps) != nil
+    }
+
+    public static func hasTrailingActiveStep(in steps: [CascadeStep]) -> Bool {
+        hasActiveTrailingStep(in: steps)
     }
 
     /// Returns `true` when `steps` has an active trailing step that is not obviously stale
@@ -1507,6 +1526,28 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
             return "\(step.id)-\(step.type.rawValue)"
         case .evidenceGroup(let groupId, _):
             return groupId
+        }
+    }
+
+    /// Returns `true` when this display item is the trailing item in the chat timeline and is
+    /// already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+    /// so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+    public func isActivelyShowingInlineProgress(
+        isTrailingItem: Bool,
+        isSessionStreaming: Bool
+    ) -> Bool {
+        guard isTrailingItem && isSessionStreaming else { return false }
+        switch self {
+        case .evidenceGroup(_, let steps):
+            return steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+        case .single(let step):
+            guard step.type == .plannerResponse || step.type == .notifyUser,
+                  step.status == .inProgress || step.status == .pending else {
+                return false
+            }
+            let thinking = (step.plannerResponse?.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prose = (step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !thinking.isEmpty && prose.isEmpty
         }
     }
 

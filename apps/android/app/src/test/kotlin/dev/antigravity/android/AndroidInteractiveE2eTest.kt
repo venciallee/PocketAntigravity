@@ -5437,15 +5437,6 @@ class AndroidInteractiveE2eTest {
                     rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
                     fallbackSummary = "Cached generic tool query",
                 ),
-                CascadeStep(
-                    cascadeId = "cas-rate-limiter",
-                    stepIndex = 203,
-                    type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
-                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Tool summary ready.",
-                    ),
-                ),
             )
         )
 
@@ -5462,47 +5453,135 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        // Historical zombie IN_PROGRESS steps followed by a DONE reply must NEVER render stuck Thinking/Working timers
+        // Historical 94m-old zombie IN_PROGRESS thought step before trailing evidence must NEVER render stuck Thinking timer
         composeRule.onNodeWithText("Thinking ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        // Collapsed by default: individual summaries stay hidden until user taps the Worked for evidence row
+        // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
-        // Scroll to the trailing reply so the collapsed Worked for evidence row sits comfortably in view, then expand it
+        // Scroll to the trailing Working evidence row and expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
         }
-        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-200-202", useUnmergedTree = true)
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Cached generic tool query", substring = true))
         }
 
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
 
-        // Trailing active generic tool step in an actively streaming turn DOES show "Working ·"
-        coordinator.chatStore.injectDebugSteps(
-            listOf(
-                CascadeStep(
-                    cascadeId = "cas-rate-limiter",
-                    stepIndex = 204,
-                    type = CortexStepType.GENERIC,
-                    status = CortexStepStatus.IN_PROGRESS,
-                    createdAtEpochMs = dev.antigravity.shared.protocol.currentTimeMillis(),
-                    fallbackSummary = "Active live search query",
-                ),
-            )
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc68_supersededHistoricalInProgressGroupShowsWorkedForAndNeverDuplicatesWorkingFooter() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
         )
-        composeRule.waitForIdle()
-        if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
+        coordinator.isVerificationMode = false
+        val cid = "cas-no-double-working"
+        val nowMs = System.currentTimeMillis()
+        val initialSteps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_600_000L,
+                userInput = "Watch CI status",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.RUN_COMMAND,
+                status = CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = nowMs - 1_560_000L,
+                runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                    commandId = "cmd-bg-ci",
+                    commandLine = "gh run watch 404",
+                    cwd = "~",
+                    durationMs = 27_000,
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_500_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Triggered rerun, waiting for macOS E2E.",
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 3,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 5_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "KMP passed, now waiting for XCUITest.",
+                ),
+            ),
+        )
+        coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = initialSteps,
+            runStatus = "CASCADE_RUN_STATUS_RUNNING",
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, initialSteps)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenPermissionsPreset = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
         }
+        composeRule.waitForIdle()
+
+        // 1. Historical IN_PROGRESS group BEFORE completed replies renders "Worked for 27s", NOT "Working · 27s…",
+        //    while the active background run shows ONLY the single bottom "Working" footer.
+        composeRule.onNodeWithText("Worked for 27s", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+
+        // 2. When a live tool group IS at the tail, it shows "Working ·" and suppresses the duplicate bottom footer.
+        val activeTailSteps = initialSteps + CascadeStep(
+            cascadeId = cid,
+            stepIndex = 4,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.IN_PROGRESS,
+            createdAtEpochMs = nowMs,
+            fallbackSummary = "Polling CI job status",
+        )
+        composeRule.runOnIdle {
+            coordinator.chatStore.applyLiveSteps(cid, activeTailSteps)
+        }
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

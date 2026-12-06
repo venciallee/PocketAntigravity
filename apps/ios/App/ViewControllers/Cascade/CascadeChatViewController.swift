@@ -568,6 +568,11 @@ public struct CascadeChatViewController: View {
                                             }
 
                                             let trailingDisplayItemId = allDisplayItems.last?.id
+                                            let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
+                                                isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
+                                                isSessionStreaming: store.isCascadeStreaming
+                                            ) ?? false
+
                                             ForEach(renderedItems) { item in
                                                 let isTrailingItem = (item.id == trailingDisplayItemId)
                                                 Group {
@@ -640,7 +645,7 @@ public struct CascadeChatViewController: View {
                                                 .id(item.id)
                                             }
 
-                                            if store.isCascadeStreaming {
+                                            if store.isCascadeStreaming && !lastItemShowsActiveProgress {
                                                 AntigravityWorkingIndicatorView(
                                                     title: lang.t("Working", "处理中"),
                                                     isAnimated: shouldAnimateLive
