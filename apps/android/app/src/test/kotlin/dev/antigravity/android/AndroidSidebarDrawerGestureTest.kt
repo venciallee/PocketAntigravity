@@ -410,8 +410,8 @@ class AndroidSidebarDrawerGestureTest {
         val host = RemoteHostInstance(
             instanceId = "uuid-dev-host",
             hostname = "Dev Workstation",
-            channel = RemoteConnectionChannel.DIRECT_LAN,
-            endpointUrl = "https://127.0.0.1:42100",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-host",
             isOnline = true,
         )
         val projectA = ProjectWorkspace(
