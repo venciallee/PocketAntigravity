@@ -58,14 +58,14 @@ public enum UserGreetingFormatter: Sendable {
         let clean = formatGreetingName(displayName)
         if language.isChinese {
             if let clean {
-                return "欢迎回来，\n\(clean)。\n今天从哪里开始？"
+                return "欢迎回来，\(clean)。\n有什么可以帮你？"
             }
-            return "欢迎回来。\n今天从哪里\n开始？"
+            return "欢迎回来。\n有什么可以帮你？"
         }
         if let clean {
-            return "Welcome back,\n\(clean). Where\nshould we pick up?"
+            return "Welcome back, \(clean).\nWhat can I help with?"
         }
-        return "Welcome back.\nWhere should\nwe pick up?"
+        return "Welcome back.\nWhat can I help with?"
     }
 
     /// Builds the dimmed Add Context popover backdrop greeting copy.
@@ -73,17 +73,7 @@ public enum UserGreetingFormatter: Sendable {
         displayName: String?,
         language: AppLanguage = .english
     ) -> String {
-        let clean = formatGreetingName(displayName)
-        if language.isChinese {
-            if let clean {
-                return "欢迎回来，\(clean)。\n今天从哪里开始？"
-            }
-            return "欢迎回来。\n今天从哪里开始？"
-        }
-        if let clean {
-            return "Welcome back, \(clean).\nWhere should we pick\nup?"
-        }
-        return "Welcome back.\nWhere should we pick\nup?"
+        homeHeroGreeting(displayName: displayName, language: language)
     }
 
     /// Builds the compact dimmed Permissions Preset popover backdrop greeting copy.
