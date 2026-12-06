@@ -166,6 +166,7 @@ import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
+import dev.antigravity.android.core.ui.motion.antigravityInteractiveScrollDismissIme
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
@@ -236,6 +237,15 @@ fun CascadeChatScreen(
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
     val effectiveSendScope = sendScope ?: scope
+    val chatKeyboardController = LocalSoftwareKeyboardController.current
+    val chatFocusManager = LocalFocusManager.current
+
+    DisposableEffect(chatKeyboardController, chatFocusManager) {
+        onDispose {
+            chatKeyboardController?.hide()
+            chatFocusManager.clearFocus()
+        }
+    }
 
     val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
     val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -614,7 +624,11 @@ fun CascadeChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                 AntigravityBackButton(
-                    onClick = onBack,
+                    onClick = {
+                        chatKeyboardController?.hide()
+                        chatFocusManager.clearFocus()
+                        onBack()
+                    },
                     modifier = Modifier.testTag("btn-chat-back"),
                 )
 
@@ -1948,6 +1962,7 @@ fun CascadeChatScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .antigravityInteractiveScrollDismissIme()
                         .testTag("chat-steps-list"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),

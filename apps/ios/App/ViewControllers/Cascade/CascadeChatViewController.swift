@@ -38,6 +38,7 @@ public struct CascadeChatViewController: View {
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
+    @State private var chatBodyHeight: CGFloat = 520
     @State private var isChatMentionPopupDismissed: Bool = false
 
     public init(
@@ -62,13 +63,23 @@ public struct CascadeChatViewController: View {
         )
     }
 
+    private func dismissChatKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                _ = window.endEditing(true)
+            }
+        }
+        #endif
+    }
+
     private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
         if cmd.executionKind == .clientAction {
             chatDraftText = ""
             store.composerDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
+            dismissChatKeyboard()
             _ = store.executeImmediateSlashClientAction(cmd)
             return
         }
@@ -516,15 +527,17 @@ public struct CascadeChatViewController: View {
                     .overlay(AntigravityTheme.subtleDivider)
             }
 
-            GeometryReader { chatProxy in
-                let popupMaxHeight = min(
-                    340,
-                    max(120, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
-                )
+            let popupMaxHeight = min(
+                340,
+                max(120, chatBodyHeight - max(chatComposerHeight, 104) - 24)
+            )
 
-                ZStack(alignment: .bottom) {
-                    VStack(spacing: 0) {
-                        ScrollViewReader { scrollProxy in
+            // Avoid wrapping the chat scroll view + docked composer in a `GeometryReader`
+            // with an explicit fixed frame so SwiftUI's native keyboard safe-area layout
+            // tracks `.scrollDismissesKeyboard(.interactively)` smoothly frame-by-frame.
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
                     if !isStaticESDDFixtureView && allDisplayItems.isEmpty {
                         ScrollView {
@@ -990,14 +1003,18 @@ public struct CascadeChatViewController: View {
                                 isChatMentionPopupDismissed = true
                             }
                         )
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, max(chatComposerHeight, 96) + 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .frame(width: chatProxy.size.width, height: chatProxy.size.height)
-                .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                if newHeight > 1, abs(chatBodyHeight - newHeight) > 1 {
+                    chatBodyHeight = newHeight
+                }
+            }
+            .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
         }
         .background(AntigravityTheme.canvasObsidian)
         .onChange(of: chatDraftText) { _, _ in
@@ -1106,6 +1123,7 @@ public struct CascadeChatViewController: View {
             if case .cascadeChat = store.activeRoute {
                 return
             }
+            dismissChatKeyboard()
             anchoredCascadeId = nil
             hasSettledInitialScroll = false
             initialSettleSnapCount = 0
@@ -1722,6 +1740,7 @@ public struct CascadeChatViewController: View {
                 accessibilityLabel: lang.t("Back", "返回"),
                 accessibilityIdentifier: "btn-back-sessions"
             ) {
+                dismissChatKeyboard()
                 store.discardPendingDraftConversation()
                 store.discardUnsentEmptyLocalDrafts()
                 if let onBack {
