@@ -7252,6 +7252,171 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertTrue(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
         XCTAssertFalse(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
     }
+
+    @MainActor
+    func testDuplicateMessagePrevention504TimeoutHeavyWriteNoFailoverAndConfirmedStepsIsolation() async throws {
+        // 1. 504 ProxyCommand timeout must NOT queue in Outbox for silent auto-replay, while genuine connect timeout still queues
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 504, body: "ProxyCommand/SendUserCascadeMessage timed out"),
+                isDeviceNetworkReachable: true
+            ),
+            "504 ProxyCommand timeout must surface error + Retry instead of auto-replaying a duplicate turn"
+        )
+        XCTAssertTrue(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 504, body: "Upstream connect timed out"),
+                isDeviceNetworkReachable: true
+            ),
+            "Genuine TCP connect timeout before reaching host may still queue"
+        )
+
+        // 2. Cloud Relay SendUserCascadeMessage must NOT fail over to sibling same-host window on 504 timeout,
+        //    but DOES fail over on explicit `instance unregistered`
+        let winA = "inst-ios-win-a"
+        let winB = "inst-ios-win-b"
+        let cid = "cas-ios-heavy-write-no-failover"
+        let targets = LockedArray<String>()
+        let shouldReturnUnregistered = LockedFlag()
+
+        let session = makeMockSession { req in
+            let url = req.url!
+            let path = url.path
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if path.hasSuffix("/ListInstances") {
+                let listJson = "[[[\"\(winA)\",[\"demo-mac-win1\",\"2.36.0\",true],1,[1740000000,0]],[\"\(winB)\",[\"demo-mac-win2\",\"2.36.0\",true],1,[1740000000,0]]],5]"
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(listJson.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                let arr = (try? JSONDecoder().decode([JSONValue].self, from: bodyData)) ?? []
+                let targetInst = arr.first?.stringValue ?? ""
+                let rpcPath = arr.count > 1 ? (arr[1].stringValue ?? "") : ""
+                let method = rpcPath.split(separator: "/").last.map(String.init) ?? ""
+                if method == "SendUserCascadeMessage" {
+                    targets.append(targetInst)
+                    if targetInst == winA {
+                        if shouldReturnUnregistered.get() {
+                            let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: nil)!
+                            return (resp, Data("instance not registered".utf8))
+                        } else {
+                            let resp = HTTPURLResponse(url: url, statusCode: 504, httpVersion: "HTTP/1.1", headerFields: nil)!
+                            return (resp, Data("ProxyCommand/SendUserCascadeMessage timed out".utf8))
+                        }
+                    }
+                    let okB64 = Data("{}".utf8).base64EncodedString()
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("[\"\(okB64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                }
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: winA,
+                hostname: "demo-mac-win1",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(winA)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        _ = try await client.resolveCloudRelayInstance()
+
+        do {
+            try await client.sendUserCascadeMessage(
+                cascadeId: cid,
+                message: "No failover on 504",
+                modelId: "MODEL_PLACEHOLDER_M37",
+                isCloud: false,
+                instanceUuidOverride: winA
+            )
+            XCTFail("Expected HTTP 504 error")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 504)
+        }
+        XCTAssertEqual(
+            targets.snapshot(),
+            [winA],
+            "SendUserCascadeMessage must never cross-window failover on ambiguous 504 timeout"
+        )
+
+        shouldReturnUnregistered.set(true)
+        try await client.sendUserCascadeMessage(
+            cascadeId: cid,
+            message: "Failover on unregistered",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: false,
+            instanceUuidOverride: winA
+        )
+        XCTAssertEqual(
+            targets.snapshot(),
+            [winA, winA, winB],
+            "Explicit instance unregistered rejection must still fail over to healthy sibling window"
+        )
+
+        // 3. confirmedServerSteps excludes unconfirmed pending optimistic turn, and sparse PROD_UI live update
+        //    retires the pending turn cleanly with zero duplicate user bubbles
+        let store = AntigravitySessionStore(
+            hosts: [
+                RemoteHostInstance(
+                    instanceId: winA,
+                    hostname: "demo-mac-win1",
+                    version: "2.36.0",
+                    channel: .directHost,
+                    endpointURL: URL(string: "http://127.0.0.1:42100")!,
+                    isOnline: true
+                )
+            ],
+            activeHost: RemoteHostInstance(
+                instanceId: winA,
+                hostname: "demo-mac-win1",
+                version: "2.36.0",
+                channel: .directHost,
+                endpointURL: URL(string: "http://127.0.0.1:42100")!,
+                isOnline: true
+            ),
+            createInitialRPCClient: false
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeCascadeId = cid
+        let s0 = CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Initial question")
+        let s1 = CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Initial reply"))
+        store.applyKmpLiveChatUpdate(KmpLiveChatUpdate(cascadeId: cid, steps: [s0, s1], totalLength: 2, isSnapshotComplete: true))
+
+        store.composerDraftText = "How to test these changes"
+        XCTAssertTrue(store.sendCurrentDraft())
+        XCTAssertEqual(
+            store.confirmedServerSteps(for: cid).map(\.stepIndex),
+            [0, 1],
+            "confirmedServerSteps must strictly exclude unconfirmed local optimistic step 2"
+        )
+
+        let sparseSteps = [
+            s0,
+            s1,
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 3,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "", thinking: "Thinking", thinkingDurationSeconds: 16.0)
+            ),
+            CascadeStep(cascadeId: cid, stepIndex: 4, type: .userInput, status: .done, userInput: "How to test these changes")
+        ]
+        store.applyKmpLiveChatUpdate(KmpLiveChatUpdate(cascadeId: cid, steps: sparseSteps, totalLength: 5, isSnapshotComplete: false))
+        let rendered = store.stepsByCascadeId[cid] ?? []
+        XCTAssertEqual(
+            rendered.filter { $0.type == .userInput && $0.userInput == "How to test these changes" }.count,
+            1,
+            "Sparse PROD_UI live update must not duplicate the user bubble"
+        )
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {

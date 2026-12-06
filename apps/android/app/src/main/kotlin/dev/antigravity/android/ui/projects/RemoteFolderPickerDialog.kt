@@ -3,6 +3,7 @@ package dev.antigravity.android.ui.projects
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -31,7 +33,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -287,7 +289,13 @@ fun RemoteFolderPickerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            when {
+                pendingMissingPathToCreate != null -> pendingMissingPathToCreate = null
+                showCreateFolderDialog -> showCreateFolderDialog = false
+                else -> onDismiss()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -296,12 +304,13 @@ fun RemoteFolderPickerDialog(
                 .testTag("remote-folder-picker-dialog"),
             color = colors.canvasObsidian,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
                 // 1. Header Bar: Close | Choose folder + host subtitle | New Folder
                 Row(
                     modifier = Modifier
@@ -778,93 +787,155 @@ fun RemoteFolderPickerDialog(
                     }
                 }
             }
-        }
-    }
 
-    if (showCreateFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateFolderDialog = false },
-            containerColor = colors.surfacePopover,
-            title = {
-                Text(
-                    text = tr("New folder", "新建文件夹"),
-                    color = colors.inkReading,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = tr(
-                            "Create a new folder inside ${currentPath.ifEmpty { "/" }}.",
-                            "将在 ${currentPath.ifEmpty { "/" }} 下创建新文件夹。",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                    )
-                    OutlinedTextField(
-                        value = newFolderNameInput,
-                        onValueChange = { newFolderNameInput = it },
-                        label = { Text(tr("Folder name", "文件夹名称")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input-new-folder-name"),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+                if (showCreateFolderDialog) {
+                    val submitNewFolder = {
                         val name = newFolderNameInput.trim()
-                        showCreateFolderDialog = false
-                        scope.launch { createSubfolder(name) }
-                    },
-                    enabled = newFolderNameInput.trim().isNotEmpty(),
-                    modifier = Modifier.testTag("btn-confirm-create-folder"),
-                ) {
-                    Text(tr("Create", "创建"), color = colors.accentPeriwinkle)
+                        if (name.isNotEmpty()) {
+                            showCreateFolderDialog = false
+                            scope.launch { createSubfolder(name) }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = { showCreateFolderDialog = false },
+                            )
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.surfacePopover,
+                            tonalElevation = 6.dp,
+                            shadowElevation = 12.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {},
+                                ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = tr("New folder", "新建文件夹"),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.inkReading,
+                                )
+                                Text(
+                                    text = tr(
+                                        "Create a new folder inside ${currentPath.ifEmpty { "/" }}.",
+                                        "将在 ${currentPath.ifEmpty { "/" }} 下创建新文件夹。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
+                                OutlinedTextField(
+                                    value = newFolderNameInput,
+                                    onValueChange = { newFolderNameInput = it },
+                                    label = { Text(tr("Folder name", "文件夹名称")) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitNewFolder() }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("input-new-folder-name"),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    TextButton(onClick = { showCreateFolderDialog = false }) {
+                                        Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                                    }
+                                    TextButton(
+                                        onClick = submitNewFolder,
+                                        enabled = newFolderNameInput.trim().isNotEmpty(),
+                                        modifier = Modifier.testTag("btn-confirm-create-folder"),
+                                    ) {
+                                        Text(tr("Create", "创建"), color = colors.accentPeriwinkle)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateFolderDialog = false }) {
-                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
-                }
-            },
-        )
-    }
 
-    pendingMissingPathToCreate?.let { missingPath ->
-        val folderName = RemoteFolderPathUtils.basename(missingPath)
-        AlertDialog(
-            onDismissRequest = { pendingMissingPathToCreate = null },
-            containerColor = colors.surfacePopover,
-            title = {
-                Text(tr("Create folder?", "创建该目录？"), color = colors.inkReading)
-            },
-            text = {
-                Text(
-                    text = tr(
-                        "The folder \"$folderName\" does not exist at $missingPath. Create it now?",
-                        "目录「$folderName」不存在（$missingPath），是否立即创建？",
-                    ),
-                    color = colors.inkSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingMissingPathToCreate = null
-                        scope.launch { createAndSelectPath(missingPath) }
-                    },
-                ) {
-                    Text(tr("Create & Select", "创建并选择"), color = colors.accentPeriwinkle)
+                pendingMissingPathToCreate?.let { missingPath ->
+                    val folderName = RemoteFolderPathUtils.basename(missingPath)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = { pendingMissingPathToCreate = null },
+                            )
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.surfacePopover,
+                            tonalElevation = 6.dp,
+                            shadowElevation = 12.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {},
+                                ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = tr("Create folder?", "创建该目录？"),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.inkReading,
+                                )
+                                Text(
+                                    text = tr(
+                                        "The folder \"$folderName\" does not exist at $missingPath. Create it now?",
+                                        "目录「$folderName」不存在（$missingPath），是否立即创建？",
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    TextButton(onClick = { pendingMissingPathToCreate = null }) {
+                                        Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            pendingMissingPathToCreate = null
+                                            scope.launch { createAndSelectPath(missingPath) }
+                                        },
+                                    ) {
+                                        Text(tr("Create & Select", "创建并选择"), color = colors.accentPeriwinkle)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingMissingPathToCreate = null }) {
-                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
-                }
-            },
-        )
+            }
+        }
     }
 }

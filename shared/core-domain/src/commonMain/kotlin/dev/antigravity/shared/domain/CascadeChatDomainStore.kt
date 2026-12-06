@@ -209,6 +209,8 @@ public class CascadeChatDomainStore(
     private val syncedMarkersByCascadeId = MutableStateFlow<Map<String, SyncedTrajectoryMarker>>(emptyMap())
     private val pendingOptimisticTurnsByCascadeId =
         MutableStateFlow<Map<String, List<PendingOptimisticUserTurn>>>(emptyMap())
+    private val confirmedServerStepsByCascadeId =
+        MutableStateFlow<Map<String, List<CascadeStep>>>(emptyMap())
 
     public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
         if (cascadeId.isBlank()) return true
@@ -812,11 +814,15 @@ public class CascadeChatDomainStore(
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val previousPending = pendingOptimisticTurnsByCascadeId.value[targetCascadeId]
+        val previousConfirmed = confirmedServerStepsByCascadeId.value[targetCascadeId]
         pendingOptimisticTurnsByCascadeId.update { it - targetCascadeId }
         val previousSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
         val previousFeedback = _state.value.stepFeedbackByStepId
         val previousDraft = _state.value.draftInputText
         val truncated = previousSteps.filter { it.stepIndex <= stepIndex }
+        if (previousConfirmed != null) {
+            confirmedServerStepsByCascadeId.update { it + (targetCascadeId to previousConfirmed.filter { s -> s.stepIndex <= stepIndex }) }
+        }
         val removedIds = previousSteps.filter { it.stepIndex > stepIndex }.map { it.id }.toSet()
         val targetDraftKey = canonicalDraftKey(targetCascadeId)
         var revertedHome = ""
@@ -854,6 +860,9 @@ public class CascadeChatDomainStore(
                 rolledBack = true
                 if (!previousPending.isNullOrEmpty()) {
                     pendingOptimisticTurnsByCascadeId.update { it + (targetCascadeId to previousPending) }
+                }
+                if (previousConfirmed != null) {
+                    confirmedServerStepsByCascadeId.update { it + (targetCascadeId to previousConfirmed) }
                 }
                 var rollbackHome = ""
                 var rollbackDrafts: Map<String, String> = emptyMap()
@@ -1159,9 +1168,10 @@ public class CascadeChatDomainStore(
             val merged = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
             if (merged != baselineSteps) {
                 putSteps(cascadeId, merged)
-                projectionStorage.saveSteps(cascadeId, merged)
+                val persisted = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { merged }
+                saveStepsToDisk(cascadeId, persisted)
             }
-            return merged
+            return _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { merged }
         }
         return baselineSteps
     }
@@ -1198,6 +1208,68 @@ public class CascadeChatDomainStore(
         !pendingOptimisticTurnsByCascadeId.value[cascadeId].isNullOrEmpty()
 
     /**
+     * Returns only server-confirmed steps for [cascadeId], strictly excluding locally synthesized
+     * unconfirmed optimistic `USER_INPUT` turns and outbox-queued placeholders so streaming
+     * `StreamAgentStateUpdates` and incremental delta catch-up never poison `stepsByIndex`
+     * with phantom optimistic bubbles across sparse `PROD_UI` indices.
+     */
+    public fun confirmedServerSteps(cascadeId: String): List<CascadeStep> {
+        if (cascadeId.isEmpty()) return emptyList()
+        confirmedServerStepsByCascadeId.value[cascadeId]?.let { return it }
+        val current = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        if (current.isEmpty()) return emptyList()
+        val pending = pendingOptimisticTurnsByCascadeId.value[cascadeId].orEmpty()
+        if (pending.isEmpty()) {
+            return current.filterNot { it.isQueuedInOutbox }
+        }
+        val minBaseline = pending.minOf { it.baselineMaxStepIndex }
+        val pendingPrompts = pending.map { it.normalizedPrompt }.toSet()
+        return current.filterNot { step ->
+            step.isQueuedInOutbox || (
+                step.type == CortexStepType.USER_INPUT &&
+                    step.stepIndex > minBaseline &&
+                    normalizeOptimisticPrompt(step.userInput) in pendingPrompts
+                )
+        }
+    }
+
+    private fun mergeServerPrefix(
+        existingConfirmed: List<CascadeStep>,
+        incoming: List<CascadeStep>,
+    ): List<CascadeStep> {
+        if (incoming.isEmpty()) return existingConfirmed
+        if (existingConfirmed.isEmpty()) return incoming
+        val firstIncomingIdx = incoming.first().stepIndex
+        val firstExistingIdx = existingConfirmed.first().stepIndex
+        if (firstIncomingIdx > 0 && firstExistingIdx < firstIncomingIdx) {
+            val byIndex = LinkedHashMap<Int, CascadeStep>(existingConfirmed.size + incoming.size)
+            for (step in existingConfirmed) {
+                if (step.stepIndex < firstIncomingIdx) {
+                    byIndex[step.stepIndex] = step
+                }
+            }
+            for (step in incoming) {
+                byIndex[step.stepIndex] = step
+            }
+            return byIndex.values.sortedBy { it.stepIndex }
+        }
+        return incoming
+    }
+
+    private fun hasConfirmedMatchingUserInput(
+        cascadeId: String,
+        baselineMaxStepIndex: Int,
+        normalizedPrompt: String,
+    ): Boolean {
+        val confirmed = confirmedServerSteps(cascadeId)
+        return confirmed.any { step ->
+            step.stepIndex > baselineMaxStepIndex &&
+                step.type == CortexStepType.USER_INPUT &&
+                optimisticPromptMatchesRemote(step.userInput, normalizedPrompt)
+        }
+    }
+
+    /**
      * Seeds in-memory trajectory steps (e.g. from iOS Swift `LocalProjectionStore` on cold start)
      * so KMP incremental binary delta sync (`tryFetchIncrementalBinaryDelta`) hits on the very first sync.
      */
@@ -1205,6 +1277,10 @@ public class CascadeChatDomainStore(
         if (cascadeId.isEmpty() || steps.isEmpty()) return
         val existing = _state.value.stepsByCascadeId[cascadeId].orEmpty()
         if (existing.size >= steps.size) return
+        val confirmedSeed = steps.filterNot { it.isQueuedInOutbox }
+        if (confirmedSeed.isNotEmpty()) {
+            confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedSeed) }
+        }
         val merged = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, steps)
         putSteps(cascadeId, merged)
     }
@@ -1222,12 +1298,23 @@ public class CascadeChatDomainStore(
     ) {
         if (cascadeId.isEmpty() || steps.isEmpty()) return
         val existing = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        val prefixMerged = mergeIncomingWithCachedPrefix(
-            existing = existing,
+        val confirmedBase = confirmedServerSteps(cascadeId)
+        val confirmedMerged = mergeIncomingWithCachedPrefix(
+            existing = confirmedBase,
             incoming = steps,
+            preserveUnmatchedRecentSteers = false,
+            totalLengthHint = totalLengthHint,
+            isSnapshotComplete = isSnapshotComplete,
+            steerSourceSteps = emptyList(),
+        )
+        confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
+        val prefixMerged = mergeIncomingWithCachedPrefix(
+            existing = confirmedBase,
+            incoming = confirmedMerged,
             preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
             totalLengthHint = totalLengthHint,
             isSnapshotComplete = isSnapshotComplete,
+            steerSourceSteps = existing,
         )
         val merged = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
         val existingTimestampByIdx = if (existing.isNotEmpty()) {
@@ -1279,7 +1366,13 @@ public class CascadeChatDomainStore(
         // Never overwrite disk cache with a tail-only partial slice (`first().stepIndex > 0`)
         // or a corrupted/non-monotonic snapshot.
         if ((canonical.firstOrNull()?.stepIndex ?: 0) > 0) return
-        projectionStorage.saveSteps(cascadeId, canonical)
+        val inMemory = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val persisted = if (inMemory.isNotEmpty()) {
+            StepMediaAttachment.preserveLocalMediaAcrossSync(inMemory, canonical)
+        } else {
+            canonical
+        }
+        saveStepsToDisk(cascadeId, persisted)
         if (!hasPendingOptimisticUserTurn(cascadeId)) {
             val nextMarker = SyncedTrajectoryMarker(
                 stepCount = canonical.size,
@@ -1435,7 +1528,7 @@ public class CascadeChatDomainStore(
                     knownStepCount = knownStepCount,
                     isCloud = isCloud,
                     instanceUuidOverride = instanceUuidOverride,
-                    existingSteps = if (forceRefresh) emptyList() else existingSteps,
+                    existingSteps = if (forceRefresh) emptyList() else confirmedServerSteps(cascadeId),
                     onPartialSteps = { partial ->
                         if (partial.isNotEmpty()) {
                             val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
@@ -1458,10 +1551,14 @@ public class CascadeChatDomainStore(
             }
             val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
             val mergedSteps = if (remoteSteps.isNotEmpty()) {
+                val confirmedBase = confirmedServerSteps(cascadeId)
+                val confirmedMerged = mergeServerPrefix(confirmedBase, remoteSteps)
+                confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
                 val prefixMerged = mergeIncomingWithCachedPrefix(
-                    existing = latestStored,
-                    incoming = remoteSteps,
+                    existing = confirmedBase,
+                    incoming = confirmedMerged,
                     preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
+                    steerSourceSteps = latestStored,
                 )
                 mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
             } else {
@@ -1473,8 +1570,9 @@ public class CascadeChatDomainStore(
                 if (mergedSteps != latestStored) {
                     putSteps(cascadeId, mergedSteps)
                 }
-                if (mergedSteps != existingSteps) {
-                    projectionStorage.saveSteps(cascadeId, mergedSteps)
+                val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
+                if (persistedSteps != existingSteps) {
+                    saveStepsToDisk(cascadeId, persistedSteps)
                 }
                 if (!hasPendingOptimisticUserTurn(cascadeId)) {
                     val nextMarker = SyncedTrajectoryMarker(
@@ -1630,21 +1728,39 @@ public class CascadeChatDomainStore(
         var targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val existingSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-        val hasNoPriorServerTurns = if (existingSteps.isEmpty()) {
+        val confirmedSteps = confirmedServerSteps(targetCascadeId)
+        if (confirmedSteps.isNotEmpty() && !confirmedServerStepsByCascadeId.value.containsKey(targetCascadeId)) {
+            confirmedServerStepsByCascadeId.update { it + (targetCascadeId to confirmedSteps) }
+        }
+        val hasNoPriorServerTurns = if (confirmedSteps.isEmpty()) {
             knownStepCount <= 0
         } else {
-            existingSteps.all { it.type == CortexStepType.USER_INPUT } && knownStepCount <= existingSteps.size
+            confirmedSteps.all { it.type == CortexStepType.USER_INPUT } && knownStepCount <= confirmedSteps.size
         }
-        val baselineMaxStepIndex = maxOf(
-            existingSteps.maxOfOrNull { it.stepIndex } ?: -1,
-            knownStepCount - 1,
+        val confirmedMaxIndex = confirmedSteps.maxOfOrNull { it.stepIndex } ?: -1
+        val baselineMaxStepIndex = if (confirmedSteps.isNotEmpty()) {
+            if (knownStepCount > existingSteps.size) {
+                maxOf(confirmedMaxIndex, knownStepCount - 1)
+            } else {
+                confirmedMaxIndex
+            }
+        } else {
+            maxOf(
+                existingSteps.maxOfOrNull { it.stepIndex } ?: -1,
+                knownStepCount - 1,
+            )
+        }
+        val nextStepIndex = maxOf(
+            baselineMaxStepIndex + 1,
+            (existingSteps.maxOfOrNull { it.stepIndex } ?: -1) + 1,
         )
-        val nextStepIndex = baselineMaxStepIndex + 1
         val isOfflineVerification = client == null && isVerificationMode
         val nowMs = currentTimeMillis()
         val optimisticMedia = attachments.mapIndexedNotNull { idx, chip ->
             StepMediaAttachment.fromComposerChip(chip, idx)
         }
+        val clientMessageId = "msg-${nowMs}-${Random.nextInt(100_000, 999_999)}"
+        val normalizedPrompt = normalizeOptimisticPrompt(effectiveMessage)
         val optimisticStep = CascadeStep(
             cascadeId = targetCascadeId,
             stepIndex = nextStepIndex,
@@ -1664,7 +1780,7 @@ public class CascadeChatDomainStore(
             val pendingTurn = PendingOptimisticUserTurn(
                 id = "opt-${nowMs}-${Random.nextInt(1000, 9999)}",
                 baselineMaxStepIndex = baselineMaxStepIndex,
-                normalizedPrompt = normalizeOptimisticPrompt(effectiveMessage),
+                normalizedPrompt = normalizedPrompt,
                 isBrandNewSession = isOptimisticDraft || isOptimisticLocalDraftId(targetCascadeId),
                 step = optimisticStep,
                 expiresAtEpochMs = nowMs + expiryMs,
@@ -1721,6 +1837,7 @@ public class CascadeChatDomainStore(
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
         }
 
+        val attemptingOnlineNow = client != null && isDeviceNetworkReachable
         var currentOutboxEntry = DurableOutboxEntry(
             id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
             cascadeId = targetCascadeId,
@@ -1745,6 +1862,9 @@ public class CascadeChatDomainStore(
             mode = mode,
             isModelAlias = isModelAlias,
             knownStepCount = knownStepCount,
+            clientMessageId = clientMessageId,
+            baselineMaxStepIndex = baselineMaxStepIndex,
+            wasDispatchedOnline = attemptingOnlineNow,
         )
         if (client == null || !isDeviceNetworkReachable) {
             val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
@@ -1865,6 +1985,7 @@ public class CascadeChatDomainStore(
                         instanceUuidOverride = instanceUuidOverride,
                         isModelAlias = isModelAlias,
                         deliveryStrategy = deliveryStrategy,
+                        clientMessageId = currentOutboxEntry.clientMessageId,
                     )
                 } finally {
                     delayedStreamJob?.cancel()
@@ -1957,6 +2078,26 @@ public class CascadeChatDomainStore(
             throw e
         } catch (e: Throwable) {
             preSendPersistJob.join()
+            if (!didCallStartCascade &&
+                targetCascadeId.isNotEmpty() &&
+                !isOptimisticLocalDraftId(targetCascadeId) &&
+                hasConfirmedMatchingUserInput(
+                    cascadeId = targetCascadeId,
+                    baselineMaxStepIndex = baselineMaxStepIndex,
+                    normalizedPrompt = normalizedPrompt,
+                )
+            ) {
+                projectionStorage.removeOutbox(currentOutboxEntry.id)
+                markStepQueued(targetCascadeId, nextStepIndex, queued = false)
+                refreshOutboxCount()
+                _state.update { prev ->
+                    prev.copy(
+                        stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) null else prev.stepLoadErrorText,
+                        lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
+                    )
+                }
+                return@coroutineScope SendMessageOutcome(targetCascadeId, dispatchedLive = true, queuedInOutbox = false)
+            }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isOffline = if (isCloud && isDeviceNetworkReachable) {
                 false
@@ -2503,20 +2644,66 @@ public class CascadeChatDomainStore(
                     }
                 }
                 if (!directCloudAtomicSent) {
-                    activeClient.sendUserCascadeMessage(
-                        cascadeId = targetCascadeId,
-                        message = entry.messageText,
-                        attachments = entry.attachments,
-                        modelId = effectiveModelId,
-                        effort = effectiveEffort,
-                        mode = effectiveMode,
-                        agentPersona = entry.agentPersona,
-                        isCloud = entry.isCloud,
-                        permissionPreset = entry.permissionPreset,
-                        instanceUuidOverride = entry.instanceUuidOverride,
-                        isModelAlias = effectiveIsAlias,
-                        deliveryStrategy = entry.deliveryStrategy,
-                    )
+                    val entryBaseline = entry.baselineMaxStepIndex
+                    val entryPromptNorm = normalizeOptimisticPrompt(entry.messageText)
+                    var alreadyCommittedOnServer = !needsStartCascade &&
+                        entryBaseline != null &&
+                        targetCascadeId.isNotBlank() &&
+                        !isOptimisticLocalDraftId(targetCascadeId) &&
+                        hasConfirmedMatchingUserInput(
+                            cascadeId = targetCascadeId,
+                            baselineMaxStepIndex = entryBaseline,
+                            normalizedPrompt = entryPromptNorm,
+                        )
+                    if (!alreadyCommittedOnServer &&
+                        !needsStartCascade &&
+                        entry.wasDispatchedOnline &&
+                        !entry.isCloud &&
+                        entryBaseline != null &&
+                        targetCascadeId.isNotBlank() &&
+                        !isOptimisticLocalDraftId(targetCascadeId) &&
+                        !activeClient.isBinaryProtobufStepsUnsupported(entry.instanceUuidOverride)
+                    ) {
+                        val probeSteps = runCatching {
+                            activeClient.fetchTrajectoryStepsProtobuf(
+                                cascadeId = targetCascadeId,
+                                startIndex = (entryBaseline + 1).coerceAtLeast(0),
+                                endIndex = maxOf((entry.stepIndex ?: entryBaseline) + 8, entryBaseline + 16),
+                                instanceUuidOverride = entry.instanceUuidOverride,
+                                allowCrossHostFailover = false,
+                                allowNonCriticalRepair = false,
+                                repairUnknownSteps = false,
+                            )
+                        }.getOrElse { probeErr ->
+                            if (probeErr is CancellationException) throw probeErr
+                            emptyList()
+                        }
+                        if (probeSteps.any { step ->
+                                step.stepIndex > entryBaseline &&
+                                    step.type == CortexStepType.USER_INPUT &&
+                                    optimisticPromptMatchesRemote(step.userInput, entryPromptNorm)
+                            }
+                        ) {
+                            alreadyCommittedOnServer = true
+                        }
+                    }
+                    if (!alreadyCommittedOnServer) {
+                        activeClient.sendUserCascadeMessage(
+                            cascadeId = targetCascadeId,
+                            message = entry.messageText,
+                            attachments = entry.attachments,
+                            modelId = effectiveModelId,
+                            effort = effectiveEffort,
+                            mode = effectiveMode,
+                            agentPersona = entry.agentPersona,
+                            isCloud = entry.isCloud,
+                            permissionPreset = entry.permissionPreset,
+                            instanceUuidOverride = entry.instanceUuidOverride,
+                            isModelAlias = effectiveIsAlias,
+                            deliveryStrategy = entry.deliveryStrategy,
+                            clientMessageId = entry.clientMessageId,
+                        )
+                    }
                 }
                 projectionStorage.removeOutbox(entry.id)
                 projectionStorage.removeFailedSend(targetCascadeId)
@@ -2601,6 +2788,7 @@ public class CascadeChatDomainStore(
         markdownCache.clear()
         syncedMarkersByCascadeId.value = emptyMap()
         pendingOptimisticTurnsByCascadeId.value = emptyMap()
+        confirmedServerStepsByCascadeId.value = emptyMap()
         if (clearPersistedDrafts) {
             if (!isVerificationMode) {
                 preferencesStore.putString(KEY_COMPOSER_DRAFTS, null)
@@ -2623,6 +2811,7 @@ public class CascadeChatDomainStore(
         preserveUnmatchedRecentSteers: Boolean = true,
         totalLengthHint: Int? = null,
         isSnapshotComplete: Boolean = true,
+        steerSourceSteps: List<CascadeStep>? = null,
     ): List<CascadeStep> {
         if (incoming.isEmpty()) return existing
         val canonicalIncoming = CascadeStep.canonicalizeSteps(incoming)
@@ -2648,7 +2837,8 @@ public class CascadeChatDomainStore(
         } else {
             canonicalIncoming
         }
-        val steeredExisting = existing.filter {
+        val steerSource = steerSourceSteps ?: existing
+        val steeredExisting = steerSource.filter {
             it.type == CortexStepType.USER_INPUT &&
                 it.deliveryStrategy == MessageDeliveryStrategy.NEXT_INVOCATION &&
                 !it.userInput.isNullOrBlank()
@@ -2672,7 +2862,7 @@ public class CascadeChatDomainStore(
         for (localSteer in steeredExisting) {
             val norm = normalizeOptimisticPrompt(localSteer.userInput)
             if (norm.isEmpty()) continue
-            val priorCount = existing.count {
+            val priorCount = steerSource.count {
                 it.type == CortexStepType.USER_INPUT &&
                     it.stepIndex < localSteer.stepIndex &&
                     normalizeOptimisticPrompt(it.userInput) == norm
@@ -2728,6 +2918,20 @@ public class CascadeChatDomainStore(
         putSteps(cascadeId, updated)
     }
 
+    private fun compactStepsForDisk(steps: List<CascadeStep>): List<CascadeStep> =
+        steps.map { step ->
+            if (step.isQueuedInOutbox || step.attachedMedia.isEmpty()) {
+                step
+            } else {
+                val compacted = step.attachedMedia.map { it.compactedForDiskCache() }
+                if (compacted == step.attachedMedia) step else step.copy(attachedMedia = compacted)
+            }
+        }
+
+    private suspend fun saveStepsToDisk(cascadeId: String, steps: List<CascadeStep>) {
+        projectionStorage.saveSteps(cascadeId, compactStepsForDisk(steps))
+    }
+
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
         val sanitized = CascadeStep.canonicalizeSteps(steps.map { it.sanitizingLegacyCorruptedMcpStep() })
         val pendingIndices = pendingOptimisticTurnsByCascadeId.value[cascadeId]
@@ -2764,6 +2968,15 @@ public class CascadeChatDomainStore(
             } else {
                 (prev - oldId) + (newId to (prev[newId].orEmpty() + migratedTurns))
             }
+        }
+        val migratedConfirmed = confirmedServerStepsByCascadeId.value[oldId]
+            ?.map { it.copy(cascadeId = newId) }
+        if (migratedConfirmed != null) {
+            confirmedServerStepsByCascadeId.update { prev ->
+                (prev - oldId) + (newId to migratedConfirmed)
+            }
+        } else {
+            confirmedServerStepsByCascadeId.update { it - oldId }
         }
         val oldMigrated = _state.value.stepsByCascadeId[oldId].orEmpty().map { it.copy(cascadeId = newId) }
         val existingNew = _state.value.stepsByCascadeId[newId].orEmpty()
@@ -2835,7 +3048,7 @@ public class CascadeChatDomainStore(
             persistDrafts(homeDraft = migratedHome, conversationDrafts = migratedDrafts)
         }
         if (finalSteps.isNotEmpty()) {
-            projectionStorage.saveSteps(newId, finalSteps)
+            saveStepsToDisk(newId, finalSteps)
         }
         if (oldId.isNotBlank() && oldId != newId) {
             projectionStorage.removeSteps(oldId)
@@ -2863,7 +3076,7 @@ public class CascadeChatDomainStore(
             }
         }
         putSteps(cascadeId, updated)
-        projectionStorage.saveSteps(cascadeId, updated)
+        saveStepsToDisk(cascadeId, updated)
     }
 
     private fun normalizeOptimisticPrompt(text: String?): String =
@@ -2893,8 +3106,12 @@ public class CascadeChatDomainStore(
         remoteSteps: List<CascadeStep>,
     ): List<CascadeStep> {
         if (remoteSteps.isEmpty() || cascadeId.isEmpty()) return remoteSteps
+        val mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous = _state.value.stepsByCascadeId[cascadeId].orEmpty(),
+            incoming = remoteSteps,
+        )
         val pendingList = pendingOptimisticTurnsByCascadeId.value[cascadeId].orEmpty()
-        if (pendingList.isEmpty()) return remoteSteps
+        if (pendingList.isEmpty()) return mediaPreservedRemoteSteps
 
         val nowMs = currentTimeMillis()
         val hasFailedSend = _state.value.lastFailedSendByCascadeId.containsKey(cascadeId)
@@ -2908,17 +3125,17 @@ public class CascadeChatDomainStore(
         }
         if (validPending.isEmpty()) {
             pendingOptimisticTurnsByCascadeId.update { it - cascadeId }
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         val consumedRemoteStepIndices = mutableSetOf<Int>()
         val steeredRemoteStepIndices = mutableSetOf<Int>()
-        val carriedMediaByRemoteStepIndex = mutableMapOf<Int, List<StepMediaAttachment>>()
+        val carriedLocalStepByRemoteStepIndex = mutableMapOf<Int, CascadeStep>()
         val remainingPending = mutableListOf<PendingOptimisticUserTurn>()
         for (turn in validPending) {
             val isSteerTurn = turn.step.deliveryStrategy.isSteer
             val isConfirmedOnServer = if (turn.baselineMaxStepIndex >= 0) {
-                val matchingUser = remoteSteps.firstOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.firstOrNull { remote ->
                     remote.stepIndex > turn.baselineMaxStepIndex &&
                         remote.type == CortexStepType.USER_INPUT &&
                         remote.stepIndex !in consumedRemoteStepIndices &&
@@ -2927,8 +3144,8 @@ public class CascadeChatDomainStore(
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
                     if (isSteerTurn) steeredRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else if (isSteerTurn) {
@@ -2936,26 +3153,26 @@ public class CascadeChatDomainStore(
                     // renderable steps past `baselineMaxStepIndex` before the next invocation.
                     false
                 } else {
-                    val remoteStartsAfterBaseline = (remoteSteps.firstOrNull()?.stepIndex ?: 0) > turn.baselineMaxStepIndex + 1
-                    val postSteps = remoteSteps.filter { it.stepIndex > turn.baselineMaxStepIndex }
+                    val remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.firstOrNull()?.stepIndex ?: 0) > turn.baselineMaxStepIndex + 1
+                    val postSteps = mediaPreservedRemoteSteps.filter { it.stepIndex > turn.baselineMaxStepIndex }
                     remoteStartsAfterBaseline && postSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
                 }
             } else if (turn.isBrandNewSession) {
-                val matchingUser = remoteSteps.firstOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.firstOrNull { remote ->
                     remote.type == CortexStepType.USER_INPUT && remote.stepIndex !in consumedRemoteStepIndices
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
                     if (isSteerTurn) steeredRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else {
-                    !isSteerTurn && remoteSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
+                    !isSteerTurn && mediaPreservedRemoteSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
                 }
             } else {
-                val matchingUser = remoteSteps.lastOrNull { remote ->
+                val matchingUser = mediaPreservedRemoteSteps.lastOrNull { remote ->
                     remote.type == CortexStepType.USER_INPUT &&
                         remote.stepIndex !in consumedRemoteStepIndices &&
                         optimisticPromptMatchesRemote(remote.userInput, turn.normalizedPrompt)
@@ -2963,8 +3180,8 @@ public class CascadeChatDomainStore(
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
                     if (isSteerTurn) steeredRemoteStepIndices.add(matchingUser.stepIndex)
-                    if (turn.step.attachedMedia.isNotEmpty()) {
-                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    if (turn.step.attachedMedia.isNotEmpty() || turn.step.attachedMentions.isNotEmpty()) {
+                        carriedLocalStepByRemoteStepIndex[matchingUser.stepIndex] = turn.step
                     }
                     true
                 } else {
@@ -2977,15 +3194,13 @@ public class CascadeChatDomainStore(
             }
         }
 
-        val enrichedRemoteSteps = if (carriedMediaByRemoteStepIndex.isEmpty()) {
-            remoteSteps
+        val enrichedRemoteSteps = if (carriedLocalStepByRemoteStepIndex.isEmpty()) {
+            mediaPreservedRemoteSteps
         } else {
-            remoteSteps.map { remote ->
-                val localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex]
-                if (localMedia != null) {
-                    remote.copy(
-                        attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote.attachedMedia, localMedia),
-                    )
+            mediaPreservedRemoteSteps.map { remote ->
+                val localStep = carriedLocalStepByRemoteStepIndex[remote.stepIndex]
+                if (localStep != null) {
+                    StepMediaAttachment.mergeUserStepAttachments(remote = remote, local = localStep)
                 } else {
                     remote
                 }
@@ -3087,10 +3302,15 @@ public class CascadeChatDomainStore(
 
     private fun isOnlineRequestTimeoutMessage(raw: String): Boolean {
         val lower = raw.lowercase()
+        if (lower.contains("connect timed out") || lower.contains("connection timed out")) {
+            return false
+        }
         return lower.contains("antigravity cloud timed out") ||
             lower.contains("the request timed out") ||
             lower.contains("request timeout") ||
-            lower.contains("deadline exceeded")
+            lower.contains("deadline exceeded") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout")
     }
 
     private fun isOnlineRequestTimeoutException(root: Throwable): Boolean {

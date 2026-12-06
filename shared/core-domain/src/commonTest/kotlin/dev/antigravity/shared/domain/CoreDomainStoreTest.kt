@@ -9068,6 +9068,320 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testMultiPhotoOptimisticTurnPreservesBothImagesAcrossSyncAndCompactsDiskCache() = runTest {
+        val storage = InMemoryProjectionStorage()
+        val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+        val cid = "cas-photo-persist"
+        val p1 = dev.antigravity.shared.model.ComposerAttachmentChip(
+            id = "p1",
+            kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+            label = "photo-1.jpg",
+            targetUri = "attachment://photo/p1/photo-1.jpg",
+            mimeType = "image/jpeg",
+            inlinePayload = "iVBORw0KGgo=",
+        )
+        val p2 = dev.antigravity.shared.model.ComposerAttachmentChip(
+            id = "p2",
+            kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+            label = "photo-2.jpg",
+            targetUri = "attachment://photo/p2/photo-2.jpg",
+            mimeType = "image/jpeg",
+            inlinePayload = "R0lGODlh",
+        )
+
+        chatStore.sendMessage(
+            client = null,
+            cascadeId = cid,
+            message = "Analyze disconnect cause",
+            attachments = listOf(p1, p2),
+            isDeviceNetworkReachable = false,
+            isVerificationMode = false,
+        )
+        val initialUser = chatStore.state.value.stepsByCascadeId[cid]?.firstOrNull()
+        assertNotNull(initialUser)
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), initialUser.attachedMedia.map { it.label })
+
+        val remoteTurn1 = listOf(
+            CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.CHECKPOINT, status = CortexStepStatus.DONE),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Analyze disconnect cause",
+                attachedMentions = emptyList(),
+                attachedMedia = emptyList(),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Investigating..."),
+            ),
+        )
+        chatStore.applyLiveSteps(cid, remoteTurn1)
+        val afterFirstSync = chatStore.state.value.stepsByCascadeId[cid].orEmpty().first { it.type == CortexStepType.USER_INPUT }
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), afterFirstSync.attachedMedia.map { it.label })
+        assertEquals(listOf("iVBORw0KGgo=", "R0lGODlh"), afterFirstSync.attachedMedia.map { it.inlineBase64Data })
+        assertTrue("photo-1.jpg" in afterFirstSync.attachedMentions && "photo-2.jpg" in afterFirstSync.attachedMentions)
+
+        // Subsequent remote snapshot after optimistic turn retires still retains both photos
+        chatStore.applyLiveSteps(cid, remoteTurn1)
+        val afterSecondSync = chatStore.state.value.stepsByCascadeId[cid].orEmpty().first { it.type == CortexStepType.USER_INPUT }
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), afterSecondSync.attachedMedia.map { it.label })
+
+        // Persist snapshot compacts huge inline payload on disk ONLY when fetchable remote URI + thumbnail exist
+        val hugeInline = "A".repeat(150_000)
+        val withRemoteUriAndThumb = listOf(
+            CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.CHECKPOINT, status = CortexStepStatus.DONE),
+            afterSecondSync.copy(
+                attachedMedia = listOf(
+                    dev.antigravity.shared.model.StepMediaAttachment(
+                        id = "m1",
+                        label = "photo-1.jpg",
+                        mimeType = "image/jpeg",
+                        inlineBase64Data = hugeInline,
+                        thumbnailBase64Data = "thumb1=",
+                        uri = "file:///Users/dev/.gemini/brain/cas-photo-persist/.user_uploaded/photo-1.jpg",
+                    ),
+                    dev.antigravity.shared.model.StepMediaAttachment(
+                        id = "m2",
+                        label = "photo-2.jpg",
+                        mimeType = "image/jpeg",
+                        inlineBase64Data = "R0lGODlh",
+                        thumbnailBase64Data = null,
+                        uri = null,
+                    ),
+                ),
+            ),
+        )
+        chatStore.applyLiveSteps(cid, withRemoteUriAndThumb)
+        chatStore.persistLiveStepsSnapshot(cid, withRemoteUriAndThumb)
+        val saved = storage.loadSteps(cid).first { it.type == CortexStepType.USER_INPUT }
+        assertNull(saved.attachedMedia[0].inlineBase64Data, "Large inline data with remote URI + thumbnail should compact on disk")
+        assertEquals("thumb1=", saved.attachedMedia[0].thumbnailBase64Data)
+        assertEquals("R0lGODlh", saved.attachedMedia[1].inlineBase64Data, "Attachment without remote URI must keep inline data on disk")
+    }
+
+    @Test
+    fun testDuplicateMessagePreventionAcross504TimeoutOutboxProbeAndSparseLiveStream() = runTest {
+        withContext(Dispatchers.Default) {
+            fun varint(v: Int): ByteArray {
+                var n = v.toUInt()
+                val out = mutableListOf<Byte>()
+                while (n > 0x7Fu) {
+                    out.add(((n and 0x7Fu) or 0x80u).toByte())
+                    n = n shr 7
+                }
+                out.add((n and 0x7Fu).toByte())
+                return out.toByteArray()
+            }
+            fun lenField(fieldNum: Int, payload: ByteArray): ByteArray =
+                varint((fieldNum shl 3) or 2) + varint(payload.size) + payload
+            fun varintField(fieldNum: Int, value: Int): ByteArray =
+                varint((fieldNum shl 3) or 0) + varint(value)
+            fun makeUserStepProto(text: String): ByteArray {
+                val uBytes = lenField(1, text.encodeToByteArray())
+                return varintField(1, 14) + varintField(4, 3) + lenField(19, uBytes)
+            }
+
+            val cid = "srv-dedup-local-1"
+            val mutex = Mutex()
+            var sendMode = "timeout504"
+            val recordedSendBodies = mutableListOf<String>()
+            var probeProtoSteps: List<ByteArray> = emptyList()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyBytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val payload = mutex.withLock { probeProtoSteps }
+                            .fold(ByteArray(0)) { acc, stepBytes -> acc + lenField(1, stepBytes) }
+                        respond(
+                            content = payload,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                        )
+                    }
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        val modeNow = mutex.withLock {
+                            recordedSendBodies.add(bodyBytes.decodeToString())
+                            sendMode
+                        }
+                        when (modeNow) {
+                            "timeout504" -> respond(
+                                content = "ProxyCommand/SendUserCascadeMessage timed out",
+                                status = HttpStatusCode.GatewayTimeout,
+                            )
+                            "transportDrop" -> throw RuntimeException("Software caused connection abort")
+                            else -> respond(
+                                content = "{}",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42100",
+                csrfToken = "test-csrf",
+                hostName = "demo-mac",
+                startSummaryStream = false,
+            )
+
+            // Seed confirmed server steps [0, 1]
+            val step0 = CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Initial question")
+            val step1 = CascadeStep(cid, 1, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload(response = "Initial reply"))
+            coordinator.chatStore.applyLiveSteps(cid, listOf(step0, step1))
+
+            // 1. 504 "ProxyCommand/SendUserCascadeMessage timed out" must NOT queue in Outbox / auto-replay
+            val timeoutOutcome = coordinator.sendMessage(
+                cascadeId = cid,
+                message = "How to test these features",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                isCloud = false,
+            )
+            assertFalse(timeoutOutcome.dispatchedLive)
+            assertFalse(timeoutOutcome.queuedInOutbox, "504 ProxyCommand timeout must NOT queue in Outbox for silent auto-replay")
+            assertEquals(0, storage.loadPendingOutbox().size)
+            assertNotNull(coordinator.chatState.value.lastFailedSendByCascadeId[cid])
+
+            // 2. confirmedServerSteps must exclude unconfirmed optimistic step 2, and sparse PROD_UI
+            //    live snapshot [0, 1, 3 (Thought), 4 (real USER_INPUT)] must retire optimistic turn with 0 duplicates
+            assertEquals(
+                listOf(0, 1),
+                coordinator.chatStore.confirmedServerSteps(cid).map { it.stepIndex },
+                "confirmedServerSteps must never include unconfirmed local optimistic turns",
+            )
+            val sparseSnapshot = listOf(
+                step0,
+                step1,
+                CascadeStep(
+                    cid,
+                    3,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "", thinking = "Evaluating test cases", thinkingDurationSeconds = 16.0),
+                ),
+                CascadeStep(cid, 4, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "How to test these features"),
+            )
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = cid,
+                steps = sparseSnapshot,
+                totalLengthHint = 5,
+                isSnapshotComplete = false,
+            )
+            val stepsAfterSparse = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+            assertEquals(
+                1,
+                stepsAfterSparse.count { it.type == CortexStepType.USER_INPUT && it.userInput == "How to test these features" },
+                "Sparse PROD_UI live update must not leave a duplicate optimistic user bubble",
+            )
+
+            // 3. Outbox replay probes server tail for online-dispatched transport drops and skips re-sending
+            //    if the prompt already committed past baselineMaxStepIndex
+            mutex.withLock {
+                recordedSendBodies.clear()
+                sendMode = "transportDrop"
+            }
+            val probeDropOutcome = coordinator.sendMessage(
+                cascadeId = cid,
+                message = "Probe dedup prompt",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                isCloud = false,
+            )
+            assertTrue(probeDropOutcome.queuedInOutbox)
+            assertEquals(1, storage.loadPendingOutbox().size)
+            val queuedProbeEntry = storage.loadPendingOutbox().single()
+            assertTrue(queuedProbeEntry.wasDispatchedOnline)
+            assertEquals(4, queuedProbeEntry.baselineMaxStepIndex)
+            assertFalse(queuedProbeEntry.clientMessageId.isNullOrBlank())
+
+            mutex.withLock {
+                sendMode = "ok"
+                // Server already committed the user prompt at index 5 (baseline + 1)
+                probeProtoSteps = listOf(makeUserStepProto("Probe dedup prompt"))
+            }
+            val replayedDedup = coordinator.replayPendingOutbox()
+            assertEquals(1, replayedDedup.replayedCount)
+            assertEquals(0, storage.loadPendingOutbox().size)
+            assertEquals(
+                1,
+                mutex.withLock { recordedSendBodies.size },
+                "Outbox replay must skip SendUserCascadeMessage when server tail probe confirms prompt already committed",
+            )
+
+            // 4. When server probe confirms prompt was NOT committed, replay re-sends using the SAME stable clientMessageId
+            mutex.withLock {
+                recordedSendBodies.clear()
+                probeProtoSteps = emptyList()
+                sendMode = "transportDrop"
+            }
+            val replayDropOutcome = coordinator.sendMessage(
+                cascadeId = cid,
+                message = "Replay stable id prompt",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                isCloud = false,
+            )
+            assertTrue(replayDropOutcome.queuedInOutbox)
+            val savedReplayEntry = storage.loadPendingOutbox().single()
+            val expectedClientMsgId = savedReplayEntry.clientMessageId
+            assertNotNull(expectedClientMsgId)
+
+            mutex.withLock { sendMode = "ok" }
+            val replayedReal = coordinator.replayPendingOutbox()
+            assertEquals(1, replayedReal.replayedCount)
+            assertEquals(0, storage.loadPendingOutbox().size)
+            val sentForReplay = mutex.withLock { recordedSendBodies.toList() }
+            assertEquals(2, sentForReplay.size, "Initial failed attempt + 1 replay attempt expected")
+            assertTrue(
+                sentForReplay[0].contains(""""clientMessageId":"$expectedClientMsgId""""),
+                "Initial SendUserCascadeMessage payload must carry generated clientMessageId",
+            )
+            assertTrue(
+                sentForReplay[1].contains(""""clientMessageId":"$expectedClientMsgId""""),
+                "Outbox replay must reuse the exact persisted clientMessageId for server-side idempotency",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testWeakNetworkSummaryStreamDegradesToHttpShortPollingAndSoftOfflineAbsorbsTransientBlip() = runTest {
         withContext(Dispatchers.Default) {
             val hostUuid = "uuid-weak-net-fallback-1"

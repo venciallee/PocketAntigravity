@@ -232,9 +232,59 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
     func disconnectAndClearCredentials() async {
         disconnectCount += 1
     }
+
+    private(set) var resolveEmbedCalls: [(uri: String, cascadeId: String?)] = []
+    var stubbedEmbedResource: ResolvedEmbedResource?
+
+    func setStubbedEmbedResource(_ resource: ResolvedEmbedResource?) {
+        stubbedEmbedResource = resource
+    }
+
+    func resolveEmbedResource(uri: String, cascadeId: String?) async -> ResolvedEmbedResource? {
+        resolveEmbedCalls.append((uri: uri, cascadeId: cascadeId))
+        return stubbedEmbedResource
+    }
 }
 
 final class KmpEnginePortTests: XCTestCase {
+
+    @MainActor
+    func testResolveEmbedResourceDelegatesToInjectedKmpEngineAndCachesResult() async throws {
+        let engine = RecordingKmpEngineDouble()
+        let expectedBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let targetUri = "file:///Users/dev/.gemini/brain/cas-kmp-img/.user_uploaded/photo-1.png"
+        await engine.setStubbedEmbedResource(
+            ResolvedEmbedResource(
+                uri: targetUri,
+                normalizedPath: "/Users/dev/.gemini/brain/cas-kmp-img/.user_uploaded/photo-1.png",
+                mimeType: "image/png",
+                textContent: nil,
+                binaryData: expectedBytes,
+                source: .remoteHost
+            )
+        )
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18787",
+            csrfToken: "csrf-kmp-embed",
+            hostName: "KMP-MacBook"
+        )
+        XCTAssertTrue(connected)
+        store.activeCascadeId = "cas-kmp-img"
+
+        let first = await store.resolveEmbedResource(uri: targetUri)
+        XCTAssertEqual(first?.binaryData, expectedBytes)
+        XCTAssertEqual(first?.mimeType, "image/png")
+        let callsAfterFirst = await engine.resolveEmbedCalls
+        XCTAssertEqual(callsAfterFirst.count, 1)
+        XCTAssertEqual(callsAfterFirst.first?.cascadeId, "cas-kmp-img")
+
+        // Second lookup hits in-memory cache without re-invoking KMP engine
+        let second = await store.resolveEmbedResource(uri: targetUri)
+        XCTAssertEqual(second?.binaryData, expectedBytes)
+        let callsAfterSecond = await engine.resolveEmbedCalls
+        XCTAssertEqual(callsAfterSecond.count, 1)
+    }
 
     @MainActor
     func testSessionStoreDelegatesCoreFlowsToInjectedKmpEngine() async throws {
@@ -4064,6 +4114,132 @@ final class KmpEnginePortTests: XCTestCase {
         }
         XCTAssertFalse(store.isSyncingLatestSteps)
     }
+
+    @MainActor
+    func testSendCurrentDraftWithKmpEngineDoesNotDoubleDispatchOnConcurrentOutboxReplay() async throws {
+        let host = RemoteHostInstance(
+            instanceId: "inst-kmp-single-outbox",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-kmp-single-outbox")!,
+            isOnline: true
+        )
+        let cid = "srv-conv-single-dispatch"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pocket-agy-single-outbox-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let slowEngine = SlowInFlightSendKmpEngineDouble()
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            kmpEngine: slowEngine,
+            createInitialRPCClient: false
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeCascadeId = cid
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Test Session",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                branchName: "main",
+                status: .done,
+                stepCount: 2,
+                updatedAt: Date(),
+                isCloud: false,
+                originInstanceUuid: host.instanceId,
+                originHostName: host.hostname
+            )
+        ]
+        store.stepsByCascadeId[cid] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Initial"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Reply"))
+        ]
+
+        // 1. Trigger a live send that suspends mid-flight inside KMP `sendMessage`
+        store.composerDraftText = "How to verify this fix"
+        XCTAssertTrue(store.sendCurrentDraft())
+
+        // Wait until KMP `sendMessage` has actually entered its in-flight network suspension
+        for _ in 0..<60 {
+            if await slowEngine.inFlightCount == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let enteredInFlight = await slowEngine.inFlightCount
+        XCTAssertEqual(enteredInFlight, 1, "Expected KMP sendMessage to be actively in flight")
+
+        // 2. While the KMP send is still in flight, Swift outbox must stay empty AND concurrent
+        //    `replayPendingOutbox()` must NOT dispatch a second duplicate `sendMessage`!
+        let swiftOutboxDuringInFlight = await store.projectionStore.loadPendingOutbox()
+        XCTAssertTrue(
+            swiftOutboxDuringInFlight.isEmpty,
+            "Swift outbox_queue.json must not shadow an active online KMP sendMessage"
+        )
+        await store.replayPendingOutbox()
+
+        // 3. Complete the original in-flight KMP send and verify exactly 1 dispatch ever occurred
+        await slowEngine.releasePendingSends()
+        for _ in 0..<60 {
+            if await slowEngine.inFlightCount == 0 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let recorded = await slowEngine.recordedMessages
+        XCTAssertEqual(
+            recorded,
+            ["How to verify this fix"],
+            "Concurrent replayPendingOutbox during in-flight KMP send must never double-dispatch"
+        )
+    }
+}
+
+private actor SlowInFlightSendKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "SlowInFlightSendKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=SlowInFlightSendKmpEngineDouble" }
+    var recordedMessages: [String] = []
+    var inFlightCount: Int = 0
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func releasePendingSends() {
+        let pending = continuations
+        continuations.removeAll()
+        for cont in pending {
+            cont.resume()
+        }
+    }
+
+    func connectDirectLan(endpointURLString: String, csrfToken: String, certSHA256: String?, hostName: String, isRestoringSavedSession: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+    func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult { HostReachabilityProbeResult(latencyMs: 10) }
+    func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult { KmpFederatedSyncResult(workspaces: [], summaries: []) }
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        recordedMessages.append(message)
+        inFlightCount += 1
+        defer { inFlightCount -= 1 }
+        await withCheckedContinuation { cont in
+            continuations.append(cont)
+        }
+        return KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload { throw AntigravityRPCError.interactionRejected }
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+    func fetchUserDisplayName() async -> String? { nil }
+    func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
+    func resolveGitHubPullRequests(_ pullRequests: [GitHubPullRequestInfo], forceRefresh: Bool) async -> [GitHubPullRequestInfo] { [] }
+    nonisolated func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
 
     @MainActor
     func testOptimisticDraftAsyncSendNotHijackedBySwitchingActiveCascadeWhileMigratedDraftUpgrades() async throws {

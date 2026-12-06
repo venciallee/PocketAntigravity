@@ -1447,4 +1447,127 @@ class CoreProtocolParityTest {
             kinds,
         )
     }
+
+    @Test
+    fun testUserInputMediaResilienceAndStrictOneToOneSyncPreservation() {
+        // 1. JSON decoder: userInput.media (displayName + sourceUri + omitted mimeType) AND userInput.images
+        val stepJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepIndex", kotlinx.serialization.json.JsonPrimitive(0))
+            put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_USER_INPUT"))
+            put("status", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_STATUS_DONE"))
+            put("userInput", kotlinx.serialization.json.buildJsonObject {
+                put("userResponse", kotlinx.serialization.json.JsonPrimitive("Inspect screenshots"))
+                put("media", kotlinx.serialization.json.buildJsonArray {
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("inlineData", kotlinx.serialization.json.JsonPrimitive("iVBORw0KGgo="))
+                        put("displayName", kotlinx.serialization.json.JsonPrimitive("photo-1.png"))
+                        put("sourceUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/.gemini/brain/cas-media/.user_uploaded/photo-1.png"))
+                    })
+                })
+                put("images", kotlinx.serialization.json.buildJsonArray {
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("base64Data", kotlinx.serialization.json.JsonPrimitive("R0lGODlh"))
+                        put("caption", kotlinx.serialization.json.JsonPrimitive("photo-2.gif"))
+                    })
+                })
+            })
+        }
+        val decodedJson = JsonStepAndSummaryDecoder.decodeJsonStep(stepJson, "cas-media", 0)
+        assertNotNull(decodedJson)
+        assertEquals(2, decodedJson.attachedMedia.size)
+        assertEquals("photo-1.png", decodedJson.attachedMedia[0].label)
+        assertEquals("image/png", decodedJson.attachedMedia[0].mimeType)
+        assertEquals("file:///Users/dev/.gemini/brain/cas-media/.user_uploaded/photo-1.png", decodedJson.attachedMedia[0].uri)
+        assertEquals("photo-2.gif", decodedJson.attachedMedia[1].label)
+        assertEquals("image/gif", decodedJson.attachedMedia[1].mimeType)
+        assertEquals("R0lGODlh", decodedJson.attachedMedia[1].inlineBase64Data)
+
+        // 2. Protobuf decoder: field 5 ImageData (omitted mime), field 6 Media (>40 ext + URI-inferred mime), field 9 Media (PNG magic bytes)
+        fun pbTag(field: Int, wire: Int): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or wire.toULong()))
+        fun pbVarint(field: Int, value: ULong): ByteArray =
+            pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value)
+        fun pbLd(field: Int, payload: ByteArray): ByteArray =
+            pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val imageField5NoMime = pbLd(1, "iVBORw0KGgo=".encodeToByteArray()) +
+            pbLd(3, "photo-1.png".encodeToByteArray()) +
+            pbVarint(45, 1UL)
+        val mediaField6ExtAndUriOnly = pbLd(5, "file:///Users/dev/.gemini/brain/cas-proto/.user_uploaded/photo-2.png".encodeToByteArray()) +
+            pbLd(9, "photo-2.png".encodeToByteArray()) +
+            pbVarint(55, 1UL)
+        val mediaField9BinaryMagicNoMime = pbLd(2, pngBytes) +
+            pbLd(4, "photo-3.png".encodeToByteArray())
+        val userInputMsg = pbLd(2, "Inspect proto shots".encodeToByteArray()) +
+            pbLd(5, imageField5NoMime) +
+            pbLd(6, mediaField6ExtAndUriOnly) +
+            pbLd(9, mediaField9BinaryMagicNoMime)
+        val protoStepBytes = pbVarint(1, 14UL) + pbVarint(4, 3UL) + pbLd(19, userInputMsg)
+        val decodedProto = ProtobufStepCodec.decodeStepsResponse(pbLd(1, protoStepBytes), cascadeId = "cas-proto-media")
+        assertEquals(1, decodedProto.size)
+        val protoMedia = decodedProto.first().attachedMedia
+        assertEquals(3, protoMedia.size)
+        assertEquals(listOf("photo-1.png", "photo-2.png", "photo-3.png"), protoMedia.map { it.label })
+        assertEquals(listOf("image/png", "image/png", "image/png"), protoMedia.map { it.mimeType })
+        assertEquals("iVBORw0KGgo=", protoMedia[2].inlineBase64Data)
+
+        // 3. Strict 1-to-1 sync preservation:
+        //    (a) survives shifted stepIndex + partial server media (restoring nice label & keeping 2nd photo),
+        //    (b) does NOT bleed Turn 1's photos onto Turn 2 with identical text ("Check again").
+        val localTurn1 = CascadeStep(
+            cascadeId = "cas-sync",
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Check again",
+            attachedMentions = listOf("photo-1.jpg", "photo-2.jpg"),
+            attachedMedia = listOf(
+                dev.antigravity.shared.model.StepMediaAttachment("p1", "photo-1.jpg", "image/jpeg", inlineBase64Data = "AAA="),
+                dev.antigravity.shared.model.StepMediaAttachment("p2", "photo-2.jpg", "image/jpeg", inlineBase64Data = "BBB="),
+            ),
+        )
+        val localTurn2NoPhotos = CascadeStep(
+            cascadeId = "cas-sync",
+            stepIndex = 2,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Check again",
+        )
+        val remoteShifted = listOf(
+            CascadeStep(cascadeId = "cas-sync", stepIndex = 0, type = CortexStepType.CHECKPOINT, status = CortexStepStatus.DONE),
+            CascadeStep(
+                cascadeId = "cas-sync",
+                stepIndex = 1,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Check again",
+                attachedMedia = listOf(
+                    dev.antigravity.shared.model.StepMediaAttachment(
+                        id = "srv-1",
+                        label = "image-1",
+                        mimeType = "image/jpeg",
+                        uri = "file:///Users/dev/.gemini/brain/cas-sync/media_1.jpg",
+                    ),
+                ),
+            ),
+            CascadeStep(
+                cascadeId = "cas-sync",
+                stepIndex = 3,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Check again",
+                attachedMedia = emptyList(),
+            ),
+        )
+        val preserved = dev.antigravity.shared.model.StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous = listOf(localTurn1, localTurn2NoPhotos),
+            incoming = remoteShifted,
+        )
+        assertEquals(2, preserved[1].attachedMedia.size, "Turn 1 must retain both photos even when server returned 1 partial generic item")
+        assertEquals(listOf("photo-1.jpg", "photo-2.jpg"), preserved[1].attachedMedia.map { it.label })
+        assertEquals("file:///Users/dev/.gemini/brain/cas-sync/media_1.jpg", preserved[1].attachedMedia[0].uri)
+        assertEquals(listOf("AAA=", "BBB="), preserved[1].attachedMedia.map { it.inlineBase64Data })
+        assertTrue(preserved[2].attachedMedia.isEmpty(), "Turn 2 with identical text must NOT inherit Turn 1's photos")
+    }
 }
