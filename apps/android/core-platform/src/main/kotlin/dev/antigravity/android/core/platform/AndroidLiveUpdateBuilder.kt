@@ -106,6 +106,7 @@ object AndroidLiveUpdateBuilder {
     private const val COLOR_WAITING: Int = 0xFFEBB365.toInt()
     private const val COLOR_DONE: Int = 0xFF57C88A.toInt()
     private const val COLOR_STALE: Int = 0xFF94A3B8.toInt()
+    private const val COLOR_ERROR: Int = 0xFFF07167.toInt()
     private const val COLOR_TRACK: Int = 0xFF2A3142.toInt()
 
     fun ensureChannels(context: Context) {
@@ -199,13 +200,14 @@ object AndroidLiveUpdateBuilder {
     ): Notification {
         ensureChannels(context)
         val spec = buildStatusAlertSpec(event = event, isChinese = isChinese)
-        val smallIcon = when {
-            spec.isApproval -> android.R.drawable.ic_dialog_alert
-            event.newStatus == CortexStepStatus.ERROR -> android.R.drawable.stat_notify_error
-            else -> android.R.drawable.stat_sys_download_done
+        val accentColor = when {
+            spec.isApproval -> COLOR_WAITING
+            event.newStatus == CortexStepStatus.ERROR -> COLOR_ERROR
+            else -> COLOR_DONE
         }
         val builder = NotificationCompat.Builder(context, spec.channelId)
-            .setSmallIcon(smallIcon)
+            .setSmallIcon(R.drawable.ic_stat_brand)
+            .setColor(accentColor)
             .setContentTitle(spec.title)
             .setContentText(spec.body)
             .setStyle(

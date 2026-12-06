@@ -350,6 +350,10 @@ class DesignSystemAndPlatformUnitTest {
             isChinese = false,
         )
         assertEquals(2, builtApproval.actions?.size ?: 0)
+        assertEquals(
+            dev.antigravity.android.core.platform.R.drawable.ic_stat_brand,
+            builtApproval.smallIcon?.resId,
+        )
         val builtDone = AndroidLiveUpdateBuilder.buildStatusAlertNotification(
             context = context,
             event = doneEvent,
