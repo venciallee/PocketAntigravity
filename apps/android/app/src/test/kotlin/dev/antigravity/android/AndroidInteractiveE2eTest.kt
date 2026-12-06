@@ -6024,9 +6024,21 @@ class AndroidInteractiveE2eTest {
             assertTrue("rule_mention" in firstPayload)
             assertTrue("conversation_mention" in firstPayload)
 
-            // 5. In an idle active Chat, send attachment-only message (empty text + `@README.md` chip)
-            coordinator.chatStore.setActiveCascade("cas-prev-local")
-            composeRule.waitForIdle()
+            // 5. Navigate via real Back + Sidebar UI to idle local Chat and send attachment-only message (empty text + `@README.md` chip)
+            fun openConversationViaSidebar(cascadeId: String) {
+                composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("conversation-row-$cascadeId").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("conversation-row-$cascadeId").performClick()
+                composeRule.waitForIdle()
+                assertEquals(cascadeId, coordinator.chatState.value.activeCascadeId)
+            }
+
+            openConversationViaSidebar("cas-prev-local")
             composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
             coordinator.chatStore.setDraftInputText("@README")
             composeRule.mainClock.advanceTimeBy(250L)
@@ -6044,12 +6056,14 @@ class AndroidInteractiveE2eTest {
             assertTrue("README.md" in attachOnlyPayload)
 
             // 6. Cloud conversation enforces strict Cloud guard on BOTH `/` and `@` (no /browser, no Plugins pill, no host files, 0 SearchWorkspaceFiles RPCs)
+            openConversationViaSidebar("v1/cloud-conv-1")
             val hitsBeforeCloud = searchHits.get()
-            coordinator.chatStore.setActiveCascade("v1/cloud-conv-1")
             coordinator.chatStore.setDraftInputText("/")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
             composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+            coordinator.chatStore.setDraftInputText("/br")
+            composeRule.waitForIdle()
             assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-browser").fetchSemanticsNodes().size)
 
             coordinator.chatStore.setDraftInputText("@")
@@ -6061,9 +6075,10 @@ class AndroidInteractiveE2eTest {
             assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
             assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
 
-            // 7. Unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules/Conversations/Plugins usable
+            // 7. Switching back to local conversation clears stale '@' draft, and unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules usable
             returnSearchUnimplemented.set(true)
-            coordinator.chatStore.setActiveCascade("cas-prev-local")
+            openConversationViaSidebar("cas-prev-local")
+            assertEquals("", coordinator.chatState.value.draftInputText)
             coordinator.chatStore.setDraftInputText("@")
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().isNotEmpty()
