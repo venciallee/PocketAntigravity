@@ -77,8 +77,8 @@ PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
     ("ue13c-dynamic-island-expanded", "Dynamic Island (Live Expanded)", "Real long-pressed Dynamic Island on Home Screen"),
     ("ue13b-live-update-notification", "Live Update (System Shade)", "Real Android notification shade Live Update"),
     ("ue14-rules-and-skills", "Rules, Skills & Plugins", "Token budget & project plugin toggles"),
-    ("ue15-settings", "Settings", "Hosts, appearance, themes, language & permissions"),
-    ("ue15-settings-light", "Settings (Light)", "Light mode settings & theme presets"),
+    ("ue15-settings", "Settings", "Hosts, appearance, language & permissions"),
+    ("ue15-settings-light", "Settings (Light)", "Light mode settings"),
 ]
 
 WATCH_SCREEN_CATALOG: list[tuple[str, str, str]] = [

@@ -229,7 +229,6 @@ class CoreModelParityTest {
             val prefs = AppAppearancePreferences(
                 layoutMode = InterfaceLayoutMode.COMPACT,
                 appearanceMode = mode,
-                theme = AppThemePreset.OBSIDIAN,
             )
             val encoded = json.encodeToString(AppAppearancePreferences.serializer(), prefs)
             val decoded = json.decodeFromString(AppAppearancePreferences.serializer(), encoded)
@@ -237,10 +236,10 @@ class CoreModelParityTest {
             assertEquals(mode, decoded.appearanceMode)
         }
 
-        // Decoding legacy payload without `appearanceMode` defaults cleanly to SYSTEM
+        // Decoding legacy payload without `appearanceMode` (and with removed `theme` key) defaults cleanly to SYSTEM
         val legacyDecoded = json.decodeFromString(
             AppAppearancePreferences.serializer(),
-            """{"layoutMode":"COMFORTABLE","theme":"OBSIDIAN"}""",
+            """{"layoutMode":"COMFORTABLE","theme":"NORD"}""",
         )
         assertEquals(AppAppearanceMode.SYSTEM, legacyDecoded.appearanceMode)
     }

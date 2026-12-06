@@ -39,8 +39,8 @@ import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentPermissionPreset
+import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppLanguage
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.ConversationSortField
@@ -995,8 +995,11 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("btn-scan-new-qr").assertIsDisplayed()
         composeRule.onNodeWithTag("settings-host-macbook-pro-local").assertIsDisplayed()
-        composeRule.onNodeWithTag("theme-preset-nord").performClick()
-        assertEquals(AppThemePreset.NORD, coordinator.settingsStore.state.value.appearance.theme)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-obsidian").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-nord").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-everforest_dark").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("appearance-mode-dark").performClick()
+        assertEquals(AppAppearanceMode.DARK, coordinator.settingsStore.state.value.appearance.appearanceMode)
 
         composeRule.onNodeWithTag("row-settings-language").performClick()
         composeRule.onNodeWithTag("language-option-zh_hans").performClick()

@@ -4,7 +4,6 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.AppLocalizationFormatter
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
@@ -167,7 +166,6 @@ class ExtendedDomainStoresTest {
         assertEquals(AgentPermissionPreset.TURBO, settings.state.value.activePermissionPreset)
         settings.updateAppearance {
             it.copy(
-                theme = AppThemePreset.OBSIDIAN,
                 appearanceMode = AppAppearanceMode.DARK,
                 useDynamicColor = true
             )
@@ -325,7 +323,6 @@ class ExtendedDomainStoresTest {
         // 2. Shared model localization helpers & dynamic status formatters
         assertEquals("设置", dev.antigravity.shared.model.PrimaryTab.SETTINGS.localizedTitle(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
         assertEquals("跟随系统", AppAppearanceMode.SYSTEM.localizedTitle(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
-        assertEquals("北欧", AppThemePreset.NORD.localizedTitle(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
         assertEquals("工作区", DiffCompareMode.WORKING_TREE.localizedTitle(AppLanguage.ZH_HANS))
         assertEquals("极速", AgentPermissionPreset.TURBO.localizedTitle(AppLanguage.ZH_HANS))
         assertEquals("运行中", dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS.localizedTitle(AppLanguage.ZH_HANS))

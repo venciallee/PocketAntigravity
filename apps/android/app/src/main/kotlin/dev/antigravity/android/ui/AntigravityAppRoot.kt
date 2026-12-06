@@ -80,7 +80,6 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.domain.EsddVerificationFixtures
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AppAppearanceMode
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
@@ -153,7 +152,6 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
-    themePresetOverride: AppThemePreset? = null,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
 ) {
@@ -183,7 +181,6 @@ fun AntigravityAppRoot(
     val focusManager = LocalFocusManager.current
 
     val appearance = settingsState.appearance
-    val resolvedPreset = themePresetOverride ?: appearance.theme
     val resolvedDark = darkThemeOverride ?: when (appearance.appearanceMode) {
         AppAppearanceMode.DARK -> true
         AppAppearanceMode.LIGHT -> false
@@ -707,7 +704,6 @@ fun AntigravityAppRoot(
     val latestCanSwipeOpen by rememberUpdatedState(canSwipeOpenDrawer)
 
     AntigravityTheme(
-        preset = resolvedPreset,
         darkTheme = resolvedDark,
         useDynamicColor = appearance.useDynamicColor,
         language = appearance.language,

@@ -606,20 +606,6 @@ public object InterfaceLayoutModeSerializer : ResilientEnumSerializer<InterfaceL
     fallbackProvider = { InterfaceLayoutMode.COMFORTABLE },
 )
 
-@Serializable(with = AppThemePresetSerializer::class)
-public enum class AppThemePreset(public val displayTitle: String) {
-    OBSIDIAN("Obsidian"),
-    NORD("Nord"),
-    EVERFOREST_DARK("Everforest"),
-    EVERFOREST_LIGHT("Everforest Light"),
-}
-
-public object AppThemePresetSerializer : ResilientEnumSerializer<AppThemePreset>(
-    serialName = "dev.antigravity.shared.model.AppThemePreset",
-    entriesProvider = { AppThemePreset.entries },
-    fallbackProvider = { AppThemePreset.OBSIDIAN },
-)
-
 @Serializable(with = AppAppearanceModeSerializer::class)
 public enum class AppAppearanceMode(public val displayTitle: String) {
     SYSTEM("System"),
@@ -742,7 +728,6 @@ public object MessageDeliveryStrategySerializer : ResilientEnumSerializer<Messag
 public data class AppAppearancePreferences(
     public val layoutMode: InterfaceLayoutMode = InterfaceLayoutMode.COMFORTABLE,
     public val appearanceMode: AppAppearanceMode = AppAppearanceMode.SYSTEM,
-    public val theme: AppThemePreset = AppThemePreset.OBSIDIAN,
     public val collapsedProjectIds: Set<String> = emptySet(),
     public val pinnedProjectIds: Set<String> = emptySet(),
     public val globalPermissionPreset: AgentPermissionPreset = AgentPermissionPreset.DEFAULT_POLICY,

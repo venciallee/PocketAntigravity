@@ -24,13 +24,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.antigravity.shared.model.AppThemePreset
 
 /**
  * Extended Antigravity semantic design tokens providing 1:1 color & status parity across
- * Matte OLED Obsidian, Nord, Everforest Dark, and Everforest Light presets in both Dark
- * and Light themes, while locking semantic status hues even when Material You Dynamic Color
- * is enabled on Android 12+.
+ * Matte OLED Obsidian Dark and Light themes, while locking semantic status hues even when
+ * Material You Dynamic Color is enabled on Android 12+.
  */
 @Immutable
 data class AntigravityExtendedColors(
@@ -238,145 +236,13 @@ object AntigravityDesignTokens {
         syntaxProperty = Color(0xFFA6294F),
     )
 
-    private val NordDark = ObsidianDark.copy(
-        canvasObsidian = Color(0xFF2E3440),
-        surfaceObsidian = Color(0xFF353C4A),
-        surfaceCard = Color(0xFF3B4252),
-        surfaceSheet = Color(0xFF363D4C),
-        surfacePill = Color(0xFF434C5E),
-        surfaceSubtleBox = Color(0xFF404859),
-        surfaceElevated = Color(0xFF434C5E),
-        surfaceSheetGroup = Color(0xFF434C5E),
-        surfacePopover = Color(0xFF4C566A),
-        surfaceActiveTab = Color(0xFF4C566A),
-        cardBorder = Color(0xFFD8DEE9).copy(alpha = 0.12f),
-        subtleDivider = Color(0xFFD8DEE9).copy(alpha = 0.09f),
-        accentPeriwinkle = Color(0xFF88C0D0),
-        accentSecondary = Color(0xFF81A1C1),
-        inkOnPrimaryCta = Color(0xFF2E3440),
-        inkOnAmberCta = Color(0xFF2E3440),
-        pillActiveBackground = Color(0xFFECEFF4),
-        pillActiveForeground = Color(0xFF2E3440),
-        inkReading = Color(0xFFECEFF4),
-        inkLabel = Color(0xFFD8DEE9),
-        inkSecondary = Color(0xFFA5B1C6),
-        inkMuted = Color(0xFF818DA3),
-        surfaceSelectionTint = Color(0xFF434C5E),
-        surfaceCodeBlock = Color(0xFF272C36),
-        surfaceInlineCode = Color(0xFF434C5E),
-        inkInlineCode = Color(0xFF8FBCBB),
-        ringTrack = Color(0xFF4C566A),
-        surfaceInput = Color(0xFF353C4A),
-        surfaceBadge = Color(0xFF434C5E),
-        accentCobaltCta = Color(0xFF43648E),
-    )
-
-    private val NordLight = ObsidianLight.copy(
-        canvasObsidian = Color(0xFFECEFF4),
-        surfaceObsidian = Color(0xFFE5E9F0),
-        surfaceCard = Color(0xFFF8FAFC),
-        surfaceSheet = Color(0xFFF1F4F9),
-        surfacePill = Color(0xFFD8DEE9),
-        surfaceSubtleBox = Color(0xFFE5E9F0),
-        surfaceElevated = Color(0xFFD8DEE9),
-        surfaceSheetGroup = Color(0xFFF8FAFC),
-        surfacePopover = Color(0xFFFFFFFF),
-        surfaceActiveTab = Color(0xFFD8DEE9),
-        accentPeriwinkle = Color(0xFF5E81AC),
-        accentSecondary = Color(0xFF4C6F99),
-        inkReading = Color(0xFF2E3440),
-        inkLabel = Color(0xFF3B4252),
-        inkSecondary = Color(0xFF4C566A),
-        inkMuted = Color(0xFF67748E),
-        surfaceSelectionTint = Color(0xFFDCE7F5),
-        surfaceCodeBlock = Color(0xFFE5E9F0),
-        surfaceInlineCode = Color(0xFFD8DEE9),
-        inkInlineCode = Color(0xFF3B5A82),
-        ringTrack = Color(0xFFC8D2E3),
-        surfaceInput = Color(0xFFFFFFFF),
-        surfaceBadge = Color(0xFFD8DEE9),
-        accentCobaltCta = Color(0xFF43648E),
-    )
-
-    private val EverforestDark = ObsidianDark.copy(
-        canvasObsidian = Color(0xFF272E33),
-        surfaceObsidian = Color(0xFF2B3339),
-        surfaceCard = Color(0xFF2E383C),
-        surfaceSheet = Color(0xFF2D353B),
-        surfacePill = Color(0xFF374145),
-        surfaceSubtleBox = Color(0xFF343F44),
-        surfaceElevated = Color(0xFF374145),
-        surfaceSheetGroup = Color(0xFF374145),
-        surfacePopover = Color(0xFF414B50),
-        surfaceActiveTab = Color(0xFF495156),
-        cardBorder = Color(0xFFD3C6AA).copy(alpha = 0.12f),
-        subtleDivider = Color(0xFFD3C6AA).copy(alpha = 0.09f),
-        accentPeriwinkle = Color(0xFFA7C080),
-        accentSecondary = Color(0xFF83C092),
-        inkOnPrimaryCta = Color(0xFF232A2E),
-        inkOnAmberCta = Color(0xFF232A2E),
-        pillActiveBackground = Color(0xFFD3C6AA),
-        pillActiveForeground = Color(0xFF232A2E),
-        inkReading = Color(0xFFD3C6AA),
-        inkLabel = Color(0xFFC5B99E),
-        inkSecondary = Color(0xFF9DA9A0),
-        inkMuted = Color(0xFF859289),
-        surfaceSelectionTint = Color(0xFF3C4841),
-        surfaceCodeBlock = Color(0xFF232A2E),
-        surfaceInlineCode = Color(0xFF374145),
-        inkInlineCode = Color(0xFFA7C080),
-        ringTrack = Color(0xFF495156),
-        surfaceInput = Color(0xFF2B3339),
-        surfaceBadge = Color(0xFF374145),
-        accentCobaltCta = Color(0xFF3A7D5C),
-    )
-
-    private val EverforestLight = ObsidianLight.copy(
-        canvasObsidian = Color(0xFFFDF6E3),
-        surfaceObsidian = Color(0xFFF4F0D9),
-        surfaceCard = Color(0xFFFFFBEF),
-        surfaceSheet = Color(0xFFF8F4E2),
-        surfacePill = Color(0xFFEDE8D0),
-        surfaceSubtleBox = Color(0xFFF3EED9),
-        surfaceElevated = Color(0xFFEAE4CA),
-        surfaceSheetGroup = Color(0xFFFFFBEF),
-        surfacePopover = Color(0xFFFFFDF5),
-        surfaceActiveTab = Color(0xFFE5DFC5),
-        cardBorder = Color(0xFF5C6A72).copy(alpha = 0.14f),
-        subtleDivider = Color(0xFF5C6A72).copy(alpha = 0.10f),
-        accentPeriwinkle = Color(0xFF3A94C5),
-        accentSecondary = Color(0xFF35A77C),
-        inkOnPrimaryCta = Color(0xFFFFFFFF),
-        inkOnAmberCta = Color(0xFFFFFFFF),
-        pillActiveBackground = Color(0xFF4A5860),
-        pillActiveForeground = Color(0xFFFFFBEF),
-        inkReading = Color(0xFF47545B),
-        inkLabel = Color(0xFF5C6A72),
-        inkSecondary = Color(0xFF708089),
-        inkMuted = Color(0xFF829181),
-        surfaceSelectionTint = Color(0xFFE6EFE8),
-        surfaceCodeBlock = Color(0xFFF2ECE0),
-        surfaceInlineCode = Color(0xFFEAE4CA),
-        inkInlineCode = Color(0xFF2D6E94),
-        ringTrack = Color(0xFFDCD6BE),
-        surfaceInput = Color(0xFFFFFBEF),
-        surfaceBadge = Color(0xFFEAE4CA),
-        accentCobaltCta = Color(0xFF2D6E94),
-    )
-
     fun extendedColors(
-        preset: AppThemePreset = AppThemePreset.OBSIDIAN,
         darkTheme: Boolean = true,
-    ): AntigravityExtendedColors = when (preset) {
-        AppThemePreset.OBSIDIAN -> if (darkTheme) ObsidianDark else ObsidianLight
-        AppThemePreset.NORD -> if (darkTheme) NordDark else NordLight
-        AppThemePreset.EVERFOREST_DARK -> EverforestDark
-        AppThemePreset.EVERFOREST_LIGHT -> EverforestLight
-    }
+    ): AntigravityExtendedColors = if (darkTheme) ObsidianDark else ObsidianLight
 }
 
 val LocalAntigravityColors = staticCompositionLocalOf {
-    AntigravityDesignTokens.extendedColors(preset = AppThemePreset.OBSIDIAN, darkTheme = true)
+    AntigravityDesignTokens.extendedColors(darkTheme = true)
 }
 
 val MaterialTheme.antigravityColors: AntigravityExtendedColors
@@ -547,28 +413,18 @@ private fun AntigravityExtendedColors.toMaterialColorScheme(): ColorScheme = if 
 
 @Composable
 fun AntigravityTheme(
-    preset: AppThemePreset = AppThemePreset.OBSIDIAN,
     darkTheme: Boolean = isSystemInDarkTheme(),
     useDynamicColor: Boolean = false,
     language: dev.antigravity.shared.model.AppLanguage = dev.antigravity.shared.model.AppLanguage.ENGLISH,
     content: @Composable () -> Unit,
 ) {
-    val resolvedDark = when (preset) {
-        AppThemePreset.EVERFOREST_DARK -> true
-        AppThemePreset.EVERFOREST_LIGHT -> false
-        AppThemePreset.OBSIDIAN, AppThemePreset.NORD -> darkTheme
-    }
-
-    val extendedColors = AntigravityDesignTokens.extendedColors(
-        preset = preset,
-        darkTheme = resolvedDark,
-    )
+    val extendedColors = AntigravityDesignTokens.extendedColors(darkTheme = darkTheme)
 
     val designProfile = AntigravityDesignProfile.forSdkInt()
 
     val colorScheme = if (useDynamicColor && designProfile.supportsDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val context = LocalContext.current
-        val dynamicScheme = if (resolvedDark) {
+        val dynamicScheme = if (darkTheme) {
             dynamicDarkColorScheme(context)
         } else {
             dynamicLightColorScheme(context)

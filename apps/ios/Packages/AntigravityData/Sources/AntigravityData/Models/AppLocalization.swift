@@ -182,17 +182,6 @@ public extension AppAppearanceMode {
     }
 }
 
-public extension AppThemePreset {
-    func localizedTitle(for language: AppLanguage) -> String {
-        switch self {
-        case .obsidian: return language.t("Obsidian", "曜石")
-        case .nord: return language.t("Nord", "北欧")
-        case .everforestDark: return language.t("Everforest", "森雾")
-        case .everforestLight: return language.t("Everforest Light", "森雾浅")
-        }
-    }
-}
-
 public extension InterfaceLayoutMode {
     func localizedTitle(for language: AppLanguage) -> String {
         switch self {

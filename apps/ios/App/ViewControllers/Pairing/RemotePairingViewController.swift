@@ -683,7 +683,6 @@ public struct RemotePairingViewController: View {
 
     private var appearanceModeCard: some View {
         let currentMode = store.appearancePreferences.appearanceMode
-        let currentTheme = store.appearancePreferences.theme
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "circle.lefthalf.filled")
@@ -740,45 +739,6 @@ public struct RemotePairingViewController: View {
                     .accessibilityValue(isSelected ? "selected" : "unselected")
                 }
             }
-
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
-
-            // Theme Swatch Row (`Obsidian`, `Nord`, `Everforest`)
-            HStack(spacing: 10) {
-                Text(lang.t("Theme", "主题"))
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.textPrimary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 8)
-                HStack(spacing: 12) {
-                    themeSwatchButton(
-                        preset: .obsidian,
-                        idKey: "obsidian",
-                        label: AppThemePreset.obsidian.localizedTitle(for: lang),
-                        darkHalf: Color(red: 0.08, green: 0.08, blue: 0.10),
-                        accentHalf: Color(red: 0.55, green: 0.72, blue: 1.0),
-                        isSelected: currentTheme == .obsidian
-                    )
-                    themeSwatchButton(
-                        preset: .nord,
-                        idKey: "nord",
-                        label: AppThemePreset.nord.localizedTitle(for: lang),
-                        darkHalf: Color(red: 0.18, green: 0.20, blue: 0.25),
-                        accentHalf: Color(red: 0.53, green: 0.75, blue: 0.82),
-                        isSelected: currentTheme == .nord
-                    )
-                    themeSwatchButton(
-                        preset: .everforestDark,
-                        idKey: "everforest",
-                        label: AppThemePreset.everforestDark.localizedTitle(for: lang),
-                        darkHalf: Color(red: 0.18, green: 0.21, blue: 0.23),
-                        accentHalf: Color(red: 0.65, green: 0.75, blue: 0.50),
-                        isSelected: currentTheme == .everforestDark || currentTheme == .everforestLight
-                    )
-                }
-            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -828,57 +788,6 @@ public struct RemotePairingViewController: View {
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
         }
-    }
-
-    private func themeSwatchButton(
-        preset: AppThemePreset,
-        idKey: String,
-        label: String,
-        darkHalf: Color,
-        accentHalf: Color,
-        isSelected: Bool
-    ) -> some View {
-        Button {
-            AntigravityHaptics.selection()
-            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
-                store.appearancePreferences.theme = preset
-                store.saveAppearancePreferences()
-            }
-        } label: {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle()
-                        .fill(darkHalf)
-                    GeometryReader { geo in
-                        Path { path in
-                            path.move(to: CGPoint(x: geo.size.width, y: 0))
-                            path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
-                            path.addLine(to: CGPoint(x: 0, y: geo.size.height))
-                            path.closeSubpath()
-                        }
-                        .fill(accentHalf)
-                    }
-                    .clipShape(Circle())
-                }
-                .frame(width: 28, height: 28)
-                .padding(3)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            isSelected ? AntigravityTheme.accentPeriwinkle : Color.clear,
-                            lineWidth: 2
-                        )
-                )
-
-                Text(label)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-        }
-        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
-        .accessibilityIdentifier("theme-preset-\(idKey)")
     }
 
     private var languageCard: some View {
