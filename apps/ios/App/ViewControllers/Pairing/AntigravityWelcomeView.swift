@@ -13,6 +13,7 @@ public struct AntigravityWelcomeView: View {
     public var onConnected: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
     @State private var isShowingConnectSheet: Bool = false
@@ -21,6 +22,9 @@ public struct AntigravityWelcomeView: View {
     @State private var isShowingQRScanner: Bool = false
     @State private var isShowingGoogleSignIn: Bool = false
     @State private var shouldClearGoogleCookiesOnSignIn: Bool = false
+    #if canImport(UIKit)
+    @State private var popGestureHandler = InteractivePopGestureHandler()
+    #endif
 
     public init(
         store: AntigravitySessionStore,
@@ -55,9 +59,12 @@ public struct AntigravityWelcomeView: View {
 
     public var body: some View {
         NavigationStack {
-            welcomeRootContent
-                .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $isShowingSettingsSheet) {
+            withInteractivePopGesture(
+                welcomeRootContent
+                    .toolbar(.hidden, for: .navigationBar)
+            )
+            .navigationDestination(isPresented: $isShowingSettingsSheet) {
+                withInteractivePopGesture(
                     RemotePairingViewController(
                         store: store,
                         onConnected: {
@@ -70,8 +77,27 @@ public struct AntigravityWelcomeView: View {
                     )
                     .toolbar(.hidden, for: .navigationBar)
                     .navigationBarBackButtonHidden(true)
-                }
+                )
+            }
         }
+    }
+
+    @ViewBuilder
+    private func withInteractivePopGesture<Content: View>(_ content: Content) -> some View {
+        #if canImport(UIKit)
+        content.antigravityInteractivePopGesture(
+            handler: popGestureHandler,
+            stackDepth: isShowingSettingsSheet ? 1 : 0,
+            allowsInteractivePop: isShowingSettingsSheet,
+            onPopFallback: {
+                withAnimation(AntigravityMotion.navigationPop(reduceMotion: reduceMotion)) {
+                    isShowingSettingsSheet = false
+                }
+            }
+        )
+        #else
+        content
+        #endif
     }
 
     private var welcomeRootContent: some View {
@@ -206,6 +232,7 @@ public struct AntigravityWelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("welcome-screen")
         .onChange(of: store.isConnectingToBackend) { _, connecting in
             if connecting && isShowingConnectSheet {

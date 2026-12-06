@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -76,6 +78,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -83,6 +86,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
@@ -98,6 +102,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -124,6 +130,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -135,6 +142,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -435,6 +443,11 @@ fun CascadeChatScreen(
     var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
     var pendingRevertStepIndex by remember(activeCascadeId) { mutableStateOf<Int?>(null) }
     var revertConversationOnlyPref by remember { mutableStateOf(false) }
+    var isHeaderMoreMenuExpanded by remember(activeCascadeId) { mutableStateOf(false) }
+    var isRenameDialogVisible by remember(activeCascadeId) { mutableStateOf(false) }
+    var renameDraftTitle by remember(activeCascadeId) { mutableStateOf("") }
+    val clipboardManager = LocalClipboardManager.current
+    val headerHaptics = LocalHapticFeedback.current
     LaunchedEffect(activeCascadeId) {
         voiceController.stopRecording()
     }
@@ -702,8 +715,9 @@ fun CascadeChatScreen(
         coordinator.workspaceStore.clearComposerChips()
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasObsidian),
         containerColor = colors.canvasObsidian,
@@ -848,20 +862,152 @@ fun CascadeChatScreen(
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenOverview,
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AntigravityDesignTokens.MinTouchTarget,
-                            minHeight = AntigravityDesignTokens.MinTouchTarget,
+                val hasPersistedConversation = activePendingDraft == null && activeCascadeId.isNotBlank()
+                val isPinned = activeSummary?.isPinned == true
+                val isArchived = activeSummary?.isArchived == true
+
+                Box {
+                    IconButton(
+                        onClick = { isHeaderMoreMenuExpanded = true },
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = AntigravityDesignTokens.MinTouchTarget,
+                                minHeight = AntigravityDesignTokens.MinTouchTarget,
+                            )
+                            .testTag("btn-chat-more"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = tr("More options", "更多操作"),
+                            tint = colors.inkReading,
                         )
-                        .testTag("btn-chat-overview"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = tr("Conversation overview", "会话概览"),
-                        tint = colors.inkReading,
-                    )
+                    }
+
+                    DropdownMenu(
+                        expanded = isHeaderMoreMenuExpanded,
+                        onDismissRequest = { isHeaderMoreMenuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("chat-more-menu"),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Conversation Overview", "对话概览"),
+                                    color = colors.inkReading,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Description,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                isHeaderMoreMenuExpanded = false
+                                onOpenOverview()
+                            },
+                            modifier = Modifier.testTag("chat-menu-overview"),
+                        )
+
+                        if (hasPersistedConversation) {
+                            HorizontalDivider(color = colors.subtleDivider)
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = tr("Rename", "重命名"),
+                                        color = colors.inkReading,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    isHeaderMoreMenuExpanded = false
+                                    renameDraftTitle = rawTitle
+                                    isRenameDialogVisible = true
+                                },
+                                modifier = Modifier.testTag("chat-menu-rename"),
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isPinned) tr("Unpin", "取消置顶") else tr("Pin", "置顶"),
+                                        color = colors.inkReading,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    isHeaderMoreMenuExpanded = false
+                                    headerHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    coordinator.toggleConversationPinned(activeCascadeId)
+                                },
+                                modifier = Modifier.testTag("chat-menu-pin"),
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isArchived) tr("Unarchive", "取消归档") else tr("Archive", "归档"),
+                                        color = colors.inkReading,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    isHeaderMoreMenuExpanded = false
+                                    headerHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    coordinator.setConversationArchived(activeCascadeId, isArchived = !isArchived)
+                                },
+                                modifier = Modifier.testTag("chat-menu-archive"),
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = tr("Copy Conversation ID", "复制会话 ID"),
+                                        color = colors.inkReading,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    isHeaderMoreMenuExpanded = false
+                                    clipboardManager.setText(AnnotatedString(activeCascadeId))
+                                    headerHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                modifier = Modifier.testTag("chat-menu-copy-id"),
+                            )
+                        }
+                    }
                 }
                 }
                 HorizontalDivider(
@@ -1417,7 +1563,7 @@ fun CascadeChatScreen(
                 tr("Syncing latest messages...", "正在同步最新消息...")
             isShowingHistoryLoadPill && !connectionState.isConnected && connectionState.isConnecting ->
                 tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
-            isShowingHistoryLoadPill && displayItems.isEmpty() ->
+            isShowingHistoryLoadPill && (displayItems.isEmpty() || CascadeStep.hasUnansweredLatestUserTurn(chatState.activeSteps)) ->
                 tr("Loading conversation...", "正在加载对话...")
             isShowingHistoryLoadPill -> tr("Loading older messages...", "正在加载历史消息...")
             else -> null
@@ -2830,6 +2976,100 @@ fun CascadeChatScreen(
                 }
             },
         )
+    }
+
+    if (isRenameDialogVisible && activeCascadeId.isNotBlank()) {
+        val trimmedDraft = renameDraftTitle.trim()
+        val scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.56f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor)
+                .clickable(onClick = { isRenameDialogVisible = false })
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = false, onClick = {})
+                    .testTag("dialog-rename-conversation"),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surfaceSheet,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                tonalElevation = 6.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        text = tr("Rename Conversation", "重命名会话"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.inkReading,
+                    )
+                    OutlinedTextField(
+                        value = renameDraftTitle,
+                        onValueChange = { renameDraftTitle = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = tr("Conversation name", "会话名称"),
+                                color = colors.inkMuted,
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat-rename-dialog-input"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceInput,
+                            unfocusedContainerColor = colors.surfaceInput,
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedTextColor = colors.inkReading,
+                            unfocusedTextColor = colors.inkReading,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { isRenameDialogVisible = false },
+                            modifier = Modifier.testTag("chat-rename-dialog-cancel"),
+                        ) {
+                            Text(
+                                text = tr("Cancel", "取消"),
+                                color = colors.inkSecondary,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        TextButton(
+                            enabled = trimmedDraft.isNotEmpty(),
+                            onClick = {
+                                coordinator.renameConversation(activeCascadeId, trimmedDraft)
+                                isRenameDialogVisible = false
+                            },
+                            modifier = Modifier.testTag("chat-rename-dialog-save"),
+                        ) {
+                            Text(
+                                text = tr("Save", "保存"),
+                                color = if (trimmedDraft.isNotEmpty()) colors.accentPeriwinkle else colors.inkMuted,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
@@ -5666,8 +5906,9 @@ private fun ChatComposerCard(
                 ComposerMorphingToolbar(
                     isVoiceActive = isVoiceToolbarActive,
                     isVoiceStarting = isVoiceStarting,
+                    isVoiceRecording = voiceController.isRecording,
                     isFinishingForSend = isVoiceFinishing,
-                    waveformSamples = voiceController.waveformSamples,
+                    waveformFeed = voiceController.waveformFeed,
                     canSend = canSendNow,
                     showStreamingStop = showStopAction,
                     showSteerIcon = showSteerPrimaryIcon,

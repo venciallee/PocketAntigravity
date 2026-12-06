@@ -136,6 +136,10 @@ public final class WatchVoiceEngine {
         }
     }
     public var waveformLevels: [CGFloat] = [0.25, 0.45, 0.80, 0.35, 0.95, 0.65, 0.80, 0.45, 0.45, 0.45, 0.30]
+    private let meterLock = OSAllocatedUnfairLock(
+        initialState: [CGFloat]([0.25, 0.45, 0.80, 0.35, 0.95, 0.65, 0.80, 0.45, 0.45, 0.45, 0.30])
+    )
+    private let mutedFlagLock = OSAllocatedUnfairLock(initialState: false)
     public var interruptedFromPhase: WatchVoiceSessionPhase? = nil
     public var statusHint: String? = nil
     public var lastSpokenText: String? = nil
@@ -188,6 +192,7 @@ public final class WatchVoiceEngine {
         interruptedFromPhase = nil
         statusHint = nil
         isMuted = false
+        mutedFlagLock.withLock { $0 = false }
         autoFinalizeTriggered = false
 
         if isVerificationMode {
@@ -223,12 +228,22 @@ public final class WatchVoiceEngine {
 
     public func toggleMute() {
         isMuted.toggle()
-        if isMuted && phase == .listening {
-            waveformLevels = Array(repeating: 0.2, count: 11)
+        let muted = isMuted
+        mutedFlagLock.withLock { $0 = muted }
+        if muted && phase == .listening {
+            let flat = Array(repeating: CGFloat(0.2), count: 11)
+            waveformLevels = flat
+            meterLock.withLock { $0 = flat }
             statusHint = "Microphone muted"
-        } else if !isMuted && phase == .listening {
+        } else if !muted && phase == .listening {
             statusHint = nil
         }
+    }
+
+    /// Thread-safe snapshot of the live 11-bar waveform levels for smooth 30fps `Canvas` rendering
+    /// without invalidating SwiftUI `@Observable` view trees on every CoreAudio buffer.
+    public nonisolated func latestWaveformLevelsSnapshot() -> [CGFloat] {
+        meterLock.withLock { $0 }
     }
 
     /// Stops live microphone capture and returns the captured 8kHz mono Int16 PCM payload.
@@ -413,6 +428,8 @@ public final class WatchVoiceEngine {
             let maxSilenceSec: TimeInterval = (purpose == .approvalConfirmation) ? 1.05 : 1.85
             let maxDurationSec: TimeInterval = (purpose == .approvalConfirmation) ? 4.2 : 10.0
 
+            let meterLockRef = meterLock
+            let mutedLockRef = mutedFlagLock
             Self.installPCMInputTap(
                 on: inputNode,
                 inputFormat: inputFormat,
@@ -421,15 +438,17 @@ public final class WatchVoiceEngine {
             ) { [weak self] pcmChunk, rms in
                 guard !pcmChunk.isEmpty else { return }
                 let stats = bufferRef.append(pcmChunk, rmsLevel: rms)
-                Task { @MainActor [weak self] in
-                    guard let self, self.phase == .listening else { return }
-                    if self.isMuted { return }
-                    self.pushWaveformMeter(rms: CGFloat(rms))
-                    let shouldAutoFinish = !self.autoFinalizeTriggered && (
-                        (stats.hasSpeech && stats.silenceDuration >= maxSilenceSec)
-                            || stats.totalDuration >= maxDurationSec
-                    )
-                    if shouldAutoFinish {
+                let mutedNow = mutedLockRef.withLock { $0 }
+                if !mutedNow {
+                    Self.pushWaveformMeterLocked(rms: CGFloat(rms), into: meterLockRef)
+                }
+                let shouldAutoFinish = (stats.hasSpeech && stats.silenceDuration >= maxSilenceSec)
+                    || stats.totalDuration >= maxDurationSec
+                if shouldAutoFinish {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.phase == .listening, !self.isMuted, !self.autoFinalizeTriggered else {
+                            return
+                        }
                         self.autoFinalizeTriggered = true
                         let pcm = self.stopCaptureAndCollectPCM()
                         if !pcm.isEmpty {
@@ -589,13 +608,19 @@ public final class WatchVoiceEngine {
     }
     #endif
 
-    private func pushWaveformMeter(rms: CGFloat) {
+    private nonisolated static func pushWaveformMeterLocked(
+        rms: CGFloat,
+        into lock: OSAllocatedUnfairLock<[CGFloat]>
+    ) {
         let normalized = max(0.18, min(1.0, rms * 5.2))
-        var next = waveformLevels
-        if next.count == 11 {
-            next.removeFirst()
-            next.append(normalized)
-            waveformLevels = next
+        lock.withLock { levels in
+            guard levels.count == 11 else { return }
+            let previous = levels[levels.count - 1]
+            let smoothed = normalized >= previous
+                ? (previous * 0.35 + normalized * 0.65)
+                : (previous * 0.65 + normalized * 0.35)
+            levels.removeFirst()
+            levels.append(smoothed)
         }
     }
 
