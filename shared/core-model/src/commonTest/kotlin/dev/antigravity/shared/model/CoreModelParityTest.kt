@@ -113,6 +113,15 @@ class CoreModelParityTest {
         )
         assertEquals("", AntigravityCloudDetector.normalizeWorkspaceUri("file:///home/antigravity", isCloud = true))
         assertTrue(AntigravityCloudDetector.isPlaygroundScratchUri("file:///Users/dev/.gemini/antigravity/playground/test"))
+
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        assertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("ledger-svc"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        assertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
     }
 
     @Test
@@ -264,11 +273,11 @@ class CoreModelParityTest {
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(
-            "Welcome back,\nVencial. Where\nshould we pick up?",
+            "Welcome back, Vencial.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting("Vencial Lee"),
         )
         assertEquals(
-            "Welcome back.\nWhere should\nwe pick up?",
+            "Welcome back.\nWhat can I help with?",
             UserGreetingFormatter.homeHeroGreeting(null),
         )
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
@@ -317,6 +326,184 @@ class CoreModelParityTest {
         assertFalse(enNotice.contains("Google One"))
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
+    }
+
+    @Test
+    fun testSingleCodeActionCollapsesIntoEvidenceGroupAndFiltersPlaceholderPaths() {
+        val thought1 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 0,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Inspecting file"),
+        )
+        val singleEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "file:///Users/dev/app/Router.kt",
+                description = "Update route matching",
+                additions = 3,
+                deletions = 1,
+            ),
+        )
+        val thought2 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 2,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Done.", thinking = "Verifying"),
+        )
+        val items = CascadeDisplayItem.buildDisplayItems(listOf(thought1, singleEdit, thought2))
+        assertEquals(3, items.size)
+        val group = items[1] as? CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group, "Single non-waiting CODE_ACTION must collapse into an EvidenceGroup row")
+        assertEquals(1, group.steps.size)
+        assertEquals(1, group.steps[0].stepIndex)
+
+        // Legacy placeholder URI `"workspace/file"` or empty URI must not resolve a fake fileName or leak into diffs/revert previews
+        val placeholderEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 3,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "workspace/file",
+                description = "Modified file",
+                additions = 0,
+                deletions = 0,
+            ),
+        )
+        assertFalse(placeholderEdit.codeAction!!.hasResolvedFilePath)
+        assertEquals("", placeholderEdit.codeAction!!.fileName)
+        assertFalse(placeholderEdit.codeAction!!.hasMeaningfulDescription)
+
+        val diffs = FilePatchDiff.synthesizeFromSteps(listOf(singleEdit, placeholderEdit))
+        assertEquals(1, diffs.size)
+        assertEquals("dev/app/Router.kt", diffs[0].filePath)
+
+        val revertPreviews = deriveLocalRevertFilePreviews(listOf(thought1, singleEdit, placeholderEdit), targetStepIndex = 0)
+        assertEquals(1, revertPreviews.size)
+        assertEquals("file:///Users/dev/app/Router.kt", revertPreviews[0].fileUri)
+    }
+
+    @Test
+    fun testEarliestNonTerminalStepAndSupersededActiveProgressHelpers() {
+        val cid = "cas-working-parity"
+        val user = CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Monitor CI")
+        val bgCmdRunning = CascadeStep(
+            cid,
+            1,
+            CortexStepType.RUN_COMMAND,
+            CortexStepStatus.IN_PROGRESS,
+            runCommand = RunCommandPayload("cmd-1", "gh run watch 101", cwd = "~", durationMs = 27_000),
+        )
+        val interimReply = CascadeStep(
+            cid,
+            2,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Waiting for CI run."),
+        )
+        val latestReply = CascadeStep(
+            cid,
+            3,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Still waiting for XCUITest."),
+        )
+        val queuedOutbox = CascadeStep(
+            cid,
+            4,
+            CortexStepType.USER_INPUT,
+            CortexStepStatus.PENDING,
+            userInput = "Queued offline",
+            isQueuedInOutbox = true,
+        )
+
+        val stepsWithSupersededBg = listOf(user, bgCmdRunning, interimReply, latestReply)
+        assertEquals(1, CascadeStep.earliestNonTerminalStepIndex(stepsWithSupersededBg))
+        assertFalse(
+            CascadeStep.hasTrailingActiveStep(stepsWithSupersededBg),
+            "Earlier IN_PROGRESS step superseded by a completed reply must not count as a trailing active step",
+        )
+        assertEquals(-1, CascadeStep.earliestNonTerminalStepIndex(listOf(user, interimReply, queuedOutbox)))
+
+        // Parallel tool batch at the tail (even when last tool finished before an earlier sibling) stays active
+        val parallelToolTail = listOf(
+            user,
+            interimReply,
+            CascadeStep(cid, 3, CortexStepType.SEARCH, CortexStepStatus.IN_PROGRESS, search = SearchPayload("q", ".", 0)),
+            CascadeStep(cid, 4, CortexStepType.VIEW_FILE, CortexStepStatus.DONE, viewFile = ViewFilePayload("file:///a.kt")),
+        )
+        assertTrue(CascadeStep.hasTrailingActiveStep(parallelToolTail))
+
+        // Display item inline progress suppression: only trailing active EvidenceGroup or thinking-only reply suppresses footer
+        val historicalGroup = CascadeDisplayItem.EvidenceGroup("g-old", listOf(bgCmdRunning))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = false))
+        assertTrue(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+
+        val streamingThoughtOnly = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                5,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Checking CI logs..."),
+            )
+        )
+        assertTrue(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+        assertFalse(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+
+        val emptyStreamingPlaceholder = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                6,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = ""),
+            )
+        )
+        assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+    }
+
+    @Test
+    fun testHostVersionBadgeNormalizationAndLocalization() {
+        assertEquals("2.38.0-2", RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"))
+        assertEquals("2.38.0", RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"))
+        assertEquals("2.38.0-dev", RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(null))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber(""))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        assertNull(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        assertEquals(
+            "Ver 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
+        assertEquals(
+            "Ver 2.38.0-dev",
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", AppLanguage.ENGLISH),
+        )
+        assertNull(RemoteHostInstance.formatHostVersionBadge("", AppLanguage.ENGLISH))
+        assertEquals(
+            "Antigravity Desktop version 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity 桌面端版本 2.38.0-2",
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", AppLanguage.ZH_HANS),
+        )
     }
 }
 

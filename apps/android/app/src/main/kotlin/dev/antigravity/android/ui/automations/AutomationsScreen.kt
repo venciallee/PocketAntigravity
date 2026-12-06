@@ -126,17 +126,14 @@ fun AutomationsScreen(
         connectionState.hasPairedBackend,
         connectionState.isDeviceNetworkReachable,
         connectionState.activeHost?.instanceId,
+        connectionState.selectedHostScope,
     ) {
         val canFetch = connectionState.isConnected ||
             (connectionState.hasPairedBackend && connectionState.isDeviceNetworkReachable)
         if (!coordinator.isVerificationMode && canFetch) {
-            val rpcClient = coordinator.connectionStore.activeClient()
-            if (rpcClient != null) {
-                coordinator.workspaceStore.refreshAutomations(
-                    client = rpcClient,
-                    silent = workspaceState.automations.isNotEmpty(),
-                )
-            }
+            coordinator.refreshAutomations(
+                silent = workspaceState.automations.isNotEmpty(),
+            )
         }
     }
 
@@ -187,13 +184,7 @@ fun AutomationsScreen(
                 if (canReconnect) {
                     coordinator.reconnectNow()
                 }
-                val rpcClient = coordinator.connectionStore.activeClient()
-                if (rpcClient != null) {
-                    coordinator.workspaceStore.refreshAutomations(
-                        client = rpcClient,
-                        silent = false,
-                    )
-                }
+                coordinator.refreshAutomations(silent = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -434,6 +425,35 @@ fun AutomationsScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.inkReading,
                         )
+                        val activeHost = connectionState.activeHost
+                        val activeHostName = activeHost?.hostname?.takeIf { it.isNotBlank() }
+                        if (activeHost != null && activeHostName != null) {
+                            val activeOnline = connectionState.isLocalHostOnline(
+                                instanceId = activeHost.instanceId,
+                                hostname = activeHostName,
+                            )
+                            val fallbackOnline = if (activeOnline) {
+                                null
+                            } else {
+                                coordinator.pairedLocalHosts().firstOrNull { host ->
+                                    connectionState.isLocalHostOnline(host.instanceId, host.hostname)
+                                }
+                            }
+                            val effectiveOnlineHost = if (activeOnline) activeHostName else fallbackOnline?.hostname
+                            if (effectiveOnlineHost != null) {
+                                Text(
+                                    text = tr("Running on $effectiveOnlineHost", "运行主机：$effectiveOnlineHost"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkMuted,
+                                )
+                            } else {
+                                Text(
+                                    text = tr("$activeHostName is offline", "$activeHostName 已离线"),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.statusWaiting,
+                                )
+                            }
+                        }
                         Text(
                             text = tr(
                                 "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.",

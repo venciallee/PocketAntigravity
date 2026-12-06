@@ -877,7 +877,190 @@ class HostCapabilityRegistryAndCompatTest {
     }
 
     @Test
+    fun wireType132UiControlToolsHideAndGenericOrUnknownToolsCollapseCleanly() {
+        fun encodeLenField(fieldNumber: Int, payload: ByteArray): ByteArray {
+            val tag = ProtobufStepCodec.encodeVarint(((fieldNumber shl 3) or 2).toULong())
+            val len = ProtobufStepCodec.encodeVarint(payload.size.toULong())
+            return tag + len + payload
+        }
+        fun encodeVarField(fieldNumber: Int, value: Int): ByteArray {
+            val tag = ProtobufStepCodec.encodeVarint((fieldNumber shl 3).toULong())
+            val v = ProtobufStepCodec.encodeVarint(value.toULong())
+            return tag + v
+        }
+        fun encodeMapEntry(key: String, value: String): ByteArray =
+            encodeLenField(1, key.encodeToByteArray()) + encodeLenField(2, value.encodeToByteArray())
+
+        val cid = "cas-wire-132-parity"
+
+        // 1. Binary Protobuf wire type 132: update_steps -> hidden housekeeping (never raw JSON card)
+        val stepsEntry = encodeMapEntry(
+            "steps",
+            """[{"status":"done","title":"Add shared helpers"},{"status":"in_progress","title":"Run tests"}]""",
+        )
+        val updateStepsPayload = encodeLenField(1, stepsEntry) +
+            encodeLenField(2, "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK".encodeToByteArray())
+        val step0Bytes = encodeVarField(1, 132) + encodeVarField(4, 3) + encodeLenField(145, updateStepsPayload)
+
+        // 2. Binary Protobuf wire type 132: update_focus -> hidden housekeeping (never raw focus card)
+        val focusEntry = encodeMapEntry("focus", "Committing branch and opening PR for CI verification")
+        val updateFocusPayload = encodeLenField(1, focusEntry) +
+            encodeLenField(2, "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK".encodeToByteArray())
+        val step1Bytes = encodeVarField(1, 132) + encodeVarField(4, 3) + encodeLenField(145, updateFocusPayload)
+
+        // 3. Binary Protobuf wire type 132: run_command with WaitMsBeforeAsync + toolSummary + CommandLine
+        val runCmdPayload = encodeLenField(1, encodeMapEntry("WaitMsBeforeAsync", "10000")) +
+            encodeLenField(1, encodeMapEntry("toolSummary", "Run KMP unit tests")) +
+            encodeLenField(1, encodeMapEntry("CommandLine", "./gradlew :shared:core-protocol:jvmTest"))
+        val step2Bytes = encodeVarField(1, 132) + encodeVarField(4, 3) + encodeLenField(145, runCmdPayload)
+
+        // 4. Binary Protobuf wire type 132: generic tool with WaitMsBeforeAsync + toolSummary only (no CommandLine)
+        val summaryOnlyPayload = encodeLenField(1, encodeMapEntry("WaitMsBeforeAsync", "10000")) +
+            encodeLenField(1, encodeMapEntry("toolSummary", "Sync Xcode project"))
+        val step3Bytes = encodeVarField(1, 132) + encodeVarField(4, 3) + encodeLenField(145, summaryOnlyPayload)
+
+        val protoResp = encodeLenField(1, step0Bytes) +
+            encodeLenField(1, step1Bytes) +
+            encodeLenField(1, step2Bytes) +
+            encodeLenField(1, step3Bytes)
+
+        val decoded = ProtobufStepCodec.decodeStepsResponse(protoResp, cascadeId = cid)
+        assertEquals(4, decoded.size)
+
+        assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decoded[0].type)
+        assertTrue(decoded[0].isInternalHousekeepingStep)
+        assertFalse(decoded[0].hasRenderableChatContent)
+
+        assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decoded[1].type)
+        assertTrue(decoded[1].isInternalHousekeepingStep)
+        assertFalse(decoded[1].hasRenderableChatContent)
+
+        assertEquals(CortexStepType.RUN_COMMAND, decoded[2].type)
+        assertNull(decoded[2].rawTypeName)
+        assertEquals("./gradlew :shared:core-protocol:jvmTest", decoded[2].runCommand?.commandLine)
+
+        assertEquals(CortexStepType.GENERIC, decoded[3].type)
+        assertNull(decoded[3].rawTypeName)
+        assertEquals("Sync Xcode project", decoded[3].displayToolSummary)
+        assertFalse(decoded[3].displayToolSummary.orEmpty().contains("WaitMsBeforeAsync"))
+
+        // 5. JSON parity for update_steps, update_focus, and generic run_command
+        val jsonUpdateFocus = buildJsonObject {
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("toolName", "update_focus")
+                    put("args", buildJsonObject { put("focus", "Verifying build") })
+                }
+            )
+        }
+        val decodedJsonFocus = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(jsonUpdateFocus, cid, 10))
+        assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decodedJsonFocus.type)
+        assertFalse(decodedJsonFocus.hasRenderableChatContent)
+
+        val jsonUpdateSteps = buildJsonObject {
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("toolName", "update_steps")
+                    put("args", buildJsonObject { put("steps", """[{"status":"done","title":"Build"}]""") })
+                }
+            )
+        }
+        val decodedJsonSteps = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(jsonUpdateSteps, cid, 11))
+        assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decodedJsonSteps.type)
+        assertFalse(decodedJsonSteps.hasRenderableChatContent)
+
+        val jsonGenericRunCmd = buildJsonObject {
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("toolCallId", "call_internal_999")
+                    put(
+                        "args",
+                        buildJsonObject {
+                            put("WaitMsBeforeAsync", "10000")
+                            put("toolSummary", "Check git status")
+                            put("CommandLine", "git status --short")
+                        }
+                    )
+                }
+            )
+        }
+        val decodedJsonCmd = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(jsonGenericRunCmd, cid, 12))
+        assertEquals(CortexStepType.RUN_COMMAND, decodedJsonCmd.type)
+        assertEquals("git status --short", decodedJsonCmd.runCommand?.commandLine)
+
+        // 6. Legacy disk-cached STEP_TYPE_132 steps self-heal immediately without standalone fallback cards
+        val legacyCachedSteps = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 20,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "STEP_TYPE_132",
+            fallbackSummary = """steps · [{"status":"done","title":"Unify iOS"}]""",
+        )
+        val legacyCachedFocus = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 21,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "STEP_TYPE_132",
+            fallbackSummary = "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 Completed At: 2026-12-06T11:45:16+08:00 OK",
+        )
+        val legacyCachedParamNoise = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 22,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "STEP_TYPE_132",
+            fallbackSummary = "WaitMsBeforeAsync · 10000 · toolSummary",
+        )
+        val unknownFutureTool = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 23,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "CORTEX_STEP_TYPE_FUTURE_AUDIT",
+            fallbackSummary = "Completed static audit",
+        )
+        val emptyOpaqueStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 24,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "STEP_TYPE_199",
+            fallbackSummary = null,
+        )
+
+        assertTrue(legacyCachedSteps.isInternalHousekeepingStep)
+        assertFalse(legacyCachedSteps.hasRenderableChatContent)
+        assertTrue(legacyCachedFocus.isInternalHousekeepingStep)
+        assertFalse(legacyCachedFocus.hasRenderableChatContent)
+        assertEquals("Ran command", legacyCachedParamNoise.displayToolSummary)
+        assertFalse(emptyOpaqueStep.hasRenderableChatContent)
+
+        val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(
+                decoded[0], decoded[1], decoded[2], decoded[3],
+                legacyCachedSteps, legacyCachedFocus, legacyCachedParamNoise, unknownFutureTool, emptyOpaqueStep,
+            )
+        )
+        assertEquals(1, displayItems.size, "All non-waiting tool & unrecognized steps must collapse into ONE EvidenceGroup")
+        val group = displayItems[0] as? dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group)
+        assertEquals(4, group.steps.size)
+    }
+
+    @Test
     fun testRevertToCascadeStepDesktopPreviewConversationOnlySafetyAndCloudDirectProto() = kotlinx.coroutines.test.runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         // 1. Capability registry tracks verified upstream methods (never legacy RevertConversationToStep)
         assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("RevertToCascadeStep"))
         assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("GetRevertPreview"))
@@ -1103,12 +1286,15 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(12, cloudPreview.files.first().additions)
         assertEquals(4, cloudPreview.files.first().deletions)
 
-        cloudClient.revertConversationToStep(
-            cascadeId = "cas-cloud-1",
-            stepIndex = -1,
-            conversationOnly = true,
-            isCloud = true,
-        )
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            cloudClient.revertConversationToStep(
+                cascadeId = "cas-cloud-1",
+                stepIndex = -1,
+                conversationOnly = true,
+                isCloud = true,
+            )
+        }
         assertEquals(listOf("RevertCascadeToStep"), cloudMethodsCalled)
+        }
     }
 }

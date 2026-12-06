@@ -246,12 +246,27 @@ public struct AntigravityApp: App {
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
                 if store.isUnsentLocalNewConversation(cid) {
                     store.isLoadingSteps = false
+                    store.isSyncingLatestSteps = false
                 } else {
                     if (store.stepsByCascadeId[cid] ?? []).isEmpty {
                         store.isLoadingSteps = true
                     }
-                    if !store.hasActiveStepSync(for: cid) {
-                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                    let returnedFromBackground = oldPhase == .background
+                        || store.isNetworkingSuspended
+                        || !store.isLiveBackendConnected
+                    if returnedFromBackground
+                        && (store.hasPairedBackend || store.isLiveBackendConnected)
+                        && store.isDeviceNetworkReachable {
+                        store.isSyncingLatestSteps = true
+                    }
+                    if !store.isNetworkingSuspended
+                        && (!store.hasActiveStepSync(for: cid) || returnedFromBackground || store.isSyncingLatestSteps) {
+                        store.syncStepsForCascade(
+                            cid,
+                            pollUntilIdle: true,
+                            forceRefresh: true,
+                            showLatestSyncIndicator: store.isSyncingLatestSteps || returnedFromBackground
+                        )
                     }
                 }
             }
@@ -320,7 +335,7 @@ public struct AntigravityApp: App {
                 LiveActivityCoordinator.shared.setAppForeground(true, store: store)
                 if !pathId.isEmpty {
                     NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: pathId)
-                    store.selectCascade(pathId)
+                    store.selectCascade(pathId, prioritizeLatestRefresh: true)
                 }
                 return
             case "changes", "diff":

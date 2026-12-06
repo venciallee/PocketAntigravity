@@ -25,6 +25,7 @@ import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.SearchPayload
+import dev.antigravity.shared.model.StepMediaAttachment
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
@@ -703,6 +704,45 @@ public object JsonStepAndSummaryDecoder {
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             ?.toMutableList()
             ?: mutableListOf()
+        val attachedMedia = mutableListOf<StepMediaAttachment>()
+        fun appendDecodedMediaObject(mediaObj: JsonObject, idx: Int) {
+            val mime = nonEmpty(mediaObj.str("mimeType"))
+                ?: nonEmpty(mediaObj.str("mime_type"))
+                ?: "image/jpeg"
+            val inlineData = nonEmpty(mediaObj.str("inlineData"))
+                ?: nonEmpty(mediaObj.str("inline_data"))
+                ?: nonEmpty(mediaObj.str("inlineBase64Data"))
+                ?: nonEmpty(mediaObj.str("inline_base64_data"))
+            val thumbnailData = nonEmpty(mediaObj.str("thumbnail"))
+                ?: nonEmpty(mediaObj.str("thumbnailBase64Data"))
+                ?: nonEmpty(mediaObj.str("thumbnail_base64_data"))
+            val uri = nonEmpty(mediaObj.str("uri"))
+                ?: nonEmpty(mediaObj.str("fileUri"))
+                ?: nonEmpty(mediaObj.str("file_uri"))
+                ?: nonEmpty(mediaObj.str("url"))
+            val desc = nonEmpty(mediaObj.str("description"))
+                ?: nonEmpty(mediaObj.str("label"))
+                ?: uri?.substringBefore('?')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: if (mime.startsWith("image/", ignoreCase = true)) "image-${idx + 1}" else "media-${idx + 1}"
+            if (desc !in mentions) mentions.add(desc)
+            val id = nonEmpty(mediaObj.str("id")) ?: "media-$stepIndex-$idx-$desc"
+            if (attachedMedia.none { it.id == id || (it.label == desc && it.uri == uri && it.inlineBase64Data == inlineData) }) {
+                attachedMedia.add(
+                    StepMediaAttachment(
+                        id = id,
+                        label = desc,
+                        mimeType = mime,
+                        inlineBase64Data = inlineData,
+                        thumbnailBase64Data = thumbnailData,
+                        uri = uri,
+                    )
+                )
+            }
+        }
+        (obj.arr("attachedMedia") ?: obj.arr("attached_media"))?.forEachIndexed { idx, mediaEl ->
+            val mediaObj = mediaEl as? JsonObject ?: return@forEachIndexed
+            appendDecodedMediaObject(mediaObj, idx)
+        }
         var recordedMode: CascadeExecutionMode? = null
         var recordedModelId: String? = null
 
@@ -759,10 +799,7 @@ public object JsonStepAndSummaryDecoder {
             }
             uiObj.arr("media")?.forEachIndexed { idx, mediaEl ->
                 val mediaObj = mediaEl as? JsonObject ?: return@forEachIndexed
-                val desc = nonEmpty(mediaObj.str("description"))
-                    ?: nonEmpty(mediaObj.str("uri"))?.substringAfterLast('/')
-                    ?: if ((mediaObj.str("mimeType") ?: mediaObj.str("mime_type")).orEmpty().startsWith("image/")) "image-${idx + 1}" else "media-${idx + 1}"
-                if (desc !in mentions) mentions.add(desc)
+                appendDecodedMediaObject(mediaObj, idx)
             }
 
             val userCfg = uiObj.obj("userConfig") ?: uiObj.obj("user_config") ?: uiObj.obj("lastUserConfig") ?: uiObj.obj("last_user_config")
@@ -780,7 +817,7 @@ public object JsonStepAndSummaryDecoder {
                     recordedModelId = candModel
                 }
             }
-            if (stepType == CortexStepType.UNSPECIFIED && (userText != null || mentions.isNotEmpty())) {
+            if (stepType == CortexStepType.UNSPECIFIED && (userText != null || mentions.isNotEmpty() || attachedMedia.isNotEmpty())) {
                 stepType = CortexStepType.USER_INPUT
             }
         }
@@ -1219,53 +1256,117 @@ public object JsonStepAndSummaryDecoder {
         if (genericObj != null && stepType == CortexStepType.UNSPECIFIED) {
             stepType = CortexStepType.GENERIC
         }
-        if (searchPayload == null && genericObj != null) {
-            val nestedWebSearch = genericObj.obj("searchWeb")
-                ?: genericObj.obj("search_web")
-                ?: genericObj.obj("webSearch")
-                ?: genericObj.obj("web_search")
-            val nestedSearch = nestedWebSearch
-                ?: genericObj.obj("grepSearch")
-                ?: genericObj.obj("findByName")
+        val topLevelUiControl = obj.obj("updateFocus")
+            ?: obj.obj("update_focus")
+            ?: obj.obj("updateSteps")
+            ?: obj.obj("update_steps")
+        if (topLevelUiControl != null && interaction == null && stepStatus != CortexStepStatus.WAITING && stepStatus != CortexStepStatus.BLOCKED) {
+            stepType = CortexStepType.EPHEMERAL_MESSAGE
+        }
+        if (genericObj != null && stepType != CortexStepType.EPHEMERAL_MESSAGE) {
             val genericToolName = (
                 nonEmpty(genericObj.str("toolName"))
                     ?: nonEmpty(genericObj.str("tool_name"))
                     ?: nonEmpty(genericObj.str("name"))
                     ?: nonEmpty(genericObj.str("tool"))
-                )?.lowercase()
+                )?.removePrefix("default_api:")?.lowercase()
             val genericArgs = genericObj.obj("args")
                 ?: genericObj.obj("arguments")
                 ?: genericObj.obj("input")
                 ?: genericObj.obj("parameters")
                 ?: genericObj.obj("params")
-            val isSearchTool = nestedSearch != null || (
-                genericToolName != null && (
-                    genericToolName == "search_web" ||
-                        genericToolName == "web_search" ||
-                        genericToolName == "grep_search" ||
-                        genericToolName == "find_by_name" ||
-                        genericToolName == "code_search"
-                    )
+            val argSrc = genericArgs ?: genericObj
+            val genericCmdLine = nonEmpty(argSrc.str("CommandLine"))
+                ?: nonEmpty(argSrc.str("commandLine"))
+                ?: nonEmpty(argSrc.str("proposedCommandLine"))
+                ?: nonEmpty(argSrc.str("command"))
+            val genericPath = nonEmpty(argSrc.str("Path"))
+                ?: nonEmpty(argSrc.str("path"))
+                ?: nonEmpty(argSrc.str("filePath"))
+                ?: nonEmpty(argSrc.str("fileUri"))
+            val genericQuery = nonEmpty(argSrc.str("query"))
+                ?: nonEmpty(argSrc.str("Query"))
+                ?: nonEmpty(argSrc.str("pattern"))
+
+            val hasFocusOnly = (nonEmpty(argSrc.str("focus")) != null) &&
+                genericCmdLine == null && genericPath == null && genericQuery == null
+            val hasStepsChecklist = argSrc["steps"]?.let { stepsEl ->
+                when (stepsEl) {
+                    is JsonArray -> stepsEl.isEmpty() || stepsEl.any { item ->
+                        val itemObj = item as? JsonObject
+                        itemObj != null && (itemObj.containsKey("title") || itemObj.containsKey("status"))
+                    }
+                    is JsonPrimitive -> {
+                        val s = stepsEl.contentOrNull?.trim().orEmpty()
+                        s.startsWith("[") && (s.contains("\"status\"") || s.contains("\"title\""))
+                    }
+                    else -> false
+                }
+            } == true && genericCmdLine == null && genericPath == null && genericQuery == null
+
+            if (interaction == null &&
+                stepStatus != CortexStepStatus.WAITING &&
+                stepStatus != CortexStepStatus.BLOCKED &&
+                (genericToolName == "update_steps" ||
+                    genericToolName == "update_focus" ||
+                    genericToolName == "updatesteps" ||
+                    genericToolName == "updatefocus" ||
+                    hasFocusOnly ||
+                    hasStepsChecklist)
+            ) {
+                stepType = CortexStepType.EPHEMERAL_MESSAGE
+            } else if (runCmdPayload == null &&
+                genericCmdLine != null &&
+                (genericToolName == null || genericToolName == "run_command" || genericToolName == "shell_exec")
+            ) {
+                val cwd = nonEmpty(argSrc.str("Cwd")) ?: nonEmpty(argSrc.str("cwd")) ?: "~"
+                runCmdPayload = RunCommandPayload(
+                    commandId = genericObj.str("commandId") ?: "cmd-$stepIndex",
+                    commandLine = genericCmdLine,
+                    proposedCommandLine = genericCmdLine,
+                    cwd = cwd,
+                    exitCode = genericObj.int("exitCode"),
                 )
-            if (isSearchTool) {
-                val src = nestedSearch ?: genericArgs ?: genericObj
-                val query = nonEmpty(src.str("query"))
-                    ?: nonEmpty(src.str("pattern"))
-                    ?: nonEmpty(genericObj.str("query"))
-                    ?: nonEmpty(genericObj.str("summary"))
-                if (query != null) {
-                    val isWeb = nestedWebSearch != null ||
+                if (stepType == CortexStepType.UNSPECIFIED || stepType == CortexStepType.GENERIC) {
+                    stepType = CortexStepType.RUN_COMMAND
+                }
+            } else if (searchPayload == null) {
+                val nestedWebSearch = genericObj.obj("searchWeb")
+                    ?: genericObj.obj("search_web")
+                    ?: genericObj.obj("webSearch")
+                    ?: genericObj.obj("web_search")
+                val nestedSearch = nestedWebSearch
+                    ?: genericObj.obj("grepSearch")
+                    ?: genericObj.obj("findByName")
+                val isSearchTool = nestedSearch != null || (
+                    genericToolName != null && (
                         genericToolName == "search_web" ||
-                        genericToolName == "web_search"
-                    val scope = nonEmpty(src.str("domain"))
-                        ?: nonEmpty(src.str("searchPath"))
-                        ?: nonEmpty(src.str("searchDirectory"))
-                        ?: nonEmpty(src.str("searchPathUri"))
-                        ?: if (isWeb) "web" else "."
-                    val count = src.arr("results")?.size ?: src.int("matchCount") ?: 0
-                    searchPayload = SearchPayload(query = query, scopeDirectory = scope, matchCount = count)
-                    if (stepType == CortexStepType.UNSPECIFIED || stepType == CortexStepType.GENERIC) {
-                        stepType = CortexStepType.SEARCH
+                            genericToolName == "web_search" ||
+                            genericToolName == "grep_search" ||
+                            genericToolName == "find_by_name" ||
+                            genericToolName == "code_search"
+                        )
+                    )
+                if (isSearchTool) {
+                    val src = nestedSearch ?: genericArgs ?: genericObj
+                    val query = nonEmpty(src.str("query"))
+                        ?: nonEmpty(src.str("pattern"))
+                        ?: nonEmpty(genericObj.str("query"))
+                        ?: nonEmpty(genericObj.str("summary"))
+                    if (query != null) {
+                        val isWeb = nestedWebSearch != null ||
+                            genericToolName == "search_web" ||
+                            genericToolName == "web_search"
+                        val scope = nonEmpty(src.str("domain"))
+                            ?: nonEmpty(src.str("searchPath"))
+                            ?: nonEmpty(src.str("searchDirectory"))
+                            ?: nonEmpty(src.str("searchPathUri"))
+                            ?: if (isWeb) "web" else "."
+                        val count = src.arr("results")?.size ?: src.int("matchCount") ?: 0
+                        searchPayload = SearchPayload(query = query, scopeDirectory = scope, matchCount = count)
+                        if (stepType == CortexStepType.UNSPECIFIED || stepType == CortexStepType.GENERIC) {
+                            stepType = CortexStepType.SEARCH
+                        }
                     }
                 }
             }
@@ -1314,6 +1415,7 @@ public object JsonStepAndSummaryDecoder {
             createdAtEpochMs = createdAtMs,
             userInput = userText,
             attachedMentions = mentions,
+            attachedMedia = attachedMedia,
             plannerResponse = plannerPayload,
             taskBoundary = taskBoundaryPayload,
             runCommand = runCmdPayload,
@@ -1567,6 +1669,12 @@ public object JsonStepAndSummaryDecoder {
         return extractSummaryFromUnknownObject(obj, maxDepth = 2)
     }
 
+    private val IGNORED_UNKNOWN_SUMMARY_KEYS: Set<String> = setOf(
+        "type", "status", "cascadeId", "stepIndex", "id", "callId", "toolCallId", "tool_call_id",
+        "WaitMsBeforeAsync", "BypassSandbox", "IsDaemon", "NotificationTimeoutSeconds",
+        "StartLine", "EndLine", "ByteOffset", "Overwrite", "Append",
+    )
+
     private fun extractSummaryFromUnknownObject(obj: JsonObject, maxDepth: Int = 2): String? {
         val preferredKeys = listOf(
             "userErrorMessage", "user_error_message",
@@ -1574,9 +1682,11 @@ public object JsonStepAndSummaryDecoder {
             "toolSummary", "tool_summary",
             "displayText", "display_text",
             "displayName", "display_name",
-            "summary", "title", "description", "query", "focus",
-            "commandLine", "command", "fileUri", "filePath", "path", "url",
-            "message", "text", "label", "reason", "prompt", "content", "name",
+            "summary", "title", "description", "Description", "query", "Query",
+            "CommandLine", "commandLine", "proposedCommandLine", "command",
+            "fileUri", "filePath", "Path", "path", "url", "Url",
+            "message", "text", "label", "reason", "Prompt", "prompt", "Role", "role",
+            "content", "focus", "name",
             "fullError", "full_error",
         )
         for (k in preferredKeys) {
@@ -1585,8 +1695,15 @@ public object JsonStepAndSummaryDecoder {
                 nonEmpty(prim.contentOrNull)?.let { return it.take(240) }
             }
         }
+        if (maxDepth > 0) {
+            val priorityNestedKeys = listOf("args", "arguments", "input", "parameters", "params")
+            for (nk in priorityNestedKeys) {
+                val nested = obj[nk] as? JsonObject ?: continue
+                extractSummaryFromUnknownObject(nested, maxDepth = maxDepth - 1)?.let { return it }
+            }
+        }
         for ((key, value) in obj) {
-            if (key == "type" || key == "status" || key == "cascadeId" || key == "stepIndex") continue
+            if (key in IGNORED_UNKNOWN_SUMMARY_KEYS) continue
             val prim = value as? JsonPrimitive ?: continue
             if (prim.isString) {
                 nonEmpty(prim.contentOrNull)?.let { return it.take(240) }
@@ -1729,7 +1846,9 @@ public object JsonStepAndSummaryDecoder {
             raw.contains("EPHEMERAL_MESSAGE") ||
                 raw.contains("SYSTEM_MESSAGE") ||
                 raw.contains("SYSTEM_PROMPT") ||
-                raw.contains("INTERNAL_MESSAGE") -> CortexStepType.EPHEMERAL_MESSAGE
+                raw.contains("INTERNAL_MESSAGE") ||
+                raw.contains("UPDATE_FOCUS") ||
+                raw.contains("UPDATE_STEPS") -> CortexStepType.EPHEMERAL_MESSAGE
             raw.contains("CONVERSATION_HISTORY") -> CortexStepType.CONVERSATION_HISTORY
             raw.contains("CODE_ACKNOWLEDGEMENT") -> CortexStepType.CODE_ACKNOWLEDGEMENT
             raw.contains("KNOWLEDGE_ARTIFACTS") -> CortexStepType.KNOWLEDGE_ARTIFACTS

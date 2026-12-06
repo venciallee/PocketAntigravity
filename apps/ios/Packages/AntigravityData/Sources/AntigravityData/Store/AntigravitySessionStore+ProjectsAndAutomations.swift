@@ -273,6 +273,7 @@ extension AntigravitySessionStore {
         isCloudOverride: Bool? = nil
     ) -> String {
         discardPendingDraftConversation()
+        discardUnsentEmptyLocalDrafts()
         let hasInitialPayload = (initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             || !initialAttachments.isEmpty
         if !initialAttachments.isEmpty {
@@ -426,6 +427,12 @@ extension AntigravitySessionStore {
         initialPrompt: String? = nil
     ) {
         let slug: String = {
+            if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+                if selectedHostScope == .antigravityCloud {
+                    return "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
+                }
+                return AntigravityCloudDetector.noProjectDisplayName
+            }
             if let selected = selectedProject,
                !selected.id.isEmpty,
                projectMatchesHostScope(selected) {
@@ -1221,7 +1228,8 @@ extension AntigravitySessionStore {
         return selectedProject?.id ?? "ledger-svc"
     }
 
-    /// Refreshes native Antigravity 2.0 Automations via `GetSidecars` + `GetSidecarEvents`.
+    /// Refreshes native Antigravity 2.0 Automations via KMP `listAutomations` (or Swift `rpcClient` fallback),
+    /// querying Cloud Direct `ListTriggers` plus local `GetSidecars` + `GetSidecarEvents` across online hosts.
     public func refreshAutomations(silent: Bool = false) async {
         if isVerificationMode && !isLiveBackendConnected {
             return
@@ -1229,7 +1237,7 @@ extension AntigravitySessionStore {
         guard !isNetworkingSuspended, isDeviceNetworkReachable else {
             return
         }
-        guard let client = rpcClient, (hasPairedBackend || isLiveBackendConnected) else {
+        guard (kmpEngine != nil || rpcClient != nil), (hasPairedBackend || isLiveBackendConnected) else {
             return
         }
         if !silent {
@@ -1240,8 +1248,20 @@ extension AntigravitySessionStore {
                 isLoadingAutomations = false
             }
         }
+        let includeAllOnlineHosts: Bool = {
+            if case .localHost = selectedHostScope { return false }
+            return true
+        }()
         do {
-            let remote = try await client.listAutomations()
+            let remote: [AutomationItem]
+            if let engine = kmpEngine,
+               let kmpItems = try await engine.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts) {
+                remote = kmpItems
+            } else if let client = rpcClient {
+                remote = try await client.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts)
+            } else {
+                return
+            }
             let reconciled = Self.reconcileAutomations(remote, with: summaries)
             automations = reconciled
             automationsErrorText = nil
@@ -1815,6 +1835,44 @@ extension AntigravitySessionStore {
         composerDraftText = ""
         composerAttachments.removeAll()
         isSlashPopupDismissedManually = false
+    }
+
+    /// Removes unsent local draft conversations (`cas-*` / `cascade-new-*` / `locallyCreatedEmptyCascadeIds`)
+    /// that have no sent messages so abandoned blank drafts never linger in memory, drawers, or disk caches.
+    public func discardUnsentEmptyLocalDrafts(excluding keepCascadeId: String? = nil) {
+        var candidates = Set<String>()
+        for summary in summaries {
+            let cid = summary.cascadeId
+            guard cid != keepCascadeId,
+                  !Self.esddFixtureCascadeIds.contains(cid),
+                  isUnsentLocalNewConversation(cid) else { continue }
+            candidates.insert(cid)
+        }
+        for cid in locallyCreatedEmptyCascadeIds where cid != keepCascadeId {
+            guard !Self.esddFixtureCascadeIds.contains(cid),
+                  isUnsentLocalNewConversation(cid) else { continue }
+            candidates.insert(cid)
+        }
+        if !activeCascadeId.isEmpty,
+           activeCascadeId != keepCascadeId,
+           !Self.esddFixtureCascadeIds.contains(activeCascadeId),
+           isUnsentLocalNewConversation(activeCascadeId) {
+            candidates.insert(activeCascadeId)
+        }
+        guard !candidates.isEmpty else { return }
+        summaries.removeAll { candidates.contains($0.cascadeId) }
+        for cid in candidates {
+            stepsByCascadeId.removeValue(forKey: cid)
+            locallyCreatedEmptyCascadeIds.remove(cid)
+            recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
+            knownCloudCascadeIds.remove(cid)
+            clearPendingPinOverride(cascadeId: cid)
+            conversationPermissionPresets.removeValue(forKey: cid)
+            lastFailedSendByCascadeId.removeValue(forKey: cid)
+            if activeCascadeId == cid {
+                activeCascadeId = ""
+            }
+        }
     }
 
     /// Updates the target project for an unsent draft conversation (matching PC's `No Project ⌄` picker).

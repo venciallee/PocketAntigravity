@@ -2,10 +2,11 @@ package dev.antigravity.android.ui.pairing
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -69,10 +71,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,7 +83,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.BuildConfig
 import dev.antigravity.android.R
+import dev.antigravity.android.core.ui.components.AntigravityBrandIconBadge
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
+import dev.antigravity.android.core.ui.motion.antigravityTactilePress
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -379,7 +384,11 @@ fun SettingsAndCustomizationsScreen(
                             else -> tr("Cloud Relay", "云中继")
                         }
                         val latencyMs = connectionState.lastPingLatencyMs ?: activeHost?.latencyMs ?: 42
-                        val sessionCount = if (coordinator.isVerificationMode) 12 else syncState.summaries.size
+                        val sessionCount = if (coordinator.isVerificationMode) {
+                            12
+                        } else {
+                            syncState.summaries.count { !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
+                        }
                         var countdownRemainingSec by remember(connectionState.nextReconnectAtEpochMs, isOnlineConnected) {
                             mutableStateOf(
                                 connectionState.nextReconnectAtEpochMs?.let { nextAt ->
@@ -684,12 +693,20 @@ fun SettingsAndCustomizationsScreen(
         displayHosts.forEach { host ->
             val isSelected = selectedHostId == host.instanceId
             val hostOnline = connectionState.isLocalHostOnline(host.instanceId, host.hostname)
+            val onlineText = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
+            val versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, lang)
+            val versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, lang)
+            val rowInteractionSource = remember(host.instanceId) { MutableInteractionSource() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
+                    .antigravityTactilePress(rowInteractionSource, pressedScale = 0.98f)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable {
+                    .clickable(
+                        interactionSource = rowInteractionSource,
+                        indication = LocalIndication.current,
+                    ) {
                         selectedHostId = host.instanceId
                         coordinator.selectHostScope(
                             AgentsHostFilterScope.LocalHost(id = host.instanceId, name = host.hostname),
@@ -706,7 +723,7 @@ fun SettingsAndCustomizationsScreen(
                     tint = if (isSelected) colors.accentPeriwinkle else colors.inkMuted,
                     modifier = Modifier.size(22.dp),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = host.hostname,
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -714,14 +731,58 @@ fun SettingsAndCustomizationsScreen(
                             fontWeight = FontWeight.Normal,
                         ),
                         color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    val onlineText = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
-                    val cleanVer = host.version.removePrefix("v")
-                    Text(
-                        text = if (cleanVer.isBlank()) onlineText else "$onlineText · $cleanVer",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = if (hostOnline) colors.statusDone else colors.inkSecondary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = onlineText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (hostOnline) colors.statusDone else colors.statusError,
+                            maxLines = 1,
+                        )
+                        if (versionBadge != null) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(0.75.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .testTag("settings-host-version-${host.instanceId}")
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = versionA11y ?: versionBadge
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sell,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = versionBadge,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1417,14 +1478,12 @@ private fun SettingsMoreSubpage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_brand_badge),
-                    contentDescription = "Pocket AGY",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(11.dp)),
+                AntigravityBrandIconBadge(
+                    iconResId = R.drawable.ic_brand_badge,
+                    size = 44.dp,
+                    cornerRadius = 11.dp,
+                    surfaceColor = colors.surfaceCard,
+                    borderColor = colors.cardBorder,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(

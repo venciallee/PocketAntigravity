@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
@@ -333,11 +334,18 @@ fun AddContextSheetScreen(
             val chatState by coordinator.chatState.collectAsState()
             val activeCascadeId = chatState.activeCascadeId
             val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
+            val connectionState by coordinator.connectionState.collectAsState()
+            val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
+                null
+            } else {
+                workspaceState.projects.firstOrNull { !it.isNoProject && it.id == workspaceState.selectedProjectId }
+            }
             val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
-                ?: workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.workspaceUri
+                ?: selectedNamedProject?.workspaceUri
                 ?: ""
             val isCloudSession = activeSummary?.isCloud
-                ?: (workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD)
+                ?: selectedNamedProject?.let { it.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD }
+                ?: (connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
             var liveSearchResult by remember(drilldownCategory, activeWorkspaceUri) {
                 mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty)
             }
@@ -480,16 +488,28 @@ fun AddContextSheetScreen(
                             }
                             ListItem(
                                 headlineContent = {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 14.sp,
-                                        ),
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (item.category == ContextCandidateCategory.FILES || item.category == ContextCandidateCategory.FOLDER) {
+                                            AntigravityFileIcon(
+                                                path = item.subtitle.ifBlank { item.title },
+                                                isDirectory = item.category == ContextCandidateCategory.FOLDER,
+                                                size = 18.dp,
+                                            )
+                                        }
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 14.sp,
+                                            ),
+                                            color = colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 },
                                 supportingContent = {
                                     Text(

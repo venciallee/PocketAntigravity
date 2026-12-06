@@ -402,6 +402,16 @@ enum KmpModelConverters {
             createdAt: createdDate,
             userInput: kmp.userInput,
             attachedMentions: kmp.attachedMentions,
+            attachedMedia: kmp.attachedMedia.map { m in
+                AntigravityData.StepMediaAttachment(
+                    id: m.id,
+                    label: m.label,
+                    mimeType: m.mimeType,
+                    inlineBase64Data: m.inlineBase64Data,
+                    thumbnailBase64Data: m.thumbnailBase64Data,
+                    uri: m.uri
+                )
+            },
             isQueuedInOutbox: kmp.isQueuedInOutbox,
             deliveryStrategy: AntigravityData.MessageDeliveryStrategy.fromRawOrWire(kmp.deliveryStrategy.protoWireName),
             plannerResponse: planner,
@@ -818,6 +828,44 @@ enum KmpModelConverters {
             geminiFiveHourResetLabel: kmp.geminiFiveHourResetLabel.isEmpty ? kmp.refreshCountdownLabel : kmp.geminiFiveHourResetLabel,
             partnerWeeklyResetLabel: kmp.partnerWeeklyResetLabel,
             partnerFiveHourResetLabel: kmp.partnerFiveHourResetLabel
+        )
+    }
+
+    static func toSwiftAutomation(_ kmp: AntigravityShared.AutomationItem) -> AntigravityData.AutomationItem {
+        let section = AntigravityData.AutomationSectionKind(rawValue: kmp.section.displayTitle) ?? .scheduled
+        let runs = kmp.recentRuns.map { run in
+            AntigravityData.AutomationRunRecord(
+                id: run.id,
+                status: AntigravityData.AutomationRunStatus(rawValue: run.status.displayTitle) ?? .succeeded,
+                relativeTimeLabel: run.timestampLabel,
+                summaryText: run.summary
+            )
+        }
+        return AntigravityData.AutomationItem(
+            id: kmp.id,
+            title: kmp.title,
+            projectSlug: kmp.projectSlug,
+            scheduleSummary: kmp.scheduleSummary,
+            section: section,
+            nextRunText: kmp.nextRunText,
+            lastRunText: kmp.lastRunText,
+            needsReview: kmp.needsReview,
+            isRunningNow: kmp.isRunningNow,
+            descriptionText: kmp.descriptionText,
+            prompt: kmp.prompt,
+            cronExpression: kmp.cronExpression,
+            projectId: kmp.projectId,
+            allProjects: kmp.allProjects,
+            modelLabel: kmp.modelLabel,
+            lastRunCascadeId: kmp.lastRunCascadeId,
+            lastError: kmp.lastError,
+            isEnabled: kmp.isEnabled,
+            isScheduleBuiltin: kmp.isScheduleBuiltin,
+            originInstanceUuid: kmp.originInstanceUuid,
+            repeatsLabel: kmp.repeatsLabel,
+            timeLabel: kmp.timeLabel,
+            timezoneLabel: kmp.timezoneLabel,
+            recentRuns: runs
         )
     }
 
