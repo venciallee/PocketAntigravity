@@ -543,6 +543,7 @@ public struct CascadeChatViewController: View {
 
         VStack(spacing: 0) {
             chatTopNavigationBar
+                .antigravityDismissKeyboardOnTap()
 
             if isActiveSessionCloud {
                 Rectangle()
@@ -908,6 +909,9 @@ public struct CascadeChatViewController: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
+                .antigravityDismissKeyboardOnTap(
+                    isEnabled: chatSlashMatches.isEmpty && chatMentionContext == nil
+                )
                 .antigravityScrollToBottomOverlay(
                     isVisible: (isStaticESDDFixtureView || hasSettledInitialScroll)
                         && isContentOccludedBelowComposer
