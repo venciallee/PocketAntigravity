@@ -16,7 +16,9 @@ import AntigravityData
 final class DrawerStickyTracker {
     @ObservationIgnored private var indexMap: DrawerStickyIndexMap = .empty
     @ObservationIgnored private var indexById: [String: Int] = [:]
-    @ObservationIgnored private var entryFrames: [String: DrawerStickyBounds] = [:]
+    @ObservationIgnored private var contentFramesById: [String: DrawerStickyBounds] = [:]
+    @ObservationIgnored private var contentFramesByIndex: [Int: DrawerStickyBounds] = [:]
+    @ObservationIgnored private var scrollOffsetY: Double = 0
     @ObservationIgnored private var sectionHeaderHeights: [DrawerStickySectionKind: Double] = [:]
     @ObservationIgnored private var projectHeaderHeights: [String: Double] = [:]
 
@@ -31,17 +33,31 @@ final class DrawerStickyTracker {
             ids[id] = index
         }
         indexById = ids
+        let boundaryIds = map.boundaryEntryIds
+        contentFramesById = contentFramesById.filter { boundaryIds.contains($0.key) }
+        rebuildContentFramesByIndex()
         recompute()
     }
 
-    func updateEntryFrame(id: String, bounds: DrawerStickyBounds) {
-        if entryFrames[id] == bounds { return }
-        entryFrames[id] = bounds
-        recompute()
+    /// Updates a boundary row's static frame in scroll-content space (never fires while scrolling).
+    func updateContentFrame(id: String, bounds: DrawerStickyBounds) {
+        if let existing = contentFramesById[id],
+           abs(existing.minY - bounds.minY) < 0.5,
+           abs(existing.maxY - bounds.maxY) < 0.5 {
+            return
+        }
+        contentFramesById[id] = bounds
+        if let index = indexById[id] {
+            contentFramesByIndex[index] = bounds
+            recompute()
+        }
     }
 
-    func removeEntryFrame(id: String) {
-        guard entryFrames.removeValue(forKey: id) != nil else { return }
+    /// Single per-frame scroll offset update from `ScrollView.onScrollGeometryChange`.
+    func updateScrollOffset(_ rawOffsetY: Double) {
+        let quantized = (rawOffsetY * 2.0).rounded() / 2.0
+        if abs(scrollOffsetY - quantized) < 0.25 { return }
+        scrollOffsetY = quantized
         recompute()
     }
 
@@ -59,31 +75,70 @@ final class DrawerStickyTracker {
         recompute()
     }
 
-    /// Hides the sticky overlay until fresh geometry arrives. Row frames are intentionally kept: rows that stay
-    /// in place never re-report geometry, while rows that leave the rendered window are dropped by `removeEntryFrame`.
+    /// Hides the sticky overlay until fresh scroll/geometry arrives.
     func reset() {
+        scrollOffsetY = 0
         if snapshot != .none {
             snapshot = .none
         }
     }
 
-    private func recompute() {
-        var framesByIndex: [Int: DrawerStickyBounds] = [:]
-        framesByIndex.reserveCapacity(entryFrames.count)
-        for (id, bounds) in entryFrames {
+    private func rebuildContentFramesByIndex() {
+        var mapped: [Int: DrawerStickyBounds] = [:]
+        mapped.reserveCapacity(contentFramesById.count)
+        for (id, bounds) in contentFramesById {
             if let index = indexById[id] {
-                framesByIndex[index] = bounds
+                mapped[index] = bounds
             }
         }
-        let next = DrawerStickyHeaderResolver.resolveFlatList(
+        contentFramesByIndex = mapped
+    }
+
+    private func recompute() {
+        let next = DrawerStickyHeaderResolver.resolveFromContentFrames(
             indexMap: indexMap,
-            framesByIndex: framesByIndex,
+            contentFramesByIndex: contentFramesByIndex,
+            scrollOffsetY: scrollOffsetY,
             sectionHeaderHeights: sectionHeaderHeights,
             projectHeaderHeights: projectHeaderHeights
         )
         if next != snapshot {
             snapshot = next
         }
+    }
+}
+
+/// Non-`@Observable` coalescer that defers visible conversation preload requests while the
+/// drawer `ScrollView` is actively dragging/decelerating, avoiding `@MainActor` store storms
+/// and `body` re-evaluations during vertical flings.
+@MainActor
+final class DrawerScrollPreloadCoalescer {
+    private var isScrolling: Bool = false
+    private var queuedIds: [String] = []
+    private var queuedSet: Set<String> = []
+    private let maxQueuedCount: Int = 16
+
+    func handleVisible(id: String, immediatePreload: (String) -> Void) {
+        if !isScrolling {
+            immediatePreload(id)
+            return
+        }
+        if queuedSet.insert(id).inserted {
+            queuedIds.append(id)
+            if queuedIds.count > maxQueuedCount {
+                let evicted = queuedIds.removeFirst()
+                queuedSet.remove(evicted)
+            }
+        }
+    }
+
+    func setScrolling(_ scrolling: Bool, flush: ([String]) -> Void) {
+        isScrolling = scrolling
+        guard !scrolling, !queuedIds.isEmpty else { return }
+        let ids = queuedIds
+        queuedIds.removeAll(keepingCapacity: true)
+        queuedSet.removeAll(keepingCapacity: true)
+        flush(ids)
     }
 }
 

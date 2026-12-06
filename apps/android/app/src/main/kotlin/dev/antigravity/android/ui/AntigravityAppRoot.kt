@@ -687,6 +687,16 @@ fun AntigravityAppRoot(
                 else -> Unit
             }
         }
+        if (destination is AppRoute.RulesAndSkills) {
+            rulesAndSkillsOriginRoute = when (currentRoute) {
+                AppRoute.NewConversationHome,
+                is AppRoute.CascadeChat,
+                AppRoute.StructuredQuestion,
+                -> currentRoute
+
+                else -> AppRoute.NewConversationHome
+            }
+        }
         if (destination == AppRoute.Settings) {
             settingsOriginRoute = when (currentRoute) {
                 AppRoute.NewConversationHome,
