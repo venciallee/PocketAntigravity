@@ -408,30 +408,35 @@ class AndroidSidebarDrawerGestureTest {
         val host = RemoteHostInstance(
             instanceId = "uuid-dev-host",
             hostname = "Dev Workstation",
-            lanAddress = "10.0.0.10",
-            httpsPort = 443,
-            activeChannel = RemoteConnectionChannel.DIRECT_HTTPS,
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-host",
             isOnline = true,
         )
         val pinnedLib = ProjectWorkspace(
             id = "pinned-lib",
             name = "pinned-lib",
-            rootPath = "/Users/dev/pinned-lib",
-            runtime = ProjectRuntimeTarget.LOCAL,
+            pathDisplay = "~/pinned-lib",
+            workspaceUri = "file:///Users/dev/pinned-lib",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
             originInstanceUuid = host.instanceId,
         )
         val demoApp = ProjectWorkspace(
             id = "demo-app",
             name = "demo-app",
-            rootPath = "/Users/dev/demo-app",
-            runtime = ProjectRuntimeTarget.LOCAL,
+            pathDisplay = "~/demo-app",
+            workspaceUri = "file:///Users/dev/demo-app",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
             originInstanceUuid = host.instanceId,
         )
         val sampleSvc = ProjectWorkspace(
             id = "sample-svc",
             name = "sample-svc",
-            rootPath = "/Users/dev/sample-svc",
-            runtime = ProjectRuntimeTarget.LOCAL,
+            pathDisplay = "~/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = host.hostname,
             originInstanceUuid = host.instanceId,
         )
         val allProjects = listOf(pinnedLib, demoApp, sampleSvc)
@@ -444,10 +449,13 @@ class AndroidSidebarDrawerGestureTest {
                         cascadeId = "cas-pin-$i",
                         title = "Pinned task $i",
                         projectSlug = demoApp.id,
+                        workspaceUri = demoApp.workspaceUri,
                         status = CortexStepStatus.DONE,
+                        stepCount = 2,
                         updatedAtEpochMs = 2_000_000L - i * 1000L,
                         isPinned = true,
                         originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
                     ),
                 )
             }
@@ -458,10 +466,13 @@ class AndroidSidebarDrawerGestureTest {
                         cascadeId = "cas-pinned-lib-$i",
                         title = "Pinned lib work $i",
                         projectSlug = pinnedLib.id,
+                        workspaceUri = pinnedLib.workspaceUri,
                         status = CortexStepStatus.DONE,
+                        stepCount = 2,
                         updatedAtEpochMs = 1_900_000L - i * 1000L,
                         isPinned = false,
                         originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
                     ),
                 )
             }
@@ -472,10 +483,13 @@ class AndroidSidebarDrawerGestureTest {
                         cascadeId = "cas-demo-$i",
                         title = "Demo app feature $i",
                         projectSlug = demoApp.id,
+                        workspaceUri = demoApp.workspaceUri,
                         status = CortexStepStatus.DONE,
+                        stepCount = 2,
                         updatedAtEpochMs = 1_800_000L - i * 1000L,
                         isPinned = false,
                         originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
                     ),
                 )
             }
@@ -486,10 +500,13 @@ class AndroidSidebarDrawerGestureTest {
                         cascadeId = "cas-svc-$i",
                         title = "Sample service fix $i",
                         projectSlug = sampleSvc.id,
+                        workspaceUri = sampleSvc.workspaceUri,
                         status = CortexStepStatus.DONE,
+                        stepCount = 2,
                         updatedAtEpochMs = 1_700_000L - i * 1000L,
                         isPinned = false,
                         originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
                     ),
                 )
             }
@@ -500,10 +517,13 @@ class AndroidSidebarDrawerGestureTest {
                         cascadeId = "cas-recent-$i",
                         title = "Standalone note $i",
                         projectSlug = "Recents",
+                        workspaceUri = "",
                         status = CortexStepStatus.DONE,
+                        stepCount = 2,
                         updatedAtEpochMs = 1_600_000L - i * 1000L,
                         isPinned = false,
                         originInstanceUuid = host.instanceId,
+                        originHostName = host.hostname,
                     ),
                 )
             }
