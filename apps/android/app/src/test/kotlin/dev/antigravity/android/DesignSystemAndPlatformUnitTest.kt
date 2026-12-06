@@ -980,6 +980,6 @@ class DesignSystemAndPlatformUnitTest {
         assertFalse(report.contains("secret_cookie"))
         assertFalse(report.contains("tok_abc"))
         assertFalse(report.contains("ANDROIDSECRET"))
-        coordinator.close()
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 }

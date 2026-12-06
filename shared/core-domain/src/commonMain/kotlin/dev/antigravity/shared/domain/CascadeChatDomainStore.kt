@@ -1484,10 +1484,12 @@ public class CascadeChatDomainStore(
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                        val keepFailedApprovalError = it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                            existingSteps.any { s -> s.isWaitingForUser }
                         it.copy(
                             isLoadingSteps = false,
                             isSyncingLatestSteps = false,
-                            stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
+                            stepLoadErrorText = if (keepFailedSendError || keepFailedApprovalError) it.stepLoadErrorText else null,
                         )
                     } else {
                         it
@@ -1511,10 +1513,12 @@ public class CascadeChatDomainStore(
             _state.update {
                 if (it.activeCascadeId == cascadeId) {
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                    val keepFailedApprovalError = it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                        existingSteps.any { s -> s.isWaitingForUser }
                     it.copy(
                         isLoadingSteps = if (needsHistoryBackfillIndicator) true else it.isLoadingSteps,
                         isSyncingLatestSteps = if (showLatestSyncIndicator) true else it.isSyncingLatestSteps,
-                        stepLoadErrorText = if (keepFailedSendError) it.stepLoadErrorText else null,
+                        stepLoadErrorText = if (keepFailedSendError || keepFailedApprovalError) it.stepLoadErrorText else null,
                     )
                 } else {
                     it
@@ -2070,7 +2074,12 @@ public class CascadeChatDomainStore(
             preSendPersistJob.join()
             projectionStorage.removeOutbox(currentOutboxEntry.id)
             projectionStorage.removeFailedSend(targetCascadeId)
-            markStepQueued(targetCascadeId, nextStepIndex, queued = false)
+            markStepQueued(
+                cascadeId = targetCascadeId,
+                stepIndex = nextStepIndex,
+                queued = false,
+                persistToDisk = !hasMissingHistoricalPrefix,
+            )
             _state.update { prev ->
                 prev.copy(
                     stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) null else prev.stepLoadErrorText,
@@ -2094,7 +2103,12 @@ public class CascadeChatDomainStore(
                 )
             ) {
                 projectionStorage.removeOutbox(currentOutboxEntry.id)
-                markStepQueued(targetCascadeId, nextStepIndex, queued = false)
+                markStepQueued(
+                    cascadeId = targetCascadeId,
+                    stepIndex = nextStepIndex,
+                    queued = false,
+                    persistToDisk = !hasMissingHistoricalPrefix,
+                )
                 refreshOutboxCount()
                 _state.update { prev ->
                     prev.copy(
@@ -3061,7 +3075,12 @@ public class CascadeChatDomainStore(
         }
     }
 
-    private suspend fun markStepQueued(cascadeId: String, stepIndex: Int, queued: Boolean) {
+    private suspend fun markStepQueued(
+        cascadeId: String,
+        stepIndex: Int,
+        queued: Boolean,
+        persistToDisk: Boolean = true,
+    ) {
         pendingOptimisticTurnsByCascadeId.update { prev ->
             val existingTurns = prev[cascadeId] ?: return@update prev
             val updatedTurns = existingTurns.map { turn ->
@@ -3082,7 +3101,9 @@ public class CascadeChatDomainStore(
             }
         }
         putSteps(cascadeId, updated)
-        saveStepsToDisk(cascadeId, updated)
+        if (persistToDisk) {
+            saveStepsToDisk(cascadeId, updated)
+        }
     }
 
     private fun normalizeOptimisticPrompt(text: String?): String =
