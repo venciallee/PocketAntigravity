@@ -2622,6 +2622,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
+        // Clear the active '@' draft while chatInput is still focused so navigating into Step 6 starts clean.
+        clearComposerText(chatInput)
 
         // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
         server.setSearchWorkspaceFilesUnsupported(true)
@@ -2635,7 +2637,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         localConvRow.tap()
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
-        clearComposerText(chatInput)
+        chatInput.tap()
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
@@ -2644,7 +2646,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         XCTAssertTrue(
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
-            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported"
+            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (draft='\(String(describing: chatInput.value))')"
         )
         attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
     }
