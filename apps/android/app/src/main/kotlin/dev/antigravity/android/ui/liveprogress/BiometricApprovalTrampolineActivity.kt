@@ -48,8 +48,9 @@ class BiometricApprovalTrampolineActivity : FragmentActivity() {
                             decision = InteractionDecision.AllowWithBiometric,
                         )
                     }
-                    getSystemService(NotificationManager::class.java)
-                        ?.cancel(AgentProgressForegroundService.NOTIFICATION_ID)
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager?.cancel(AgentProgressForegroundService.NOTIFICATION_ID)
+                    manager?.cancel(AndroidLiveUpdateBuilder.alertNotificationId(cascadeId))
                     finish()
                 }
             },

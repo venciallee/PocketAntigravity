@@ -1278,6 +1278,8 @@ extension AntigravitySessionStore {
         )
         if !decodedBatch.upserts.isEmpty {
             let now = Date()
+            let hadPriorSummaries = !summaries.isEmpty
+            var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
             for decoded in decodedBatch.upserts {
                 let cid = decoded.cascadeId
                 changedIds.insert(cid)
@@ -1382,21 +1384,19 @@ extension AntigravitySessionStore {
                         now: now
                     )
 
+                    if merged.status == .waiting || merged.status == .blocked {
+                        merged.pendingInteractionTitle = decoded.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                    } else {
+                        merged.pendingInteractionTitle = nil
+                    }
                     merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                         status: merged.status,
                         stepCount: merged.stepCount,
                         isUnread: merged.isUnread
                     )
                     summaries[idx] = merged
-                    if !isVerificationMode
-                        && existing.status != merged.status
-                        && activeRoute != .cascadeChat(cid) {
-                        evaluateNotificationTransition(
-                            cascadeId: cid,
-                            title: merged.title,
-                            previousStatus: existing.status,
-                            newStatus: merged.status
-                        )
+                    if existing.status != merged.status {
+                        pendingNotificationTransitions.append((previous: existing, updated: merged))
                     }
                     let existingLoadedCount = stepsByCascadeId[cid]?.count ?? 0
                     let hasUnfetchedSteps = merged.stepCount > existingLoadedCount
@@ -1414,6 +1414,9 @@ extension AntigravitySessionStore {
                         )
                     }
                     summaries.insert(fresh, at: 0)
+                    if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
+                        pendingNotificationTransitions.append((previous: nil, updated: fresh))
+                    }
                     if cid == activeCascadeId {
                         activeChatNeedsStepSync = true
                     }
@@ -1449,6 +1452,7 @@ extension AntigravitySessionStore {
                 cloudProjects: existingCloudProjects
             )
             summaries = updatedSummaries
+            processSummaryNotificationTransitions(pendingNotificationTransitions)
         }
 
         if !decodedBatch.deletes.isEmpty {
@@ -1818,11 +1822,19 @@ extension AntigravitySessionStore {
         let existingStepsAtEntry = stepsByCascadeId[cascadeId] ?? []
         let isLocallyEmptyOrUnanswered = existingStepsAtEntry.isEmpty
             || CascadeStep.hasUnansweredLatestUserTurn(in: existingStepsAtEntry)
+        let knownCountForSync = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })?.stepCount ?? 0
+        let hasMissingPrefixInMemory = !existingStepsAtEntry.isEmpty && (
+            (existingStepsAtEntry.first?.stepIndex ?? 0) > 0
+                || (knownCountForSync > existingStepsAtEntry.count
+                    && existingStepsAtEntry.allSatisfy { $0.type == .userInput })
+        )
         if !cascadeId.isEmpty,
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
             if !forceRefresh {
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -1839,7 +1851,7 @@ extension AntigravitySessionStore {
                 // (e.g. KMP `applyHydratedStepsMetadata` emitting right before returning steps).
                 // Record a deferred re-check once the active iteration finishes.
                 pendingStreamResyncCascadeId = cascadeId
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -2034,9 +2046,17 @@ extension AntigravitySessionStore {
             || initialSummary?.status == .waiting
             || initialSummary?.status == .blocked
         let hasInitialOptimisticTurn = withinInitialOptimisticSend || hasPendingOptimisticUserTurn(for: cascadeId)
+        let hasMissingHistoryPrefix = !initialInMemorySteps.isEmpty
+            && !isBrandNewEmptySession
+            && (
+                (initialInMemorySteps.first?.stepIndex ?? 0) > 0
+                    || (initialKnownCount > initialInMemorySteps.count
+                        && initialInMemorySteps.allSatisfy { $0.type == .userInput })
+            )
         let hasInitialUnansweredUserTurn = CascadeStep.hasUnansweredLatestUserTurn(in: initialInMemorySteps)
         let needsHistoryBackfill = !isBrandNewEmptySession && (
-            (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
+            hasMissingHistoryPrefix
+                || (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
                 || (!initialInMemorySteps.isEmpty
                     && (initialKnownCount > initialInMemorySteps.count || hasInitialUnansweredUserTurn)
                     && !isActiveRunSummary
@@ -2092,22 +2112,28 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            if (self?.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+            let currentForDisk = self?.stepsByCascadeId[cascadeId] ?? []
+            let needsDiskHydration = currentForDisk.isEmpty
+                || ((currentForDisk.first?.stepIndex ?? 0) > 0 && initialKnownCount > currentForDisk.count)
+            if needsDiskHydration {
                 let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
-                if !cached.isEmpty, let self, (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
-                    let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
-                        cascadeId: cascadeId,
-                        remoteSteps: cached
-                    )
-                    self.stepsByCascadeId[cascadeId] = mergedCached
-                    self.harvestEmbedResources(from: mergedCached)
-                    self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
-                    let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
-                        || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
-                            && !isActiveRunSummary
-                            && !hasInitialOptimisticTurn)
-                    if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
-                        self.isLoadingSteps = false
+                if !cached.isEmpty, let self {
+                    let latestNow = self.stepsByCascadeId[cascadeId] ?? []
+                    if latestNow.isEmpty || cached.count > latestNow.count {
+                        let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
+                            cascadeId: cascadeId,
+                            remoteSteps: cached
+                        )
+                        self.stepsByCascadeId[cascadeId] = mergedCached
+                        self.harvestEmbedResources(from: mergedCached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
+                        let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
+                            || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
+                                && !isActiveRunSummary
+                                && !hasInitialOptimisticTurn)
+                        if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
+                            self.isLoadingSteps = false
+                        }
                     }
                 }
             }

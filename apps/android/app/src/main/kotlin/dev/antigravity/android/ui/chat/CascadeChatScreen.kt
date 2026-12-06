@@ -1457,6 +1457,15 @@ fun CascadeChatScreen(
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
+        val activeStepsSnapshot = chatState.activeSteps
+        val knownHistoryStepCount = activeSummary?.stepCount ?: 0
+        val isAwaitingHistoricalPrefix = activePendingDraft == null &&
+            !coordinator.isVerificationMode &&
+            (connectionState.hasPairedBackend || connectionState.isConnected) &&
+            knownHistoryStepCount > activeStepsSnapshot.size &&
+            (activeStepsSnapshot.isEmpty() ||
+                (activeStepsSnapshot.firstOrNull()?.stepIndex ?: 0) > 0 ||
+                activeStepsSnapshot.all { it.type == CortexStepType.USER_INPUT })
         val pullToRefreshPolicy = evaluateChatPullToRefreshPolicy(
             isVerificationMode = coordinator.isVerificationMode,
             hasPendingDraft = activePendingDraft != null,
@@ -1543,7 +1552,7 @@ fun CascadeChatScreen(
             isActivelyConnectingForChat ||
                 isShowingSyncingLatestPill ||
                 (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps || isCascadeStreaming)) ||
-                (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
+                (displayItems.isNotEmpty() && chatState.isLoadingSteps && (!isCascadeStreaming || isAwaitingHistoricalPrefix))
             )
         val activeFloatingPillTitle: String? = when {
             isPullRefreshing -> null
@@ -2278,17 +2287,30 @@ fun CascadeChatScreen(
                         }
                 }
 
+                var previousRenderedCount by remember(activeCascadeId) { mutableIntStateOf(0) }
+                var previousFirstRenderedId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
+
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
+                    val currentCount = renderedItems.size
+                    val currentFirstId = renderedItems.firstOrNull()?.id
+                    val didBackfillHistoryPrepend = (currentCount - previousRenderedCount >= 3) &&
+                        previousFirstRenderedId != null &&
+                        currentFirstId != previousFirstRenderedId
+                    previousRenderedCount = currentCount
+                    previousFirstRenderedId = currentFirstId
+
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
-                        if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
+                        if (isInitialAnchor || didBackfillHistoryPrepend || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             snapListToBottom(
-                                maxPasses = if (isInitialAnchor) 6 else 3,
-                                requiredSettledFrames = if (isInitialAnchor) 2 else 1,
+                                maxPasses = if (isInitialAnchor || didBackfillHistoryPrepend) 6 else 3,
+                                requiredSettledFrames = if (isInitialAnchor || didBackfillHistoryPrepend) 2 else 1,
                             )
-                            anchoredCascadeId = activeCascadeId
+                            if (!isAwaitingHistoricalPrefix) {
+                                anchoredCascadeId = activeCascadeId
+                            }
                         }
-                        if (!hasSettledInitialScroll) {
+                        if (!hasSettledInitialScroll && !chatState.isLoadingSteps && !isAwaitingHistoricalPrefix) {
                             hasSettledInitialScroll = true
                         }
                     }
@@ -2322,13 +2344,29 @@ fun CascadeChatScreen(
                     }
                 }
 
-                LaunchedEffect(activeCascadeId, listState, hasSettledInitialScroll, hiddenPrefixCount) {
-                    if (!hasSettledInitialScroll || hiddenPrefixCount <= 0) return@LaunchedEffect
+                LaunchedEffect(
+                    activeCascadeId,
+                    listState,
+                    hasSettledInitialScroll,
+                    hiddenPrefixCount,
+                    chatState.isLoadingSteps,
+                    isAwaitingHistoricalPrefix,
+                ) {
+                    if (!hasSettledInitialScroll ||
+                        hiddenPrefixCount <= 0 ||
+                        chatState.isLoadingSteps ||
+                        isAwaitingHistoricalPrefix
+                    ) return@LaunchedEffect
                     snapshotFlow { listState.firstVisibleItemIndex }
                         .distinctUntilChanged()
                         .filter { it == 0 }
                         .collect {
-                            if (!isLoadingOlderMessages && !isPullRefreshing && (displayItems.size - visibleTailLimit) > 0) {
+                            if (!isLoadingOlderMessages &&
+                                !isPullRefreshing &&
+                                !isAutoScrollPinnedToBottom &&
+                                programmaticScrollDepth == 0 &&
+                                (displayItems.size - visibleTailLimit) > 0
+                            ) {
                                 olderMessagesLoadNonce += 1
                             }
                         }

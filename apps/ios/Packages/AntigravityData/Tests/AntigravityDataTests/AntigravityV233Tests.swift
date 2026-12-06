@@ -2068,6 +2068,192 @@ final class AntigravityV233Tests: XCTestCase {
         )
     }
 
+    // MARK: - Waiting Flag Decoder Parity & Multi-Transition Local Notification Delivery
+
+    @MainActor
+    func testSwiftSummaryWaitingFlagPrecedenceAndNotificationDelivery() {
+        // 1. waitingForUser / requestedInteraction promotes CASCADE_RUN_STATUS_RUNNING -> .waiting
+        let runningWaitingObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-wait-1"),
+            "summary": .string("Merge release branch"),
+            "status": .string("CASCADE_RUN_STATUS_RUNNING"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(8),
+            "requestedInteraction": .object([
+                "runCommand": .object([
+                    "proposedCommandLine": .string("git push origin release"),
+                    "cwd": .string("/Users/dev/sample-svc")
+                ])
+            ])
+        ]
+        let decodedWaiting = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-wait-1",
+            value: .object(runningWaitingObj)
+        )
+        XCTAssertEqual(decodedWaiting?.status, .waiting)
+        XCTAssertEqual(decodedWaiting?.pendingInteractionTitle, "git push origin release")
+
+        // Terminal ERROR must NOT be overridden back to .waiting by a stale waitingForUser flag
+        let errorObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-err-2"),
+            "summary": .string("Failed build"),
+            "status": .string("CORTEX_STEP_STATUS_ERROR"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(2)
+        ]
+        let decodedError = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-err-2",
+            value: .object(errorObj)
+        )
+        XCTAssertEqual(decodedError?.status, .error)
+
+        // 2. NotificationPolicy clears both bare and conversations/-prefixed Cloud identifiers
+        let cloudDelivered: [NotificationPolicy.DeliveredNotificationMeta] = [
+            .init(identifier: "n-cloud-1", threadIdentifier: "conversations/abc-12345678", userInfoCascadeId: "conversations/abc-12345678"),
+            .init(identifier: "n-other", threadIdentifier: "conversations/xyz-99999999", userInfoCascadeId: "conversations/xyz-99999999")
+        ]
+        let cleared = NotificationPolicy.matchingIdentifiersToClear(
+            forCascadeId: "abc-12345678",
+            delivered: cloudDelivered
+        )
+        XCTAssertEqual(cleared, ["n-cloud-1"])
+
+        // 3. Direct callback fires for every sibling transition in a batch & delivers in background for open chat
+        let store = AntigravitySessionStore.makeLiveStore()
+        var received: [LocalNotificationEvent] = []
+        store.onLocalNotificationEvent = { event in
+            received.append(event)
+        }
+        let sumA = CascadeSummary(
+            cascadeId: "cas-batch-a",
+            title: "Task A",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 2
+        )
+        let sumB = CascadeSummary(
+            cascadeId: "cas-batch-b",
+            title: "Task B",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 3
+        )
+        store.summaries = [sumA, sumB]
+        store.activeCascadeId = "cas-batch-a"
+        store.activeRoute = .cascadeChat("cas-batch-a")
+        store.isAppInForeground = true
+
+        // In foreground, open chat A is suppressed while sibling chat B fires
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            )),
+            (previous: sumB, updated: CascadeSummary(
+                cascadeId: sumB.cascadeId,
+                title: sumB.title,
+                projectSlug: sumB.projectSlug,
+                workspaceUri: sumB.workspaceUri,
+                status: .waiting,
+                stepCount: 4,
+                pendingInteractionTitle: "gh pr merge 42"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b"])
+        XCTAssertEqual(received.first?.isApproval, true)
+        XCTAssertEqual(received.first?.pendingActionPreview, "gh pr merge 42")
+
+        // When backgrounded, open chat A MUST deliver its approval alert
+        store.isAppInForeground = false
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b", "cas-batch-a"])
+        XCTAssertEqual(received.last?.isApproval, true)
+    }
+
+    @MainActor
+    func testSendDuringHistoryLoadingPreservesDiskProjectionAndBackfillLoadingState() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityLoadingSendTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let cid = "server-conv-loading-send-ios"
+
+        let historicalSteps: [CascadeStep] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "First prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "First reply")),
+            CascadeStep(cascadeId: cid, stepIndex: 2, type: .userInput, status: .done, userInput: "Second prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Second reply"))
+        ]
+        await projection.saveProjectedSteps(historicalSteps, for: cid)
+
+        let host = RemoteHostInstance(
+            instanceId: "inst-loading-send-ios",
+            hostname: "dev-mac",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "Existing long session",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            branchName: "main",
+            status: .done,
+            stepCount: 4,
+            currentStepIndex: 4,
+            totalSteps: 4,
+            updatedAt: Date(),
+            relativeTimeLabel: "now",
+            statusSubtitle: "Idle · 4 steps",
+            isCloud: false,
+            originInstanceUuid: host.instanceId,
+            originHostName: host.hostname
+        )
+        let store = AntigravitySessionStore.makeLiveStore(projectionStore: projection)
+        store.hosts = [host]
+        store.activeHost = host
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.summaries = [summary]
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+        store.isLoadingSteps = true
+        store.composerDraftText = "Follow-up sent while history is still loading"
+
+        // Send before stepsByCascadeId[cid] has loaded from disk/server
+        store.sendCurrentDraft()
+
+        // Allow the background Task to enqueue outbox without overwriting historical disk steps
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.map(\.stepIndex), [4])
+        let persistedAfterSend = await projection.loadProjectedSteps(cascadeId: cid)
+        XCTAssertEqual(
+            persistedAfterSend.count,
+            4,
+            "Sending during loading must not overwrite disk-cached historical steps with only the optimistic step"
+        )
+        XCTAssertEqual(persistedAfterSend.map(\.stepIndex), [0, 1, 2, 3])
+    }
+
     @MainActor
     func testSteerRepeatedPhraseSurvivesKmpLiveChatUpdatesAndBlocksPrematureRevert() async {
         let store = AntigravitySessionStore(
