@@ -6006,7 +6006,7 @@ class CoreDomainStoreTest {
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/ListInstances") -> respond(
-                        content = """[[["$offlineHostId",["Workstation-A","2.36.0",true],2,[1740000000,0]],["$onlinePeerId",["Workstation-B","2.36.0",true],1,[1740000000,0]]],5]""",
+                        content = """[[["$offlineHostId",["Workstation-A","2.36.0",true],1,[1740000000,0]],["$onlinePeerId",["Workstation-B","2.36.0",true],1,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
@@ -6014,7 +6014,8 @@ class CoreDomainStoreTest {
                         val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
                         val respJson = when {
                             bodyText.contains("StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
-                            else -> "{}"
+                            bodyText.contains("GetWorkspaceInfos") -> """{"workspaces":[]}"""
+                            else -> """{"trajectorySummaries":{}}"""
                         }
                         val b64 = ByteString.of(*respJson.encodeToByteArray()).base64()
                         respond(
@@ -6028,46 +6029,33 @@ class CoreDomainStoreTest {
             }
             val storage = InMemoryProjectionStorage()
             val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
                 projectionStorage = storage,
                 autoPreloadConversations = false,
                 enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
             )
-            val offlineHost = RemoteHostInstance(
-                instanceId = offlineHostId,
-                hostname = "Workstation-A",
-                version = "2.36.0",
-                channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/$offlineHostId",
-                isOnline = false,
-            )
-            val onlinePeer = RemoteHostInstance(
-                instanceId = onlinePeerId,
-                hostname = "Workstation-B",
-                version = "2.36.0",
-                channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/$onlinePeerId",
-                isOnline = true,
-            )
-            val rpcClient = AntigravityKmpRpcClient(
-                host = offlineHost,
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineHostId",
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
-                resolvedInstanceUuid = offlineHostId,
                 relayApiKey = validKey,
-                httpClientOverride = HttpClient(mockEngine),
+                startSummaryStream = false,
             )
-            rpcClient.listRelayInstances()
-            coordinator.connectionStore.applyExternalConnectionState(
-                hasPairedBackend = true,
-                isConnected = false,
-                isCloudOnline = true,
-                activeHost = offlineHost,
-                knownHosts = listOf(offlineHost, onlinePeer),
-                availableRelayInstances = listOf(
-                    RelayInstanceInfo(uuid = offlineHostId, name = "Workstation-A", status = RelayInstanceStatus.DISCONNECTED),
-                    RelayInstanceInfo(uuid = onlinePeerId, name = "Workstation-B", status = RelayInstanceStatus.CONNECTED),
-                ),
-                client = rpcClient,
-            )
+            // Primary host goes offline while peer host remains online.
+            coordinator.connectionStore.markInstanceOffline(instanceUuid = offlineHostId)
+            assertFalse(coordinator.connectionState.value.activeHost?.isOnline == true)
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(onlinePeerId, null))
 
             // Enqueue an optimistic Create-with-Prompt draft targeted at the online peer host while primary host is offline.
             val optimisticCid = "cas-auto9911"
