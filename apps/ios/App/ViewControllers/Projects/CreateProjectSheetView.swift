@@ -15,6 +15,8 @@ import AntigravityData
 /// - Cloud mode: Project Name + optional Resource attachment (GitHub or Google Drive).
 /// - Desktop mode: Folder path + Project Name on the selected online device (zero cloud clutter).
 public struct CreateProjectSheetView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable public var store: AntigravitySessionStore
     public var isPresentedAsNativeSheet: Bool
     public var onDismiss: (() -> Void)?
@@ -255,15 +257,20 @@ public struct CreateProjectSheetView: View {
 
             if let activeTarget = effectiveRunsOn {
                 if activeTarget == .cloud {
-                    projectNameCard
-                    cloudResourcesSection
+                    VStack(alignment: .leading, spacing: 14) {
+                        projectNameCard
+                        cloudResourcesSection
+                    }
+                    .transition(.opacity)
                 } else {
                     desktopWorkspaceCard
+                        .transition(.opacity)
                 }
             }
 
             submitButton
         }
+        .animation(AntigravityMotion.disclosure(reduceMotion: reduceMotion), value: effectiveRunsOn)
     }
 
     private func reconcileSelection(with resolution: NewProjectTargetResolution) {
@@ -356,6 +363,10 @@ public struct CreateProjectSheetView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(AntigravityTheme.surfaceSheetGroup)
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
+                )
                 .accessibilityIdentifier("seg-runs-on-cloud")
 
                 Text(lang.t(
@@ -366,81 +377,127 @@ public struct CreateProjectSheetView: View {
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
-                // 1+ online desktop hosts (with optional Cloud toggle)
-                HStack(spacing: 4) {
-                    desktopHostSegment(
+                // 1+ online desktop hosts: explicit side-by-side radio option cards
+                HStack(spacing: 10) {
+                    desktopRuntimeCard(
                         resolution: resolution,
                         isSelected: activeTarget == .macBookPro
                     )
                     if resolution.isCloudAvailable {
-                        cloudSegmentButton(isSelected: activeTarget == .cloud)
+                        cloudRuntimeCard(isSelected: activeTarget == .cloud)
                     }
                 }
-                .padding(4)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(AntigravityTheme.surfaceSheetGroup)
-                )
-
-                Text(runsOnCaption(activeTarget: activeTarget))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func runsOnCaption(activeTarget: ProjectRuntimeTarget?) -> String {
-        if activeTarget == .cloud {
-            return lang.t(
-                "Runs in Antigravity Cloud and keeps working while your computer sleeps.",
-                "在 Antigravity 云端运行，电脑休眠时仍可持续工作。"
-            )
+    private func runtimeOptionCardContent(
+        icon: String,
+        title: String,
+        subtitle: String,
+        statusDotColor: Color? = nil,
+        isSelected: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(
+                        isSelected
+                            ? AntigravityTheme.accentPeriwinkle
+                            : AntigravityTheme.textSecondary
+                    )
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(
+                        isSelected
+                            ? AntigravityTheme.accentPeriwinkle
+                            : AntigravityTheme.textMuted.opacity(0.65)
+                    )
+                    .accessibilityHidden(true)
+            }
+
+            HStack(spacing: 5) {
+                if let statusDotColor {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
+                }
+                Text(subtitle)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? AntigravityTheme.textBody
+                            : AntigravityTheme.textSecondary
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
-        let hostName = selectedOnlineHost?.displayName ?? lang.t("your desktop", "你的桌面设备")
-        return lang.t(
-            "Opens or creates a project workspace on \(hostName).",
-            "在 \(hostName) 上打开或创建本地项目工作区。"
+        .padding(.horizontal, 13)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    isSelected
+                        ? AntigravityTheme.surfaceSelectionTint
+                        : AntigravityTheme.surfaceSheetGroup
+                )
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? AntigravityTheme.accentPeriwinkle
+                        : (colorScheme == .light
+                            ? Color.black.opacity(0.13)
+                            : AntigravityTheme.glassHairline),
+                    lineWidth: isSelected ? 1.5 : 1
+                )
+        )
+        .shadow(
+            color: (!isSelected && colorScheme == .light) ? Color.black.opacity(0.04) : Color.clear,
+            radius: 3,
+            x: 0,
+            y: 1
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     @ViewBuilder
-    private func desktopHostSegment(
+    private func desktopRuntimeCard(
         resolution: NewProjectTargetResolution,
         isSelected: Bool
     ) -> some View {
-        let hostName = selectedOnlineHost?.displayName ?? lang.t("Desktop", "桌面设备")
-        let segmentLabel = HStack(spacing: 6) {
-            Circle()
-                .fill(AntigravityTheme.statusDone)
-                .frame(width: 7, height: 7)
-            Text(hostName)
-                .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if resolution.canSwitchLocalHosts {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-            }
+        let subtitle: String = if resolution.canSwitchLocalHosts {
+            lang.t(
+                "\(resolution.onlineHosts.count) online",
+                "\(resolution.onlineHosts.count) 台在线"
+            )
+        } else {
+            selectedOnlineHost?.displayName ?? lang.t("Desktop", "桌面设备")
         }
-        .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
-        .background(
-            Group {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(AntigravityTheme.surfaceActiveTabSlot)
-                }
-            }
+
+        let cardBody = runtimeOptionCardContent(
+            icon: "laptopcomputer",
+            title: lang.t("Desktop", "桌面设备"),
+            subtitle: subtitle,
+            statusDotColor: AntigravityTheme.statusDone,
+            isSelected: isSelected
         )
-        .contentShape(Rectangle())
 
         if resolution.canSwitchLocalHosts && isSelected {
             Menu {
                 ForEach(resolution.onlineHosts) { host in
                     Button {
+                        AntigravityHaptics.selection()
                         selectedHostId = host.instanceId
                         runsOn = .macBookPro
                     } label: {
@@ -453,48 +510,48 @@ public struct CreateProjectSheetView: View {
                     .accessibilityIdentifier("host-option-\(host.instanceId)")
                 }
             } label: {
-                segmentLabel
+                cardBody
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.92))
             .accessibilityIdentifier("seg-runs-on-local")
+            .accessibilityAddTraits(.isSelected)
         } else {
             Button {
-                runsOn = .macBookPro
-                if selectedHostId == nil {
-                    selectedHostId = resolution.defaultHost?.instanceId
+                guard !isSelected else { return }
+                AntigravityHaptics.selection()
+                withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                    runsOn = .macBookPro
+                    if selectedHostId == nil {
+                        selectedHostId = resolution.defaultHost?.instanceId
+                    }
                 }
             } label: {
-                segmentLabel
+                cardBody
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.92))
             .accessibilityIdentifier("seg-runs-on-local")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
 
-    private func cloudSegmentButton(isSelected: Bool) -> some View {
+    private func cloudRuntimeCard(isSelected: Bool) -> some View {
         Button {
-            runsOn = .cloud
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "cloud")
-                    .font(.system(size: 13.5, weight: .medium))
-                Text(lang.t("Cloud", "云端"))
-                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+            guard !isSelected else { return }
+            AntigravityHaptics.selection()
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                runsOn = .cloud
             }
-            .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-            .frame(maxWidth: .infinity, minHeight: AntigravityTheme.minTouchTargetPt)
-            .background(
-                Group {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(AntigravityTheme.surfaceActiveTabSlot)
-                    }
-                }
+        } label: {
+            runtimeOptionCardContent(
+                icon: "cloud",
+                title: lang.t("Cloud", "云端"),
+                subtitle: lang.t("Always online", "随时在线"),
+                isSelected: isSelected
             )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.92))
         .accessibilityIdentifier("seg-runs-on-cloud")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var offlineUnavailableCard: some View {
@@ -521,6 +578,10 @@ public struct CreateProjectSheetView: View {
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(AntigravityTheme.surfaceSheetGroup)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
         )
         .accessibilityIdentifier("banner-no-online-targets")
     }
@@ -618,10 +679,13 @@ public struct CreateProjectSheetView: View {
     ) -> some View {
         let isSelected = (sourceKind == kind)
         return Button {
-            if isSelected {
-                sourceKind = .noResource
-            } else {
-                sourceKind = kind
+            AntigravityHaptics.selection()
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                if isSelected {
+                    sourceKind = .noResource
+                } else {
+                    sourceKind = kind
+                }
             }
         } label: {
             HStack(spacing: 8) {
@@ -633,11 +697,14 @@ public struct CreateProjectSheetView: View {
                     .foregroundStyle(AntigravityTheme.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                }
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(
+                        isSelected
+                            ? AntigravityTheme.accentPeriwinkle
+                            : AntigravityTheme.textMuted.opacity(0.65)
+                    )
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 13)
             .frame(maxWidth: .infinity, minHeight: 48)
@@ -652,14 +719,19 @@ public struct CreateProjectSheetView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(
-                        isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.glassHairline,
+                        isSelected
+                            ? AntigravityTheme.accentPeriwinkle
+                            : (colorScheme == .light
+                                ? Color.black.opacity(0.13)
+                                : AntigravityTheme.glassHairline),
                         lineWidth: isSelected ? 1.5 : 1
                     )
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.92))
         .accessibilityIdentifier(accessibilityId)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -814,6 +886,53 @@ public struct CreateProjectSheetView: View {
                 .foregroundStyle(AntigravityTheme.textMuted)
 
             VStack(spacing: 0) {
+                if targetResolution.canSwitchLocalHosts {
+                    Menu {
+                        ForEach(targetResolution.onlineHosts) { host in
+                            Button {
+                                AntigravityHaptics.selection()
+                                selectedHostId = host.instanceId
+                                runsOn = .macBookPro
+                            } label: {
+                                if host.instanceId == selectedOnlineHost?.instanceId {
+                                    Label(host.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(host.displayName)
+                                }
+                            }
+                            .accessibilityIdentifier("host-option-\(host.instanceId)")
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(lang.t("Device", "设备"))
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textPrimary)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(AntigravityTheme.statusDone)
+                                    .frame(width: 7, height: 7)
+                                Text(hostName)
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-switch-desktop-host")
+
+                    Divider()
+                        .overlay(AntigravityTheme.subtleDivider)
+                }
+
                 Button {
                     AntigravityHaptics.selection()
                     showFolderPicker = true
@@ -968,7 +1087,7 @@ public struct CreateProjectSheetView: View {
                         .fill(AntigravityTheme.accentPeriwinkle.opacity(canSubmit ? 1.0 : 0.42))
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.98, pressedOpacity: 0.90))
         .disabled(!canSubmit)
         .padding(.top, 4)
         .accessibilityIdentifier("btn-submit-create-project")

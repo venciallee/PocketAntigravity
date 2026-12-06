@@ -5067,15 +5067,30 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        // Defaults to first online host ("Windows-Workstation") with clear Desktop/Cloud radio cards
+        composeRule.onNodeWithTag("runtime-local").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("btn-switch-desktop-host").assertIsDisplayed()
         composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
 
-        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        // Tapping Cloud card selects Cloud and reveals Cloud resource options; tapping Desktop returns cleanly
+        composeRule.onNodeWithTag("runtime-cloud").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-local").assertIsNotSelected()
+        composeRule.onNodeWithTag("source-github").assertIsDisplayed()
+
         composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-local").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsNotSelected()
+
+        // Tap inline Device switcher row -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("btn-switch-desktop-host").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
