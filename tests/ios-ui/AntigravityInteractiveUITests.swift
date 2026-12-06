@@ -2347,6 +2347,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let softwareKeyboard = app.keyboards.firstMatch
+        if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
+            XCTAssertLessThanOrEqual(
+                composerInput.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer text input must stay visible above the software keyboard"
+            )
+            XCTAssertLessThanOrEqual(
+                sendButton.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer toolbar must stay visible above the software keyboard"
+            )
+        }
         let branchMinYBeforeSlash = branchSelector.frame.minY
         composerInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")

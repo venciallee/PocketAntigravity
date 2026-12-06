@@ -31,7 +31,7 @@ public struct AgentsHomeViewController: View {
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String = ""
-    @State private var homeComposerHeight: CGFloat = 152
+    @State private var homeCanvasHeight: CGFloat = 480
     @State private var isHomeMentionPopupDismissed: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
@@ -400,12 +400,16 @@ public struct AgentsHomeViewController: View {
         )
     }
 
+    private func dismissHomeKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
     private func handleHomeSlashSelection(_ cmd: SlashCommandItem) {
         if cmd.executionKind == .clientAction {
             homeDraftText = ""
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
+            dismissHomeKeyboard()
             _ = store.executeImmediateSlashClientAction(cmd)
             return
         }
@@ -440,153 +444,161 @@ public struct AgentsHomeViewController: View {
         let mentionContext = activeHomeMentionContext
         let isAutocompleteOpen = !slashMatches.isEmpty || mentionContext != nil
         let popupAnimationKey = "\(slashMatches.map(\.id).joined(separator: ","))|\(mentionContext?.query ?? "")"
+        let popupMaxHeight = min(340, max(120, homeCanvasHeight - 24))
+
         VStack(spacing: 0) {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
 
-            GeometryReader { proxy in
-                let bottomDockReserve = max(
-                    homeComposerHeight + (waitingApprovalConversation != nil ? 74 : 16),
-                    168
-                )
-                let popupMaxHeight = min(
-                    340,
-                    max(120, proxy.size.height - max(homeComposerHeight, 148) - 28)
-                )
+            // Main Home Canvas: Status/Error Banners + Centered Hero Greeting (`Main.png`).
+            // Avoid wrapping the docked composer in a `GeometryReader` + fixed-frame `ZStack`
+            // so SwiftUI's native keyboard safe-area avoidance keeps the composer above the keyboard.
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismissHomeKeyboard()
+                    }
+                    .accessibilityHidden(true)
 
-                ZStack(alignment: .bottom) {
-                    // Background Layer: Status/Error Banners + Centered Hero Greeting (`Main.png`)
-                    VStack(spacing: 0) {
-                        if store.isInteractiveDemoMode {
-                            Button {
-                                Task {
-                                    await store.exitInteractiveDemoMode()
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(AntigravityTheme.accentPeriwinkle)
-                                        .frame(width: 8, height: 8)
-                                    Text(lang.t("Offline Demo · Sample data", "离线演示模式 · 本地示例数据"))
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 8)
-                                    Text(lang.t("Pair Host", "配对主机"))
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        .accessibilityIdentifier("btn-exit-demo-mode")
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(AntigravityTheme.surfaceCard)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.35), lineWidth: 1)
-                                )
+                VStack(spacing: 0) {
+                    if store.isInteractiveDemoMode {
+                        Button {
+                            Task {
+                                await store.exitInteractiveDemoMode()
                             }
-                            .buttonStyle(.plain)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(AntigravityTheme.accentPeriwinkle)
+                                    .frame(width: 8, height: 8)
+                                Text(lang.t("Offline Demo · Sample data", "离线演示模式 · 本地示例数据"))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(lang.t("Pair Host", "配对主机"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .accessibilityIdentifier("btn-exit-demo-mode")
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(AntigravityTheme.surfaceCard)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .accessibilityIdentifier("home-demo-mode-banner")
+                    }
+
+                    if usesLiveStoreData
+                        && store.activeHost.channel == .cloudRelay
+                        && (store.isCloudReauthRequired
+                            || store.connectionStatusText.contains("Expired")
+                            || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+                            || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
+                        googleSessionExpiredBanner
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
-                            .accessibilityIdentifier("home-demo-mode-banner")
-                        }
-
-                        if usesLiveStoreData
-                            && store.activeHost.channel == .cloudRelay
-                            && (store.isCloudReauthRequired
-                                || store.connectionStatusText.contains("Expired")
-                                || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
-                                || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
-                            googleSessionExpiredBanner
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                        } else if usesLiveStoreData,
-                                  let syncErr = store.connectionErrorText,
-                                  syncErr.contains("Cloud state sync failed") {
-                            cloudSyncErrorBanner(syncErr)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                        }
-
-                        Spacer(minLength: 16)
-
-                        // Centered Hero Greeting (`Main.png`)
-                        Text(store.homeHeroGreetingText)
-                            .font(.system(size: 30, weight: .bold))
-                            .tracking(-0.5)
-                            .lineSpacing(3)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(AntigravityTheme.textPrimary)
-                            .padding(.horizontal, 28)
-                            .accessibilityIdentifier("home-hero-greeting")
-
-                        Spacer(minLength: 16)
+                    } else if usesLiveStoreData,
+                              let syncErr = store.connectionErrorText,
+                              syncErr.contains("Cloud state sync failed") {
+                        cloudSyncErrorBanner(syncErr)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, bottomDockReserve)
 
-                    // Foreground Layer: Floating `/` Slash or `@` Mention Popup (above composer) + Banner + Docked Composer
-                    VStack(spacing: 10) {
-                        if !slashMatches.isEmpty {
-                            SlashCommandAutocompletePopupView(
-                                commands: slashMatches,
-                                language: lang,
-                                maxHeight: popupMaxHeight,
-                                onSelect: { cmd in
-                                    handleHomeSlashSelection(cmd)
-                                },
-                                onDismiss: {
-                                    store.isSlashPopupDismissedManually = true
-                                }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        } else if let mentionContext {
-                            ComposerMentionAutocompleteHostView(
-                                store: store,
-                                mentionContext: mentionContext,
-                                isCloudSession: isSelectedProjectCloud,
-                                workspaceUri: activeHomeMentionWorkspaceUri,
-                                instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
-                                language: lang,
-                                maxHeight: popupMaxHeight,
-                                onSelectCandidate: { candidate in
-                                    handleHomeMentionSelection(candidate)
-                                },
-                                onDismiss: {
-                                    isHomeMentionPopupDismissed = true
-                                }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    Spacer(minLength: 8)
+
+                    // Centered Hero Greeting (`Main.png`)
+                    Text(store.homeHeroGreetingText)
+                        .font(.system(size: 30, weight: .bold))
+                        .tracking(-0.5)
+                        .lineSpacing(3)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.72)
+                        .foregroundStyle(AntigravityTheme.textPrimary)
+                        .padding(.horizontal, 28)
+                        .accessibilityIdentifier("home-hero-greeting")
+
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                if newHeight > 1, abs(homeCanvasHeight - newHeight) > 1 {
+                    homeCanvasHeight = newHeight
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !slashMatches.isEmpty {
+                    SlashCommandAutocompletePopupView(
+                        commands: slashMatches,
+                        language: lang,
+                        maxHeight: popupMaxHeight,
+                        onSelect: { cmd in
+                            handleHomeSlashSelection(cmd)
+                        },
+                        onDismiss: {
+                            store.isSlashPopupDismissedManually = true
                         }
-
-                        if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
-                            needsApprovalBanner(waiting)
-                        }
-
-                        homeComposerContainer
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                                if newHeight > 1, abs(homeComposerHeight - newHeight) > 1 {
-                                    homeComposerHeight = newHeight
-                                }
-                            }
-                    }
+                    )
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
-                    .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if let mentionContext {
+                    ComposerMentionAutocompleteHostView(
+                        store: store,
+                        mentionContext: mentionContext,
+                        isCloudSession: isSelectedProjectCloud,
+                        workspaceUri: activeHomeMentionWorkspaceUri,
+                        instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                        language: lang,
+                        maxHeight: popupMaxHeight,
+                        onSelectCandidate: { candidate in
+                            handleHomeMentionSelection(candidate)
+                        },
+                        onDismiss: {
+                            isHomeMentionPopupDismissed = true
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .frame(width: proxy.size.width, height: proxy.size.height)
             }
+            .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 10) {
+                if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
+                    needsApprovalBanner(waiting)
+                }
+
+                homeComposerContainer
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .background(AntigravityTheme.canvasObsidian)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
