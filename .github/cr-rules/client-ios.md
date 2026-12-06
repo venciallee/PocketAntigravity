@@ -38,6 +38,10 @@ You are reviewing Swift 6 / iOS 18 client changes. Report ONLY concrete, reachab
 - (`P1`) Flag multiple sibling `.sheet(isPresented:)` modifiers chained on the same view (use a single `.sheet(item:onDismiss:)` enum) or dismissing one modal and immediately presenting another without awaiting `onDismiss`.
 - (`P2`) Flag interactive controls missing `accessibilityLabel` or fixed-height text containers that clip under Dynamic Type.
 
+### `CLI-IOS-009` — UI Frame-Budget & Hot-Path Allocations (`P1`/`P2`)
+- (`P1`) Flag synchronous Base64/`UIImage(data:)` decoding, `NSRegularExpression` compilation, or full-array sorting/filtering inside SwiftUI `body` or per-row builders on scrolling/streaming views without caching or off-main preparation.
+- (`P1`) Flag animated dynamic `.blur(radius:)` or dynamic `.shadow(color:)` opacity changes on dragged/scrolling surfaces (prefer constant-layer opacity fading or draw-phase transforms) and high-frequency `TimelineView` loops lacking `accessibilityReduceMotion` guards.
+
 ## Do-Not-Report List (Strict Noise Suppression)
 Do NOT report:
 - Style, formatting, naming preferences, or comment nitpicks without a defect.

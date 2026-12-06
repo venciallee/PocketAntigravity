@@ -2,6 +2,7 @@ package dev.antigravity.android.ui
 
 import android.util.Log
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -1006,7 +1007,12 @@ fun AntigravityAppRoot(
                         }
                     },
             ) {
-                when (val route = currentRoute) {
+                AnimatedContent(
+                    targetState = currentRoute,
+                    transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
+                    label = "antigravityRouteTransition",
+                ) { route ->
+                    when (route) {
                     AppRoute.NewConversationHome -> {
                         AgentsHomeScreen(
                             coordinator = coordinator,
@@ -1518,6 +1524,7 @@ fun AntigravityAppRoot(
                             },
                         )
                     }
+                }
                 }
 
                 // Interactive Slide-Over Left Sidebar Drawer Overlay (`UE01B_SIDEBAR_DRAWER`)

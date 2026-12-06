@@ -73,11 +73,16 @@ class AndroidPerfRegressionTest {
             AntigravityPerfTrace.countersEnabled = true
 
             val startNs = System.nanoTime()
+            val prefs = AndroidPreferencesStore(context, prefsName = "perf_audit_prefs")
+            // Simulate AntigravityApplication.onCreate -> AppGraph.prewarmAsync() on background IO thread
+            val prewarmThread = Thread { prefs.prewarm() }
+            prewarmThread.start()
+            prewarmThread.join(2_000L)
             val coordinator = AntigravityCoreCoordinator(
                 secretStore = AndroidSecretStore(context),
                 networkMonitor = AndroidNetworkReachabilityMonitor(context),
                 powerStateProvider = AndroidPowerStateProvider(context),
-                preferencesStore = AndroidPreferencesStore(context, prefsName = "perf_audit_prefs"),
+                preferencesStore = prefs,
                 projectionStorage = AndroidProjectionStorage(context),
                 scope = scope,
             )

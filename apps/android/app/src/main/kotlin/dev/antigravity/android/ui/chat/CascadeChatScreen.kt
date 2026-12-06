@@ -2569,6 +2569,12 @@ fun CascadeChatScreen(
                     items(
                         items = renderedItems,
                         key = { it.id },
+                        contentType = { item ->
+                            when (item) {
+                                is CascadeDisplayItem.EvidenceGroup -> "evidence_group"
+                                is CascadeDisplayItem.Single -> item.step.type
+                            }
+                        },
                     ) { item ->
                         val isTrailingItem = item.id == trailingDisplayItemId
                         when (item) {

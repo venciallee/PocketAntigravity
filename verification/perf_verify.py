@@ -282,7 +282,7 @@ def run_static_perf_audit(budgets: dict[str, Any], *, strict: bool) -> SectionRe
             summary="MainActivity is missing reportFullyDrawn() startup telemetry hook",
         )
 
-    # Track known v0 hotspots (informational counters so Phase 2 PRs visibly drive them to 0)
+    # Deterministic static perf anti-pattern checks (run in <10ms; catch regressions immediately)
     kmp_md = (
         REPO_ROOT
         / "shared"
@@ -296,7 +296,12 @@ def run_static_perf_audit(budgets: dict[str, Any], *, strict: bool) -> SectionRe
         / "markdown"
         / "AntigravityMarkdownParser.kt"
     )
-    inline_regex_count = len(re.findall(r"\bRegex\(", kmp_md.read_text(encoding="utf-8"))) if kmp_md.is_file() else 0
+    inline_regex_count = 0
+    if kmp_md.is_file():
+        for raw_line in kmp_md.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if re.search(r"\bRegex\(", stripped) and not stripped.startswith("private val "):
+                inline_regex_count += 1
     metrics.append(
         MetricEvaluation(
             suite="static",
@@ -305,8 +310,123 @@ def run_static_perf_audit(budgets: dict[str, Any], *, strict: bool) -> SectionRe
             value=float(inline_regex_count),
             unit="count",
             target=0.0,
-            status="PASS" if inline_regex_count == 0 else ("FAIL" if strict else "WARN"),
-            detail="Tracked hotspot: inline Regex(...) allocations in AntigravityMarkdownParser.kt",
+            status="PASS" if inline_regex_count == 0 else "FAIL",
+            detail="Inline Regex(...) allocations inside AntigravityMarkdownParser.kt methods must be precompiled as private val constants",
+        )
+    )
+
+    swift_md = (
+        REPO_ROOT
+        / "apps"
+        / "ios"
+        / "Packages"
+        / "AntigravityData"
+        / "Sources"
+        / "AntigravityData"
+        / "Models"
+        / "AntigravityMarkdownParser.swift"
+    )
+    swift_inline_regex_count = 0
+    if swift_md.is_file():
+        for raw_line in swift_md.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if "NSRegularExpression(" in stripped and not stripped.startswith("private static let "):
+                swift_inline_regex_count += 1
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S6",
+            metric="swiftMarkdownInlineRegexSites",
+            value=float(swift_inline_regex_count),
+            unit="count",
+            target=0.0,
+            status="PASS" if swift_inline_regex_count == 0 else "FAIL",
+            detail="Inline NSRegularExpression(...) allocations inside AntigravityMarkdownParser.swift methods must be static constants",
+        )
+    )
+
+    android_app_file = (
+        REPO_ROOT
+        / "apps"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "dev"
+        / "antigravity"
+        / "android"
+        / "AntigravityApplication.kt"
+    )
+    sync_app_init = 1 if (android_app_file.is_file() and "AppGraph.init(this)" in android_app_file.read_text(encoding="utf-8")) else 0
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S1",
+            metric="androidStartupSyncAppGraphInit",
+            value=float(sync_app_init),
+            unit="count",
+            target=0.0,
+            status="PASS" if sync_app_init == 0 else "FAIL",
+            detail="AntigravityApplication.onCreate must use AppGraph.prewarmAsync instead of main-thread AppGraph.init",
+        )
+    )
+
+    android_sheets_file = (
+        REPO_ROOT
+        / "apps"
+        / "android"
+        / "core-ui"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "dev"
+        / "antigravity"
+        / "android"
+        / "core"
+        / "ui"
+        / "components"
+        / "AntigravityMaterialSheets.kt"
+    )
+    sheet_layout_offset = 1 if (android_sheets_file.is_file() and ".offset {" in android_sheets_file.read_text(encoding="utf-8")) else 0
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S5",
+            metric="androidSheetLayoutDragOffset",
+            value=float(sheet_layout_offset),
+            unit="count",
+            target=0.0,
+            status="PASS" if sheet_layout_offset == 0 else "FAIL",
+            detail="AntigravityMaterialSheetContainer drag must use graphicsLayer { translationY } instead of layout-phase .offset",
+        )
+    )
+
+    android_root_file = (
+        REPO_ROOT
+        / "apps"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "dev"
+        / "antigravity"
+        / "android"
+        / "ui"
+        / "AntigravityAppRoot.kt"
+    )
+    missing_route_transition = 0 if (android_root_file.is_file() and "AntigravityMotion.routeTransition" in android_root_file.read_text(encoding="utf-8")) else 1
+    metrics.append(
+        MetricEvaluation(
+            suite="static",
+            scenario="S4",
+            metric="androidMissingRouteTransition",
+            value=float(missing_route_transition),
+            unit="count",
+            target=0.0,
+            status="PASS" if missing_route_transition == 0 else "FAIL",
+            detail="AntigravityAppRoot must wire AntigravityMotion.routeTransition via AnimatedContent",
         )
     )
 
@@ -726,7 +846,7 @@ def run_self_test() -> int:
     assert gfx["totalFrames"] == 120.0 and gfx["jankyFramesPercent"] == 2.5 and gfx["frameTimeP95Ms"] == 14.0
 
     static_rep = run_static_perf_audit(budgets, strict=False)
-    assert static_rep.status in ("passed", "warn"), f"Unexpected static audit failure: {static_rep}"
+    assert static_rep.status == "passed", f"Static perf audit detected regression: {static_rep}"
     print("perf_verify.py --self-test PASSED")
     return 0
 
