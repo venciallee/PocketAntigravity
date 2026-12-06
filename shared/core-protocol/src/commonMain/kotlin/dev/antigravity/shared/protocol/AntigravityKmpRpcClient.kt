@@ -33,7 +33,10 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectSourceKind
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteDirectoryEntry
+import dev.antigravity.shared.model.RemoteFolderPathUtils
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RemotePathStat
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RevertCodeActionType
@@ -4779,28 +4782,37 @@ public class AntigravityKmpRpcClient(
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 0L && remote.createdAtEpochMs > 0L) {
             val deltaMs = kotlin.math.abs(cached.createdAtEpochMs - remote.createdAtEpochMs)
-            if (deltaMs <= 2_000L) return true
-            return false
+            return deltaMs <= 2_000L
         }
         return when (cached.type) {
             CortexStepType.USER_INPUT ->
-                cached.userInput == remote.userInput
+                !cached.userInput.isNullOrBlank() && cached.userInput == remote.userInput
             CortexStepType.VIEW_FILE, CortexStepType.LIST_DIRECTORY, CortexStepType.VIEW_CONTENT_CHUNK ->
-                cached.viewFile?.fileUri == remote.viewFile?.fileUri
+                !cached.viewFile?.fileUri.isNullOrBlank() && cached.viewFile?.fileUri == remote.viewFile?.fileUri
             CortexStepType.CODE_ACTION ->
-                cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+                !cached.codeAction?.targetFileUri.isNullOrBlank() && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
             CortexStepType.RUN_COMMAND ->
-                cached.runCommand?.commandLine == remote.runCommand?.commandLine
+                !cached.runCommand?.commandLine.isNullOrBlank() && cached.runCommand?.commandLine == remote.runCommand?.commandLine
             CortexStepType.SEARCH ->
-                cached.search?.query == remote.search?.query
+                !cached.search?.query.isNullOrBlank() && cached.search?.query == remote.search?.query
             CortexStepType.TASK_BOUNDARY ->
-                cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+                !cached.taskBoundary?.taskName.isNullOrBlank() && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
             CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER -> {
                 val cachedResp = cached.plannerResponse?.response.orEmpty()
                 val remoteResp = remote.plannerResponse?.response.orEmpty()
-                cachedResp.isEmpty() || remoteResp.startsWith(cachedResp.take(24))
+                if (cachedResp.isNotEmpty()) {
+                    remoteResp.startsWith(cachedResp.take(24))
+                } else {
+                    val cachedThinking = cached.plannerResponse?.thinking.orEmpty()
+                    val remoteThinking = remote.plannerResponse?.thinking.orEmpty()
+                    cachedThinking.isNotEmpty() && remoteThinking.startsWith(cachedThinking.take(24))
+                }
             }
-            else -> true
+            else -> {
+                val cachedSummary = cached.fallbackSummary?.trim().orEmpty()
+                val remoteSummary = remote.fallbackSummary?.trim().orEmpty()
+                cachedSummary.isNotEmpty() && cachedSummary == remoteSummary
+            }
         }
     }
 
@@ -4865,13 +4877,21 @@ public class AntigravityKmpRpcClient(
         if (!matchesAnchor) {
             return null
         }
+        val chronologyRegressed = deltaSteps.size >= 2 &&
+            deltaOffset > 0 &&
+            existingSteps[deltaOffset - 1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs > 1_000_000_000_000L &&
+            deltaSteps[1].createdAtEpochMs + 60_000L < existingSteps[deltaOffset - 1].createdAtEpochMs
+        if (chronologyRegressed) {
+            return null
+        }
 
         val merged = ArrayList<CascadeStep>(deltaOffset + deltaSteps.size)
         for (i in 0 until deltaOffset) {
             merged.add(existingSteps[i])
         }
         merged.addAll(deltaSteps)
-        return merged
+        return CascadeStep.canonicalizeSteps(merged)
     }
 
     private data class SingleInstanceFetchOutcome(
@@ -7304,7 +7324,11 @@ public class AntigravityKmpRpcClient(
                         repairUnknownSteps = false,
                     )
                     if (tailSteps.isNotEmpty()) {
-                        val serverIgnoredOffset = tailOffset > 0 && tailSteps.size >= knownStepCount
+                        val serverIgnoredOffset = tailOffset > 0 && (
+                            tailSteps.size >= knownStepCount ||
+                                tailSteps.size > tailWindow + 4 ||
+                                (tailSteps.first().type == CortexStepType.USER_INPUT && tailSteps.size > tailWindow)
+                            )
                         if (serverIgnoredOffset) {
                             stateMutex.withLock {
                                 stepOffsetIgnoredHosts.add(hostKey)
@@ -7961,6 +7985,7 @@ public class AntigravityKmpRpcClient(
                         val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                             obj = frameObj,
                             cascadeId = cascadeId,
+                            requestedStartIndex = if (legacyBackendField == null) liveTailStartIndex else null,
                         )
                         if (decoded.totalLength != null) {
                             reportedTotalLength = decoded.totalLength
@@ -8166,6 +8191,7 @@ public class AntigravityKmpRpcClient(
                                     val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
                                         obj = frameObj,
                                         cascadeId = cascadeId,
+                                        requestedStartIndex = if (!didRequestFullBackfill && !didRequestTailSlice) activeTailStartIndex else null,
                                     )
                                     if (decoded.hasMainTrajectoryUpdate) {
                                         sawMainTrajectory = true
@@ -11887,6 +11913,77 @@ public class AntigravityKmpRpcClient(
         }
 
         val targetInstanceOverride = if (isCloud) null else draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { host.hostname }
+        }
+        val trimmedFolder = if (isCloud) "" else draft.localFolderPath.trim()
+        val folderUri = if (!isCloud && trimmedFolder.isNotEmpty()) {
+            RemoteFolderPathUtils.pathToFileUri(trimmedFolder)
+        } else {
+            null
+        }
+
+        // Real Antigravity Desktop LanguageServerService uses `CreateProject` (`BACKEND_TYPE_LOCAL`).
+        // Try it first and fall back to Companion Bridge `CreateProjectWorkspace` only on 404/501/unimplemented.
+        if (!isCloud) {
+            val newProjectId = randomUuidV4()
+            val resourceEntries = buildJsonArray {
+                if (folderUri != null) {
+                    add(
+                        buildJsonObject {
+                            put("folderUri", folderUri)
+                        },
+                    )
+                }
+            }
+            val projectObj = buildJsonObject {
+                put("id", newProjectId)
+                put("name", slug)
+                put("backendType", "BACKEND_TYPE_LOCAL")
+                if (resourceEntries.isNotEmpty()) {
+                    put("projectResources", buildJsonObject { put("resources", resourceEntries) })
+                }
+            }
+            try {
+                val res = callUnaryJson(
+                    method = "CreateProject",
+                    body = buildJsonObject {
+                        put("backend", "BACKEND_TYPE_LOCAL")
+                        put("project", projectObj)
+                    },
+                    instanceUuidOverride = targetInstanceOverride,
+                )
+                val returnedProj = res["project"] as? JsonObject
+                val finalId = (returnedProj?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: newProjectId
+                val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: slug
+                val resolvedUri = folderUri ?: draft.resolvedLocalWorkspaceUri(slug)
+                val resolvedPath = if (trimmedFolder.isNotEmpty()) {
+                    RemoteFolderPathUtils.fileUriToPath(resolvedUri)
+                } else {
+                    draft.resolvedLocalPathDisplay(slug)
+                }
+                return ProjectWorkspace(
+                    id = finalId,
+                    name = finalName,
+                    pathDisplay = resolvedPath,
+                    workspaceUri = resolvedUri,
+                    runtime = draft.runsOn,
+                    hostName = resolvedHostName,
+                    activeBranch = "main",
+                    localProjectId = finalId,
+                    originInstanceUuid = targetInstanceOverride ?: currentResolvedInstanceUuid(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                    throw e
+                }
+            }
+        }
+
         val body = buildJsonObject {
             put("name", slug)
             put("runtime", if (isCloud) "cloud" else "local")
@@ -11903,7 +12000,6 @@ public class AntigravityKmpRpcClient(
                     put("envSetupScript", draft.envSetupScript)
                 }
             } else {
-                val trimmedFolder = draft.localFolderPath.trim()
                 if (trimmedFolder.isNotEmpty()) {
                     put("folderPath", trimmedFolder)
                 }
@@ -11915,12 +12011,7 @@ public class AntigravityKmpRpcClient(
             instanceUuidOverride = targetInstanceOverride,
         )
         val workspaceUri = (res["workspaceUri"] as? JsonPrimitive)?.contentOrNull
-            ?: if (isCloud) "cloud://$repoName" else draft.resolvedLocalWorkspaceUri(slug)
-        val resolvedHostName = if (isCloud) {
-            "Antigravity"
-        } else {
-            draft.targetHostName.trim().ifBlank { host.hostname }
-        }
+            ?: if (isCloud) "cloud://$repoName" else (folderUri ?: draft.resolvedLocalWorkspaceUri(slug))
         return ProjectWorkspace(
             id = slug,
             name = slug,
@@ -11931,6 +12022,162 @@ public class AntigravityKmpRpcClient(
             activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
             originInstanceUuid = if (isCloud) null else (targetInstanceOverride ?: currentResolvedInstanceUuid()),
         )
+    }
+
+    /**
+     * Queries the target desktop host's home directory via `LanguageServerService/GetLocalUserInfo`.
+     * Returns `null` when unavailable or unimplemented so callers can gracefully fall back to `/`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchRemoteHomeDirectory(instanceUuidOverride: String? = null): String? {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        return try {
+            val res = callUnaryJson(
+                method = "GetLocalUserInfo",
+                body = buildJsonObject {},
+                instanceUuidOverride = targetUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawUri = (res["homeDirUri"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["home_dir_uri"] as? JsonPrimitive)?.contentOrNull
+            rawUri?.trim()?.takeIf { it.isNotEmpty() }?.let { RemoteFolderPathUtils.fileUriToPath(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) null else throw e
+        }
+    }
+
+    /**
+     * Lists immediate subdirectories of [pathOrUri] on the target desktop host via `LanguageServerService/ReadDir`.
+     * Matches Antigravity Browser's `InteractiveFolderPicker` (directories only, excluding `.` / `..` / self).
+     */
+    @Throws(Throwable::class)
+    public suspend fun readRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): List<RemoteDirectoryEntry> {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        val res = callUnaryJson(
+            method = "ReadDir",
+            body = buildJsonObject {
+                put("uri", requestUri)
+                put("userInitiated", true)
+            },
+            instanceUuidOverride = targetUuid,
+            perCallTimeoutMs = 10_000L,
+        )
+        val entries = (res["entries"] as? JsonArray).orEmpty()
+        return entries.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val rawType = obj["fileType"] ?: obj["file_type"]
+            if (!isDirectoryFileType(rawType)) return@mapNotNull null
+            val entryUri = (obj["uri"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (entryUri.isEmpty()) return@mapNotNull null
+            val entryPath = RemoteFolderPathUtils.fileUriToPath(entryUri)
+            val entryName = RemoteFolderPathUtils.basename(entryUri)
+            if (entryName.isEmpty() || entryName == "." || entryName == ".." || entryPath == normalizedPath) {
+                return@mapNotNull null
+            }
+            RemoteDirectoryEntry(
+                uri = entryUri,
+                path = entryPath,
+                name = entryName,
+                isDirectory = true,
+            )
+        }.sortedWith(
+            compareBy<RemoteDirectoryEntry> { it.isHidden }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    /**
+     * Checks whether [pathOrUri] exists and is a directory on the target desktop host via `LanguageServerService/StatUri`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun resolveRemotePathStat(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): RemotePathStat {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        return try {
+            val res = callUnaryJson(
+                method = "StatUri",
+                body = buildJsonObject {
+                    put("uri", requestUri)
+                    put("userInitiated", true)
+                },
+                instanceUuidOverride = targetUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawType = res["fileType"] ?: res["file_type"]
+            val returnedUri = (res["normalizedUri"] as? JsonPrimitive)?.contentOrNull
+                ?: (res["normalized_uri"] as? JsonPrimitive)?.contentOrNull
+                ?: requestUri
+            RemotePathStat(
+                exists = true,
+                isDirectory = isDirectoryFileType(rawType),
+                normalizedUri = returnedUri,
+                path = RemoteFolderPathUtils.fileUriToPath(returnedUri),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (isMissingFilesystemPathError(e)) {
+                RemotePathStat(
+                    exists = false,
+                    isDirectory = false,
+                    normalizedUri = requestUri,
+                    path = normalizedPath,
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Creates a new directory on the target desktop host via `LanguageServerService/CreateDirectory`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun createRemoteDirectory(
+        pathOrUri: String,
+        instanceUuidOverride: String? = null,
+    ): String {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPath = RemoteFolderPathUtils.fileUriToPath(pathOrUri)
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(normalizedPath)
+        callUnaryJson(
+            method = "CreateDirectory",
+            body = buildJsonObject {
+                put("uri", requestUri)
+            },
+            instanceUuidOverride = targetUuid,
+            perCallTimeoutMs = 10_000L,
+        )
+        return normalizedPath
+    }
+
+    private fun isDirectoryFileType(element: JsonElement?): Boolean {
+        val prim = element as? JsonPrimitive ?: return false
+        prim.intOrNull?.let { return it == 2 }
+        val text = prim.contentOrNull?.trim()?.uppercase() ?: return false
+        return text == "2" || text == "FILE_TYPE_DIRECTORY" || text == "DIRECTORY"
+    }
+
+    private fun isMissingFilesystemPathError(error: Throwable): Boolean {
+        if (ProtocolCompatibilityEngine.isMethodUnimplementedError(error)) return false
+        val msg = error.message?.lowercase().orEmpty()
+        return msg.contains("not_found") ||
+            msg.contains("no such file") ||
+            msg.contains("enoent") ||
+            msg.contains("does not exist") ||
+            msg.contains("cannot find the path") ||
+            msg.contains("cannot find the file")
     }
 
     public suspend fun openWorkspaceInFinder(workspaceUri: String) {

@@ -5917,6 +5917,110 @@ class AdaptiveTrajectorySyncTest {
     }
 
     @Test
+    fun testDecodeAgentStateStepsUpdateRespectsRequestedStartIndexWhenIndicesOmitted() {
+        // Server returns 16 tail steps for a 100-step chat after `initialStepsPageBounds.startIndex = 84`,
+        // omitting `indices` and `pageBounds` in the response. Must assign 84..99, NEVER overwrite 0..15!
+        val tailJson = buildString {
+            append("""{"update":{"conversationId":"cas-tail-offset","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":100,"steps":[""")
+            for (i in 0 until 16) {
+                if (i > 0) append(",")
+                append("""{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Tail $i"}}""")
+            }
+            append("]}}}}")
+        }
+        val obj = Json.parseToJsonElement(tailJson) as JsonObject
+        val decoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
+            obj = obj,
+            cascadeId = "cas-tail-offset",
+            requestedStartIndex = 84,
+        )
+        assertEquals(16, decoded.steps.size)
+        assertEquals((84..99).toList(), decoded.steps.map { it.stepIndex })
+
+        // If server ignored pageBounds and returned all 100 steps (rawSteps.size == totalLength), anchor at 0..99
+        val fullJson = buildString {
+            append("""{"update":{"conversationId":"cas-tail-offset","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":100,"steps":[""")
+            for (i in 0 until 100) {
+                if (i > 0) append(",")
+                append("""{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Step $i"}}""")
+            }
+            append("]}}}}")
+        }
+        val fullObj = Json.parseToJsonElement(fullJson) as JsonObject
+        val fullDecoded = JsonStepAndSummaryDecoder.decodeAgentStateStepsUpdate(
+            obj = fullObj,
+            cascadeId = "cas-tail-offset",
+            requestedStartIndex = 84,
+        )
+        assertEquals(100, fullDecoded.steps.size)
+        assertEquals(0, fullDecoded.steps.first().stepIndex)
+        assertEquals(99, fullDecoded.steps.last().stepIndex)
+    }
+
+    @Test
+    fun testTailProtoDetectsIgnoredStepOffsetEvenWhenServerReturnsFewerThanKnownStepCount() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-ignored-offset-short"
+            // Summary advertises knownStepCount = 100, but server ignores step_offset and returns 95 steps starting at 0
+            // (which is < knownStepCount=100, yet > tailWindow+4=52). Must re-index at 0..94, NOT 52..146!
+            fun varint(v: Int): ByteArray {
+                var n = v.toUInt()
+                val out = mutableListOf<Byte>()
+                while (n > 0x7Fu) {
+                    out.add(((n and 0x7Fu) or 0x80u).toByte())
+                    n = n shr 7
+                }
+                out.add((n and 0x7Fu).toByte())
+                return out.toByteArray()
+            }
+            fun lenField(fieldNum: Int, payload: ByteArray): ByteArray =
+                varint((fieldNum shl 3) or 2) + varint(payload.size) + payload
+            fun varintField(fieldNum: Int, value: Int): ByteArray =
+                varint((fieldNum shl 3) or 0) + varint(value)
+            val serverStepsBytes = (0 until 95).fold(ByteArray(0)) { acc, idx ->
+                val stepBytes = if (idx == 0) {
+                    varintField(1, 14) + varintField(4, 3) + lenField(19, lenField(1, "Start $idx".encodeToByteArray()))
+                } else {
+                    varintField(1, 15) + varintField(4, 3) + lenField(20, lenField(1, "Reply $idx".encodeToByteArray()))
+                }
+                acc + lenField(1, stepBytes)
+            }
+            val engine = MockEngine { req ->
+                if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
+                    respond(
+                        content = serverStepsBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                    )
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-dev",
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+            val partialEmissions = mutableListOf<List<CascadeStep>>()
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 100,
+                isCloud = false,
+                onPartialSteps = { partialEmissions.add(it) },
+            )
+            assertEquals(95, steps.size)
+            assertEquals((0 until 95).toList(), steps.map { it.stepIndex })
+            assertTrue(partialEmissions.isNotEmpty())
+            assertEquals(0, partialEmissions.first().first().stepIndex, "Must not mis-stamp step 0 with tailOffset=52")
+        }
+    }
+
+    @Test
     fun testIncrementalBinaryDeltaBacktracksToEarlierInProgressStepToRefreshTerminalStatus() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cas-backtrack-delta-1"

@@ -2090,13 +2090,11 @@ fun CascadeChatScreen(
                     val currentHidden = (displayItems.size - visibleTailLimit).coerceAtLeast(0)
                     if (currentHidden <= 0) return@LaunchedEffect
                     isLoadingOlderMessages = true
+                    isAutoScrollPinnedToBottom = false
                     val prevRenderedCount = renderedItems.size
                     val anchorIndex = listState.firstVisibleItemIndex
                     val anchorOffset = listState.firstVisibleItemScrollOffset
                     try {
-                        if (!coordinator.isVerificationMode) {
-                            delay(260L)
-                        }
                         val nextLimit = visibleTailLimit + 60
                         val nextRenderedCount = displayItems.size.coerceAtMost(nextLimit)
                         val addedCount = (nextRenderedCount - prevRenderedCount).coerceAtLeast(0)
@@ -2158,11 +2156,12 @@ fun CascadeChatScreen(
                         }
                     }
 
+                    val trailingDisplayItemId = displayItems.lastOrNull()?.id
                     items(
                         items = renderedItems,
                         key = { it.id },
                     ) { item ->
-                        val isTrailingItem = item.id == lastRenderedItemId
+                        val isTrailingItem = item.id == trailingDisplayItemId
                         when (item) {
                             is CascadeDisplayItem.EvidenceGroup -> {
                                 EvidenceGroupCompactRow(
@@ -3617,8 +3616,10 @@ private fun PlannerResponseStepView(
         }
     }
     val planner = step.plannerResponse ?: return
-    val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
-    val isStreamingThought = isTrailingItem && isSessionStreaming && isStepActivelyStreaming && planner.response.isBlank()
+    val isStepActivelyStreaming = isTrailingItem &&
+        isSessionStreaming &&
+        (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING)
+    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -3639,11 +3640,13 @@ private fun PlannerResponseStepView(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (!planner.thinking.isNullOrBlank()) {
-            val thinkingElapsedSec = when {
+            val thinkingElapsedSec: Int? = when {
                 seconds != null && seconds > 0 -> seconds
-                step.createdAtEpochMs > 1_000_000_000_000L ->
-                    ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt().coerceAtLeast(1)
-                else -> 1
+                step.createdAtEpochMs > 1_000_000_000_000L -> {
+                    val delta = ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt()
+                    if (delta in 1..1800) delta else null
+                }
+                else -> null
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -3671,7 +3674,11 @@ private fun PlannerResponseStepView(
                             )
                         }
                         Text(
-                            text = tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…"),
+                            text = if (thinkingElapsedSec != null) {
+                                tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…")
+                            } else {
+                                tr("Thinking…", "思考中…")
+                            },
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,

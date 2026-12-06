@@ -1473,11 +1473,14 @@ extension AntigravitySessionStore {
     }
 
     /// Reconciles summary streaming state from fetched trajectory steps without prematurely flipping
-    /// an active turn to `.done` while the agent is preparing its first step or thinking between tool calls.
+    /// an active turn to `.done` while the agent is preparing its first step or thinking between tool calls,
+    /// while refusing to let buried or stale zombie `IN_PROGRESS` steps override an authoritative idle/done status.
     public static func reconcileSummaryStreamingStatus(
         currentStatus: CortexStepStatus,
         remoteSteps: [CascadeStep],
-        withinOptimisticSendWindow: Bool
+        withinOptimisticSendWindow: Bool,
+        explicitServerRunStatus: CortexStepStatus? = nil,
+        now: Date = Date()
     ) -> (status: CortexStepStatus, stillActive: Bool) {
         let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: remoteSteps)
         if terminalTurnStatus == .error {
@@ -1495,14 +1498,34 @@ extension AntigravitySessionStore {
         if turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             return (.waiting, false)
         }
-        if CascadeStep.hasTrailingActiveStep(in: remoteSteps) {
-            return (.inProgress, true)
+        let hasCompletedAssistantReply = (terminalTurnStatus == .done)
+        if let explicitServerRunStatus {
+            if explicitServerRunStatus == .error || explicitServerRunStatus == .cancelled {
+                return (explicitServerRunStatus, false)
+            }
+            if explicitServerRunStatus == .done || explicitServerRunStatus == .unspecified {
+                if withinOptimisticSendWindow && !hasCompletedAssistantReply {
+                    return (.inProgress, true)
+                }
+                return (explicitServerRunStatus, false)
+            }
+        }
+        let currentIsSettledIdle = currentStatus == .done
+            || currentStatus == .unspecified
+            || currentStatus == .error
+            || currentStatus == .cancelled
+        if CascadeStep.hasActiveTrailingStep(in: remoteSteps) {
+            if !currentIsSettledIdle
+                || withinOptimisticSendWindow
+                || CascadeStep.hasFreshActiveTrailingStep(in: remoteSteps, now: now) {
+                return (.inProgress, true)
+            }
+            return (currentStatus, false)
         }
         if let lastStep = remoteSteps.last, (lastStep.status == .error || lastStep.status == .cancelled) {
             return (lastStep.status, false)
         }
 
-        let hasCompletedAssistantReply = (terminalTurnStatus == .done)
         let lastVisible = remoteSteps.last(where: { $0.hasRenderableChatContent }) ?? remoteSteps.last
         let endsMidTurn: Bool = {
             guard let lastVisible else { return remoteSteps.isEmpty }
@@ -1523,10 +1546,14 @@ extension AntigravitySessionStore {
             return (.inProgress, true)
         }
         if currentStatus == .inProgress || currentStatus == .pending {
-            if hasCompletedAssistantReply && !endsMidTurn {
+            let hasBackgroundInProgress = turnTail.contains(where: {
+                !$0.isInternalHousekeepingStep
+                    && ($0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox))
+            })
+            if hasCompletedAssistantReply && !endsMidTurn && !hasBackgroundInProgress {
                 return (.done, false)
             }
-            if remoteSteps.isEmpty || endsMidTurn || !hasCompletedAssistantReply {
+            if remoteSteps.isEmpty || endsMidTurn || !hasCompletedAssistantReply || hasBackgroundInProgress {
                 return (.inProgress, true)
             }
             return (.done, false)
@@ -1555,22 +1582,32 @@ extension AntigravitySessionStore {
 
     nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
         existing: [CascadeStep],
-        incoming: [CascadeStep]
+        incoming: [CascadeStep],
+        totalLengthHint: Int? = nil,
+        isSnapshotComplete: Bool = true
     ) -> [CascadeStep] {
         guard !incoming.isEmpty else { return existing }
+        let canonicalIncoming = CascadeStep.canonicalizeSteps(incoming)
+        guard !existing.isEmpty else { return canonicalIncoming }
+        let canonicalExisting = CascadeStep.canonicalizeSteps(existing)
         let baseMerged: [CascadeStep] = {
-            guard !existing.isEmpty,
-                  let firstIncomingIdx = incoming.first?.stepIndex,
-                  let firstExistingIdx = existing.first?.stepIndex,
-                  firstIncomingIdx > 0,
-                  firstExistingIdx < firstIncomingIdx else {
-                return incoming
+            guard let firstIncomingIdx = canonicalIncoming.first?.stepIndex,
+                  let firstExistingIdx = canonicalExisting.first?.stepIndex else {
+                return canonicalIncoming
             }
-            var byIdx = Dictionary(
-                existing.filter { $0.stepIndex < firstIncomingIdx }.map { ($0.stepIndex, $0) },
-                uniquingKeysWith: { _, latest in latest }
-            )
-            for step in incoming {
+            let isSparseOrPartialUpdate = firstIncomingIdx > 0
+                || (!isSnapshotComplete && totalLengthHint != nil && canonicalIncoming.count < (totalLengthHint ?? 0))
+            guard isSparseOrPartialUpdate && firstExistingIdx <= firstIncomingIdx else {
+                return canonicalIncoming
+            }
+            var byIdx: [Int: CascadeStep] = [:]
+            byIdx.reserveCapacity(canonicalExisting.count + canonicalIncoming.count)
+            for step in canonicalExisting {
+                if let total = totalLengthHint, total >= 0, step.stepIndex >= total { continue }
+                byIdx[step.stepIndex] = step
+            }
+            for step in canonicalIncoming {
+                if let total = totalLengthHint, total >= 0, step.stepIndex >= total { continue }
                 byIdx[step.stepIndex] = step
             }
             return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
@@ -1627,6 +1664,10 @@ extension AntigravitySessionStore {
         summary: CascadeSummary?
     ) -> Bool {
         guard !cachedSteps.isEmpty, let summary else { return false }
+        guard !CascadeStep.hasSuspiciousStepOrdering(in: cachedSteps),
+              (cachedSteps.first?.stepIndex ?? 0) == 0 else {
+            return false
+        }
         guard !hasPendingOptimisticUserTurn(for: cascadeId) else { return false }
         guard !summary.needsTitleHydration else { return false }
         let knownCount = summary.stepCount
@@ -1635,13 +1676,12 @@ extension AntigravitySessionStore {
             (knownCount > 0 && cachedSteps.count >= knownCount)
             || (knownCount == 0 && marker != nil && marker!.updatedAt >= summary.updatedAt)
         guard satisfiesKnownCountOrSyncedMarker else { return false }
-        let hasActiveSteps = cachedSteps.contains {
-            $0.status == .inProgress
-                || $0.status == .pending
-                || $0.status == .waiting
-                || $0.status == .blocked
-                || $0.isQueuedInOutbox
-        }
+        let hasActiveSteps = CascadeStep.hasActiveTrailingStep(in: cachedSteps)
+            || cachedSteps.contains {
+                $0.status == .waiting
+                    || $0.status == .blocked
+                    || $0.isQueuedInOutbox
+            }
         guard !hasActiveSteps else { return false }
 
         // Completed Desktop conversations frequently report `CASCADE_RUN_STATUS_IDLE` (decoded as `.unspecified`).
@@ -2251,7 +2291,9 @@ extension AntigravitySessionStore {
                         if stepsChanged {
                             self.stepsByCascadeId[cascadeId] = effectiveRemoteSteps
                             self.harvestEmbedResources(from: effectiveRemoteSteps)
-                            stepsToPersist = effectiveRemoteSteps
+                            if (effectiveRemoteSteps.first?.stepIndex ?? 0) == 0 {
+                                stepsToPersist = effectiveRemoteSteps
+                            }
                         }
                         if !self.syncedConfigCascadeIds.contains(cascadeId),
                            let latestCfgStep = effectiveRemoteSteps.last(where: {
@@ -2605,9 +2647,9 @@ extension AntigravitySessionStore {
 
         let anchorStep = existingSteps[deltaOffset]
         let matchesAnchor = Self.isStepAnchorMatch(cached: anchorStep, remote: firstDelta)
-        let looksLikeFullUnfiltered = deltaSteps.count >= existingSteps.count
+        let looksLikeFullUnfiltered = deltaOffset > 0
+            && deltaSteps.count >= existingSteps.count
             && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
-            && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1))
 
         if looksLikeFullUnfiltered {
             kmpDeltaOffsetIgnoredHosts.insert(hostKey)
@@ -2619,11 +2661,18 @@ extension AntigravitySessionStore {
             }
         }
         guard matchesAnchor else { return nil }
+        if deltaSteps.count >= 2,
+           deltaOffset > 0,
+           existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           deltaSteps[1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 {
+            return nil
+        }
 
         var merged = Array(existingSteps[0..<deltaOffset])
         merged.reserveCapacity(deltaOffset + deltaSteps.count)
         merged.append(contentsOf: deltaSteps)
-        return merged
+        return CascadeStep.canonicalizeSteps(merged)
     }
 
     internal static func isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep) -> Bool {
@@ -2636,23 +2685,30 @@ extension AntigravitySessionStore {
         }
         switch cached.type {
         case .userInput:
-            return cached.userInput == remote.userInput
+            return !(cached.userInput?.isEmpty ?? true) && cached.userInput == remote.userInput
         case .viewFile, .listDirectory, .viewContentChunk:
-            return cached.viewFile?.fileUri == remote.viewFile?.fileUri
+            return !(cached.viewFile?.fileUri.isEmpty ?? true) && cached.viewFile?.fileUri == remote.viewFile?.fileUri
         case .codeAction:
-            return cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+            return !(cached.codeAction?.targetFileUri.isEmpty ?? true) && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
         case .runCommand:
-            return cached.runCommand?.commandLine == remote.runCommand?.commandLine
+            return !(cached.runCommand?.commandLine.isEmpty ?? true) && cached.runCommand?.commandLine == remote.runCommand?.commandLine
         case .search:
-            return cached.search?.query == remote.search?.query
+            return !(cached.search?.query.isEmpty ?? true) && cached.search?.query == remote.search?.query
         case .taskBoundary:
-            return cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+            return !(cached.taskBoundary?.taskName.isEmpty ?? true) && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
         case .plannerResponse, .notifyUser:
             let cachedResp = cached.plannerResponse?.response ?? ""
             let remoteResp = remote.plannerResponse?.response ?? ""
-            return cachedResp.isEmpty || remoteResp.hasPrefix(String(cachedResp.prefix(24)))
+            if !cachedResp.isEmpty {
+                return remoteResp.hasPrefix(String(cachedResp.prefix(24)))
+            }
+            let cachedThinking = cached.plannerResponse?.thinking ?? ""
+            let remoteThinking = remote.plannerResponse?.thinking ?? ""
+            return !cachedThinking.isEmpty && remoteThinking.hasPrefix(String(cachedThinking.prefix(24)))
         default:
-            return true
+            let cachedSummary = (cached.fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let remoteSummary = (remote.fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !cachedSummary.isEmpty && cachedSummary == remoteSummary
         }
     }
 

@@ -1819,7 +1819,12 @@ public class AntigravityCoreCoordinator(
                                         val prevSummaryStatus = prevSummary?.status
                                         val prevSummaryStepCount = prevSummary?.stepCount ?: 0
                                         if (update.steps.isNotEmpty()) {
-                                            chatStore.applyLiveSteps(cascadeId, update.steps)
+                                            chatStore.applyLiveSteps(
+                                                cascadeId = cascadeId,
+                                                steps = update.steps,
+                                                totalLengthHint = update.totalLength,
+                                                isSnapshotComplete = update.isSnapshotComplete,
+                                            )
                                         }
                                         val effectiveSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                                             .ifEmpty { update.steps }
@@ -2167,17 +2172,24 @@ public class AntigravityCoreCoordinator(
                 val looksLikeFullUnfiltered = anchorIndex > 0 &&
                     delta.size >= existing.size &&
                     isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
-                    !isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)
+                    (!isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta) || delta.size > existing.size)
                 if (looksLikeFullUnfiltered) {
                     return delta.mapIndexed { idx, step ->
                         if (step.stepIndex == idx) step else step.copy(stepIndex = idx)
                     }
                 }
-                if (isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)) {
-                    return ArrayList<CascadeStep>(anchorIndex + delta.size).apply {
-                        addAll(existing.subList(0, anchorIndex))
-                        addAll(delta)
-                    }
+                val chronologyRegressed = delta.size >= 2 &&
+                    anchorIndex > 0 &&
+                    existing[anchorIndex - 1].createdAtEpochMs > 1_000_000_000_000L &&
+                    delta[1].createdAtEpochMs > 1_000_000_000_000L &&
+                    delta[1].createdAtEpochMs + 60_000L < existing[anchorIndex - 1].createdAtEpochMs
+                if (!chronologyRegressed && isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)) {
+                    return CascadeStep.canonicalizeSteps(
+                        ArrayList<CascadeStep>(anchorIndex + delta.size).apply {
+                            addAll(existing.subList(0, anchorIndex))
+                            addAll(delta)
+                        }
+                    )
                 }
             }
         }
@@ -2199,19 +2211,33 @@ public class AntigravityCoreCoordinator(
             return kotlin.math.abs(cached.createdAtEpochMs - remote.createdAtEpochMs) <= 2_000L
         }
         return when (cached.type) {
-            CortexStepType.USER_INPUT -> cached.userInput == remote.userInput
+            CortexStepType.USER_INPUT -> !cached.userInput.isNullOrBlank() && cached.userInput == remote.userInput
             CortexStepType.VIEW_FILE, CortexStepType.LIST_DIRECTORY, CortexStepType.VIEW_CONTENT_CHUNK ->
-                cached.viewFile?.fileUri == remote.viewFile?.fileUri
-            CortexStepType.CODE_ACTION -> cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
-            CortexStepType.RUN_COMMAND -> cached.runCommand?.commandLine == remote.runCommand?.commandLine
-            CortexStepType.SEARCH -> cached.search?.query == remote.search?.query
-            CortexStepType.TASK_BOUNDARY -> cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+                !cached.viewFile?.fileUri.isNullOrBlank() && cached.viewFile?.fileUri == remote.viewFile?.fileUri
+            CortexStepType.CODE_ACTION ->
+                !cached.codeAction?.targetFileUri.isNullOrBlank() && cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+            CortexStepType.RUN_COMMAND ->
+                !cached.runCommand?.commandLine.isNullOrBlank() && cached.runCommand?.commandLine == remote.runCommand?.commandLine
+            CortexStepType.SEARCH ->
+                !cached.search?.query.isNullOrBlank() && cached.search?.query == remote.search?.query
+            CortexStepType.TASK_BOUNDARY ->
+                !cached.taskBoundary?.taskName.isNullOrBlank() && cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
             CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER -> {
                 val cachedResp = cached.plannerResponse?.response.orEmpty()
                 val remoteResp = remote.plannerResponse?.response.orEmpty()
-                cachedResp.isEmpty() || remoteResp.startsWith(cachedResp.take(24))
+                if (cachedResp.isNotEmpty()) {
+                    remoteResp.startsWith(cachedResp.take(24))
+                } else {
+                    val cachedThinking = cached.plannerResponse?.thinking.orEmpty()
+                    val remoteThinking = remote.plannerResponse?.thinking.orEmpty()
+                    cachedThinking.isNotEmpty() && remoteThinking.startsWith(cachedThinking.take(24))
+                }
             }
-            else -> true
+            else -> {
+                val cachedSummary = cached.fallbackSummary?.trim().orEmpty()
+                val remoteSummary = remote.fallbackSummary?.trim().orEmpty()
+                cachedSummary.isNotEmpty() && cachedSummary == remoteSummary
+            }
         }
     }
 
@@ -2291,15 +2317,27 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        if (CascadeStep.hasTrailingActiveStep(steps)) {
-            return true
-        }
         if (summary?.status == CortexStepStatus.ERROR ||
             summary?.status == CortexStepStatus.CANCELLED ||
             summary?.status == CortexStepStatus.WAITING ||
             summary?.status == CortexStepStatus.BLOCKED
         ) {
             return false
+        }
+        val nowMs = currentTimeMillis()
+        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
+        val withinOptimistic = optimisticUntil > nowMs &&
+            steps.none { it.isQueuedInOutbox } &&
+            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId)
+        val summarySettledIdle = summary?.status == CortexStepStatus.DONE ||
+            summary?.status == CortexStepStatus.UNSPECIFIED
+        val hasActiveTrailing = if (summarySettledIdle && !withinOptimistic) {
+            CascadeStep.hasFreshActiveTrailingStep(steps, nowEpochMs = nowMs)
+        } else {
+            CascadeStep.hasActiveTrailingStep(steps)
+        }
+        if (hasActiveTrailing) {
+            return true
         }
         if (hasTerminalTurnOutcomeAfterLastUser(steps)) {
             return false
@@ -2310,14 +2348,7 @@ public class AntigravityCoreCoordinator(
         if (summary?.status == CortexStepStatus.PENDING && steps.none { it.isQueuedInOutbox }) {
             return true
         }
-        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
-        if (optimisticUntil > currentTimeMillis() &&
-            steps.none { it.isQueuedInOutbox } &&
-            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId)
-        ) {
-            return true
-        }
-        return false
+        return withinOptimistic
     }
 
     public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
@@ -3217,9 +3248,6 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        if (CascadeStep.hasTrailingActiveStep(steps)) {
-            return true
-        }
         if (summary != null) {
             if (summary.status == CortexStepStatus.ERROR ||
                 summary.status == CortexStepStatus.CANCELLED ||
@@ -3228,6 +3256,25 @@ public class AntigravityCoreCoordinator(
             ) {
                 return false
             }
+        }
+        val nowMs = currentTimeMillis()
+        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
+        val withinOptimistic = optimisticUntil > nowMs &&
+            steps.isNotEmpty() &&
+            !hasQueuedOutbox &&
+            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId) &&
+            !hasTerminalTurnOutcomeAfterLastUser(steps)
+        val summarySettledIdle = summary?.status == CortexStepStatus.DONE ||
+            summary?.status == CortexStepStatus.UNSPECIFIED
+        val hasActiveTrailing = if (summarySettledIdle && !withinOptimistic) {
+            CascadeStep.hasFreshActiveTrailingStep(steps, nowEpochMs = nowMs)
+        } else {
+            CascadeStep.hasActiveTrailingStep(steps)
+        }
+        if (hasActiveTrailing) {
+            return true
+        }
+        if (summary != null) {
             if (summary.status == CortexStepStatus.PENDING) {
                 if (!isHostOnlineForSummary(summary) || steps.isEmpty() || hasQueuedOutbox) {
                     return false
@@ -3241,12 +3288,7 @@ public class AntigravityCoreCoordinator(
                 return steps.isNotEmpty() && !hasQueuedOutbox
             }
         }
-        val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
-        return optimisticUntil > currentTimeMillis() &&
-            steps.isNotEmpty() &&
-            !hasQueuedOutbox &&
-            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId) &&
-            !hasTerminalTurnOutcomeAfterLastUser(steps)
+        return withinOptimistic
     }
 
     private suspend fun awaitActiveClientIfConnecting(maxWaitMs: Long = 8_000L): AntigravityKmpRpcClient? {

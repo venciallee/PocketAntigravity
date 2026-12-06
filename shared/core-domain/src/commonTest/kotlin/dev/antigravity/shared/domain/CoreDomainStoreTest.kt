@@ -6890,6 +6890,90 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testStaleZombieStepsNeverFlipIdleSummaryToRunningAndSparseUpdatesPreserveTail() = runTest {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val cid = "cas-zombie-idle-regression"
+        val nowMs = dev.antigravity.shared.protocol.currentTimeMillis()
+        val ninetyFourMinAgoMs = nowMs - 5_653_000L
+        val thirtyMinAgoMs = nowMs - 1_800_000L
+        val twoMinAgoMs = nowMs - 120_000L
+
+        // 1. Authoritative idle summary with a 94-minute-old zombie IN_PROGRESS thinking step at tail
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Idle chat with zombie step",
+                workspaceUri = "file:///Users/dev/demo-repo",
+                status = CortexStepStatus.UNSPECIFIED, // CASCADE_RUN_STATUS_IDLE
+                stepCount = 2,
+                projectSlug = "demo",
+            ),
+        )
+        val zombieSteps = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix keyboard"),
+            CascadeStep(
+                cid,
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = ninetyFourMinAgoMs,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "", thinking = "Old thought"),
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.seedCachedSteps(cid, zombieSteps)
+
+        val stillRunningWithoutRunStatus = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = zombieSteps,
+            runStatus = null,
+            withinOptimisticSendWindow = false,
+        )
+        assertFalse(stillRunningWithoutRunStatus, "94m-old zombie step must not flip settled IDLE summary to RUNNING")
+        assertFalse(coordinator.isCascadeActivelyStreaming(cid), "Chat page must not show Working/Stop for idle summary with stale zombie step")
+
+        // Explicit server CASCADE_RUN_STATUS_IDLE also wins even over a brand-new IN_PROGRESS step
+        val freshZombieSteps = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = nowMs - 5_000L, userInput = "Check"),
+            CascadeStep(
+                cid,
+                1,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = nowMs - 3_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "", thinking = "Almost done"),
+            ),
+        )
+        val stillRunningOnExplicitIdle = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = freshZombieSteps,
+            runStatus = "CASCADE_RUN_STATUS_IDLE",
+            withinOptimisticSendWindow = false,
+        )
+        assertFalse(stillRunningOnExplicitIdle, "Explicit server CASCADE_RUN_STATUS_IDLE must override lingering IN_PROGRESS step")
+
+        // 2. Buried mid-turn IN_PROGRESS tool step followed by completed DONE replies stays non-streaming
+        val fullChat = listOf(
+            CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, createdAtEpochMs = ninetyFourMinAgoMs, userInput = "Fix bug"),
+            CascadeStep(cid, 1, CortexStepType.GENERIC, CortexStepStatus.IN_PROGRESS, createdAtEpochMs = thirtyMinAgoMs, fallbackSummary = "Stuck tool"),
+            CascadeStep(cid, 2, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, createdAtEpochMs = twoMinAgoMs, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload("All green!")),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, fullChat, isSnapshotComplete = true)
+        assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+        // 3. Sparse mid-history live update (stepIndex=1 only) MUST preserve existing tail stepIndex=2 (never truncate!)
+        val sparseMidUpdate = listOf(
+            CascadeStep(cid, 1, CortexStepType.GENERIC, CortexStepStatus.DONE, createdAtEpochMs = thirtyMinAgoMs, fallbackSummary = "Tool finished"),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, sparseMidUpdate, totalLengthHint = 3, isSnapshotComplete = false)
+        val afterSparse = coordinator.chatStore.state.value.stepsByCascadeId[cid].orEmpty()
+        assertEquals(listOf(0, 1, 2), afterSparse.map { it.stepIndex }, "Sparse mid-history update must never drop trailing steps")
+        assertEquals("All green!", afterSparse[2].plannerResponse?.response)
+
+        coordinator.close()
+    }
+
+    @Test
     fun testSyncStepsResolvesRotatedRelayInstanceUuidByHostFamily() = runTest {
         withContext(Dispatchers.Default) {
             val oldUuid = "inst-rotated-old-uuid"
