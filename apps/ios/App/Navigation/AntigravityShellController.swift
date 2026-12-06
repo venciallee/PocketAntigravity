@@ -343,22 +343,30 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     },
                     onNewConversation: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.activeRoute = .tabRoot
                     },
                     onOpenAutomations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .automations
                         store.activeRoute = .tabRoot
                     },
                     onOpenCustomizations: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openGlobalCustomizations()
                     },
                     onOpenSettings: {
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.activeRoute = .pairingSettings
                     },
@@ -375,6 +383,8 @@ public struct AntigravityRootContainerView: View {
                         store.selectProject(slug)
                     },
                     onOpenProjectCustomizations: { slug in
+                        store.discardPendingDraftConversation()
+                        store.discardUnsentEmptyLocalDrafts()
                         closeSidebarDrawer()
                         store.openProjectCustomizations(projectId: slug)
                     },
@@ -492,7 +502,10 @@ public struct AntigravityRootContainerView: View {
                 animateDrawerClosed()
             }
         }
-        .onChange(of: navigationPath) { _, newPath in
+        .onChange(of: navigationPath) { oldPath, newPath in
+            if oldPath != newPath {
+                dismissKeyboard()
+            }
             syncActiveRoute(from: newPath)
         }
         .background {
@@ -651,7 +664,7 @@ public struct AntigravityRootContainerView: View {
 
     private func dismissKeyboard() {
         #if canImport(UIKit)
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        dismissActiveKeyboard()
         #endif
     }
 
@@ -880,6 +893,7 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func popTopDestination() {
+        dismissKeyboard()
         if !navigationPath.isEmpty {
             navigationPath.removeLast()
         } else {
@@ -952,8 +966,11 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func syncActiveRoute(from path: [ShellPushDestination]) {
-        if !path.contains(.cascadeChat), store.activeCascadeId.isEmpty {
-            store.discardPendingDraftConversation()
+        if !path.contains(.cascadeChat) {
+            if store.activeCascadeId.isEmpty {
+                store.discardPendingDraftConversation()
+            }
+            store.discardUnsentEmptyLocalDrafts()
         }
         switch path.last {
         case .none:
@@ -1106,12 +1123,34 @@ public struct AntigravityRootContainerView: View {
 }
 
 #if canImport(UIKit)
+@MainActor
+private func dismissActiveKeyboard(in window: UIWindow? = nil) {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
+    if let window {
+        _ = window.endEditing(true)
+    } else {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for sceneWindow in windowScene.windows {
+                _ = sceneWindow.endEditing(true)
+            }
+        }
+    }
+}
+
 /// Dedicated `UIGestureRecognizerDelegate` that preserves native iOS left-edge interactive
 /// swipe-back (`interactivePopGestureRecognizer`) when SwiftUI hides the system navigation bar
 /// in favor of custom UE v2.0 top headers, while safely disabling edge-swipe at stack root.
 @MainActor
 private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate {
     private weak var navigationController: UINavigationController?
+    private weak var observedInteractivePopGesture: UIGestureRecognizer?
+    private weak var observedContentPopGesture: UIGestureRecognizer?
     private var gestureStartStackCount: Int = 0
     private var nativeInteractivePopObservedInCurrentGesture: Bool = false
     private lazy var edgeSwipeFallbackRecognizer: UIPanGestureRecognizer = {
@@ -1133,6 +1172,10 @@ private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerD
             if let previousView = edgeSwipeFallbackRecognizer.view {
                 previousView.removeGestureRecognizer(edgeSwipeFallbackRecognizer)
             }
+            observedInteractivePopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            observedInteractivePopGesture = nil
+            observedContentPopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            observedContentPopGesture = nil
             self.navigationController = navController
             navController.view.backgroundColor = AntigravityTheme.canvasObsidianUIColor
         }
@@ -1149,6 +1192,52 @@ private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerD
             if popGesture.requiresExclusiveTouchType {
                 popGesture.requiresExclusiveTouchType = false
             }
+            if observedInteractivePopGesture !== popGesture {
+                observedInteractivePopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                popGesture.addTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+                observedInteractivePopGesture = popGesture
+            }
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *),
+           let contentPopGesture = navController.interactiveContentPopGestureRecognizer,
+           observedContentPopGesture !== contentPopGesture {
+            observedContentPopGesture?.removeTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            contentPopGesture.addTarget(self, action: #selector(handleInteractivePopGesture(_:)))
+            observedContentPopGesture = contentPopGesture
+        }
+        #endif
+    }
+
+    @objc
+    private func handleInteractivePopGesture(_ gesture: UIGestureRecognizer) {
+        guard let nav = navigationController else { return }
+
+        switch gesture.state {
+        case .began:
+            _ = nav.view.endEditing(true)
+            dismissActiveKeyboard(in: nav.view.window)
+            if let coordinator = nav.transitionCoordinator {
+                coordinator.notifyWhenInteractionChanges { [weak nav] context in
+                    guard !context.isCancelled, let nav else { return }
+                    _ = nav.view.endEditing(true)
+                    dismissActiveKeyboard(in: nav.view.window)
+                }
+                coordinator.animate(alongsideTransition: nil) { [weak nav] context in
+                    guard !context.isCancelled, let nav else { return }
+                    _ = nav.view.endEditing(true)
+                    dismissActiveKeyboard(in: nav.view.window)
+                }
+            }
+
+        case .ended:
+            if nav.transitionCoordinator == nil {
+                _ = nav.view.endEditing(true)
+                dismissActiveKeyboard(in: nav.view.window)
+            }
+
+        default:
+            break
         }
     }
 
@@ -1162,6 +1251,7 @@ private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerD
             nativeInteractivePopObservedInCurrentGesture = (nav.transitionCoordinator != nil)
             if !nativeInteractivePopObservedInCurrentGesture && nav.viewControllers.count > 1 {
                 _ = nav.view.endEditing(true)
+                dismissActiveKeyboard(in: nav.view.window)
             }
             return
 
@@ -1195,6 +1285,7 @@ private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerD
             guard passedThreshold && dx > dy * 1.15 else { return }
 
             _ = nav.view.endEditing(true)
+            dismissActiveKeyboard(in: nav.view.window)
             if let onPopFallback {
                 onPopFallback()
             } else {
@@ -1249,14 +1340,6 @@ private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerD
             if abs(velocity.y) > abs(velocity.x) * 1.5 && abs(velocity.y) > 40 {
                 return false
             }
-        }
-
-        Task { @MainActor [weak nav, weak gestureRecognizer] in
-            guard let gestureRecognizer,
-                  gestureRecognizer.state == .began || gestureRecognizer.state == .changed else {
-                return
-            }
-            _ = nav?.view.endEditing(true)
         }
 
         return true
@@ -1349,6 +1432,18 @@ private final class InteractivePopGestureAnchorViewController: UIViewController 
         configureNavigationController()
         Task { @MainActor [weak self] in
             self?.configureNavigationController()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard isMovingFromParent || (parent?.isMovingFromParent ?? false) else { return }
+        dismissActiveKeyboard(in: view.window)
+        if let coordinator = resolveNavigationController()?.transitionCoordinator {
+            coordinator.notifyWhenInteractionChanges { [weak self] context in
+                guard !context.isCancelled, let self else { return }
+                dismissActiveKeyboard(in: self.view.window)
+            }
         }
     }
 
@@ -1466,6 +1561,7 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
         case .began:
             cancelTrackedScrollPans()
             _ = containerView.endEditing(true)
+            dismissActiveKeyboard(in: containerView.window)
             let baseline = currentProgress?() ?? (isDrawerOpen ? 1.0 : 0.0)
             dragStartProgress = min(max(baseline, 0.0), 1.0)
             onDragBegan?(dragStartProgress)

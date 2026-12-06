@@ -482,7 +482,8 @@ extension AntigravityRPCClient {
         let hostKey = capabilityHostKey(for: targetUuid)
         guard !stepOffsetIgnoredHosts.contains(hostKey) else { return nil }
 
-        let deltaOffset = existingSteps.count - 1
+        let earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(in: existingSteps)
+        let deltaOffset = min(existingSteps.count - 1, earliestNonTerminal ?? (existingSteps.count - 1))
         let deltaSteps: [CascadeStep]
         do {
             deltaSteps = try await fetchTrajectoryStepsProtobuf(
@@ -507,7 +508,8 @@ extension AntigravityRPCClient {
 
         let anchorStep = existingSteps[deltaOffset]
         let matchesAnchor = Self.isStepAnchorMatch(cached: anchorStep, remote: firstDelta)
-        let looksLikeFullUnfilteredResponse = deltaSteps.count >= existingSteps.count
+        let looksLikeFullUnfilteredResponse = deltaOffset > 0
+            && deltaSteps.count >= existingSteps.count
             && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
             && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1))
 
@@ -2655,6 +2657,7 @@ extension AntigravityRPCClient {
                     let shouldRefreshInstances: Bool = {
                         if isClientCloudStreamTimeout { return false }
                         if cachedRelayInstances.isEmpty { return true }
+                        if !isRemoteCloud && primaryError == nil { return true }
                         if let err = primaryError, case let AntigravityRPCError.httpError(code, _) = err {
                             return code == 502 || code == 503 || code == 504
                                 || ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err)
@@ -2678,7 +2681,10 @@ extension AntigravityRPCClient {
                     ?? resolvedInstanceUuid
                     ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : nil)
                 let familySeed = instancesToSearch.first(where: { $0.uuid == seedUuid })?.name
-                    ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : "")
+                    ?? (instanceUuidOverride == nil
+                        ? (resolvedInstanceUuid.flatMap { resId in instancesToSearch.first(where: { $0.uuid == resId })?.name }
+                            ?? (!Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : ""))
+                        : "")
                 let now = Date()
                 let peerCandidates = instancesToSearch
                     .filter { inst in
@@ -3318,7 +3324,7 @@ extension AntigravityRPCClient {
         //   with live un-checkpointed turns or SQLite-backed state, fall back to `StreamAgentStateUpdates`.
         // - For dormant Cloud chats: if `LoadTrajectory` succeeded in waking the conversation into daemon
         //   memory during Path 2 while legacy unary RPCs still returned empty/404, retry `StreamAgentStateUpdates`.
-        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0))
+        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0 || !isBackgroundPreload))
             || (isRemoteCloud && wakeFlag.isWoken())
         if shouldRetryStream {
             do {
@@ -3776,9 +3782,8 @@ extension AntigravityRPCClient {
                         && !isMetadataProbe
                         && activeTailStartIndex == nil)
                 if sawMainTrajectory && isReportedEmpty {
-                    if !isRemoteCloud && knownStepCount == 0 {
-                        return .completeNow
-                    }
+                    // Wait through `emptyZeroGraceSeconds` instead of aborting on Frame 1, because
+                    // Antigravity 2.x may emit an initial empty stub while hydrating SQLite/disk steps on Frame 2.
                     // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently emits
                     // an initial `totalLength: 0` placeholder while hydrating remote steps (~1.5-4s).
                     // Never arm a short kill timer prematurely on an open stream.
@@ -4325,7 +4330,10 @@ extension AntigravityRPCClient {
         let skipCloudTrajectoryFallback = isRemoteCloud
             && loadTrajectoryFailedNotFound
             && (firstStepsFailedNotFound || cloudStreamSupported)
-        if !skipCloudTrajectoryFallback && rawSteps.isEmpty && (firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken) {
+        let shouldTryGetCascadeTrajectory = !skipCloudTrajectoryFallback
+            && rawSteps.isEmpty
+            && (!isRemoteCloud || firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken)
+        if shouldTryGetCascadeTrajectory {
             let trajVariants: [CloudTrajectoryBackendField?] = isRemoteCloud
                 ? orderedCloudBackendFields(for: "GetCascadeTrajectory", targetUuid: targetUuid).map { Optional($0) }
                 : [nil]
@@ -4743,6 +4751,15 @@ extension AntigravityRPCClient {
         )
     }
 
+    private static func needsCodeActionWireRepair(_ step: CascadeStep) -> Bool {
+        guard step.type == .codeAction, let ca = step.codeAction else { return false }
+        if !ca.hasResolvedFilePath { return true }
+        return ca.diffPreviewLines.isEmpty
+            && (ca.fileContent?.isEmpty ?? true)
+            && ca.additions == 0
+            && ca.deletions == 0
+    }
+
     private static func hasStepsNeedingWireRepair(
         _ steps: [CascadeStep],
         allowNonCriticalRepair: Bool
@@ -4759,7 +4776,13 @@ extension AntigravityRPCClient {
                 && tailSpan <= 24
                 && step.type == .unspecified
                 && step.rawTypeName != nil
-            if needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair {
+            let needsCodeActionRepair = allowNonCriticalRepair
+                && tailSpan <= 24
+                && needsCodeActionWireRepair(step)
+            if needsInteractionRepair
+                || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16))
+                || needsStepTypeRepair
+                || needsCodeActionRepair {
                 return true
             }
         }
@@ -4798,6 +4821,22 @@ extension AntigravityRPCClient {
                   (current.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
                   !(matched.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
             updated = matched
+        } else if current.type == .codeAction {
+            if let matchedCa = matched.codeAction {
+                let curCa = current.codeAction
+                let improvesPath = (curCa == nil || curCa?.hasResolvedFilePath == false) && matchedCa.hasResolvedFilePath
+                let improvesDiff = ((curCa?.diffPreviewLines.isEmpty ?? true) && !matchedCa.diffPreviewLines.isEmpty)
+                    || ((curCa?.fileContent?.isEmpty ?? true) && !(matchedCa.fileContent?.isEmpty ?? true))
+                    || ((curCa?.additions ?? 0) == 0 && (curCa?.deletions ?? 0) == 0 && (matchedCa.additions > 0 || matchedCa.deletions > 0))
+                let improvesDesc = (curCa == nil || curCa?.hasMeaningfulDescription == false) && matchedCa.hasMeaningfulDescription
+                if improvesPath || improvesDiff || improvesDesc {
+                    updated = matched
+                }
+            } else if matched.type != .unspecified,
+                      matched.type != .codeAction,
+                      current.codeAction?.hasResolvedFilePath != true {
+                updated = matched
+            }
         }
         if let recoveredInteraction = matched.requestedInteraction,
            !recoveredInteraction.isUnrecognizedWireMember,
@@ -4856,7 +4895,13 @@ extension AntigravityRPCClient {
                 && tailSpan <= 24
                 && step.type == .unspecified
                 && step.rawTypeName != nil
-            return needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
+            let needsCodeActionRepair = allowNonCriticalRepair
+                && tailSpan <= 24
+                && Self.needsCodeActionWireRepair(step)
+            return needsInteractionRepair
+                || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16))
+                || needsStepTypeRepair
+                || needsCodeActionRepair
         }
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         var repaired = steps
@@ -4967,6 +5012,56 @@ extension AntigravityRPCClient {
         }
         applyLearnedWireStepTypesLocally(to: &repaired, hostKey: hostKey)
         return repaired
+    }
+
+    /// On-demand targeted JSON repair for a single step (for example when tapping a historical
+    /// Protobuf-decoded `codeAction` step in `SingleFileDiffSheetView` whose diff lines or file URI
+    /// were outside the automatic tail repair window).
+    public func fetchSingleStepDetailJSON(
+        cascadeId: String,
+        stepIndex: Int,
+        instanceUuidOverride: String? = nil,
+        allowCrossHostFailover: Bool = false
+    ) async -> CascadeStep? {
+        guard !cascadeId.isEmpty, stepIndex >= 0 else { return nil }
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        let cacheKey = "\(hostKey)|\(cascadeId)|\(stepIndex)"
+        if let cached = repairedStepCache[cacheKey], !Self.needsCodeActionWireRepair(cached) {
+            return cached
+        }
+
+        var reqBody: [String: JSONValue] = [
+            "cascadeId": .string(cascadeId),
+            "stepOffset": .int(stepIndex)
+        ]
+        if cascadeId.hasPrefix("v1/") {
+            reqBody["backend"] = .string("BACKEND_TYPE_REMOTE_AICODE")
+        }
+        guard let jsonResp = try? await callUnaryJSON(
+            method: "GetCascadeTrajectorySteps",
+            body: reqBody,
+            instanceUuidOverride: instanceUuidOverride,
+            allowCrossHostFailover: allowCrossHostFailover,
+            timeoutInterval: 4.0
+        ),
+        let rawSteps = jsonResp["steps"]?.arrayValue, !rawSteps.isEmpty else {
+            return nil
+        }
+
+        var target: CascadeStep?
+        var decodedBatch: [CascadeStep] = []
+        for (offset, item) in rawSteps.enumerated() {
+            if let dec = Self.decodeJSONStep(item, cascadeId: cascadeId, fallbackIndex: stepIndex + offset) {
+                decodedBatch.append(dec)
+                if dec.stepIndex == stepIndex {
+                    target = dec
+                }
+            }
+        }
+        for step in decodedBatch.prefix(32) {
+            cacheRepairedStep(step, forKey: "\(hostKey)|\(cascadeId)|\(step.stepIndex)")
+        }
+        return target
     }
 
     private func applyLearnedWireStepTypesLocally(to steps: inout [CascadeStep], hostKey: String) {

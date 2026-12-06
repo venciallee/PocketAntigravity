@@ -1039,29 +1039,53 @@ internal object V233RpcPayloadCodec {
 
         return arr.mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
-            val path = nonEmpty(obj.str("artifactPath"))
+            val path = nonEmpty(obj.str("artifactAbsoluteUri"))
+                ?: nonEmpty(obj.str("artifactPath"))
                 ?: nonEmpty(obj.str("path"))
                 ?: nonEmpty(obj.str("fileUri"))
                 ?: nonEmpty(obj.str("uri"))
+                ?: nonEmpty(obj.str("artifactName"))
                 ?: return@mapNotNull null
 
+            val metadata = obj["artifactMetadata"] as? JsonObject
+            val urlPayload = obj["urlArtifactPayload"] as? JsonObject
             val rawKindStr = nonEmpty(obj.str("kind"))
-            val (kind, rawKindName) = resolveArtifactKind(rawKindStr, path)
+            val (kind, rawKindName) = if (rawKindStr == null && urlPayload != null) {
+                ArtifactKind.URL_BOOKMARK to null
+            } else {
+                resolveArtifactKind(rawKindStr, path)
+            }
             val content = obj.str("content")
                 ?: obj.str("textContent")
                 ?: obj.str("body")
+                ?: urlPayload?.str("url")
                 ?: ""
-            val title = nonEmpty(obj.str("title")) ?: pathBaseName(path)
+            val title = nonEmpty(obj.str("title"))
+                ?: nonEmpty(urlPayload?.str("title"))
+                ?: nonEmpty(obj.str("artifactName"))
+                ?: pathBaseName(path)
+            val summary = nonEmpty(obj.str("summary"))
+                ?: nonEmpty(metadata?.str("summary"))
+                ?: ""
+            val requestFeedback = obj.bool("requestFeedback")
+                ?: metadata?.bool("requestFeedback")
+                ?: false
+            val userFacing = obj.bool("userFacing")
+                ?: metadata?.bool("userFacing")
+                ?: true
+            val version = obj.int("version")
+                ?: metadata?.int("version")
+                ?: 1
 
             ArtifactSnapshot(
                 artifactPath = path,
                 title = title,
-                summary = obj.str("summary") ?: "",
+                summary = summary,
                 kind = kind,
                 content = content,
-                requestFeedback = obj.bool("requestFeedback") ?: false,
-                userFacing = obj.bool("userFacing") ?: true,
-                version = obj.int("version") ?: 1,
+                requestFeedback = requestFeedback,
+                userFacing = userFacing,
+                version = version,
                 updatedAtEpochMs = nowEpochMs,
                 rawKindName = rawKindName,
             )
@@ -1083,9 +1107,10 @@ internal object V233RpcPayloadCodec {
             lower.endsWith(".pdf") -> ArtifactKind.PDF_DOCUMENT to null
             lower.endsWith(".ipynb") -> ArtifactKind.JUPYTER_NOTEBOOK to null
             lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                lower.endsWith(".webp") || lower.endsWith(".gif") -> ArtifactKind.IMAGE_ASSET to null
-            lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ->
-                ArtifactKind.VIDEO_ASSET to null
+                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
+                lower.endsWith(".bmp") -> ArtifactKind.IMAGE_ASSET to null
+            lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ||
+                lower.endsWith(".m4v") -> ArtifactKind.VIDEO_ASSET to null
             lower.endsWith(".html") || lower.endsWith(".htm") -> ArtifactKind.GENERATIVE_UI_HTML to null
             lower.endsWith(".url.json") -> ArtifactKind.URL_BOOKMARK to null
             lower.contains("walkthrough") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->

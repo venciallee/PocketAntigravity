@@ -1048,7 +1048,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(mediaObj["description"]?.stringValue, "photo-1.jpg")
         XCTAssertNil(mediaObj["uri"], "Device-local file:// URI must not leak to Cloud Relay media entry")
 
-        // 2. JSON step decoder extracts `userInput.media` labels into `attachedMentions`
+        // 2. JSON step decoder extracts `userInput.media` labels into `attachedMentions` AND structured `attachedMedia`
         let stepJson: JSONValue = .object([
             "stepIndex": .int(0),
             "type": .string("CORTEX_STEP_TYPE_USER_INPUT"),
@@ -1058,6 +1058,7 @@ final class AntigravityV233Tests: XCTestCase {
                 "media": .array([
                     .object([
                         "mimeType": .string("image/jpeg"),
+                        "inlineData": .string("iVBORw0KGgo="),
                         "description": .string("photo-1.jpg")
                     ])
                 ])
@@ -1065,8 +1066,76 @@ final class AntigravityV233Tests: XCTestCase {
         ])
         let decoded = AntigravityRPCClient.decodeJSONStep(stepJson, cascadeId: "cas-photo", fallbackIndex: 0)
         XCTAssertEqual(decoded?.attachedMentions, ["photo-1.jpg"])
+        XCTAssertEqual(decoded?.attachedMedia.count, 1)
+        XCTAssertEqual(decoded?.attachedMedia.first?.label, "photo-1.jpg")
+        XCTAssertEqual(decoded?.attachedMedia.first?.mimeType, "image/jpeg")
+        XCTAssertEqual(decoded?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        XCTAssertEqual(decoded?.attachedMedia.first?.isImage, true)
 
-        // 3. Creating a conversation from Home with image attachment only (empty text) dispatches message
+        // 2b. Protobuf step decoder extracts CortexStepUserInput field 6 media into `attachedMedia`
+        func pbVarint(_ v: UInt64) -> Data {
+            var n = v
+            var out = Data()
+            repeat {
+                var b = UInt8(n & 0x7F)
+                n >>= 7
+                if n != 0 { b |= 0x80 }
+                out.append(b)
+            } while n != 0
+            return out
+        }
+        func pbLd(_ field: UInt64, _ payload: Data) -> Data {
+            pbVarint((field << 3) | 2) + pbVarint(UInt64(payload.count)) + payload
+        }
+        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let mediaPayload = pbLd(1, Data("image/png".utf8)) + pbLd(2, pngHeader) + pbLd(4, Data("proto-shot.png".utf8))
+        let uiPayload = pbLd(2, Data("Inspect proto shot".utf8)) + pbLd(6, mediaPayload)
+        let stepPayload = pbVarint((1 << 3) | 0) + pbVarint(14) + pbVarint((4 << 3) | 0) + pbVarint(3) + pbLd(19, uiPayload)
+        let protoDecoded = ProtobufStepCodec.decodeStepsResponse(pbLd(1, stepPayload), cascadeId: "cas-proto-media")
+        XCTAssertEqual(protoDecoded.count, 1)
+        XCTAssertEqual(protoDecoded.first?.attachedMedia.first?.label, "proto-shot.png")
+        XCTAssertEqual(protoDecoded.first?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        XCTAssertTrue(protoDecoded.first?.attachedMentions.contains("proto-shot.png") == true)
+
+        // 2c. Upstream CortexStepUserInput field 9 Media (`5 = uri`, `6 = thumbnail`, `9 = display_name`)
+        let upstreamMediaPayload = pbLd(1, Data("image/jpeg".utf8))
+            + pbLd(3, pbLd(1, Data("blob-123".utf8)))
+            + pbLd(5, Data("file:///Users/dev/brain/uploaded_media.jpg".utf8))
+            + pbLd(6, pngHeader)
+            + pbLd(9, Data("model-picker.jpg".utf8))
+        let upstreamUiPayload = pbLd(2, Data("Check attachment".utf8)) + pbLd(9, upstreamMediaPayload)
+        let upstreamStepPayload = pbVarint((1 << 3) | 0) + pbVarint(14) + pbVarint((4 << 3) | 0) + pbVarint(3) + pbLd(19, upstreamUiPayload)
+        let upstreamDecoded = ProtobufStepCodec.decodeStepsResponse(pbLd(1, upstreamStepPayload), cascadeId: "cas-upstream-media")
+        XCTAssertEqual(upstreamDecoded.count, 1)
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.label, "model-picker.jpg")
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.uri, "file:///Users/dev/brain/uploaded_media.jpg")
+        XCTAssertEqual(upstreamDecoded.first?.attachedMedia.first?.thumbnailBase64Data, "iVBORw0KGgo=")
+
+        // 2d. DirectOnePlatform ReadFile codec + video/pdf/html previewable path helpers
+        let readReq = DirectOnePlatformCodec.encodeReadFileRequest(
+            uri: "file:///Users/dev/brain/model_picker_redesign.html",
+            conversationId: "cas-html-1",
+            userInitiated: true,
+            offset: 1024
+        )
+        XCTAssertFalse(readReq.isEmpty)
+        let htmlBytes = Data("<html><body><h1>Model Picker</h1></body></html>".utf8)
+        let readRespPayload = pbLd(1, htmlBytes) + pbVarint((3 << 3) | 0) + pbVarint(1)
+        let decodedReadResp = DirectOnePlatformCodec.decodeReadFileResponse(readRespPayload)
+        XCTAssertEqual(String(data: decodedReadResp.content, encoding: .utf8), "<html><body><h1>Model Picker</h1></body></html>")
+        XCTAssertTrue(decodedReadResp.truncated)
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/demo.mp4"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/spec.pdf"))
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/demo.mp4"), "video/mp4")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/spec.pdf"), "application/pdf")
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/demo.mp4"), .video)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/spec.pdf"), .pdf)
+        XCTAssertEqual(
+            ResolvedEmbedResource.toFileURIIfLocalPath("/Users/dev/brain/model_picker_redesign.html"),
+            "file:///Users/dev/brain/model_picker_redesign.html"
+        )
+
+        // 3. Creating a conversation from Home with image attachment only (empty text) dispatches message & retains media
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         let photoChip = ComposerAttachmentChip(
             id: "photo-chip-1",
@@ -1086,9 +1155,31 @@ final class AntigravityV233Tests: XCTestCase {
         try? await Task.sleep(nanoseconds: 120_000_000)
         let sentSteps = store.stepsByCascadeId[newId] ?? []
         XCTAssertTrue(
-            sentSteps.contains(where: { $0.type == .userInput && $0.attachedMentions.contains("photo-1.jpg") }),
-            "Home image-only send must materialize and attach the picked photo on the created conversation"
+            sentSteps.contains(where: {
+                $0.type == .userInput
+                    && $0.attachedMentions.contains("photo-1.jpg")
+                    && $0.attachedMedia.first?.inlineBase64Data == "iVBORw0KGgo="
+            }),
+            "Home image-only send must materialize and attach the picked photo thumbnail data on the created conversation"
         )
+
+        // 4. Merging remote steps that strip `inlineData` preserves local thumbnail bytes
+        if let localUser = sentSteps.first(where: { $0.type == .userInput }) {
+            let remoteWithoutBytes = CascadeStep(
+                cascadeId: newId,
+                stepIndex: localUser.stepIndex,
+                type: .userInput,
+                status: .done,
+                userInput: localUser.userInput,
+                attachedMentions: ["photo-1.jpg"],
+                attachedMedia: [StepMediaAttachment(id: "srv-0", label: "photo-1.jpg", mimeType: "image/jpeg")]
+            )
+            let merged = store.mergeRemoteStepsPreservingOptimisticTurn(
+                cascadeId: newId,
+                remoteSteps: [remoteWithoutBytes]
+            )
+            XCTAssertEqual(merged.first?.attachedMedia.first?.inlineBase64Data, "iVBORw0KGgo=")
+        }
     }
 
     // MARK: - TC-25: Model-First Grouping & Effort-Variant Resolution
@@ -1738,6 +1829,9 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertFalse(liveStore.isProjectPinned("sample-svc"))
         liveStore.toggleProjectPinnedPersisted("sample-svc")
         XCTAssertTrue(liveStore.isProjectPinned("sample-svc"))
+        XCTAssertFalse(liveStore.isPinnedSectionCollapsed, "Pinned section must default to expanded")
+        liveStore.togglePinnedSectionCollapsedPersisted()
+        XCTAssertTrue(liveStore.isPinnedSectionCollapsed)
         try await Task.sleep(nanoseconds: 120_000_000)
 
         let reloadedStore = AntigravitySessionStore.makeLiveStore(
@@ -1749,6 +1843,9 @@ final class AntigravityV233Tests: XCTestCase {
         )
         await reloadedStore.loadPersistedV233Preferences()
         XCTAssertTrue(reloadedStore.isProjectPinned("sample-svc"))
+        XCTAssertTrue(reloadedStore.isPinnedSectionCollapsed)
+        reloadedStore.togglePinnedSectionCollapsedPersisted()
+        XCTAssertFalse(reloadedStore.isPinnedSectionCollapsed)
 
         // 3. JSON decoder recognizes `annotations.markedAsUnread = true`
         let decodedUnread = try XCTUnwrap(

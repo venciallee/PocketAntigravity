@@ -144,11 +144,8 @@ The codebase follows a **three-layer architecture** that keeps platform UI 100% 
   </picture>
 </p>
 
-| Layer | What It Does | Modules |
-| :--- | :--- | :--- |
-| **Application** | Native UI, navigation, widgets, Live Activities / Live Updates, and Share extensions. | [`apps/ios/`](apps/ios/), [`apps/android/`](apps/android/) |
-| **Capability** | Shared session state, Markdown rendering, offline message queue, and biometric approval flows. | [`shared/core-domain/`](shared/core-domain/), [`shared/core-markdown/`](shared/core-markdown/) |
-| **Core** | Direct Connect-RPC & Cloud Relay networking, Protobuf transport, and shared data models. | [`shared/core-protocol/`](shared/core-protocol/), [`shared/core-model/`](shared/core-model/) |
+- **Native Applications** ([`apps/ios/`](apps/ios/), [`apps/android/`](apps/android/)): 100% native UI, navigation, widgets, Live Activities / Live Updates, and Share extensions.
+- **Shared KMP Core** ([`shared/`](shared/)): Cross-platform Connect-RPC & Cloud Relay transport, Protobuf decoding, Markdown AST, domain stores, and SKIE XCFramework export.
 
 ---
 
@@ -195,7 +192,7 @@ bash scripts/install-on-iphone.sh
 ### Unified Verification CLI
 
 ```bash
-./scripts/verify.py             # Fast default gates: spec + doc-hygiene + rpc + v233 + compat (~7s)
+./scripts/verify.py             # Fast default gates: spec (incl. doc-hygiene) + rpc + v233 + compat (~7s)
 ./scripts/verify.py --auto      # Impact-scoped ESDD + fast gates
 ./scripts/verify.py --full      # All available gates on this host (ESDD, KMP, Swift, Android)
 ./scripts/verify.py --list      # Show suites & detected local toolchains
@@ -212,5 +209,5 @@ bash scripts/install-on-iphone.sh
 ## 8. License & Declarations
 
 - **Open-Source License**: Released under the **[MIT License](LICENSE)**.
-- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](scripts/assets/pocket-agy-original-icon.svg) are original works containing zero proprietary Google graphic assets.
+- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](assets/brand/app-icon.svg) are original works containing zero proprietary Google graphic assets.
 - **Unofficial Companion Disclaimer**: **Pocket AGY (`PocketAntigravity`)** is an independent, unofficial third-party client not affiliated with, endorsed by, or sponsored by **Google LLC**. *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use (see [`NOTICE`](NOTICE)).

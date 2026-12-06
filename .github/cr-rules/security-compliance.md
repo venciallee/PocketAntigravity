@@ -9,7 +9,7 @@
 
 ### `SEC-DATA-002` — Plaintext Sensitive Persistence (`P0`)
 - Never store auth tokens, CSRF tokens, master keys, PINs, or private session credentials in `UserDefaults`, `SharedPreferences`, unencrypted SQLite/CoreData/Room, or world-readable files.
-- Always route credentials through `KeychainStore` (iOS) or `AndroidKeyStore` / `EncryptedSharedPreferences` (Android).
+- Always route credentials through `KeychainStore` (iOS) or `AndroidKeyStore` + Google Tink AEAD (`AndroidSecretStore` on Android).
 
 ### `SEC-DATA-003` — Over-Permissive Keychain / Keystore Attributes (`P0`/`P1`)
 - iOS Keychain items must specify `*ThisDeviceOnly` (e.g., `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` or `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`); flag `kSecAttrAccessibleAlways*` or backup-migratable attributes for auth secrets.
@@ -74,7 +74,7 @@
 ## 6. Privacy, App Store & Open-Source Compliance (`COMP-*`)
 
 ### `COMP-PRIV-001` — Apple `PrivacyInfo.xcprivacy` Alignment (`P0`)
-- Additions of Apple Required Reason APIs (`UserDefaults`, file timestamps, system boot time, disk space, active keyboards) must stay aligned with `PrivacyInfo.xcprivacy` declarations.
+- When adding Apple Required Reason APIs (`UserDefaults`, file timestamps, system boot time, disk space, active keyboards), ensure `PrivacyInfo.xcprivacy` is created or kept aligned with the declared reasons.
 
 ### `COMP-PRIV-002` — System Permission Delta (`P1`)
 - Any added `NS*UsageDescription` (iOS) or `<uses-permission>` (Android) must follow least privilege, give concrete user-facing rationale, and trigger privacy review sign-off.

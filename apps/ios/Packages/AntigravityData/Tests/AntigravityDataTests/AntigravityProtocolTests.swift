@@ -6818,6 +6818,230 @@ final class AntigravityProtocolTests: XCTestCase {
         _ = await store.connectSavedCredentials(missingCookieCreds)
         XCTAssertEqual(readerCalls.get(), 1, "connectSavedCredentials must read liveCookieReader at most once (never twice inside connectCloudRelay)")
     }
+
+    @MainActor
+    func testExplicitNoProjectSelectionPreservedAcrossReconciliationAndCreatesStandaloneChat() {
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("sample-svc"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.noProjectDisplayName))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        let hostA = RemoteHostInstance(
+            instanceId: "uuid-mac-a",
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-a")!,
+            isOnline: true
+        )
+        let hostB = RemoteHostInstance(
+            instanceId: "uuid-mac-b",
+            hostname: "MacMini-B",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-b")!,
+            isOnline: true
+        )
+        let repoA = ProjectWorkspace(
+            id: "repo-a",
+            name: "repo-a",
+            pathDisplay: "~/code/repo-a",
+            workspaceUri: "file:///Users/dev/code/repo-a",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            originInstanceUuid: "uuid-mac-a"
+        )
+        let repoB = ProjectWorkspace(
+            id: "repo-b",
+            name: "repo-b",
+            pathDisplay: "~/code/repo-b",
+            workspaceUri: "file:///Users/dev/code/repo-b",
+            runtime: .macBookPro,
+            hostName: "MacMini-B",
+            activeBranch: "main",
+            originInstanceUuid: "uuid-mac-b"
+        )
+        let cloudRepo = ProjectWorkspace(
+            id: "cloud:sample-org/web-app",
+            name: "sample-org/web-app",
+            pathDisplay: "Cloud · sample-org/web-app",
+            workspaceUri: "cloud://sample-org/web-app",
+            runtime: .cloud,
+            hostName: "Antigravity Cloud",
+            activeBranch: "main",
+            cloudProjectId: "cloud-web-app"
+        )
+        store.hosts = [hostA, hostB]
+        store.activeHost = hostA
+        store.projects = [repoA, repoB, cloudRepo]
+        store.selectedHostScope = .localHost(id: hostA.instanceId, name: hostA.hostname)
+
+        // 1. Selecting "No Project" normalizes to canonical Recents sentinel, clears workspaceUri, and returns nil selectedProject
+        store.selectProject("No Project")
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertEqual(store.selectedWorkspaceUri, "")
+        XCTAssertNil(store.selectedProject)
+
+        // 2. Host scope reconciliation preserves explicit No Project across local and cloud scopes
+        store.selectedHostScope = .localHost(id: hostB.instanceId, name: hostB.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertEqual(store.selectedWorkspaceUri, "")
+
+        store.selectedProjectId = "cloud:Recents"
+        store.selectedHostScope = .localHost(id: hostA.instanceId, name: hostA.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+
+        // 3. Creating a standalone local conversation from No Project leaves workspaceUri/branch/projectIds empty
+        let localCid = store.createConversationInProject(
+            AntigravityCloudDetector.noProjectDisplayName,
+            title: "Standalone Local Chat",
+            isCloudOverride: false
+        )
+        let localSummary = store.summaries.first(where: { $0.cascadeId == localCid })
+        XCTAssertNotNil(localSummary)
+        XCTAssertEqual(localSummary?.workspaceUri, "")
+        XCTAssertEqual(localSummary?.branchName, "")
+        XCTAssertEqual(localSummary?.isCloud, false)
+        XCTAssertNil(localSummary?.localProjectId)
+        XCTAssertNil(localSummary?.cloudProjectId)
+        XCTAssertEqual(localSummary?.originInstanceUuid, hostA.instanceId)
+
+        // 4. Empty unset selectedProjectId still reconciles to the host's first named project
+        store.selectedProjectId = ""
+        store.selectedHostScope = .localHost(id: hostB.instanceId, name: hostB.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, repoB.id)
+        XCTAssertEqual(store.selectedWorkspaceUri, repoB.workspaceUri)
+    }
+
+    @MainActor
+    func testUnsentEmptyNewConversationDraftIsHiddenFromProjectionsWatchAndDiscardedOnLeave() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pa-unsent-draft-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let host = RemoteHostInstance(
+            instanceId: "inst-draft-ios-1",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-draft-ios-1")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            projectionStore: projection
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.projects = [
+            ProjectWorkspace(
+                id: "sample-svc",
+                name: "sample-svc",
+                pathDisplay: "/Users/dev/sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                runtime: .macBookPro,
+                hostName: "dev-mac",
+                activeBranch: "main",
+                originInstanceUuid: "inst-draft-ios-1"
+            )
+        ]
+        let existing = CascadeSummary(
+            cascadeId: "server-conv-existing-ios-1",
+            title: "Existing Server Chat",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            branchName: "main",
+            status: .done,
+            stepCount: 3,
+            currentStepIndex: 3,
+            totalSteps: 3,
+            updatedAt: Date().addingTimeInterval(-300),
+            relativeTimeLabel: "5m",
+            statusSubtitle: "Idle · 3 steps",
+            isPinned: false,
+            isArchived: false,
+            isUnread: false,
+            modelLabel: "Gemini",
+            lastMessagePreview: "Done",
+            isCloud: false,
+            originInstanceUuid: "inst-draft-ios-1",
+            originHostName: "dev-mac"
+        )
+        store.summaries = [existing]
+
+        // 1. Creating an empty draft in a project stays unsent locally
+        let draftId = store.createConversationInProject("sample-svc")
+        XCTAssertTrue(store.isUnsentLocalNewConversation(draftId))
+
+        // 2. Unsent draft is excluded from @ mention candidates, Watch snapshot, and disk host projections
+        let mentionCandidates = store.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/sample-svc"
+        )
+        XCTAssertFalse(
+            mentionCandidates.contains(where: { $0.id == "conv:\(draftId)" || $0.title == "New Conversation" }),
+            "Unsent empty draft must not appear in @ mention conversation candidates"
+        )
+        let watchSnapshot = WatchCompanionProjector.project(from: store)
+        XCTAssertFalse(
+            watchSnapshot.sessions.contains(where: { $0.id == draftId }),
+            "Unsent empty draft must not appear in Watch snapshot"
+        )
+        await store.persistHostProjections()
+        let savedShards = await projection.loadAllHostProjections()
+        let savedSummaries = savedShards.flatMap { $0.summaries }
+        XCTAssertFalse(
+            savedSummaries.contains(where: { $0.cascadeId == draftId }),
+            "Unsent empty draft must never be persisted to host projection cache"
+        )
+        XCTAssertTrue(
+            savedSummaries.contains(where: { $0.cascadeId == existing.cascadeId }),
+            "Real server summary must remain persisted"
+        )
+
+        // 3. Opening a second empty draft replaces the first abandoned one without accumulation
+        let secondDraftId = store.createConversationInProject("sample-svc")
+        XCTAssertNotEqual(draftId, secondDraftId)
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == draftId }))
+        XCTAssertTrue(store.isUnsentLocalNewConversation(secondDraftId))
+
+        // 4. Selecting an existing conversation discards the abandoned unsent draft cleanly
+        store.selectCascade(existing.cascadeId)
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == secondDraftId }))
+        XCTAssertEqual(store.activeCascadeId, existing.cascadeId)
+
+        // 5. Creating a third empty draft and discarding via selectProject / Back cleans it up
+        let thirdDraftId = store.createConversationInProject("sample-svc")
+        XCTAssertTrue(store.isUnsentLocalNewConversation(thirdDraftId))
+        store.selectProject("sample-svc")
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == thirdDraftId }))
+        XCTAssertTrue(store.activeCascadeId.isEmpty)
+
+        // 6. Once a draft has a user message sent (step appended), it is no longer unsent and survives discard
+        let sentDraftId = store.createConversationInProject("sample-svc")
+        store.stepsByCascadeId[sentDraftId] = [
+            CascadeStep(
+                cascadeId: sentDraftId,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Check build pipeline"
+            )
+        ]
+        store.locallyCreatedEmptyCascadeIds.remove(sentDraftId)
+        XCTAssertFalse(store.isUnsentLocalNewConversation(sentDraftId))
+        store.discardUnsentEmptyLocalDrafts()
+        XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == sentDraftId }))
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
