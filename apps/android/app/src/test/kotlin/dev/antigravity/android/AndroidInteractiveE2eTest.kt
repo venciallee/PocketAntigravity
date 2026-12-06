@@ -6036,7 +6036,7 @@ class AndroidInteractiveE2eTest {
         val localHost = dev.antigravity.shared.model.RemoteHostInstance(
             instanceId = "uuid-dev-mac",
             hostname = "MacBook-Dev",
-            endpointUrlString = "https://antigravity.google.com/r/uuid-dev-mac",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
             channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
             isOnline = true,
         )

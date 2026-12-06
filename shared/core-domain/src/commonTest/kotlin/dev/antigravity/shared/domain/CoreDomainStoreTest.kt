@@ -6790,14 +6790,14 @@ class CoreDomainStoreTest {
         val localHostA = RemoteHostInstance(
             instanceId = "uuid-host-a",
             hostname = "MacBook-A",
-            endpointUrlString = "https://antigravity.google.com/r/uuid-host-a",
+            endpointUrl = "https://antigravity.google.com/r/uuid-host-a",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             isOnline = true,
         )
         val localHostB = RemoteHostInstance(
             instanceId = "uuid-host-b",
             hostname = "MacMini-B",
-            endpointUrlString = "https://antigravity.google.com/r/uuid-host-b",
+            endpointUrl = "https://antigravity.google.com/r/uuid-host-b",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             isOnline = true,
         )
