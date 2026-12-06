@@ -182,7 +182,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 return (resp, Data("{\"code\":\"unimplemented\",\"message\":\"unknown method SendSideQuestion\"}".utf8))
             }
 
-            if path.hasSuffix("/RevertConversationToStep") {
+            if path.hasSuffix("/RevertToCascadeStep") {
                 // Transient 503 must NOT poison negative capability cache
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
                 return (resp, Data("{\"code\":\"unavailable\",\"message\":\"Desktop temporarily offline\"}".utf8))
@@ -250,7 +250,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             XCTFail("Expected 503")
         } catch {}
         let updatedProfile = await client.capabilityProfile()
-        XCTAssertFalse(updatedProfile.isMethodKnownUnsupported("RevertConversationToStep"))
+        XCTAssertFalse(updatedProfile.isMethodKnownUnsupported("RevertToCascadeStep"))
     }
 
     func testDirectLANPinAndDeleteFallbackToUpstreamAnnotationMethods() async throws {
@@ -609,6 +609,156 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         let safePayload = try XCTUnwrap(InteractionBuilder.buildPayload(step: fetched[0], decision: .allowOnce))
         XCTAssertEqual(safePayload.rawMemberKey, "futureClusterDeploy")
+    }
+
+    func testProtobufCodeActionDeepUriDiffDecodingRepairsViaJSONAndCollapsesIntoEvidenceGroup() async throws {
+        // 1. Deeply nested CortexStepCodeAction (`actionSpec -> editFile -> path -> absoluteUri`) + unified diff
+        let pathMsg = encodeStringField(1, string: "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        let editFileMsg = encodeLengthField(1, payload: pathMsg)
+        let actionSpecMsg = encodeLengthField(3, payload: editFileMsg)
+        let diffStr = "@@ -10,2 +10,3 @@ func route()\n-    let old = 1\n+    let next = 2\n+    log(next)"
+        let actionResultMsg = encodeLengthField(1, payload: encodeLengthField(2, payload: encodeStringField(1, string: diffStr)))
+        var codeActionMsg = Data()
+        codeActionMsg.append(encodeLengthField(1, payload: actionSpecMsg))
+        codeActionMsg.append(encodeLengthField(2, payload: actionResultMsg))
+
+        var nestedStep = Data()
+        nestedStep.append(encodeVarintField(1, value: 5)) // CODE_ACTION
+        nestedStep.append(encodeVarintField(4, value: 3)) // DONE
+        nestedStep.append(encodeLengthField(10, payload: codeActionMsg))
+
+        // 2. Opaque CODE_ACTION with no URI/diff must NOT invent "workspace/file" or "Modified file"
+        var opaqueStep = Data()
+        opaqueStep.append(encodeVarintField(1, value: 5))
+        opaqueStep.append(encodeVarintField(4, value: 3))
+        opaqueStep.append(encodeLengthField(10, payload: encodeVarintField(3, value: 1)))
+
+        // 3. Unknown future step carrying field 23 with non-file text must NOT become CODE_ACTION
+        var nonFileStep = Data()
+        nonFileStep.append(encodeVarintField(1, value: 149))
+        nonFileStep.append(encodeVarintField(4, value: 3))
+        nonFileStep.append(encodeLengthField(23, payload: encodeStringField(1, string: "telemetry ping")))
+
+        var protoResp = Data()
+        protoResp.append(encodeLengthField(1, payload: nestedStep))
+        protoResp.append(encodeLengthField(1, payload: opaqueStep))
+        protoResp.append(encodeLengthField(1, payload: nonFileStep))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(protoResp, cascadeId: "cas-ca-proto")
+        XCTAssertEqual(decoded.count, 3)
+
+        let ca0 = try XCTUnwrap(decoded[0].codeAction)
+        XCTAssertEqual(decoded[0].type, .codeAction)
+        XCTAssertEqual(ca0.targetFileUri, "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        XCTAssertEqual(ca0.fileName, "Router.swift")
+        XCTAssertEqual(ca0.additions, 2)
+        XCTAssertEqual(ca0.deletions, 1)
+        XCTAssertEqual(ca0.diffPreviewLines.count, 4)
+
+        let ca1 = try XCTUnwrap(decoded[1].codeAction)
+        XCTAssertEqual(decoded[1].type, .codeAction)
+        XCTAssertFalse(ca1.hasResolvedFilePath)
+        XCTAssertEqual(ca1.targetFileUri, "")
+        XCTAssertEqual(ca1.description, "")
+
+        XCTAssertEqual(decoded[2].type, .unspecified)
+        XCTAssertNil(decoded[2].codeAction)
+
+        // 4. Single CODE_ACTION collapses into EvidenceGroup, and placeholder URIs are excluded from diffs & revert preview
+        let thought = CascadeStep(
+            cascadeId: "cas-ca-proto",
+            stepIndex: 0,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "", thinking: "Planning edit")
+        )
+        let items = CascadeDisplayItem.buildDisplayItems(from: [thought, decoded[0]])
+        XCTAssertEqual(items.count, 2)
+        if case let .evidenceGroup(_, groupSteps) = items[1] {
+            XCTAssertEqual(groupSteps.count, 1)
+            XCTAssertEqual(groupSteps[0].codeAction?.fileName, "Router.swift")
+        } else {
+            XCTFail("Expected single CODE_ACTION step to collapse into an EvidenceGroup row")
+        }
+
+        let legacyPlaceholder = CascadeStep(
+            cascadeId: "cas-ca-proto",
+            stepIndex: 9,
+            type: .codeAction,
+            status: .done,
+            codeAction: CodeActionPayload(targetFileUri: "workspace/file", description: "Modified file", additions: 0, deletions: 0)
+        )
+        let synthesized = FilePatchDiff.synthesizeFromSteps([decoded[0], decoded[1], legacyPlaceholder])
+        XCTAssertEqual(synthesized.count, 1)
+        XCTAssertEqual(synthesized[0].filePath, "apps/ios/App/Router.swift")
+
+        // 5. Targeted JSON wire repair recovers opaque tail CODE_ACTION and caches for on-demand single-step fetch
+        var repairProtoResp = Data()
+        repairProtoResp.append(encodeLengthField(1, payload: nestedStep))
+        repairProtoResp.append(encodeLengthField(1, payload: opaqueStep))
+        let repairProtoPayload = repairProtoResp
+
+        let counter = CompatRequestCounter()
+        let session = makeMockSession { req in
+            let ct = req.value(forHTTPHeaderField: "Content-Type") ?? ""
+            if ct.contains("application/proto") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, repairProtoPayload)
+            }
+            counter.record(path: "json-repair")
+            let json = """
+            {
+              "steps": [
+                {
+                  "stepIndex": 1,
+                  "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+                  "status": "CORTEX_STEP_STATUS_DONE",
+                  "codeAction": {
+                    "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Detail.swift",
+                    "description": "Add patch loader",
+                    "actionResult": {
+                      "edit": {
+                        "diff": {
+                          "unifiedDiff": {
+                            "lines": [
+                              {"text": "@@ -4,1 +4,2 @@", "type": "UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER"},
+                              {"text": "let a = 1", "type": "UNIFIED_DIFF_LINE_TYPE_DELETE"},
+                              {"text": "let a = 2", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                              {"text": "let b = 3", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data(json.utf8))
+        }
+        let host = RemoteHostInstance(
+            instanceId: "ca-repair-host-swift",
+            hostname: "Repair Mac",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:18792")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(host: host, csrfToken: "csrf-test", urlSession: session)
+        let repaired = try await client.fetchTrajectoryStepsProtobuf(cascadeId: "cas-ca-repair", startIndex: 0, endIndex: 2)
+        XCTAssertEqual(repaired.count, 2)
+        XCTAssertEqual(counter.count(forSuffix: "json-repair"), 1)
+        let repairedCa = try XCTUnwrap(repaired[1].codeAction)
+        XCTAssertEqual(repairedCa.fileName, "Detail.swift")
+        XCTAssertEqual(repairedCa.description, "Add patch loader")
+        XCTAssertEqual(repairedCa.additions, 2)
+        XCTAssertEqual(repairedCa.deletions, 1)
+        XCTAssertEqual(repairedCa.diffPreviewLines.count, 4)
+
+        let cachedSingle = await client.fetchSingleStepDetailJSON(cascadeId: "cas-ca-repair", stepIndex: 1)
+        XCTAssertEqual(cachedSingle?.codeAction?.fileName, "Detail.swift")
+        XCTAssertEqual(counter.count(forSuffix: "json-repair"), 1)
     }
 
     func testUnknownFutureArtifactKindDecodesSafelyWithoutCrashing() async throws {
@@ -4012,6 +4162,156 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testGenericToolStepsAndWebSearchGroupIntoCollapsedEvidence() throws {
+        let cid = "cas-generic-tools-ios"
+
+        // 1. Two consecutive Antigravity 2.0 CORTEX_STEP_TYPE_GENERIC tool calls (RUNNING + QUEUED)
+        let runningGenericJSON: JSONValue = .object([
+            "stepIndex": .int(2),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_RUNNING"),
+            "generic": .object([
+                "query": .string("Kotlin multiplatform coroutine cancellation guide")
+            ])
+        ])
+        let queuedGenericJSON: JSONValue = .object([
+            "stepIndex": .int(3),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_QUEUED"),
+            "generic": .object([
+                "query": .string("Swift 6 structured concurrency best practices")
+            ])
+        ])
+        let step2 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(runningGenericJSON, cascadeId: cid, fallbackIndex: 2))
+        let step3 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(queuedGenericJSON, cascadeId: cid, fallbackIndex: 3))
+
+        XCTAssertEqual(step2.type, .generic)
+        XCTAssertEqual(step2.status, .inProgress)
+        XCTAssertTrue(step2.isGenericToolStep)
+        XCTAssertFalse(step2.isUnrecognizedForwardStep)
+        XCTAssertNil(step2.rawTypeName)
+        XCTAssertEqual(step2.fallbackSummary, "Kotlin multiplatform coroutine cancellation guide")
+        XCTAssertTrue(step2.hasRenderableChatContent)
+
+        XCTAssertEqual(step3.type, .generic)
+        XCTAssertEqual(step3.status, .pending)
+        XCTAssertTrue(step3.isGenericToolStep)
+        XCTAssertFalse(step3.isUnrecognizedForwardStep)
+        XCTAssertEqual(step3.fallbackSummary, "Swift 6 structured concurrency best practices")
+
+        // 2. CORTEX_STEP_TYPE_GENERIC with search_web metadata upgrades to .search cleanly
+        let genericWebSearchJSON: JSONValue = .object([
+            "stepIndex": .int(4),
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("search_web"),
+                "args": .object([
+                    "query": .string("Connect-RPC streaming framing spec")
+                ])
+            ])
+        ])
+        let step4 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(genericWebSearchJSON, cascadeId: cid, fallbackIndex: 4))
+        XCTAssertEqual(step4.type, .search)
+        XCTAssertEqual(step4.search?.query, "Connect-RPC streaming framing spec")
+        XCTAssertEqual(step4.search?.scopeDirectory, "web")
+        XCTAssertFalse(step4.isUnrecognizedForwardStep)
+
+        // 3. Top-level searchWeb step decodes into SearchPayload cleanly
+        let directWebSearchJSON: JSONValue = .object([
+            "stepIndex": .int(5),
+            "type": .string("CORTEX_STEP_TYPE_SEARCH_WEB"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "searchWeb": .object([
+                "query": .string("SwiftUI liquid glass sheet specs")
+            ])
+        ])
+        let step5 = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(directWebSearchJSON, cascadeId: cid, fallbackIndex: 5))
+        XCTAssertEqual(step5.type, .search)
+        XCTAssertEqual(step5.search?.query, "SwiftUI liquid glass sheet specs")
+        XCTAssertEqual(step5.search?.scopeDirectory, "web")
+
+        // 4. Legacy offline-cached UNSPECIFIED + CORTEX_STEP_TYPE_GENERIC self-heals & groups
+        let legacyCachedGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 6,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_GENERIC",
+            fallbackSummary: "Cached tool search query"
+        )
+        XCTAssertTrue(legacyCachedGeneric.isGenericToolStep)
+        XCTAssertFalse(legacyCachedGeneric.isUnrecognizedForwardStep)
+        XCTAssertTrue(legacyCachedGeneric.hasRenderableChatContent)
+
+        // 5. All consecutive non-waiting generic/search tool steps collapse into ONE evidenceGroup
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Compare concurrency guides"
+        )
+        let thoughtStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(
+                response: "",
+                thinking: "Searching documentation in parallel.",
+                thinkingDurationSeconds: 6
+            )
+        )
+        let items = CascadeDisplayItem.buildDisplayItems(
+            from: [userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric]
+        )
+        XCTAssertEqual(items.count, 3, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed evidenceGroup")
+        if case .evidenceGroup(_, let grouped) = items[2] {
+            XCTAssertEqual(grouped.count, 5)
+        } else {
+            XCTFail("Consecutive generic/search tool steps must collapse into one evidenceGroup")
+        }
+
+        // 6. A WAITING generic tool step stays standalone so approval gate is always visible
+        let waitingGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 7,
+            type: .generic,
+            status: .waiting,
+            requestedInteraction: RequestedInteraction(
+                kind: .approvalInteraction,
+                rawMemberKey: "permission",
+                rawSummary: "Allow sample API call"
+            ),
+            fallbackSummary: "Approve external network call"
+        )
+        let withWaiting = CascadeDisplayItem.buildDisplayItems(from: [userStep, step2, step3, waitingGeneric])
+        XCTAssertEqual(withWaiting.count, 3)
+        if case .single(let standalone) = withWaiting[2] {
+            XCTAssertEqual(standalone.stepIndex, 7)
+        } else {
+            XCTFail("Waiting generic tool step must never be collapsed into evidenceGroup")
+        }
+
+        // 7. Completed generic tool step keeps mid-turn streaming active until final assistant reply arrives
+        let completedGeneric = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 2,
+            type: .generic,
+            status: .done,
+            fallbackSummary: "Completed tool call"
+        )
+        let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: [userStep, completedGeneric],
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(reconciled.status, .inProgress)
+        XCTAssertTrue(reconciled.stillActive)
+    }
+
+    @MainActor
     func testDirectOnePlatformExtendedCloudOpsAndReconnectRaceGuard() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()
@@ -6264,6 +6564,216 @@ final class AntigravityCompatibilityTests: XCTestCase {
         }
         let profile = await client.capabilityProfile()
         XCTAssertTrue(profile.unsupportedMethods.contains("RecordAnalyticsEvent"))
+    }
+
+    @MainActor
+    func testCompatibilityNoticeRevisionIncrementsOnRepeatedErrorsAndGuardsStaleAutoDismiss() {
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        XCTAssertNil(store.compatibilityNoticeText)
+        let initialRevision = store.compatibilityNoticeRevision
+
+        // 1. Posting a notice populates text and bumps revision
+        store.presentCompatibilityNotice("Reverting conversation failed: HTTP 500: Unknown Error.")
+        XCTAssertEqual(store.compatibilityNoticeText, "Reverting conversation failed: HTTP 500: Unknown Error.")
+        let rev1 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev1, initialRevision)
+
+        // 2. Posting the exact same error text again bumps revision so the auto-dismiss timer resets
+        store.presentCompatibilityNotice("Reverting conversation failed: HTTP 500: Unknown Error.")
+        let rev2 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev2, rev1)
+
+        // 3. Stale auto-dismiss completion for rev1 must NOT dismiss rev2
+        store.dismissCompatibilityNotice(matchingRevision: rev1)
+        XCTAssertEqual(store.compatibilityNoticeText, "Reverting conversation failed: HTTP 500: Unknown Error.")
+
+        // 4. Matching revision auto-dismiss clears the banner
+        store.dismissCompatibilityNotice(matchingRevision: rev2)
+        XCTAssertNil(store.compatibilityNoticeText)
+
+        // 5. Direct assignment also increments revision and unconditional dismiss clears immediately
+        store.compatibilityNoticeText = "Direct notice"
+        let rev3 = store.compatibilityNoticeRevision
+        XCTAssertGreaterThan(rev3, rev2)
+        store.dismissCompatibilityNotice()
+        XCTAssertNil(store.compatibilityNoticeText)
+    }
+
+    @MainActor
+    func testRevertToCascadeStepDesktopPreviewCloudDirectAndComposerDraftRollback() async throws {
+        // 1. Capability registry maps real upstream methods (never RevertConversationToStep)
+        XCTAssertEqual(HostCapability.capability(forMethod: "RevertToCascadeStep"), .revertToStep)
+        XCTAssertEqual(HostCapability.capability(forMethod: "GetRevertPreview"), .revertToStep)
+        XCTAssertNil(HostCapability.capability(forMethod: "RevertConversationToStep"))
+
+        // 2. Resilient enum decoding + eligibility parity
+        let unknownAction = try JSONDecoder().decode(RevertCodeActionType.self, from: Data("\"CODE_REVERT_ACTION_TYPE_V99\"".utf8))
+        XCTAssertEqual(unknownAction, .unspecified)
+        let userStep = CascadeStep(
+            cascadeId: "cas-revert-ios",
+            stepIndex: 2,
+            type: .userInput,
+            status: .done,
+            userInput: "Edit this prompt"
+        )
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(userStep, isCloudConversation: false))
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(userStep, isCloudConversation: true))
+        XCTAssertFalse(RevertPreviewResult.canRevertUserStep(
+            CascadeStep(cascadeId: "cas-revert-ios", stepIndex: 2, type: .userInput, status: .done, userInput: "q", isQueuedInOutbox: true),
+            isCloudConversation: false
+        ))
+        let steerStep = CascadeStep(
+            cascadeId: "cas-revert-ios",
+            stepIndex: 2,
+            type: .userInput,
+            status: .done,
+            userInput: "steer",
+            deliveryStrategy: .nextInvocation
+        )
+        XCTAssertTrue(RevertPreviewResult.canRevertUserStep(steerStep, isCloudConversation: false))
+        XCTAssertFalse(RevertPreviewResult.canRevertUserStep(steerStep, isCloudConversation: true))
+
+        // 3. Direct Cloud protobuf encoding for RevertCascadeToStepRequest (including negative stepIndex -1)
+        let protoBytes = DirectOnePlatformCodec.encodeRevertCascadeToStepRequest(
+            conversationId: "v1/default/conversations/cas-cloud-ios",
+            stepIndex: -1,
+            conversationOnly: true,
+            requestId: "req-ios-1"
+        )
+        XCTAssertFalse(protoBytes.isEmpty)
+        var offset = 0
+        var decodedConvId: String? = nil
+        var decodedStepIndex: Int? = nil
+        var decodedConvOnly: Bool? = nil
+        var decodedReqId: String? = nil
+        while offset < protoBytes.count {
+            guard let tag = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) else { break }
+            let fieldNum = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if wireType == 0, let val = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) {
+                if fieldNum == 2 { decodedStepIndex = Int(Int64(bitPattern: val)) }
+                if fieldNum == 3 { decodedConvOnly = (val != 0) }
+            } else if wireType == 2, let len = ProtobufStepCodec.readVarint(from: protoBytes, offset: &offset) {
+                let end = offset + Int(len)
+                let slice = protoBytes[offset..<end]
+                offset = end
+                let str = String(data: slice, encoding: .utf8)
+                if fieldNum == 1 { decodedConvId = str }
+                if fieldNum == 4 { decodedReqId = str }
+            } else {
+                break
+            }
+        }
+        XCTAssertEqual(decodedConvId, "v1/default/conversations/cas-cloud-ios")
+        XCTAssertEqual(decodedStepIndex, -1)
+        XCTAssertEqual(decodedConvOnly, true)
+        XCTAssertEqual(decodedReqId, "req-ios-1")
+
+        // 4. Desktop GetRevertPreview + RevertToCascadeStep + safety guard + Store draft restoration & rollback
+        let recordedCalls = LockedArray<(String, [String: JSONValue])>()
+        let shouldFailRevert = LockedFlag()
+        let shouldRejectConvOnly = LockedFlag()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let rawBody = CompatMockURLProtocol.readBody(from: req)
+            let obj = (try? JSONDecoder().decode([String: JSONValue].self, from: rawBody)) ?? [:]
+            if path.hasSuffix("/GetRevertPreview") {
+                recordedCalls.append(("GetRevertPreview", obj))
+                let payload = """
+                {"codeEditPreviews":[{"fileUri":"file:///Users/dev/app/Service.swift","actionType":"CODE_REVERT_ACTION_TYPE_MODIFY","diff":{"lines":[{"type":"DIFF_LINE_TYPE_INSERT","text":"+a"},{"type":"DIFF_LINE_TYPE_DELETE","text":"-b"}]}}]}
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data(payload.utf8))
+            }
+            if path.hasSuffix("/RevertToCascadeStep") {
+                recordedCalls.append(("RevertToCascadeStep", obj))
+                if shouldRejectConvOnly.get() && obj["conversationOnly"] != nil {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("{\"code\":\"invalid_argument\",\"message\":\"unknown field \\\"conversationOnly\\\"\"}".utf8))
+                }
+                if shouldFailRevert.get() {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("{\"code\":\"internal\",\"message\":\"host error\"}".utf8))
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data("{\"metadata\":{\"revertedUris\":[]}}".utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("{}".utf8))
+        }
+        let host = RemoteHostInstance(
+            instanceId: "direct-revert-ios",
+            hostname: "MacBook Pro",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:18787")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(host: host, csrfToken: "test-csrf", urlSession: session)
+
+        // Preview fetch parses affected files
+        let preview = await client.getRevertPreview(cascadeId: "cas-revert-ios", stepIndex: 1)
+        XCTAssertEqual(preview.files.count, 1)
+        XCTAssertEqual(preview.files.first?.displayPath, "Service.swift")
+        XCTAssertEqual(preview.files.first?.additions, 1)
+        XCTAssertEqual(preview.files.first?.deletions, 1)
+
+        // conversationOnly=true must NEVER be stripped on 400 unknown field
+        shouldRejectConvOnly.set(true)
+        let beforeSafe = recordedCalls.snapshot().count
+        do {
+            try await client.revertConversationToStep(cascadeId: "cas-revert-ios", stepIndex: 1, conversationOnly: true)
+            XCTFail("Expected safe 400 error when older host rejects conversationOnly")
+        } catch let AntigravityRPCError.httpError(code, body) {
+            XCTAssertEqual(code, 400)
+            XCTAssertTrue(body.lowercased().contains("conversation-only"))
+        }
+        XCTAssertEqual(recordedCalls.snapshot().count, beforeSafe + 1)
+        shouldRejectConvOnly.set(false)
+
+        // Store-level revertUserMessage: rollback on failure restores steps, running status, and draft
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = host
+        store.rpcClient = client
+        let cid = "cas-revert-ios"
+        let initialSteps = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "First"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Reply")),
+            userStep,
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .inProgress, plannerResponse: PlannerResponsePayload(response: "", thinking: "Working"))
+        ]
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Revert iOS",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                status: .inProgress,
+                stepCount: initialSteps.count
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = initialSteps
+        store.composerDraftText = "existing draft"
+
+        shouldFailRevert.set(true)
+        store.revertUserMessage(userStep, conversationOnly: true)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.count, 4)
+        XCTAssertEqual(store.composerDraftText, "existing draft")
+        XCTAssertEqual(store.summaries.first?.status, CortexStepStatus.inProgress)
+
+        // Success truncates to 0..1, sets idle, restores prompt to composer, and sends stepIndex=1 + conversationOnly=true
+        shouldFailRevert.set(false)
+        store.revertUserMessage(userStep, conversationOnly: true)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.map { $0.stepIndex }, [0, 1])
+        XCTAssertEqual(store.composerDraftText, "Edit this prompt")
+        XCTAssertEqual(store.summaries.first?.status, CortexStepStatus.done)
+        let lastCall = recordedCalls.snapshot().last
+        XCTAssertEqual(lastCall?.0, "RevertToCascadeStep")
+        XCTAssertEqual(lastCall?.1["stepIndex"]?.intValue, 1)
+        XCTAssertEqual(lastCall?.1["conversationOnly"]?.boolValue, true)
     }
 }
 

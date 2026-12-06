@@ -31,6 +31,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ExtendedDomainStoresTest {
@@ -541,6 +542,214 @@ class ExtendedDomainStoresTest {
             completedSnapshot.isStaleAt(
                 completedSnapshot.lastUpdatedAtEpochMs + dev.antigravity.shared.model.LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS * 10
             )
+        )
+    }
+
+    @Test
+    fun hydrateFromCacheDemotesStaleRunningAndLiveProgressExcludesOfflineHosts() = runTest {
+        // 1. Disk cache hydration must demote persisted transient IN_PROGRESS / PENDING statuses to UNSPECIFIED
+        val storage = InMemoryProjectionStorage()
+        storage.saveHostShards(
+            listOf(
+                HostProjectionShard(
+                    hostKey = "host:mac-offline-old",
+                    instanceId = "mac-offline-old",
+                    hostname = "Offline-Studio",
+                    isCloud = false,
+                    summaries = listOf(
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "cas-cached-running",
+                            title = "Cached stale run",
+                            projectSlug = "sample-svc",
+                            workspaceUri = "file:///Users/dev/code/sample-svc",
+                            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                            stepCount = 4,
+                            originInstanceUuid = "mac-offline-old",
+                            originHostName = "Offline-Studio",
+                        ),
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "cas-cached-pending",
+                            title = "Cached stale pending",
+                            projectSlug = "sample-svc",
+                            workspaceUri = "file:///Users/dev/code/sample-svc",
+                            status = dev.antigravity.shared.model.CortexStepStatus.PENDING,
+                            stepCount = 1,
+                            originInstanceUuid = "mac-offline-old",
+                            originHostName = "Offline-Studio",
+                        ),
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "cas-cached-done",
+                            title = "Cached done",
+                            projectSlug = "sample-svc",
+                            workspaceUri = "file:///Users/dev/code/sample-svc",
+                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                            stepCount = 6,
+                            originInstanceUuid = "mac-offline-old",
+                            originHostName = "Offline-Studio",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val syncStore = ConversationSyncStore(scope = this, projectionStorage = storage)
+        syncStore.hydrateFromCache()
+        assertEquals(
+            dev.antigravity.shared.model.CortexStepStatus.UNSPECIFIED,
+            syncStore.state.value.summaries.first { it.cascadeId == "cas-cached-running" }.status,
+        )
+        assertEquals(
+            dev.antigravity.shared.model.CortexStepStatus.UNSPECIFIED,
+            syncStore.state.value.summaries.first { it.cascadeId == "cas-cached-pending" }.status,
+        )
+        assertEquals(
+            dev.antigravity.shared.model.CortexStepStatus.DONE,
+            syncStore.state.value.summaries.first { it.cascadeId == "cas-cached-done" }.status,
+        )
+
+        // 2. Live progress snapshot & active task check must exclude offline hosts and legacy unread chats
+        val coordinator = AntigravityCoreCoordinator()
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "mac-online-1",
+            hostname = "Dev-MacBook",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-online-1",
+            isOnline = true,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "mac-offline-2",
+            hostname = "Sleeping-Mini",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-offline-2",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · Dev-MacBook",
+            isCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+        coordinator.connectionStore.syncRelayInstances(
+            instances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = onlineHost.instanceId,
+                    name = onlineHost.hostname,
+                    version = "2.36.0",
+                    supportsChunking = true,
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = offlineHost.instanceId,
+                    name = offlineHost.hostname,
+                    version = "2.36.0",
+                    supportsChunking = true,
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+            latencyMs = 20,
+        )
+
+        val onlineRunning = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-live-online",
+            title = "Active online task",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/code/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 3,
+            originInstanceUuid = onlineHost.instanceId,
+            originHostName = onlineHost.hostname,
+        )
+        val offlinePhantomRuns = (1..4).map { idx ->
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "cas-offline-phantom-$idx",
+                title = "Offline phantom $idx",
+                projectSlug = "sample-svc",
+                workspaceUri = "file:///Users/dev/code/sample-svc",
+                status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+                stepCount = 5,
+                originInstanceUuid = offlineHost.instanceId,
+                originHostName = offlineHost.hostname,
+            )
+        }
+        val offlineCloudPhantom = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "v1/default/jetski/cloud-offline-run",
+            title = "Offline cloud task",
+            projectSlug = "cloud-repo",
+            workspaceUri = "cloud://cloud-repo",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 2,
+            isCloud = true,
+            originHostName = "Antigravity",
+        )
+        val oldUnreadDone = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-old-unread-done",
+            title = "Old unread conversation",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/code/sample-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 4,
+            isUnread = true,
+            originInstanceUuid = onlineHost.instanceId,
+            originHostName = onlineHost.hostname,
+        )
+
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(onlineRunning, oldUnreadDone) + offlinePhantomRuns
+        }
+
+        assertTrue(coordinator.hasActiveLiveTasks())
+        val liveSnap = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals(1, liveSnap.runningTaskCount)
+        assertEquals(0, liveSnap.waitingTaskCount)
+        assertEquals(0, liveSnap.completedTaskCount)
+        assertEquals("cas-live-online", liveSnap.cascadeId)
+        assertTrue(liveSnap.multiAgentItems.none { it.id.startsWith("cas-offline-phantom-") })
+
+        // Once the single online task completes, running drops to 0 (never counts the 4 offline phantoms)
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(
+                onlineRunning.copy(status = dev.antigravity.shared.model.CortexStepStatus.DONE),
+                oldUnreadDone,
+            ) + offlinePhantomRuns
+        }
+        assertFalse(coordinator.hasActiveLiveTasks())
+        val settledSnap = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals(0, settledSnap.runningTaskCount)
+        assertEquals(1, settledSnap.completedTaskCount)
+
+        // When Cloud auth expires / all channels go offline, even Cloud IN_PROGRESS summaries are excluded
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(offlineCloudPhantom) + offlinePhantomRuns
+        }
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            error = dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized("session expired"),
+            preserveCloudOnline = false,
+        )
+        coordinator.markLiveTasksAcknowledged()
+        assertFalse(coordinator.hasActiveLiveTasks())
+        assertNull(coordinator.liveProgressSnapshot())
+
+        // Active live sync cadence accelerates when tasks are running vs idle full sync
+        assertEquals(
+            10.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                isLowPowerMode = false,
+            ),
+        )
+        assertEquals(
+            20.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                isLowPowerMode = true,
+            ),
+        )
+        assertEquals(
+            5.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                isLowPowerMode = false,
+            ),
         )
     }
 

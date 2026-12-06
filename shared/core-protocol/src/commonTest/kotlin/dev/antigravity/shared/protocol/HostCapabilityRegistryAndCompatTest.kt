@@ -660,4 +660,459 @@ class HostCapabilityRegistryAndCompatTest {
             "404 on RecordAnalyticsEvent must negative-cache capability on older hosts",
         )
     }
+
+    @Test
+    fun genericToolStepsAndWebSearchGroupIntoCollapsedEvidenceWithoutUnknownFallback() = kotlinx.coroutines.test.runTest {
+        val cid = "cas-generic-tools"
+
+        // 1. Two consecutive Antigravity 2.0 CORTEX_STEP_TYPE_GENERIC tool calls (RUNNING + QUEUED)
+        val genericRunningJson = buildJsonObject {
+            put("stepIndex", 2)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_RUNNING")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("query", "Kotlin multiplatform coroutine cancellation guide")
+                }
+            )
+        }
+        val genericQueuedJson = buildJsonObject {
+            put("stepIndex", 3)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_QUEUED")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("query", "Swift 6 structured concurrency best practices")
+                }
+            )
+        }
+        val step2 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericRunningJson, cid, 2))
+        val step3 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericQueuedJson, cid, 3))
+
+        assertEquals(CortexStepType.GENERIC, step2.type)
+        assertEquals(CortexStepStatus.IN_PROGRESS, step2.status)
+        assertTrue(step2.isGenericToolStep)
+        assertFalse(step2.isUnrecognizedForwardStep)
+        assertNull(step2.rawTypeName)
+        assertEquals("Kotlin multiplatform coroutine cancellation guide", step2.fallbackSummary)
+        assertTrue(step2.hasRenderableChatContent)
+
+        assertEquals(CortexStepType.GENERIC, step3.type)
+        assertEquals(CortexStepStatus.PENDING, step3.status)
+        assertTrue(step3.isGenericToolStep)
+        assertFalse(step3.isUnrecognizedForwardStep)
+        assertEquals("Swift 6 structured concurrency best practices", step3.fallbackSummary)
+
+        // 2. CORTEX_STEP_TYPE_GENERIC carrying explicit search_web tool metadata upgrades cleanly to SEARCH
+        val genericWebSearchJson = buildJsonObject {
+            put("stepIndex", 4)
+            put("type", "CORTEX_STEP_TYPE_GENERIC")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "generic",
+                buildJsonObject {
+                    put("toolName", "search_web")
+                    put(
+                        "args",
+                        buildJsonObject {
+                            put("query", "Connect-RPC streaming framing spec")
+                        }
+                    )
+                }
+            )
+        }
+        val step4 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(genericWebSearchJson, cid, 4))
+        assertEquals(CortexStepType.SEARCH, step4.type)
+        assertEquals("Connect-RPC streaming framing spec", step4.search?.query)
+        assertEquals("web", step4.search?.scopeDirectory)
+        assertFalse(step4.isUnrecognizedForwardStep)
+
+        // 3. Top-level searchWeb step decodes into SearchPayload cleanly
+        val directWebSearchJson = buildJsonObject {
+            put("stepIndex", 5)
+            put("type", "CORTEX_STEP_TYPE_SEARCH_WEB")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "searchWeb",
+                buildJsonObject {
+                    put("query", "Material 3 expressive sheet specs")
+                }
+            )
+        }
+        val step5 = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(directWebSearchJson, cid, 5))
+        assertEquals(CortexStepType.SEARCH, step5.type)
+        assertEquals("Material 3 expressive sheet specs", step5.search?.query)
+        assertEquals("web", step5.search?.scopeDirectory)
+
+        // 4. Legacy offline-cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_GENERIC self-heals & groups
+        val legacyCachedGeneric = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 6,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
+            fallbackSummary = "Cached tool search query",
+        )
+        assertTrue(legacyCachedGeneric.isGenericToolStep)
+        assertFalse(legacyCachedGeneric.isUnrecognizedForwardStep)
+        assertTrue(legacyCachedGeneric.hasRenderableChatContent)
+
+        // 5. All 5 consecutive non-waiting generic/search tool steps collapse into ONE EvidenceGroup
+        val userStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Compare concurrency guides",
+        )
+        val thoughtStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                response = "",
+                thinking = "Searching documentation in parallel.",
+                thinkingDurationSeconds = 6.0,
+            ),
+        )
+        val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric)
+        )
+        assertEquals(3, displayItems.size, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed EvidenceGroup")
+        val group = displayItems[2] as? dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group)
+        assertEquals(5, group.steps.size)
+
+        // 6. A WAITING generic tool step stays standalone (never swallowed into EvidenceGroup)
+        val waitingGeneric = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 7,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            fallbackSummary = "Approve external network call",
+            requestedInteraction = RequestedInteraction(
+                kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION,
+                rawMemberKey = "permission",
+                rawSummary = "Allow sample API call",
+            ),
+        )
+        val withWaiting = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(userStep, step2, step3, waitingGeneric)
+        )
+        assertEquals(3, withWaiting.size)
+        assertTrue(withWaiting[1] is dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup)
+        val standaloneWaiting = withWaiting[2] as? dev.antigravity.shared.model.CascadeDisplayItem.Single
+        assertNotNull(standaloneWaiting)
+        assertEquals(7, standaloneWaiting.step.stepIndex)
+
+        // 7. Binary wire repair learns GENERIC wire type from tail probe and heals earlier steps with 0 extra RPCs
+        var repairCalls = 0
+        val mockEngine = MockEngine { req ->
+            if (req.url.encodedPath.endsWith("/GetCascadeTrajectorySteps")) {
+                repairCalls += 1
+                respond(
+                    content = """{"steps":[{"stepIndex":30,"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE","generic":{"query":"tail tool call"}}]}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "host-generic-wire",
+                hostname = "Dev Mac",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42425",
+            ),
+            csrfToken = "test-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+        val longHistory = mutableListOf<CascadeStep>()
+        longHistory.add(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.UNSPECIFIED,
+                status = CortexStepStatus.DONE,
+                rawTypeName = "STEP_TYPE_142",
+                fallbackSummary = "earlier binary generic tool",
+            )
+        )
+        for (i in 1..29) {
+            longHistory.add(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = i,
+                    type = CortexStepType.CHECKPOINT,
+                    status = CortexStepStatus.DONE,
+                )
+            )
+        }
+        longHistory.add(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 30,
+                type = CortexStepType.UNSPECIFIED,
+                status = CortexStepStatus.DONE,
+                rawTypeName = "STEP_TYPE_142",
+                fallbackSummary = "tail binary generic tool",
+            )
+        )
+        val repaired = client.repairUnrecognizedWireStepsIfNeeded(longHistory, cascadeId = cid)
+        assertEquals(1, repairCalls, "Only a single tail JSON probe should be required to learn GENERIC wire type")
+        assertEquals(CortexStepType.GENERIC, repaired[30].type)
+        assertNull(repaired[30].rawTypeName)
+        assertEquals(CortexStepType.GENERIC, repaired[0].type, "Earlier step >24 from tail should also heal via learned GENERIC wire type with 0 extra RPCs")
+        assertNull(repaired[0].rawTypeName)
+        assertEquals("earlier binary generic tool", repaired[0].fallbackSummary)
+    }
+
+    @Test
+    fun testRevertToCascadeStepDesktopPreviewConversationOnlySafetyAndCloudDirectProto() = kotlinx.coroutines.test.runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        // 1. Capability registry tracks verified upstream methods (never legacy RevertConversationToStep)
+        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("RevertToCascadeStep"))
+        assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("GetRevertPreview"))
+        assertNull(HostCapability.capabilityForMethod("RevertConversationToStep"))
+
+        // 2. Resilient enum decoding for RevertCodeActionType
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        assertEquals(
+            dev.antigravity.shared.model.RevertCodeActionType.DELETE,
+            json.decodeFromString(
+                dev.antigravity.shared.model.RevertCodeActionType.serializer(),
+                "\"CODE_REVERT_ACTION_TYPE_DELETE\"",
+            ),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.RevertCodeActionType.UNSPECIFIED,
+            json.decodeFromString(
+                dev.antigravity.shared.model.RevertCodeActionType.serializer(),
+                "\"CODE_REVERT_ACTION_TYPE_FUTURE_V99\"",
+            ),
+        )
+
+        // 3. Eligibility parity (canRevertUserStep)
+        val deliveredUser = dev.antigravity.shared.model.CascadeStep(
+            cascadeId = "cas-1",
+            stepIndex = 0,
+            type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            userInput = "Fix auth bug",
+        )
+        assertTrue(dev.antigravity.shared.model.canRevertUserStep(deliveredUser, isCloudConversation = false))
+        assertTrue(dev.antigravity.shared.model.canRevertUserStep(deliveredUser, isCloudConversation = true))
+        assertFalse(
+            dev.antigravity.shared.model.canRevertUserStep(
+                deliveredUser.copy(isQueuedInOutbox = true),
+                isCloudConversation = false,
+            ),
+        )
+        assertFalse(
+            dev.antigravity.shared.model.canRevertUserStep(
+                deliveredUser.copy(status = dev.antigravity.shared.model.CortexStepStatus.ERROR),
+                isCloudConversation = false,
+            ),
+        )
+        val steerStep = deliveredUser.copy(
+            deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+        )
+        assertTrue(dev.antigravity.shared.model.canRevertUserStep(steerStep, isCloudConversation = false))
+        assertFalse(
+            dev.antigravity.shared.model.canRevertUserStep(steerStep, isCloudConversation = true),
+            "Cloud sessions must disable revert on interrupting steer steps (Antigravity Browser parity)",
+        )
+
+        // 4. Desktop GetRevertPreview + RevertToCascadeStep + safety guard against stripping conversationOnly
+        val recordedDesktopBodies = mutableListOf<Pair<String, kotlinx.serialization.json.JsonObject>>()
+        var rejectConversationOnlyField = false
+        val desktopEngine = MockEngine { req ->
+            val path = req.url.encodedPath
+            val bodyObj = json.parseToJsonElement(req.body.toByteArray().decodeToString()) as kotlinx.serialization.json.JsonObject
+            when {
+                path.endsWith("/GetRevertPreview") -> {
+                    recordedDesktopBodies.add("GetRevertPreview" to bodyObj)
+                    respond(
+                        content = """{"codeEditPreviews":[{"fileUri":"file:///Users/dev/app/Auth.kt","actionType":"CODE_REVERT_ACTION_TYPE_MODIFY","diff":{"lines":[{"type":"DIFF_LINE_TYPE_INSERT","text":"+ok"},{"type":"DIFF_LINE_TYPE_DELETE","text":"-bad"}]}}]}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                path.endsWith("/RevertToCascadeStep") -> {
+                    recordedDesktopBodies.add("RevertToCascadeStep" to bodyObj)
+                    if (rejectConversationOnlyField && bodyObj.containsKey("conversationOnly")) {
+                        return@MockEngine respond(
+                            content = """{"code":"invalid_argument","message":"unknown field \"conversationOnly\" in RevertToCascadeStepRequest"}""",
+                            status = io.ktor.http.HttpStatusCode.BadRequest,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    respond(
+                        content = """{"metadata":{"revertedUris":["file:///Users/dev/app/Auth.kt"]}}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val desktopClient = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "host-revert-desktop",
+                hostname = "MacBook Pro",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42424",
+            ),
+            csrfToken = "test-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(desktopEngine),
+        )
+
+        val preview = desktopClient.getRevertPreview(cascadeId = "cas-desktop-1", stepIndex = 1)
+        assertEquals(1, preview.files.size)
+        assertEquals("Auth.kt", preview.files.first().displayPath)
+        assertEquals(1, preview.files.first().additions)
+        assertEquals(1, preview.files.first().deletions)
+        assertEquals(dev.antigravity.shared.model.RevertCodeActionType.MODIFY, preview.files.first().actionType)
+
+        // Default conversationOnly=false omits conversationOnly field for backward compat
+        desktopClient.revertConversationToStep(cascadeId = "cas-desktop-1", stepIndex = -1, conversationOnly = false)
+        val firstRevertBody = recordedDesktopBodies.last().second
+        assertEquals("-1", (firstRevertBody["stepIndex"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertFalse(firstRevertBody.containsKey("conversationOnly"))
+
+        // Safety: when conversationOnly=true is rejected as unknown field by an older host,
+        // NEVER silently strip conversationOnly and retry (would unexpectedly revert workspace files!)
+        rejectConversationOnlyField = true
+        val countBeforeSafeFail = recordedDesktopBodies.size
+        var safeErr: AntigravityRpcError.HttpError? = null
+        try {
+            desktopClient.revertConversationToStep(cascadeId = "cas-desktop-1", stepIndex = 1, conversationOnly = true)
+        } catch (e: AntigravityRpcError.HttpError) {
+            safeErr = e
+        }
+        assertNotNull(safeErr)
+        assertEquals(
+            countBeforeSafeFail + 1,
+            recordedDesktopBodies.size,
+            "Must NOT retry after stripping conversationOnly=true",
+        )
+        assertTrue(safeErr.body.contains("conversation-only", ignoreCase = true))
+
+        // 5. Direct Cloud OnePlatform RevertCascadeToStep binary protobuf encoding & routing + local preview
+        val encodedCloudReq = DirectOnePlatformCodec.encodeRevertCascadeToStepRequest(
+            conversationId = "v1/default/conversations/cas-cloud-1",
+            stepIndex = -1,
+            conversationOnly = true,
+            requestId = "req-123",
+        )
+        assertTrue(encodedCloudReq.isNotEmpty())
+        val offsetRef = intArrayOf(0)
+        var decodedConvId: String? = null
+        var decodedStepIndex: Int? = null
+        var decodedConvOnly: Boolean? = null
+        var decodedReqId: String? = null
+        while (offsetRef[0] < encodedCloudReq.size) {
+            val tag = ProtobufStepCodec.readVarint(encodedCloudReq, offsetRef) ?: break
+            val fieldNum = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            when (wireType) {
+                0 -> {
+                    val value = ProtobufStepCodec.readVarint(encodedCloudReq, offsetRef) ?: break
+                    if (fieldNum == 2) decodedStepIndex = value.toLong().toInt()
+                    if (fieldNum == 3) decodedConvOnly = (value != 0UL)
+                }
+                2 -> {
+                    val len = (ProtobufStepCodec.readVarint(encodedCloudReq, offsetRef) ?: break).toInt()
+                    val str = encodedCloudReq.decodeToString(offsetRef[0], offsetRef[0] + len)
+                    offsetRef[0] += len
+                    if (fieldNum == 1) decodedConvId = str
+                    if (fieldNum == 4) decodedReqId = str
+                }
+                else -> break
+            }
+        }
+        assertEquals("v1/default/conversations/cas-cloud-1", decodedConvId)
+        assertEquals(-1, decodedStepIndex)
+        assertEquals(true, decodedConvOnly)
+        assertEquals("req-123", decodedReqId)
+
+        val cloudMethodsCalled = mutableListOf<String>()
+        val cloudEngine = MockEngine { req ->
+            val url = req.url.toString()
+            if (url.contains("aicode.clients6.google.com") && url.endsWith("/RevertCascadeToStep")) {
+                cloudMethodsCalled.add("RevertCascadeToStep")
+                return@MockEngine respond(
+                    content = ByteArray(0),
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/x-protobuf"),
+                )
+            }
+            respond(
+                content = """{}""",
+                status = io.ktor.http.HttpStatusCode.OK,
+                headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val cloudClient = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "cloud:aicode",
+                hostname = "Antigravity",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com",
+            ),
+            sessionCookie = "SAPISID=test_sapisid_value; SID=test_sid",
+            relayApiKey = "AI" + "zaSyTESTREVERTCLOUD000000000000000000",
+            httpClientOverride = io.ktor.client.HttpClient(cloudEngine),
+        )
+        val cachedCloudSteps = listOf(
+            deliveredUser,
+            dev.antigravity.shared.model.CascadeStep(
+                cascadeId = "cas-cloud-1",
+                stepIndex = 1,
+                type = dev.antigravity.shared.model.CortexStepType.CODE_ACTION,
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                    targetFileUri = "file:///workspace/src/Limiter.kt",
+                    description = "Edit Limiter.kt",
+                    additions = 12,
+                    deletions = 4,
+                ),
+            ),
+        )
+        val cloudPreview = cloudClient.getRevertPreview(
+            cascadeId = "cas-cloud-1",
+            stepIndex = -1,
+            cachedSteps = cachedCloudSteps,
+            isCloud = true,
+        )
+        assertTrue(cloudPreview.isDerivedLocally)
+        assertEquals(1, cloudPreview.files.size)
+        assertEquals("Limiter.kt", cloudPreview.files.first().displayPath)
+        assertEquals(12, cloudPreview.files.first().additions)
+        assertEquals(4, cloudPreview.files.first().deletions)
+
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            cloudClient.revertConversationToStep(
+                cascadeId = "cas-cloud-1",
+                stepIndex = -1,
+                conversationOnly = true,
+                isCloud = true,
+            )
+        }
+        assertEquals(listOf("RevertCascadeToStep"), cloudMethodsCalled)
+        }
+    }
 }

@@ -33,6 +33,7 @@ ALL_XCUITESTS: list[str] = [
     "testComposeFABStartCascadeAndStreamedReply",
     "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
     "testDisplayOptionsPopoverDismissAndStoreSync",
+    "testComposerSlashAndMentionEndToEndOnHomeAndChat",
     "testLiveAddContextWebParityEndToEnd",
 ]
 
@@ -307,6 +308,7 @@ def classify_file(path: str) -> dict[str, Any]:
                 "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
                 "testOfflineHostRecoveryAndSettingsAttribution",
                 "testComposeFABStartCascadeAndStreamedReply",
+                "testComposerSlashAndMentionEndToEndOnHomeAndChat",
             ]
             res["run_live_app_rpc"] = True
             res["esdd_stages"] = [1, 2, 3]
@@ -573,6 +575,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
             "testComposeFABStartCascadeAndStreamedReply",
+            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]
@@ -591,6 +594,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testComposeFABStartCascadeAndStreamedReply",
             "testAutomationsCreateWithPromptDraftFlow",
+            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
             "testLiveAddContextWebParityEndToEnd",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]

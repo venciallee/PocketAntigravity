@@ -27,7 +27,7 @@ You are reviewing Swift 6 / iOS 18 client changes. Report ONLY concrete, reachab
 
 ### `CLI-IOS-006` — Bidirectional Protocol & Storage Compatibility (`P1`)
 - New `String`-backed `Codable` enums in `apps/ios/Packages/AntigravityData/Sources/AntigravityData/Models/` must conform to `ResilientStringEnum` or implement a resilient `init(from:)` fallback.
-- New Connect-RPC methods in `Protocol/` must be registered in `HostCapabilityRegistry.swift`.
+- New Connect-RPC methods in `Protocol/` must exist in `specs/upstream-rpc-catalog.json` for their target service (`LanguageServerService` vs `JetskiRemoteAgentProxyService`) and be registered in `HostCapabilityRegistry.swift` (mirroring `HostCapabilityRegistry.kt`).
 - Local persistence / projection schema changes must handle older on-disk files gracefully without crashing or wiping state.
 
 ### `CLI-IOS-007` — Silent `try?` Swallowing Live Write RPCs (`P1`)

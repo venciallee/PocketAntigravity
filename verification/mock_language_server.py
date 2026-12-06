@@ -609,6 +609,23 @@ class LiveMockServer:
                             with outer_state.lock:
                                 outer_state.messages.append(inner_req)
                             payload_obj = {"ok": True, "turnId": len(outer_state.messages), "echoed": inner_req}
+                        elif inner_method == "SearchWorkspaceFiles":
+                            q = str(inner_req.get("query") or "").strip().lower()
+                            ws_uri = str(inner_req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").strip()
+                            if ws_uri.startswith("cloud://"):
+                                payload_obj = {"recentFiles": [], "files": []}
+                            else:
+                                catalog = [
+                                    {"path": "middleware/ratelimit.go", "displayName": "ratelimit.go", "uri": f"{ws_uri.rstrip('/')}/middleware/ratelimit.go", "isDirectory": False, "isRecent": True},
+                                    {"path": "README.md", "displayName": "README.md", "uri": f"{ws_uri.rstrip('/')}/README.md", "isDirectory": False, "isRecent": True},
+                                    {"path": "internal/router/transfers.go", "displayName": "transfers.go", "uri": f"{ws_uri.rstrip('/')}/internal/router/transfers.go", "isDirectory": False, "isRecent": False},
+                                    {"path": "internal/router/", "displayName": "router/", "uri": f"{ws_uri.rstrip('/')}/internal/router/", "isDirectory": True, "isRecent": False},
+                                ]
+                                filtered = [f for f in catalog if not q or q in f["path"].lower() or q in f["displayName"].lower()]
+                                payload_obj = {
+                                    "recentFiles": [f for f in filtered if f["isRecent"]],
+                                    "files": [f for f in filtered if not f["isRecent"]],
+                                }
                         elif inner_method == "SearchAllConversations":
                             q = (inner_req.get("query") or "").lower()
                             payload_obj = {
@@ -1113,10 +1130,42 @@ class LiveMockServer:
                     self._send_json(200, {"ok": True, "method": method})
                     return
 
+                if method == "GetRevertPreview":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "codeEditPreviews": [
+                                {
+                                    "fileUri": "file:///Users/dev/demo-repo/middleware/ratelimit.go",
+                                    "actionType": "CODE_REVERT_ACTION_TYPE_MODIFY",
+                                    "diff": {
+                                        "lines": [
+                                            {"type": "DIFF_LINE_TYPE_INSERT", "text": "+// revert"},
+                                            {"type": "DIFF_LINE_TYPE_DELETE", "text": "-// old"},
+                                        ]
+                                    },
+                                }
+                            ]
+                        },
+                    )
+                    return
+
+                if method == "RevertToCascadeStep":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "method": method,
+                            "metadata": {"revertedUris": []},
+                        },
+                    )
+                    return
+
                 if method in (
                     "CancelBackgroundTask",
                     "StopSubagent",
-                    "RevertConversationToStep",
                     "SetPermissionPreset",
                     "RecordAnalyticsEvent",
                 ):
@@ -1239,42 +1288,22 @@ class LiveMockServer:
                 if method == "SearchWorkspaceFiles":
                     outer_state.record(method, req)
                     q = str(req.get("query") or "").strip().lower()
-                    ws_uri = str(req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").rstrip("/")
-                    recent_pool = [
-                        {
-                            "path": "internal/middleware/ratelimit.go",
-                            "displayName": "ratelimit.go",
-                            "uri": f"{ws_uri}/internal/middleware/ratelimit.go",
-                            "isDirectory": False,
-                            "isRecent": True,
-                        },
+                    ws_uri = str(req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").strip()
+                    if ws_uri.startswith("cloud://"):
+                        self._send_json(200, {"recentFiles": [], "files": []})
+                        return
+                    catalog = [
+                        {"path": "middleware/ratelimit.go", "displayName": "ratelimit.go", "uri": f"{ws_uri.rstrip('/')}/middleware/ratelimit.go", "isDirectory": False, "isRecent": True},
+                        {"path": "README.md", "displayName": "README.md", "uri": f"{ws_uri.rstrip('/')}/README.md", "isDirectory": False, "isRecent": True},
+                        {"path": "internal/router/transfers.go", "displayName": "transfers.go", "uri": f"{ws_uri.rstrip('/')}/internal/router/transfers.go", "isDirectory": False, "isRecent": False},
+                        {"path": "internal/router/", "displayName": "router/", "uri": f"{ws_uri.rstrip('/')}/internal/router/", "isDirectory": True, "isRecent": False},
                     ]
-                    other_pool = [
-                        {
-                            "path": "internal/middleware/",
-                            "displayName": "middleware/",
-                            "uri": f"{ws_uri}/internal/middleware/",
-                            "isDirectory": True,
-                            "isRecent": False,
-                        },
-                        {
-                            "path": "README.md",
-                            "displayName": "README.md",
-                            "uri": f"{ws_uri}/README.md",
-                            "isDirectory": False,
-                            "isRecent": False,
-                        },
-                    ]
-                    def _matches(entry: dict) -> bool:
-                        if not q:
-                            return True
-                        return q in entry["path"].lower() or q in entry["displayName"].lower()
-
+                    filtered = [f for f in catalog if not q or q in f["path"].lower() or q in f["displayName"].lower()]
                     self._send_json(
                         200,
                         {
-                            "recentFiles": [e for e in recent_pool if _matches(e)],
-                            "files": [e for e in other_pool if _matches(e)],
+                            "recentFiles": [f for f in filtered if f["isRecent"]],
+                            "files": [f for f in filtered if not f["isRecent"]],
                         },
                     )
                     return

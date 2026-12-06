@@ -133,13 +133,16 @@ public class ConversationSyncStore(
             }
         }
         val rawSummaries = shards.flatMap { shard ->
-            shard.summaries.map { summary ->
-                if (!shard.isCloud) {
-                    healCachedLocalShardSummary(summary, knownCloudProjectIds)
-                } else {
-                    summary
+            shard.summaries
+                .filterNot(::isUnsentEmptyLocalDraftSummary)
+                .map { summary ->
+                    val healed = if (!shard.isCloud) {
+                        healCachedLocalShardSummary(summary, knownCloudProjectIds)
+                    } else {
+                        summary
+                    }
+                    demoteTransientCachedStatus(healed)
                 }
-            }
         }
             .distinctBy { it.cascadeId }
             .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
@@ -1604,6 +1607,13 @@ public class ConversationSyncStore(
         }
     }
 
+    private fun isUnsentEmptyLocalDraftSummary(summary: CascadeSummary): Boolean {
+        if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
+        return summary.stepCount <= 0 &&
+            summary.status != CortexStepStatus.IN_PROGRESS &&
+            summary.status != CortexStepStatus.PENDING
+    }
+
     private suspend fun persistShards(
         host: RemoteHostInstance,
         summaries: List<CascadeSummary>,
@@ -1613,6 +1623,7 @@ public class ConversationSyncStore(
         val summariesByKey = mutableMapOf<String, MutableList<CascadeSummary>>()
         val projectsByKey = mutableMapOf<String, MutableList<ProjectWorkspace>>()
         for (s in summaries) {
+            if (isUnsentEmptyLocalDraftSummary(s)) continue
             val k = HostProjectionKey.compute(s.isCloud, s.originInstanceUuid, s.originHostName, host.instanceId, host.hostname)
             summariesByKey.getOrPut(k) { mutableListOf() }.add(s)
         }
@@ -1913,6 +1924,27 @@ public class ConversationSyncStore(
         return '/' !in existing.cascadeId &&
             !existing.originInstanceUuid.isNullOrBlank() &&
             AntigravityCloudDetector.isSyntheticUuidCloudUri(existing.workspaceUri, matchingId = existingCloudId)
+    }
+
+    /**
+     * Disk-cached host projections capture whatever transient `IN_PROGRESS`/`PENDING` state existed
+     * at last persist time. On cold hydration before any live host responds, demote those transient
+     * statuses to `UNSPECIFIED` (`IDLE`) so offline hosts or rotated legacy shards never resurrect
+     * phantom running tasks in the sidebar or Live Activity / Live Updates. Online hosts immediately
+     * restore real live `IN_PROGRESS` status on handshake/sync.
+     */
+    private fun demoteTransientCachedStatus(summary: CascadeSummary): CascadeSummary {
+        if (summary.status != CortexStepStatus.IN_PROGRESS && summary.status != CortexStepStatus.PENDING) {
+            return summary
+        }
+        return summary.copy(
+            status = CortexStepStatus.UNSPECIFIED,
+            statusSubtitle = JsonStepAndSummaryDecoder.buildLiveStatusSubtitle(
+                status = CortexStepStatus.UNSPECIFIED,
+                stepCount = summary.stepCount,
+                isUnread = summary.isUnread,
+            ),
+        )
     }
 
     private fun healCachedLocalShardSummary(

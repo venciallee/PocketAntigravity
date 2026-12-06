@@ -46,6 +46,7 @@ public struct UserPromptContextBubbleView: View {
     public let stepIndex: Int?
     public let showFooterActions: Bool
     public let isAnimatedRelativeTime: Bool
+    public let isRevertEligible: Bool
     public let onRequestRevert: (() -> Void)?
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
@@ -62,6 +63,7 @@ public struct UserPromptContextBubbleView: View {
         stepIndex: Int? = nil,
         showFooterActions: Bool = false,
         isAnimatedRelativeTime: Bool = true,
+        isRevertEligible: Bool = true,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.promptText = promptText
@@ -74,6 +76,7 @@ public struct UserPromptContextBubbleView: View {
         self.stepIndex = stepIndex
         self.showFooterActions = showFooterActions
         self.isAnimatedRelativeTime = isAnimatedRelativeTime
+        self.isRevertEligible = isRevertEligible
         self.onRequestRevert = onRequestRevert
     }
 
@@ -168,13 +171,17 @@ public struct UserPromptContextBubbleView: View {
             Button(lang.t("Cancel", "取消"), role: .cancel) {}
             Button(lang.t("Revert", "回退"), role: .destructive) {
                 if let stepIndex {
-                    store?.revertConversationToStep(stepIndex)
+                    store?.revertConversationToStep(
+                        stepIndex - 1,
+                        conversationOnly: false,
+                        restoredDraftText: promptText
+                    )
                 }
             }
         } message: {
             Text(lang.t(
-                "Steps after this message will be removed.",
-                "此消息之后的步骤将被移除。"
+                "This message and subsequent steps will be removed, and its text will return to the composer.",
+                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
     }
@@ -182,7 +189,7 @@ public struct UserPromptContextBubbleView: View {
     @ViewBuilder
     private var userBubbleFooterRow: some View {
         let canCopy = !copyablePromptText.isEmpty
-        let canRevert = (stepIndex != nil && (onRequestRevert != nil || store != nil))
+        let canRevert = isRevertEligible && !isQueuedInOutbox && (stepIndex != nil && (onRequestRevert != nil || store != nil))
         let hasTimestamp = createdAt.map { $0.timeIntervalSince1970 > 1_000_000_000 } ?? false
         if hasTimestamp || canCopy || canRevert {
             HStack(spacing: 10) {
@@ -1016,14 +1023,21 @@ public struct CascadeEvidenceGroupCardView: View {
                                     store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 8) {
                                     Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                    Text(ca.fileName)
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkReading)
-                                        .lineLimit(1)
+                                    if ca.hasResolvedFilePath {
+                                        Text(ca.fileName)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.inkReading)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(lang.t("Edited file", "已编辑文件"))
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                                            .lineLimit(1)
+                                    }
                                     Spacer()
                                     if ca.additions > 0 || ca.deletions > 0 {
                                         HStack(spacing: 3) {
@@ -1075,12 +1089,16 @@ public struct CascadeEvidenceGroupCardView: View {
                                 Text(sc.query)
                                     .font(.system(size: 12.5, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                                 Spacer()
                                 if sc.matchCount > 0 {
                                     Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
                                         .font(.system(size: 11))
                                         .foregroundStyle(AntigravityTheme.inkSecondary)
+                                } else if step.status == .inProgress || step.status == .pending {
+                                    Text(step.status.localizedTitle(for: lang))
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                                 }
                             }
                             .frame(minHeight: 24)
@@ -1122,6 +1140,35 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
+                        } else if let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wrench.and.screwdriver")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(summary)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .lineLimit(2)
+                                Spacer()
+                                if step.status == .inProgress || step.status == .pending {
+                                    Text(step.status.localizedTitle(for: lang))
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                }
+                            }
+                            .frame(minHeight: 24)
+                        } else if step.isGenericToolStep && (step.status == .inProgress || step.status == .pending) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wrench.and.screwdriver")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(lang.t("Running tool…", "正在执行工具…"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .frame(minHeight: 24)
                         }
                     }
                 }
@@ -1138,6 +1185,7 @@ public struct CascadeStepCellView: View {
     @Bindable public var store: AntigravitySessionStore
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
+    public let isCloudConversation: Bool
     public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
@@ -1145,11 +1193,13 @@ public struct CascadeStepCellView: View {
         store: AntigravitySessionStore,
         step: CascadeStep,
         isTargetHostOnline: Bool? = nil,
+        isCloudConversation: Bool = false,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
+        self.isCloudConversation = isCloudConversation
         self.onRequestRevert = onRequestRevert
     }
 
@@ -1164,6 +1214,10 @@ public struct CascadeStepCellView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
+                let eligibleForRevert = RevertPreviewResult.canRevertUserStep(
+                    step,
+                    isCloudConversation: isCloudConversation
+                )
                 UserPromptContextBubbleView(
                     promptText: step.userInput,
                     contextChips: step.attachedMentions,
@@ -1175,7 +1229,8 @@ public struct CascadeStepCellView: View {
                     stepIndex: step.stepIndex,
                     showFooterActions: shouldAnimateLive,
                     isAnimatedRelativeTime: shouldAnimateLive,
-                    onRequestRevert: onRequestRevert
+                    isRevertEligible: eligibleForRevert,
+                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")
@@ -1327,21 +1382,25 @@ public struct CascadeStepCellView: View {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "doc.badge.gearshape")
-                                .font(.system(size: 14))
+                        HStack(spacing: 8) {
+                            Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            VStack(alignment: .leading, spacing: 2) {
+                            if ca.hasResolvedFilePath {
+                                Text(lang.t("Edited", "已编辑"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
                                 Text(ca.fileName)
-                                    .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
                                     .lineLimit(1)
-                                Text(ca.description)
-                                    .font(.system(size: 12.5))
+                            } else {
+                                Text(lang.t("Edited file", "已编辑文件"))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(AntigravityTheme.inkSecondary)
                                     .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             if ca.additions > 0 || ca.deletions > 0 {
                                 HStack(spacing: 4) {
                                     if ca.additions > 0 {
@@ -1353,16 +1412,14 @@ public struct CascadeStepCellView: View {
                                             .foregroundStyle(AntigravityTheme.statusError)
                                     }
                                 }
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            } else if ca.isArtifactFile || ca.fileContent != nil {
-                                Image(systemName: "arrow.up.right.square")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
                         }
-                        .padding(12)
-                        .background(AntigravityTheme.surfaceCard)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1466,9 +1523,46 @@ public struct CascadeStepCellView: View {
             case .errorMessage:
                 ErrorMessageStepCardView(step: step, store: store)
 
+            case .generic:
+                if !step.isWaitingForUser,
+                   let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !summary.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                        Text(summary)
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(AntigravityTheme.surfaceCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
             default:
                 if step.isErrorMessageStep {
                     ErrorMessageStepCardView(step: step, store: store)
+                } else if step.isGenericToolStep {
+                    if !step.isWaitingForUser,
+                       let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !summary.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Text(summary)
+                                .font(.system(size: 13))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(2)
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(AntigravityTheme.surfaceCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                 } else if let prose = step.plannerResponse?.response, !prose.isEmpty {
                     AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                         .accessibilityElement(children: .contain)

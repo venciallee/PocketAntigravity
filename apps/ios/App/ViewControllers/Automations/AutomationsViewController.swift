@@ -127,6 +127,14 @@ public struct AutomationsViewController: View {
             store.selectedTab = .automations
             await store.refreshAutomations()
         }
+        .onChange(of: store.activeRoute) { oldRoute, newRoute in
+            guard isLiveMode, store.selectedTab == .automations else { return }
+            if oldRoute != .tabRoot && newRoute == .tabRoot {
+                Task {
+                    await store.refreshAutomations(silent: !store.automations.isEmpty)
+                }
+            }
+        }
         .sheet(isPresented: $isShowingEditorSheet) {
             AutomationEditorSheetView(
                 store: store,
@@ -676,9 +684,27 @@ public struct AutomationsViewController: View {
                             Text(lang.t("No automations yet", "暂无自动化任务"))
                                 .font(.system(size: 16.5, weight: .semibold))
                                 .foregroundStyle(AntigravityTheme.textPrimary)
-                            Text(lang.t("Running on \(store.activeHost.hostname)", "运行主机：\(store.activeHost.hostname)"))
-                                .font(.system(size: 12.5, weight: .regular))
-                                .foregroundStyle(AntigravityTheme.textMuted)
+                            let activeHostOnline = store.isLocalHostOnline(
+                                instanceId: store.activeHost.instanceId,
+                                hostname: store.activeHost.hostname
+                            )
+                            let fallbackOnlineHost = activeHostOnline
+                                ? nil
+                                : store.pairedLocalHosts.first(where: {
+                                    store.isLocalHostOnline(instanceId: $0.instanceId, hostname: $0.hostname)
+                                })
+                            let effectiveOnlineHostName = activeHostOnline
+                                ? store.activeHost.hostname
+                                : fallbackOnlineHost?.hostname
+                            if let onlineName = effectiveOnlineHostName {
+                                Text(lang.t("Running on \(onlineName)", "运行主机：\(onlineName)"))
+                                    .font(.system(size: 12.5, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textMuted)
+                            } else {
+                                Text(lang.t("\(store.activeHost.hostname) is offline", "\(store.activeHost.hostname) 已离线"))
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                            }
                         }
                     }
 

@@ -81,7 +81,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.BuildConfig
 import dev.antigravity.android.R
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
-import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -125,7 +124,6 @@ fun SettingsAndCustomizationsScreen(
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
-    val capabilityBanner by coordinator.capabilityErrorBanner.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var showMoreSubpage by rememberSaveable { mutableStateOf(false) }
@@ -288,38 +286,6 @@ fun SettingsAndCustomizationsScreen(
                 .padding(top = 6.dp, bottom = 32.dp),
         ) {
 
-        if (!capabilityBanner.isNullOrBlank()) {
-            AntigravitySurfaceCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                containerColor = colors.surfaceAmberTint,
-                borderColor = colors.statusWaiting.copy(alpha = 0.35f),
-                contentPadding = PaddingValues(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Warning,
-                        contentDescription = null,
-                        tint = colors.statusWaiting,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = capabilityBanner.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkReading,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { coordinator.dismissCapabilityError() }) {
-                        Text(tr("Dismiss", "关闭"), color = colors.statusWaiting)
-                    }
-                }
-            }
-        }
-
         // 1. Connected Host Hero Card
         val isUnpaired = !coordinator.isVerificationMode &&
             !connectionState.hasPairedBackend &&
@@ -342,7 +308,7 @@ fun SettingsAndCustomizationsScreen(
             color = colors.surfaceCard,
             border = BorderStroke(
                 1.dp,
-                if (isOnlineConnected || isUnpaired) colors.cardBorder.copy(alpha = 0.7f) else heroTint.copy(alpha = 0.45f),
+                if (isOnlineConnected || isUnpaired) colors.cardBorder else heroTint.copy(alpha = 0.45f),
             ),
         ) {
             Column(
@@ -413,7 +379,11 @@ fun SettingsAndCustomizationsScreen(
                             else -> tr("Cloud Relay", "云中继")
                         }
                         val latencyMs = connectionState.lastPingLatencyMs ?: activeHost?.latencyMs ?: 42
-                        val sessionCount = if (coordinator.isVerificationMode) 12 else syncState.summaries.size
+                        val sessionCount = if (coordinator.isVerificationMode) {
+                            12
+                        } else {
+                            syncState.summaries.count { !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
+                        }
                         var countdownRemainingSec by remember(connectionState.nextReconnectAtEpochMs, isOnlineConnected) {
                             mutableStateOf(
                                 connectionState.nextReconnectAtEpochMs?.let { nextAt ->

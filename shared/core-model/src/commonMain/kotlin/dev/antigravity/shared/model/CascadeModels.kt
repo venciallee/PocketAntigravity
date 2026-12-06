@@ -120,14 +120,15 @@ public enum class CortexStepType(public val rawValue: Int) {
     MCP_TOOL_CALL(133),
     BACKGROUND_TASK(134),
     SIDE_QUESTION(135),
-    ERROR_MESSAGE(136);
+    ERROR_MESSAGE(136),
+    GENERIC(137);
 
     public val jsonName: String
         get() = "CORTEX_STEP_TYPE_$name"
 
     public val isGroupableEvidenceStep: Boolean
         get() = when (this) {
-            CODE_ACTION, VIEW_FILE, LIST_DIRECTORY, SEARCH, VIEW_CONTENT_CHUNK, RUN_COMMAND -> true
+            CODE_ACTION, VIEW_FILE, LIST_DIRECTORY, SEARCH, VIEW_CONTENT_CHUNK, RUN_COMMAND, GENERIC -> true
             else -> false
         }
 
@@ -240,8 +241,30 @@ public data class CodeActionPayload(
     public val diffPreviewLines: List<String> = emptyList(),
     public val fileContent: String? = null,
 ) {
+    public val hasResolvedFilePath: Boolean
+        get() = !isPlaceholderUri(targetFileUri)
+
     public val fileName: String
-        get() = lastPathComponent(targetFileUri)
+        get() = if (hasResolvedFilePath) lastPathComponent(targetFileUri) else ""
+
+    public val hasMeaningfulDescription: Boolean
+        get() = !isPlaceholderDescription(description)
+
+    public companion object {
+        public fun isPlaceholderUri(uri: String?): Boolean {
+            val trimmed = uri?.trim().orEmpty()
+            return trimmed.isEmpty() ||
+                trimmed.equals("workspace/file", ignoreCase = true) ||
+                trimmed.equals("file://workspace/file", ignoreCase = true)
+        }
+
+        public fun isPlaceholderDescription(description: String?): Boolean {
+            val trimmed = description?.trim().orEmpty()
+            return trimmed.isEmpty() ||
+                trimmed.equals("Modified file", ignoreCase = true) ||
+                trimmed.equals("Updated file", ignoreCase = true)
+        }
+    }
 }
 
 @Serializable
@@ -331,6 +354,10 @@ public data class CascadeStep(
             (type == CortexStepType.UNSPECIFIED &&
                 rawTypeName?.uppercase()?.contains("ERROR_MESSAGE") == true)
 
+    public val isGenericToolStep: Boolean
+        get() = type == CortexStepType.GENERIC ||
+            (type == CortexStepType.UNSPECIFIED && isGenericRawTypeName(rawTypeName))
+
     public val isInternalHousekeepingStep: Boolean
         get() {
             if (status == CortexStepStatus.WAITING ||
@@ -359,11 +386,12 @@ public data class CascadeStep(
         get() = type == CortexStepType.UNSPECIFIED &&
             !isErrorMessageStep &&
             !isInternalHousekeepingStep &&
+            !isGenericToolStep &&
             (!rawTypeName.isNullOrBlank() || !fallbackSummary.isNullOrBlank())
 
     public val hasRenderableChatContent: Boolean
         get() {
-            if (status == CortexStepStatus.WAITING || requestedInteraction != null) return true
+            if (isWaitingForUser || requestedInteraction != null) return true
             if (isErrorMessageStep) return true
             if (isInternalHousekeepingStep) return false
             if (isUnrecognizedForwardStep) return true
@@ -371,6 +399,15 @@ public data class CascadeStep(
                 swarmBoard != null || mcpToolCall != null
             ) {
                 return true
+            }
+            if (isGenericToolStep) {
+                return !fallbackSummary.isNullOrBlank() ||
+                    search != null ||
+                    runCommand != null ||
+                    viewFile != null ||
+                    codeAction != null ||
+                    status == CortexStepStatus.IN_PROGRESS ||
+                    status == CortexStepStatus.PENDING
             }
             return when (type) {
                 CortexStepType.USER_INPUT ->
@@ -783,6 +820,14 @@ public data class CascadeStep(
             return fallback.distinct()
         }
 
+        public fun isGenericRawTypeName(rawTypeName: String?): Boolean {
+            val upper = rawTypeName?.trim()?.uppercase().orEmpty()
+            return upper == "CORTEX_STEP_TYPE_GENERIC" ||
+                upper == "GENERIC" ||
+                upper == "CORTEX_STEP_TYPE_GENERIC_TOOL" ||
+                upper == "GENERIC_TOOL"
+        }
+
         public fun isInternalHousekeepingRawTypeName(rawTypeName: String?): Boolean {
             val upper = rawTypeName?.trim()?.uppercase().orEmpty()
             if (upper.isEmpty()) return false
@@ -900,8 +945,9 @@ public data class CascadeStep(
                     CortexStepType.BROWSER_SUBAGENT,
                     CortexStepType.READ_URL_CONTENT,
                     CortexStepType.GENERATE_IMAGE,
+                    CortexStepType.GENERIC,
                     -> true
-                    else -> false
+                    else -> step.isGenericToolStep
                 }
             }
             return if (hasSubstantiveProgress) "Continue" else userText
@@ -948,14 +994,10 @@ public sealed interface CascadeDisplayItem {
 
             fun flushBuffer() {
                 if (buffer.isEmpty()) return
-                if (buffer.size == 1 && buffer[0].type == CortexStepType.CODE_ACTION) {
-                    result.add(Single(buffer[0]))
-                } else {
-                    val firstIdx = buffer.first().stepIndex
-                    val lastIdx = buffer.last().stepIndex
-                    val cid = buffer.first().cascadeId
-                    result.add(EvidenceGroup(id = "$cid-group-$firstIdx-$lastIdx", steps = buffer.toList()))
-                }
+                val firstIdx = buffer.first().stepIndex
+                val lastIdx = buffer.last().stepIndex
+                val cid = buffer.first().cascadeId
+                result.add(EvidenceGroup(id = "$cid-group-$firstIdx-$lastIdx", steps = buffer.toList()))
                 buffer.clear()
             }
 
@@ -965,7 +1007,10 @@ public sealed interface CascadeDisplayItem {
                 if (step.type == CortexStepType.TASK_BOUNDARY) {
                     flushBuffer()
                     result.add(Single(step))
-                } else if (step.type.isGroupableEvidenceStep && step.status != CortexStepStatus.WAITING) {
+                } else if ((step.type.isGroupableEvidenceStep || step.isGenericToolStep) &&
+                    !step.isWaitingForUser &&
+                    step.requestedInteraction == null
+                ) {
                     buffer.add(step)
                 } else {
                     flushBuffer()

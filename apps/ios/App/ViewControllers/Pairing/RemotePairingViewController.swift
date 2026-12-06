@@ -162,7 +162,10 @@ public struct RemotePairingViewController: View {
                             } else {
                                 let visibleSessionCount = store.isVerificationMode
                                     ? 12
-                                    : store.summaries.filter { store.summaryMatchesHostScope($0) }.count
+                                    : store.summaries.filter {
+                                        !store.isUnsentLocalNewConversation($0.cascadeId)
+                                            && store.summaryMatchesHostScope($0)
+                                    }.count
                                 let channelLabel = store.activeHost.channel == .directHost
                                     ? lang.t("Direct LAN", "局域网直连")
                                     : lang.t("Cloud Relay", "云端中继")

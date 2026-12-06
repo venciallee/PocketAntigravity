@@ -565,6 +565,7 @@ public struct AgentsHomeViewController: View {
                                 isCloudSession: isSelectedProjectCloud,
                                 workspaceUri: activeHomeMentionWorkspaceUri,
                                 instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                                activeCascadeIdOverride: "",
                                 language: lang,
                                 maxHeight: popupMaxHeight,
                                 onSelectCandidate: { candidate in
@@ -622,6 +623,7 @@ public struct AgentsHomeViewController: View {
             }
         }
         .onChange(of: homeDraftText) { _, _ in
+            store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
             isHomeSlashPopupForced = false
         }
@@ -1473,7 +1475,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             ].filter(matchesSearch)
         }
         return store.summaries
-            .filter { $0.isPinned && !$0.isArchived && store.summaryMatchesHostScope($0) }
+            .filter { $0.isPinned && !$0.isArchived && !store.isUnsentLocalNewConversation($0.cascadeId) && store.summaryMatchesHostScope($0) }
             .map(rowModel(from:))
             .filter(matchesSearch)
     }
@@ -1580,6 +1582,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         // Live mode: group named projects under `Projects` and unify ALL standalone / `outside-of-project` / `No Project`
         // conversations across runtimes into ONE single `Recents` section honoring host scope and displayOptions.
         let filteredSummaries = store.summaries.filter { summary in
+            guard !store.isUnsentLocalNewConversation(summary.cascadeId) else { return false }
             guard store.summaryMatchesHostScope(summary) else { return false }
             if store.displayOptions.archivedOnly {
                 guard summary.isArchived else { return false }
@@ -1587,7 +1590,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                 guard !summary.isArchived && !summary.isPinned else { return false }
             }
             if store.displayOptions.filterScopeLabel == "Active only" {
-                guard summary.status == .inProgress || summary.status == .waiting else { return false }
+                guard summary.status == .inProgress
+                    || summary.status == .pending
+                    || summary.status == .waiting
+                    || summary.status == .blocked else { return false }
             }
             return true
         }
@@ -1818,6 +1824,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onNewConversation {
                             onNewConversation()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.selectedTab = .agents
                             store.activeRoute = .tabRoot
@@ -1857,6 +1865,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onOpenAutomations {
                             onOpenAutomations()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.selectedTab = .automations
                             store.activeRoute = .tabRoot
@@ -1871,6 +1881,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onOpenCustomizations {
                             onOpenCustomizations()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.openGlobalCustomizations()
                         }
@@ -2098,6 +2110,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                 if let onOpenSettings {
                     onOpenSettings()
                 } else {
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
                     store.isSidebarPresented = false
                     store.activeRoute = .pairingSettings
                 }
@@ -2659,7 +2673,11 @@ private struct GlobalConversationSearchSheet: View {
     private var matchingConversations: [CascadeSummary] {
         let q = trimmedQuery.lowercased()
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
-        let base = store.summaries.filter { !$0.isArchived && (!isLive || store.summaryMatchesHostScope($0)) }
+        let base = store.summaries.filter {
+            !$0.isArchived
+                && !store.isUnsentLocalNewConversation($0.cascadeId)
+                && (!isLive || store.summaryMatchesHostScope($0))
+        }
         guard !q.isEmpty else { return Array(base.prefix(12)) }
         return base.filter {
             store.displayTitle(for: $0).lowercased().contains(q)

@@ -155,12 +155,31 @@ def verify_direct_lan_and_cloud_relay():
             code, search = caller("SearchAllConversations", {"query": "ratelimit"})
             assert_true(code == 200 and len(search.get("trajectories", [])) >= 1, f"{transport_name} SearchAllConversations failed")
 
+            # TC-29: Composer @ mention host workspace file search (Desktop local vs Cloud guard)
+            code, ws_bare = caller("SearchWorkspaceFiles", {"query": "", "workspaceUri": "file:///Users/dev/code/ledger-svc", "limit": 20})
+            assert_true(code == 200, f"{transport_name} SearchWorkspaceFiles bare HTTP {code}")
+            assert_true(len(ws_bare.get("recentFiles", [])) >= 1, f"{transport_name} missing recentFiles")
+            assert_true(len(ws_bare.get("files", [])) >= 1, f"{transport_name} missing workspace files")
+            code, ws_kw = caller("SearchWorkspaceFiles", {"query": "ratelimit", "workspaceUri": "file:///Users/dev/code/ledger-svc", "limit": 10})
+            assert_true(
+                code == 200 and any(f.get("displayName") == "ratelimit.go" for f in ws_kw.get("recentFiles", []) + ws_kw.get("files", [])),
+                f"{transport_name} SearchWorkspaceFiles keyword filter failed: {ws_kw}",
+            )
+            code, ws_cloud = caller("SearchWorkspaceFiles", {"query": "ratelimit", "workspaceUri": "cloud://demo/repo", "limit": 10})
+            assert_true(
+                code == 200 and not ws_cloud.get("recentFiles") and not ws_cloud.get("files"),
+                f"{transport_name} SearchWorkspaceFiles cloud guard failed: {ws_cloud}",
+            )
+
         # Direct LAN extra checks: Rich artifacts (.ipynb + .html + frontmatter .md), VCS stage/unstage/discard,
-        # CancelBackgroundTask, StopSubagent, RevertConversationToStep, SetPermissionPreset, RestartMcpServer, Toggle/InstallPlugin
+        # CancelBackgroundTask, StopSubagent, RevertToCascadeStep, GetRevertPreview, SetPermissionPreset, RestartMcpServer, Toggle/InstallPlugin
         code, arts = rpc_direct(base_url, csrf, "GetArtifactSnapshots", {"cascadeId": "cas-rate-limiter"})
         assert_true(code == 200, "GetArtifactSnapshots failed")
         kinds = {a.get("kind") for a in arts.get("artifacts", [])}
         assert_true({"implementationPlan", "jupyterNotebook", "generativeUIHTML"}.issubset(kinds), f"Missing artifact kinds: {kinds}")
+
+        code, preview = rpc_direct(base_url, csrf, "GetRevertPreview", {"cascadeId": "cas-rate-limiter", "stepIndex": 1})
+        assert_true(code == 200 and isinstance(preview.get("codeEditPreviews"), list), f"Direct LAN GetRevertPreview failed: {code} {preview}")
 
         for method, payload in [
             ("GitStageFile", {"filePath": "middleware/ratelimit.go"}),
@@ -168,7 +187,7 @@ def verify_direct_lan_and_cloud_relay():
             ("GitDiscardFile", {"filePath": "middleware/ratelimit.go"}),
             ("CancelBackgroundTask", {"taskId": "bg-vegeta-1"}),
             ("StopSubagent", {"subagentId": "sub-bench-1"}),
-            ("RevertConversationToStep", {"cascadeId": "cas-rate-limiter", "stepIndex": 2}),
+            ("RevertToCascadeStep", {"cascadeId": "cas-rate-limiter", "stepIndex": 1, "conversationOnly": False}),
             ("SetPermissionPreset", {"cascadeId": "cas-rate-limiter", "preset": "PERMISSION_PRESET_DEFAULT"}),
             ("RestartMcpServer", {"serverName": "postgres-dev"}),
             ("TogglePlugin", {"pluginId": "plugin-github", "isEnabled": True}),
@@ -213,7 +232,7 @@ def verify_companion_bridge_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     src = bridge_path.read_text(encoding="utf-8")
-    for required in ("GetTurnDiff", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush", "GetCustomizationsCatalog"):
+    for required in ("GetTurnDiff", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush", "GetCustomizationsCatalog", "SearchWorkspaceFiles"):
         assert_true(required in src, f"mac-companion-bridge.py missing handler {required}")
     print("  ✓ mac-companion-bridge.py loads cleanly with all v2.33 VCS/Customizations handlers")
 

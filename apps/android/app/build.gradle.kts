@@ -114,6 +114,10 @@ android {
                     "https://maven-central.storage-download.googleapis.com/maven2",
                 )
                 it.jvmArgs("-Xmx2048m")
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }

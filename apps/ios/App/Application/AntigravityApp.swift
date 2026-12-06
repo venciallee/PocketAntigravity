@@ -113,7 +113,11 @@ public struct AntigravityApp: App {
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     guard activeVerifyCase == nil && activeShowcaseCase == nil else { return }
-                    store.suspendNetworkingForBackground()
+                    LiveActivityCoordinator.shared.stopBackgroundLiveSync(
+                        markPaused: true,
+                        invokeSuspend: true,
+                        fallbackSuspend: { store.suspendNetworkingForBackground() }
+                    )
                 }
                 #endif
                 .onOpenURL { url in
@@ -232,7 +236,9 @@ public struct AntigravityApp: App {
         case .background:
             LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
-            store.suspendNetworkingForBackground()
+            LiveActivityCoordinator.shared.beginBackgroundLiveSyncIfNeeded(store: store) {
+                store.suspendNetworkingForBackground()
+            }
         case .active:
             // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
@@ -483,30 +489,37 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
         content
             .onChange(of: store.hosts) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.availableRelayInstances) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.isLiveBackendConnected) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.isCloudOnline) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.isCloudReauthRequired) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.isDeviceNetworkReachable) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.hasPairedBackend) { _, _ in
                 guard !isVerifyMode else { return }
+                LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
     }

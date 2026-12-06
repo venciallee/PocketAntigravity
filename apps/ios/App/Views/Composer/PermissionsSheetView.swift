@@ -139,7 +139,7 @@ public struct PermissionsPresetListCard: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(isSelected ? accentColor.opacity(0.16) : AntigravityTheme.surfaceSubtleBox)
+                        .fill(isSelected ? accentColor.opacity(0.16) : AntigravityTheme.surfaceSheetChip)
                         .frame(width: 30, height: 30)
                     Image(systemName: preset.semanticIcon.sfSymbolName)
                         .font(.system(size: 14, weight: .semibold))
@@ -444,7 +444,7 @@ public struct PermissionsPresetPopoverView: View {
                             .padding(.vertical, 12)
                             .background(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(isSelected ? AntigravityTheme.surfaceElevated : Color.clear)
+                                    .fill(isSelected ? AntigravityTheme.surfaceSheetChip : Color.clear)
                             )
                             .contentShape(Rectangle())
                         }
@@ -641,7 +641,7 @@ public struct SlashCommandMenuOverlayView: View {
                             .frame(width: 28, height: 28)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(isHighlighted ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceElevated)
+                                    .fill(isHighlighted ? AntigravityTheme.surfaceSheetSelectionWash : AntigravityTheme.surfaceSheetChip)
                             )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.cmd)
@@ -658,7 +658,7 @@ public struct SlashCommandMenuOverlayView: View {
                     .padding(.vertical, 9)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isHighlighted ? AntigravityTheme.surfaceElevated : Color.clear)
+                            .fill(isHighlighted ? AntigravityTheme.surfaceSheetChip : Color.clear)
                     )
                     .contentShape(Rectangle())
                 }
@@ -690,7 +690,7 @@ public struct SlashCommandMenuOverlayView: View {
                                 .frame(width: 28, height: 28)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(AntigravityTheme.surfaceElevated)
+                                        .fill(AntigravityTheme.surfaceSheetChip)
                                 )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.cmd)

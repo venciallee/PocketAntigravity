@@ -23,6 +23,18 @@ public struct KmpSendMessageResult: Sendable, Equatable {
     }
 }
 
+/// Outcome returned by `AntigravityKmpEnginePort.replayPendingOutboxWithMigrations(...)`, including any
+/// optimistic draft ID (`cas-*`) -> server `cascadeId` migrations so iOS can migrate active chats in place.
+public struct KmpOutboxReplayResult: Sendable, Equatable {
+    public let replayedCount: Int
+    public let migratedCascadeIds: [String: String]
+
+    public init(replayedCount: Int, migratedCascadeIds: [String: String] = [:]) {
+        self.replayedCount = replayedCount
+        self.migratedCascadeIds = migratedCascadeIds
+    }
+}
+
 /// Federated workspace + summary sync result returned by `AntigravityKmpEnginePort.refreshWorkspacesAndSummaries(...)`.
 public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let workspaces: [WorkspaceInfo]
@@ -275,6 +287,14 @@ public protocol AntigravityKmpEnginePort: Sendable {
         effort: ThinkingEffortLevel,
         mode: CascadeExecutionMode
     ) async -> Int
+
+    func replayPendingOutboxWithMigrations(
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode
+    ) async -> KmpOutboxReplayResult
+
+    func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]?
 
     func switchToRelayInstance(_ instance: RelayInstanceInfo) async
 
@@ -693,5 +713,18 @@ public extension AntigravityKmpEnginePort {
             isCloud: isCloud,
             instanceUuidOverride: instanceUuidOverride
         )
+    }
+
+    func replayPendingOutboxWithMigrations(
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode
+    ) async -> KmpOutboxReplayResult {
+        let count = await replayPendingOutbox(modelId: modelId, effort: effort, mode: mode)
+        return KmpOutboxReplayResult(replayedCount: count, migratedCascadeIds: [:])
+    }
+
+    func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]? {
+        nil
     }
 }

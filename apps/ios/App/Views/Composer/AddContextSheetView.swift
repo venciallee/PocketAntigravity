@@ -1075,7 +1075,7 @@ public struct AddContextSheetView: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: 62)
                             .background(
-                                isSelected ? AntigravityTheme.surfaceSelectionTint.opacity(0.85) : Color.clear,
+                                isSelected ? AntigravityTheme.surfaceSheetSelectionWash : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                             )
                             .antigravityGlassSheetCard(cornerRadius: 16)

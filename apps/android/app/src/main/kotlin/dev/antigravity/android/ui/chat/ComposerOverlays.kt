@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -781,6 +783,7 @@ fun MentionAutocompletePopup(
     isCloudSession: Boolean,
     isSearchingHostFiles: Boolean,
     hostSearchUnsupportedMessage: String?,
+    hostSearchErrorMessage: String? = null,
     activeBrowseFilter: MentionBrowseCategory?,
     onSelectBrowseFilter: (MentionBrowseCategory?) -> Unit,
     onSelectCandidate: (ContextCandidateItem) -> Unit,
@@ -930,7 +933,14 @@ fun MentionAutocompletePopup(
                 }
             }
 
-            if (!hostSearchUnsupportedMessage.isNullOrBlank() && !isCloudSession) {
+            val hostBannerMessage = hostSearchUnsupportedMessage?.takeIf { it.isNotBlank() }
+                ?: hostSearchErrorMessage?.takeIf { it.isNotBlank() }
+            val hostBannerTag = if (!hostSearchUnsupportedMessage.isNullOrBlank()) {
+                "mention-host-unsupported-banner"
+            } else {
+                "mention-host-error-banner"
+            }
+            if (!hostBannerMessage.isNullOrBlank() && !isCloudSession) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -938,7 +948,7 @@ fun MentionAutocompletePopup(
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.statusWaiting.copy(alpha = 0.12f))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("mention-host-unsupported-banner"),
+                        .testTag(hostBannerTag),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -949,7 +959,7 @@ fun MentionAutocompletePopup(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = hostSearchUnsupportedMessage,
+                        text = hostBannerMessage,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = colors.inkReading,
                         maxLines = 2,
@@ -983,7 +993,20 @@ fun MentionAutocompletePopup(
                     )
                 }
             } else {
+                val listState = rememberLazyListState()
+                val topCandidateKey = remember(recentFiles, otherFiles, rules, conversations, plugins) {
+                    recentFiles.firstOrNull()?.id
+                        ?: otherFiles.firstOrNull()?.id
+                        ?: rules.firstOrNull()?.id
+                        ?: conversations.firstOrNull()?.id
+                        ?: plugins.firstOrNull()?.id
+                        ?: ""
+                }
+                LaunchedEffect(query, activeBrowseFilter, topCandidateKey) {
+                    listState.scrollToItem(0)
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = maxHeight),

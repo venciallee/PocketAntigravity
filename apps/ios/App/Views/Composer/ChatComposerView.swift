@@ -754,7 +754,7 @@ public struct ChatComposerView: View {
             }
         }
         .onChange(of: store.composerAttachments.map(\.id)) { _, _ in
-            if !store.composerAttachments.isEmpty || !store.isVerificationMode {
+            if !store.composerAttachments.isEmpty || !store.isVerificationMode || isHomeComposer {
                 attachedChipLabels = store.composerAttachments.map(\.label)
             }
         }
@@ -1717,13 +1717,7 @@ public struct ChatComposerView: View {
 
         if !hasWorkflow, let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
             setCurrentDraftText("")
-            if trimmed.lowercased() == "/mode" {
-                if !store.selectedModelConfig.isOrchestrator {
-                    store.selectedModelConfig.mode = (store.selectedModelConfig.mode == .planning) ? .fast : .planning
-                }
-            } else {
-                handleImmediateClientAction(clientCmd)
-            }
+            handleImmediateClientAction(clientCmd)
             return
         }
 
@@ -1731,7 +1725,14 @@ public struct ChatComposerView: View {
             store.composerAttachments.map { ($0.label, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let resolvedAttachments: [ComposerAttachmentChip] = attachedChipLabels.map { label in
+        let effectiveLabels: [String] = {
+            var merged = attachedChipLabels
+            for chip in store.composerAttachments where !merged.contains(chip.label) {
+                merged.append(chip.label)
+            }
+            return merged
+        }()
+        let resolvedAttachments: [ComposerAttachmentChip] = effectiveLabels.map { label in
             if let existing = existingByLabel[label] {
                 return existing
             }
@@ -1754,16 +1755,20 @@ public struct ChatComposerView: View {
             )
         }
         store.composerAttachments = resolvedAttachments
+        let didDispatch: Bool
         if let onSubmitDraft {
             onSubmitDraft(trimmed)
+            didDispatch = true
         } else {
             store.composerDraftText = trimmed
-            store.sendCurrentDraft(
+            didDispatch = store.sendCurrentDraft(
                 bypassStreamingQueue: deliveryStrategyOverride == .nextInvocation,
                 deliveryStrategyOverride: deliveryStrategyOverride
             )
         }
-        setCurrentDraftText("")
-        attachedChipLabels.removeAll()
+        if didDispatch {
+            setCurrentDraftText("")
+            attachedChipLabels.removeAll()
+        }
     }
 }

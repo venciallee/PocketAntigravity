@@ -55,7 +55,10 @@ extension AntigravitySessionStore {
     /// and backward-compatible global projections. When `refreshedHostKeys` is provided, only those refreshed shards
     /// are rewritten on disk so offline hosts' cached shards are never overwritten or touched.
     internal func persistHostProjections(refreshedHostKeys: Set<String>? = nil) async {
-        let nonFixtureSummaries = summaries.filter { !Self.esddFixtureCascadeIds.contains($0.cascadeId) }
+        let nonFixtureSummaries = summaries.filter {
+            !Self.esddFixtureCascadeIds.contains($0.cascadeId)
+                && !isUnsentLocalNewConversation($0.cascadeId)
+        }
         let nonFixtureProjects = projects.filter { !Self.esddFixtureProjectIds.contains($0.id) }
         let fallbackId = activeHost.instanceId
         let fallbackName = activeHost.hostname
@@ -232,7 +235,20 @@ extension AntigravitySessionStore {
         var seenWorkspaceKeys = Set<String>()
 
         for shard in shards {
-            for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
+            for rawSummary in shard.summaries where !Self.esddFixtureCascadeIds.contains(rawSummary.cascadeId)
+                && !Self.isUnsentPersistedLocalDraft(rawSummary) {
+                var s = rawSummary
+                // Disk-cached projections capture whatever transient running/pending status existed at
+                // last persist time. Demote to idle until an online host confirms a live run on handshake,
+                // preventing offline hosts or rotated legacy shards from resurrecting phantom running tasks.
+                if s.status == .inProgress || s.status == .pending {
+                    s.status = .unspecified
+                    s.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
+                        status: .unspecified,
+                        stepCount: s.stepCount,
+                        isUnread: s.isUnread
+                    )
+                }
                 if let existing = mergedSummariesById[s.cascadeId] {
                     if s.updatedAt > existing.updatedAt || s.stepCount > existing.stepCount {
                         mergedSummariesById[s.cascadeId] = s
@@ -2001,7 +2017,8 @@ extension AntigravitySessionStore {
             }
             var cachedSummariesById: [String: CascadeSummary] = [:]
             for shard in shards {
-                for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
+                for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId)
+                    && !Self.isUnsentPersistedLocalDraft(s) {
                     var copy = shard.isCloud
                         ? s
                         : Self.healCachedLocalShardSummary(s, knownCloudProjectIds: knownCloudProjectIds)
@@ -3260,13 +3277,22 @@ extension AntigravitySessionStore {
             selectedProjectId = defaultProject?.id ?? ""
             selectedWorkspaceUri = defaultProject?.workspaceUri ?? ""
         }
+        let isEditingPendingDraft: Bool = {
+            guard wasAlreadyPaired, pendingDraftConversation != nil, activeCascadeId.isEmpty else {
+                return false
+            }
+            if case .cascadeChat(let routeCid) = activeRoute {
+                return routeCid.isEmpty
+            }
+            return false
+        }()
         var isViewingActiveChat: Bool = {
             if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
                 return routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
             }
             return false
         }()
-        if activeCascadeId.isEmpty || (!isViewingActiveChat && !sortedSummaries.contains(where: { $0.cascadeId == activeCascadeId })) {
+        if !isEditingPendingDraft && (activeCascadeId.isEmpty || (!isViewingActiveChat && !sortedSummaries.contains(where: { $0.cascadeId == activeCascadeId }))) {
             activeCascadeId = sortedSummaries.first?.cascadeId ?? ""
             if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
                 isViewingActiveChat = routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
@@ -3287,10 +3313,12 @@ extension AntigravitySessionStore {
         preloadAttemptedAtByCascadeId.removeAll()
         syncedConfigCascadeIds.removeAll()
         activeTurnDiffs = []
-        pendingDraftConversation = nil
-        composerWorkflowCommand = nil
-        composerDraftText = ""
-        composerAttachments = []
+        if !isEditingPendingDraft {
+            pendingDraftConversation = nil
+            composerWorkflowCommand = nil
+            composerDraftText = ""
+            composerAttachments = []
+        }
         if lastFailedSendByCascadeId[activeCascadeId] == nil {
             stepLoadErrorText = nil
         }

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
@@ -78,6 +79,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
@@ -98,6 +100,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -114,6 +117,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -178,13 +182,17 @@ import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RevertCodeActionType
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
+import dev.antigravity.shared.model.canRevertUserStep
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -222,6 +230,7 @@ fun CascadeChatScreen(
     forceSlashPopupNonce: Int = 0,
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit,
     onRetryLoadSteps: () -> Unit = {},
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -232,6 +241,7 @@ fun CascadeChatScreen(
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
     val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -350,8 +360,32 @@ fun CascadeChatScreen(
     var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
     var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
     var pendingRevertStepIndex by remember(activeCascadeId) { mutableStateOf<Int?>(null) }
+    var revertConversationOnlyPref by remember { mutableStateOf(false) }
     LaunchedEffect(activeCascadeId) {
         voiceController.stopRecording()
+    }
+    LaunchedEffect(
+        activePendingDraft != null,
+        connectionState.hasPairedBackend,
+        connectionState.isDeviceNetworkReachable,
+    ) {
+        if (activePendingDraft != null &&
+            !coordinator.isVerificationMode &&
+            connectionState.hasPairedBackend &&
+            connectionState.isDeviceNetworkReachable &&
+            connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+        ) {
+            try {
+                coordinator.refreshAvailableRelayHostsIfStale(
+                    minIntervalMs = 3_000L,
+                    verifyEndToEnd = false,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-blocking background host reachability refresh for pending draft.
+            }
+        }
     }
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
@@ -451,6 +485,31 @@ fun CascadeChatScreen(
         val hasWorkflow = !chatState.composerWorkflowCommand.isNullOrBlank()
         if (text.isEmpty() && attachments.isEmpty() && !hasWorkflow) return
 
+        if (!hasWorkflow) {
+            when (text.lowercase()) {
+                "/btw" -> {
+                    if (ENABLE_SIDE_QUESTION_BTW) {
+                        coordinator.chatStore.setDraftInputText("")
+                        onOpenSideQuestion()
+                    } else {
+                        coordinator.chatStore.setDraftInputText("")
+                    }
+                    return
+                }
+                "/swarm" -> {
+                    coordinator.chatStore.setDraftInputText("")
+                    onOpenSwarmBoard()
+                    return
+                }
+                else -> {
+                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                        return
+                    }
+                }
+            }
+        }
+
         if (activePendingDraft != null) {
             val materialized = coordinator.materializePendingDraftForSend(
                 rawText = chatState.draftInputText,
@@ -459,7 +518,7 @@ fun CascadeChatScreen(
             coordinator.chatStore.setDraftInputText("")
             coordinator.workspaceStore.clearComposerChips()
             isAutoScrollPinnedToBottom = true
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     coordinator.sendMessage(
                         cascadeId = materialized.cascadeId,
@@ -488,31 +547,6 @@ fun CascadeChatScreen(
             return
         }
 
-        if (!hasWorkflow) {
-            when (text.lowercase()) {
-                "/btw" -> {
-                    if (ENABLE_SIDE_QUESTION_BTW) {
-                        coordinator.chatStore.setDraftInputText("")
-                        onOpenSideQuestion()
-                    } else {
-                        coordinator.chatStore.setDraftInputText("")
-                    }
-                    return
-                }
-                "/swarm" -> {
-                    coordinator.chatStore.setDraftInputText("")
-                    onOpenSwarmBoard()
-                    return
-                }
-                else -> {
-                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
-                        return
-                    }
-                }
-            }
-        }
-
         val isDraft = activeCascadeId.startsWith("cascade-new-")
         if (isMidTurnStreaming && !isDraft) {
             val shouldQueueMidTurn = strategyOverride == MessageDeliveryStrategy.WHEN_IDLE ||
@@ -531,7 +565,7 @@ fun CascadeChatScreen(
             }
             if (shouldSteerMidTurn) {
                 isAutoScrollPinnedToBottom = true
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         coordinator.steerMessage(
                             cascadeId = activeCascadeId,
@@ -565,7 +599,7 @@ fun CascadeChatScreen(
             MessageDeliveryStrategy.UNSPECIFIED
         }
         isAutoScrollPinnedToBottom = true
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.sendMessage(
                     cascadeId = activeCascadeId,
@@ -2079,6 +2113,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                    isCloudConversation = resolvedIsCloud,
                                     onRevertToStep = { targetIndex ->
                                         pendingRevertStepIndex = targetIndex
                                     },
@@ -2169,6 +2204,11 @@ fun CascadeChatScreen(
                 }
             }
 
+            val effectiveMentionWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: activePendingDraft?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: ""
+            val effectiveMentionOriginUuid = activeSummary?.originInstanceUuid
+                ?: activePendingDraft?.originInstanceUuid
             val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
                 if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
                     null
@@ -2176,13 +2216,13 @@ fun CascadeChatScreen(
                     dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
                 }
             }
-            LaunchedEffect(chatMentionContext?.query, activeSummary?.workspaceUri, resolvedIsCloud, activeSummary?.originInstanceUuid) {
+            LaunchedEffect(chatMentionContext?.query, effectiveMentionWorkspaceUri, resolvedIsCloud, effectiveMentionOriginUuid) {
                 val ctx = chatMentionContext
                 if (ctx == null || resolvedIsCloud) {
                     isSearchingMentionHostFiles = false
-                    if (ctx == null) {
+                    mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                    if (ctx == null || mentionBrowseFilter == dev.antigravity.shared.model.MentionBrowseCategory.PLUGINS) {
                         mentionBrowseFilter = null
-                        mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
                     }
                     return@LaunchedEffect
                 }
@@ -2193,21 +2233,23 @@ fun CascadeChatScreen(
                 mentionHostSearchResult = try {
                     coordinator.searchWorkspaceFilesForMention(
                         query = ctx.query,
-                        workspaceUri = activeSummary?.workspaceUri,
+                        workspaceUri = effectiveMentionWorkspaceUri.takeIf { it.isNotBlank() },
                         isCloudSession = resolvedIsCloud,
-                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        instanceUuidOverride = effectiveMentionOriginUuid,
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (_: Throwable) {
-                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                } catch (err: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                    )
                 }
                 isSearchingMentionHostFiles = false
             }
             val chatMentionCandidates = remember(
                 chatMentionContext,
                 resolvedIsCloud,
-                activeSummary?.workspaceUri,
+                effectiveMentionWorkspaceUri,
                 mentionHostSearchResult,
                 mentionBrowseFilter,
                 syncState.summaries,
@@ -2219,7 +2261,7 @@ fun CascadeChatScreen(
                 coordinator.filteredMentionCandidates(
                     query = ctx.query,
                     isCloudSession = resolvedIsCloud,
-                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    workspaceUri = effectiveMentionWorkspaceUri,
                     hostSearchFiles = mentionHostSearchResult.files,
                     activeCascadeId = activeCascadeId,
                     browseFilter = if (ctx.query.isEmpty()) mentionBrowseFilter else null,
@@ -2251,12 +2293,13 @@ fun CascadeChatScreen(
                     isCloudSession = resolvedIsCloud,
                     isSearchingHostFiles = isSearchingMentionHostFiles,
                     hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                    hostSearchErrorMessage = mentionHostSearchResult.errorMessage,
                     activeBrowseFilter = mentionBrowseFilter,
                     onSelectBrowseFilter = { mentionBrowseFilter = it },
                     onSelectCandidate = { candidate ->
                         val chip = dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
                             candidate = candidate,
-                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            workspaceUri = effectiveMentionWorkspaceUri,
                         )
                         coordinator.workspaceStore.addComposerChip(chip)
                         val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
@@ -2288,6 +2331,32 @@ fun CascadeChatScreen(
     }
 
     pendingRevertStepIndex?.let { targetIndex ->
+        var revertPreview by remember(activeCascadeId, targetIndex) { mutableStateOf<RevertPreviewResult?>(null) }
+        var isLoadingRevertPreview by remember(activeCascadeId, targetIndex) { mutableStateOf(true) }
+        LaunchedEffect(activeCascadeId, targetIndex) {
+            isLoadingRevertPreview = true
+            try {
+                revertPreview = coordinator.fetchRevertPreviewForUserMessage(
+                    cascadeId = activeCascadeId,
+                    userStepIndex = targetIndex,
+                    isCloudOverride = resolvedIsCloud,
+                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                revertPreview = RevertPreviewResult(
+                    errorMessage = t.message,
+                    supportsConversationOnly = true,
+                    isDerivedLocally = true,
+                )
+            } finally {
+                isLoadingRevertPreview = false
+            }
+        }
+        val supportsConversationOnly = revertPreview?.supportsConversationOnly ?: true
+        val effectiveConversationOnly = if (supportsConversationOnly) revertConversationOnlyPref else false
+
         AlertDialog(
             onDismissRequest = { pendingRevertStepIndex = null },
             modifier = Modifier.testTag("dialog-confirm-user-revert"),
@@ -2297,7 +2366,7 @@ fun CascadeChatScreen(
             textContentColor = colors.inkSecondary,
             title = {
                 Text(
-                    text = tr("Revert conversation to this message?", "回退对话到此消息？"),
+                    text = tr("Confirm Undo", "确认回退"),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2305,10 +2374,179 @@ fun CascadeChatScreen(
                 )
             },
             text = {
-                Text(
-                    text = tr("Steps after this message will be removed.", "此消息之后的步骤将被移除。"),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (effectiveConversationOnly) {
+                            tr(
+                                "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
+                                "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。",
+                            )
+                        } else {
+                            tr(
+                                "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
+                                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceCard)
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = tr("Revert file changes", "同时还原文件改动"),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkReading,
+                            )
+                            if (!supportsConversationOnly) {
+                                Text(
+                                    text = tr(
+                                        "Conversation-only undo requires Antigravity Desktop 2.15+.",
+                                        "仅回退对话需要 Antigravity Desktop 2.15 及以上版本。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = !effectiveConversationOnly,
+                            onCheckedChange = { revertFiles ->
+                                if (supportsConversationOnly) {
+                                    revertConversationOnlyPref = !revertFiles
+                                }
+                            },
+                            enabled = supportsConversationOnly,
+                            modifier = Modifier.testTag("toggle-revert-files"),
+                        )
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (effectiveConversationOnly) 0.45f else 1f),
+                    ) {
+                        if (isLoadingRevertPreview) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.inkMuted,
+                                )
+                                Text(
+                                    text = tr("Checking affected files…", "正在检查受影响的文件…"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        } else {
+                            val preview = revertPreview
+                            val errMsg = preview?.errorMessage
+                            if (!errMsg.isNullOrBlank()) {
+                                Text(
+                                    text = tr("Could not load file preview: $errMsg", "无法获取文件变更预览：$errMsg"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.statusWaiting,
+                                )
+                            }
+                            val files = preview?.files.orEmpty()
+                            if (files.isEmpty()) {
+                                Text(
+                                    text = tr(
+                                        "This undo action will not make any workspace file changes.",
+                                        "本次回退不会改动任何工作区文件。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            } else {
+                                Text(
+                                    text = tr("Affected files (${files.size})", "受影响的文件（${files.size}）"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkSecondary,
+                                )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 150.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    files.forEach { file ->
+                                        val badgeColor = when (file.actionType) {
+                                            RevertCodeActionType.CREATE -> colors.statusDone
+                                            RevertCodeActionType.DELETE -> colors.statusError
+                                            RevertCodeActionType.MODIFY, RevertCodeActionType.UNSPECIFIED -> colors.accentPeriwinkle
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceCard)
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = file.displayPath,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = colors.inkReading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (file.additions > 0 || file.deletions > 0) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    if (file.additions > 0) {
+                                                        Text(
+                                                            text = "+${file.additions}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = colors.statusDone,
+                                                        )
+                                                    }
+                                                    if (file.deletions > 0) {
+                                                        Text(
+                                                            text = "-${file.deletions}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = colors.statusError,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = file.actionType.localizedBadge(lang),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(badgeColor.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -2316,10 +2554,11 @@ fun CascadeChatScreen(
                         pendingRevertStepIndex = null
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
-                                coordinator.chatStore.revertToStep(
-                                    client = coordinator.connectionStore.activeClient(),
+                                coordinator.revertToUserMessage(
                                     cascadeId = activeCascadeId,
-                                    stepIndex = targetIndex,
+                                    userStepIndex = targetIndex,
+                                    conversationOnly = effectiveConversationOnly,
+                                    isCloudOverride = resolvedIsCloud,
                                     instanceUuidOverride = activeSummary?.originInstanceUuid,
                                 )
                             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2382,6 +2621,7 @@ private fun CascadeStepItemView(
     showFooterActions: Boolean = false,
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
+    isCloudConversation: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
 ) {
     when {
@@ -2395,7 +2635,8 @@ private fun CascadeStepItemView(
         }
 
         // 2. Forward-Compatible Generic Fallback Interaction Gate
-        step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null -> {
+        (step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null) ||
+            (step.isWaitingForUser && step.isGenericToolStep) -> {
             GenericFallbackInteractionCard(
                 step = step,
                 onAllowOnce = onApproveCommand,
@@ -2416,6 +2657,41 @@ private fun CascadeStepItemView(
         // 4. Forward-Compatible Unknown Step Card (non-waiting)
         step.isUnrecognizedForwardStep -> {
             UnknownForwardStepCard(step = step)
+        }
+
+        // 4a. Unified Antigravity 2.0 Generic Tool Step (when rendered standalone)
+        step.isGenericToolStep -> {
+            val summary = step.fallbackSummary?.trim().orEmpty()
+            if (summary.isNotEmpty()) {
+                val colors = LocalAntigravityColors.current
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Build,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkReading,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
 
         // 4. v2.33 Multi-Agent / Tool / Voice Summary Cards
@@ -2455,13 +2731,14 @@ private fun CascadeStepItemView(
             BrowserActivityStepCard(step = step)
         }
 
-        // 5c. Standalone Code Action File Card -> lightweight single-file diff sheet
+        // 5c. Standalone Code Action compact row -> lightweight single-file diff sheet
         step.type == CortexStepType.CODE_ACTION && step.codeAction != null -> {
             val ca = requireNotNull(step.codeAction)
             val colors = LocalAntigravityColors.current
-            Surface(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         val lower = ca.targetFileUri.lowercase()
                         if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
@@ -2470,75 +2747,74 @@ private fun CascadeStepItemView(
                             onOpenFileDiff(ca.targetFileUri, step.stepIndex)
                         }
                     }
+                    .padding(vertical = 5.dp, horizontal = 2.dp)
                     .testTag("step-code-action-${step.stepIndex}"),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.cardBorder),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                        contentDescription = null,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(16.dp),
+                Icon(
+                    imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                    modifier = Modifier.size(14.dp),
+                )
+                if (ca.hasResolvedFilePath) {
+                    Text(
+                        text = tr("Edited", "已编辑"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
                     )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = ca.fileName,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (ca.description.isNotBlank()) {
+                    Text(
+                        text = ca.fileName,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Text(
+                        text = tr("Edited file", "已编辑文件"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (ca.additions > 0 || ca.deletions > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (ca.additions > 0) {
                             Text(
-                                text = ca.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "+${ca.additions}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = colors.statusDone,
+                            )
+                        }
+                        if (ca.deletions > 0) {
+                            Text(
+                                text = "-${ca.deletions}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = colors.statusError,
                             )
                         }
                     }
-                    if (ca.additions > 0 || ca.deletions > 0) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (ca.additions > 0) {
-                                Text(
-                                    text = "+${ca.additions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = colors.statusDone,
-                                )
-                            }
-                            if (ca.deletions > 0) {
-                                Text(
-                                    text = "-${ca.deletions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = colors.statusError,
-                                )
-                            }
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.inkMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
 
@@ -2566,6 +2842,7 @@ private fun CascadeStepItemView(
                 isBackendOnline = isBackendOnline,
                 onFlushQueuedOutbox = onFlushQueuedOutbox,
                 showFooterActions = showFooterActions,
+                canRevert = canRevertUserStep(step = step, isCloudConversation = isCloudConversation),
                 onRevertToStep = { onRevertToStep(step.stepIndex) },
             )
         }
@@ -2604,6 +2881,7 @@ private fun UserInputStepView(
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
     showFooterActions: Boolean = false,
+    canRevert: Boolean = true,
     onRevertToStep: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
@@ -2760,20 +3038,22 @@ private fun UserInputStepView(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable { onRevertToStep() }
-                        .testTag("btn-user-revert-${step.stepIndex}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = tr("Revert to this message", "回退到此消息"),
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(15.dp),
-                    )
+                if (canRevert) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { onRevertToStep() }
+                            .testTag("btn-user-revert-${step.stepIndex}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = tr("Revert to this message", "回退到此消息"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }
@@ -2802,7 +3082,8 @@ private fun EvidenceGroupCompactRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggle)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("row-worked-for-${item.id}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -2861,9 +3142,13 @@ private fun EvidenceGroupCompactRow(
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
-                                        text = ca.fileName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkReading,
+                                        text = if (ca.hasResolvedFilePath) ca.fileName else tr("Edited file", "已编辑文件"),
+                                        style = if (ca.hasResolvedFilePath) {
+                                            MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                                        } else {
+                                            MaterialTheme.typography.labelSmall
+                                        },
+                                        color = if (ca.hasResolvedFilePath) colors.inkReading else colors.inkSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -2929,12 +3214,84 @@ private fun EvidenceGroupCompactRow(
                                 }
                             }
 
+                            ev.search != null -> {
+                                val sc = requireNotNull(ev.search)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = sc.query,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (sc.matchCount > 0) {
+                                        Text(
+                                            text = tr("${sc.matchCount} matches", "${sc.matchCount} 处匹配"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                        )
+                                    } else if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                                        Text(
+                                            text = ev.status.displayBadgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                    }
+                                }
+                            }
+
+                            ev.isGenericToolStep -> {
+                                val summary = ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: tr("Running tool…", "正在执行工具…")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Build,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkReading,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                                        Text(
+                                            text = ev.status.displayBadgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                    }
+                                }
+                            }
+
                             else -> {
                                 val label = ev.runCommand?.let { cmd ->
                                     ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                                } ?: ev.search?.let {
-                                    "Search: " + it.query
-                                } ?: ev.type.name
+                                } ?: ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: ev.type.name
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
@@ -4690,7 +5047,7 @@ private fun DraftTargetSelectorBar(
                     },
                 )
                 if (selectableProjects.isNotEmpty()) {
-                    HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
+                    HorizontalDivider(color = colors.subtleDivider)
                     selectableProjects.forEach { proj ->
                         val isChosen = !isNoProject && (draft.projectId == proj.id || draft.projectName == proj.name)
                         DropdownMenuItem(

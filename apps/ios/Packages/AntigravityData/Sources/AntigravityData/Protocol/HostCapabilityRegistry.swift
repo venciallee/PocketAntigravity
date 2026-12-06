@@ -133,10 +133,12 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .sidecarAutomations: return AntigravitySemVer(major: 2, minor: 20, patch: 0)
         case .conversationAnnotations: return AntigravitySemVer(major: 2, minor: 10, patch: 0)
         case .turnDiff, .gitVcs, .conversationOverview, .sideQuestion,
-             .revertToStep, .permissionPreset, .customizationsCatalog,
+             .permissionPreset, .customizationsCatalog,
              .fullTextSearch, .backgroundTaskControl, .thinkingEffortExtra,
              .orchestratorModels, .usageQuota, .workspaceFileSearch:
             return AntigravitySemVer(major: 2, minor: 33, patch: 0)
+        case .revertToStep:
+            return AntigravitySemVer(major: 2, minor: 15, patch: 0)
         case .streamChunking:
             return AntigravitySemVer(major: 2, minor: 0, patch: 0)
         case .agentStatePaging:
@@ -156,7 +158,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .gitVcs: return ["GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
-        case .revertToStep: return ["RevertConversationToStep"]
+        case .revertToStep: return ["RevertToCascadeStep", "GetRevertPreview"]
         case .permissionPreset:
             return [
                 "JetboxReadUserConfig",
@@ -193,7 +195,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .conversationOverview
         case "SendSideQuestion":
             return .sideQuestion
-        case "RevertConversationToStep":
+        case "RevertToCascadeStep", "GetRevertPreview":
             return .revertToStep
         case "JetboxReadUserConfig",
              "JetboxSubscribeToState",

@@ -157,6 +157,7 @@ public object ProtobufStepCodec {
         133 -> CortexStepType.MCP_TOOL_CALL
         134 -> CortexStepType.BACKGROUND_TASK
         135 -> CortexStepType.SIDE_QUESTION
+        137 -> CortexStepType.UNSPECIFIED // internal-only enum value; upstream GENERIC wire IDs are learned via JSON
         else -> CortexStepType.fromRaw(raw)
     }
 
@@ -833,6 +834,7 @@ public object ProtobufStepCodec {
         var dynamicWorkflowPayload: DynamicWorkflowPayload? = null
         var swarmBoardPayload: SwarmBoardPayload? = null
         var mcpToolCallPayload: McpToolCallPayload? = null
+        var deferredCodeActionBytes: ByteArray? = null
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -861,39 +863,16 @@ public object ProtobufStepCodec {
                 }
                 (fieldNumber == 10 || fieldNumber == 23 || fieldNumber == 98) && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        val uri = nonEmpty(extractStringField(nested, 1))
-                            ?: nonEmpty(extractNestedStringField(nested, 1, 1))
-                            ?: "workspace/file"
-                        val desc = nonEmpty(extractStringField(nested, 4))
-                            ?: nonEmpty(extractStringField(nested, 2))
-                            ?: "Modified file"
-                        val lowerUri = uri.lowercase()
-                        val isArtifact = lowerUri.contains("/.gemini/") || lowerUri.contains("/brain/")
-                        var capturedContent: String? = null
-                        if (ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri) || isArtifact) {
-                            val candidates = listOf(
-                                extractStringField(nested, 2),
-                                extractStringField(nested, 3),
-                                extractNestedStringField(nested, 1, 2),
-                                extractNestedStringField(nested, 1, 3),
-                                extractNestedStringField(nested, 2, 2),
-                            )
-                            for (cand in candidates) {
-                                if (cand != null && cand.encodeToByteArray().size <= 524_288 && looksLikeArtifactDocument(cand, uri)) {
-                                    capturedContent = cand
-                                    break
-                                }
-                            }
-                        }
-                        codeActionPayload = CodeActionPayload(
-                            targetFileUri = uri,
-                            description = desc,
-                            additions = 0,
-                            deletions = 0,
-                            isArtifactFile = isArtifact,
-                            fileContent = capturedContent,
+                        val parsed = decodeCodeActionSubmessage(
+                            nested = nested,
+                            allowEmptyUri = (fieldNumber == 10 || stepType == CortexStepType.CODE_ACTION),
                         )
-                        if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.CODE_ACTION
+                        if (parsed != null) {
+                            codeActionPayload = parsed
+                            if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.CODE_ACTION
+                        } else {
+                            deferredCodeActionBytes = nested
+                        }
                     }
                 }
                 (fieldNumber == 13 || fieldNumber == 34 || fieldNumber == 42 || fieldNumber == 85) && wireType == 2 -> {
@@ -1108,6 +1087,11 @@ public object ProtobufStepCodec {
             }
         }
 
+        if (stepType == CortexStepType.CODE_ACTION && codeActionPayload == null) {
+            deferredCodeActionBytes?.let { deferred ->
+                codeActionPayload = decodeCodeActionSubmessage(nested = deferred, allowEmptyUri = true)
+            }
+        }
         if (rawType == 17 && errorMessagePayload == null && plannerPayload == null) {
             stepType = CortexStepType.GENERATE_IMAGE
         }
@@ -1127,7 +1111,9 @@ public object ProtobufStepCodec {
         }
 
         val finalRawTypeName = if (stepType == CortexStepType.UNSPECIFIED) rawTypeName else null
-        val finalFallbackSummary = if (stepType == CortexStepType.UNSPECIFIED && plannerPayload == null) {
+        val finalFallbackSummary = if ((stepType == CortexStepType.UNSPECIFIED || stepType == CortexStepType.GENERIC) &&
+            plannerPayload == null
+        ) {
             fallbackSummary
         } else {
             null
@@ -1189,11 +1175,32 @@ public object ProtobufStepCodec {
                     readLengthDelimited(data, cursor)?.let { itemData ->
                         nonEmpty(extractStringField(itemData, 1))?.let { itemTexts.add(it) }
                         val scopeData = extractMessageField(itemData, 2)
-                        val fileData = scopeData?.let { extractMessageField(it, 1) }
-                        val fileUri = fileData?.let { nonEmpty(extractStringField(it, 1)) }
-                        if (fileUri != null) {
-                            val name = ResolvedEmbedResource.normalizePath(fileUri).trimEnd('/').substringAfterLast('/')
-                            if (name.isNotEmpty()) mentions.add("@$name")
+                        if (scopeData != null) {
+                            val fileData = extractMessageField(scopeData, 1)
+                            val fileUri = fileData?.let { nonEmpty(extractStringField(it, 5)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (fileUri != null) {
+                                val name = ResolvedEmbedResource.normalizePath(fileUri).trimEnd('/').substringAfterLast('/')
+                                val chip = if (name.startsWith("@")) name else "@$name"
+                                if (name.isNotEmpty() && chip !in mentions) mentions.add(chip)
+                            }
+                            val dirData = extractMessageField(scopeData, 2)
+                            val dirUri = dirData?.let { nonEmpty(extractStringField(it, 5)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (dirUri != null) {
+                                val name = ResolvedEmbedResource.normalizePath(dirUri).trimEnd('/').substringAfterLast('/')
+                                val chip = if (name.isNotEmpty()) "@$name/" else ""
+                                if (chip.isNotEmpty() && chip !in mentions) mentions.add(chip)
+                            }
+                            val quoteData = extractMessageField(scopeData, 10)
+                            val quoteUri = quoteData?.let { nonEmpty(extractStringField(it, 1)) }
+                            if (quoteUri != null && quoteUri !in mentions) {
+                                mentions.add(quoteUri)
+                            }
+                            val convData = extractMessageField(scopeData, 23)
+                            val convLabel = convData?.let { nonEmpty(extractStringField(it, 2)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (convLabel != null) {
+                                val chip = if (convLabel.startsWith("@")) convLabel else "@$convLabel"
+                                if (chip !in mentions) mentions.add(chip)
+                            }
                         }
                     }
                 (fieldNumber == 12 || fieldNumber == 13) && wireType == 2 ->
@@ -1638,6 +1645,164 @@ public object ProtobufStepCodec {
             if (code == 0x7F || code == 0xFFFD) return false
         }
         return true
+    }
+
+    private fun decodeCodeActionSubmessage(
+        nested: ByteArray,
+        allowEmptyUri: Boolean,
+    ): CodeActionPayload? {
+        val directUri = nonEmpty(extractStringField(nested, 1, allowNewlines = false))
+            ?.takeIf(::looksLikeCodeActionFilePath)
+            ?: nonEmpty(extractNestedStringField(nested, 1, 1, allowNewlines = false))
+                ?.takeIf(::looksLikeCodeActionFilePath)
+        val uri = directUri ?: extractDeepFileUriFromSubmessage(nested, maxDepth = 5)
+        if (uri == null && !allowEmptyUri) return null
+
+        val desc = listOf(
+            extractStringField(nested, 4, allowNewlines = false),
+            extractStringField(nested, 2, allowNewlines = false),
+        ).firstNotNullOfOrNull { cand ->
+            nonEmpty(cand)?.trim()?.takeIf {
+                isHumanReadableText(it) &&
+                    !looksLikeCodeActionFilePath(it) &&
+                    !it.contains("@@ -")
+            }
+        } ?: ""
+
+        val resolvedUri = uri?.trim().orEmpty()
+        val lowerUri = resolvedUri.lowercase()
+        val isArtifact = resolvedUri.isNotEmpty() &&
+            (lowerUri.contains("/.gemini/") || lowerUri.contains("/brain/"))
+
+        val diffLines = extractUnifiedDiffLinesFromSubmessage(nested, maxDepth = 4)
+        val additions = diffLines.count { it.startsWith("+") && !it.startsWith("+++") }
+        val deletions = diffLines.count { it.startsWith("-") && !it.startsWith("---") }
+
+        var capturedContent: String? = null
+        if (resolvedUri.isNotEmpty() && (ResolvedEmbedResource.isEmbeddableTextArtifactPath(resolvedUri) || isArtifact)) {
+            val candidates = listOf(
+                extractStringField(nested, 2),
+                extractStringField(nested, 3),
+                extractNestedStringField(nested, 1, 2),
+                extractNestedStringField(nested, 1, 3),
+                extractNestedStringField(nested, 2, 2),
+            )
+            for (cand in candidates) {
+                if (cand != null && cand.encodeToByteArray().size <= 524_288 && looksLikeArtifactDocument(cand, resolvedUri)) {
+                    capturedContent = cand
+                    break
+                }
+            }
+        }
+
+        return CodeActionPayload(
+            targetFileUri = resolvedUri,
+            description = desc,
+            additions = additions,
+            deletions = deletions,
+            isArtifactFile = isArtifact,
+            diffPreviewLines = diffLines,
+            fileContent = capturedContent,
+        )
+    }
+
+    private fun looksLikeCodeActionFilePath(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > 1024) return false
+        if (CodeActionPayload.isPlaceholderUri(trimmed)) return false
+        if (trimmed.contains('\n') || trimmed.contains('\r')) return false
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:")) return false
+        if (lower.startsWith("file://")) return trimmed.length > 8
+        if (trimmed.startsWith("@@") || trimmed.startsWith("{") || trimmed.startsWith("<")) return false
+        if (!trimmed.contains('/')) return false
+        val lastSeg = trimmed.substringAfterLast('/')
+        if (lastSeg.isEmpty() || lastSeg.startsWith("-") || (lastSeg.contains(' ') && !lastSeg.contains('.'))) return false
+        if (trimmed.startsWith("/")) {
+            return !trimmed.contains("  ") && (lastSeg.contains('.') || trimmed.count { it == '/' } >= 2)
+        }
+        return lastSeg.contains('.') && !trimmed.contains(": ") && !trimmed.contains("  ")
+    }
+
+    private fun extractDeepFileUriFromSubmessage(data: ByteArray, maxDepth: Int = 5): String? {
+        var fallbackPath: String? = null
+
+        fun walk(bytes: ByteArray, depth: Int): String? {
+            if (bytes.isEmpty() || bytes.size > 262_144 || depth < 0) return null
+            val cursor = Cursor()
+            var visited = 0
+            while (cursor.offset < bytes.size && visited < 64) {
+                visited += 1
+                val tag = readVarint(bytes, cursor) ?: break
+                val fieldNumber = (tag shr 3).toInt()
+                val wireType = (tag and 0x07UL).toInt()
+                if (fieldNumber <= 0 || fieldNumber > 536_870_911) break
+                if (wireType == 2) {
+                    val slice = readLengthDelimited(bytes, cursor) ?: break
+                    if (slice.isEmpty()) continue
+                    if (slice.size <= 1024) {
+                        val candidate = decodeValidatedUtf8String(slice, allowNewlines = false)
+                        if (candidate != null && looksLikeCodeActionFilePath(candidate)) {
+                            val trimmed = candidate.trim()
+                            if (trimmed.startsWith("file://", ignoreCase = true)) {
+                                return trimmed
+                            }
+                            if (fallbackPath == null) {
+                                fallbackPath = trimmed
+                            }
+                            continue
+                        }
+                    }
+                    if (depth > 0 && slice.size <= 262_144) {
+                        val nestedHit = walk(slice, depth - 1)
+                        if (nestedHit != null) return nestedHit
+                    }
+                } else {
+                    skipField(wireType, bytes, cursor)
+                }
+            }
+            return null
+        }
+
+        return walk(data, maxDepth) ?: fallbackPath
+    }
+
+    private fun extractUnifiedDiffLinesFromSubmessage(data: ByteArray, maxDepth: Int = 4): List<String> {
+        fun walk(bytes: ByteArray, depth: Int): List<String>? {
+            if (bytes.isEmpty() || bytes.size > 262_144 || depth < 0) return null
+            val cursor = Cursor()
+            var visited = 0
+            while (cursor.offset < bytes.size && visited < 64) {
+                visited += 1
+                val tag = readVarint(bytes, cursor) ?: break
+                val fieldNumber = (tag shr 3).toInt()
+                val wireType = (tag and 0x07UL).toInt()
+                if (fieldNumber <= 0 || fieldNumber > 536_870_911) break
+                if (wireType == 2) {
+                    val slice = readLengthDelimited(bytes, cursor) ?: break
+                    if (slice.isEmpty() || slice.size > 262_144) continue
+                    val text = decodeValidatedUtf8String(slice, allowNewlines = true)
+                    if (text != null && text.contains('\n') &&
+                        (text.contains("@@ -") || (text.startsWith("--- ") && text.contains("\n+++ ")))
+                    ) {
+                        val lines = text.replace("\r\n", "\n").split('\n').take(1200)
+                        if (lines.any { it.startsWith("+") && !it.startsWith("+++") } ||
+                            lines.any { it.startsWith("-") && !it.startsWith("---") }
+                        ) {
+                            return lines
+                        }
+                    }
+                    if (depth > 0) {
+                        val nested = walk(slice, depth - 1)
+                        if (nested != null) return nested
+                    }
+                } else {
+                    skipField(wireType, bytes, cursor)
+                }
+            }
+            return null
+        }
+        return walk(data, maxDepth) ?: emptyList()
     }
 
     private fun looksLikeArtifactDocument(content: String, uri: String): Boolean {

@@ -36,10 +36,14 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
+import dev.antigravity.shared.model.RevertCodeActionType
+import dev.antigravity.shared.model.RevertFilePreview
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SidecarManageAction
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
+import dev.antigravity.shared.model.deriveLocalRevertFilePreviews
 import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -4386,6 +4390,16 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    private fun needsCodeActionWireRepair(step: CascadeStep): Boolean {
+        if (step.type != CortexStepType.CODE_ACTION) return false
+        val ca = step.codeAction ?: return false
+        if (!ca.hasResolvedFilePath) return true
+        return ca.diffPreviewLines.isEmpty() &&
+            ca.fileContent.isNullOrEmpty() &&
+            ca.additions == 0 &&
+            ca.deletions == 0
+    }
+
     private fun hasStepsNeedingWireRepair(
         steps: List<CascadeStep>,
         allowNonCriticalRepair: Boolean,
@@ -4404,7 +4418,15 @@ public class AntigravityKmpRpcClient(
                     tailSpan <= 24 &&
                     step.type == CortexStepType.UNSPECIFIED &&
                     !step.rawTypeName.isNullOrBlank()
-            if (needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair) {
+            val needsCodeActionRepair =
+                allowNonCriticalRepair &&
+                    tailSpan <= 24 &&
+                    needsCodeActionWireRepair(step)
+            if (needsInteractionRepair ||
+                (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) ||
+                needsStepTypeRepair ||
+                needsCodeActionRepair
+            ) {
                 return true
             }
         }
@@ -4446,6 +4468,24 @@ public class AntigravityKmpRpcClient(
             !matched.errorMessage?.message.isNullOrBlank()
         ) {
             updated = matched
+        } else if (current.type == CortexStepType.CODE_ACTION) {
+            val matchedCa = matched.codeAction
+            if (matchedCa != null) {
+                val curCa = current.codeAction
+                val improvesPath = (curCa == null || !curCa.hasResolvedFilePath) && matchedCa.hasResolvedFilePath
+                val improvesDiff = (curCa?.diffPreviewLines.isNullOrEmpty() && matchedCa.diffPreviewLines.isNotEmpty()) ||
+                    (curCa?.fileContent.isNullOrEmpty() && !matchedCa.fileContent.isNullOrEmpty()) ||
+                    ((curCa?.additions ?: 0) == 0 && (curCa?.deletions ?: 0) == 0 && (matchedCa.additions > 0 || matchedCa.deletions > 0))
+                val improvesDesc = (curCa == null || !curCa.hasMeaningfulDescription) && matchedCa.hasMeaningfulDescription
+                if (improvesPath || improvesDiff || improvesDesc) {
+                    updated = matched
+                }
+            } else if (matched.type != CortexStepType.UNSPECIFIED &&
+                matched.type != CortexStepType.CODE_ACTION &&
+                current.codeAction?.hasResolvedFilePath != true
+            ) {
+                updated = matched
+            }
         }
 
         val recoveredInteraction = matched.requestedInteraction
@@ -4489,12 +4529,23 @@ public class AntigravityKmpRpcClient(
                     tailSpan <= 24 &&
                     step.type == CortexStepType.UNSPECIFIED &&
                     !step.rawTypeName.isNullOrBlank()
-            needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
+            val needsCodeActionRepair =
+                allowNonCriticalRepair &&
+                    tailSpan <= 24 &&
+                    needsCodeActionWireRepair(step)
+            needsInteractionRepair ||
+                (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) ||
+                needsStepTypeRepair ||
+                needsCodeActionRepair
         }
-        if (targetIndices.isEmpty()) return steps
-
         val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
         val repaired = steps.toMutableList()
+        if (targetIndices.isEmpty()) {
+            // Even when no tail probe is scheduled, still apply already-learned 0-RPC wire types
+            // (e.g. GENERIC or housekeeping steps discovered on earlier turns) across the whole slice.
+            applyLearnedWireStepTypesLocally(repaired, hostKey)
+            return repaired
+        }
         val fetchedJsonByStepIndex = linkedMapOf<Int, CascadeStep>()
         var networkProbes = 0
 
@@ -4507,7 +4558,7 @@ public class AntigravityKmpRpcClient(
             val cacheKey = "$hostKey|$cascadeId|$stepIndex"
             val wireTypeKey = current.rawTypeName?.let { "$hostKey|$it" }
 
-            // 1. Check per-step repair cache & learned housekeeping wire types (0 RPCs)
+            // 1. Check per-step repair cache & learned housekeeping / generic tool wire types (0 RPCs)
             val (cachedStep, learnedType, isLearnedHousekeeping, alreadyAttempted) = stateMutex.withLock {
                 val cached = repairedStepCache[cacheKey]
                 val lType = wireTypeKey?.let { learnedWireStepTypeByHost[it] }
@@ -4519,7 +4570,9 @@ public class AntigravityKmpRpcClient(
                 repaired[idx] = mergeRepairedStep(current, cachedStep)
                 continue
             }
-            if (!needsInteractionRepair && learnedType != null && isHousekeepingStepType(learnedType)) {
+            if (!needsInteractionRepair && learnedType != null &&
+                (isHousekeepingStepType(learnedType) || learnedType == CortexStepType.GENERIC)
+            ) {
                 repaired[idx] = current.copy(type = learnedType, rawTypeName = null)
                 continue
             }
@@ -4614,13 +4667,106 @@ public class AntigravityKmpRpcClient(
                 }
             }
         }
+        applyLearnedWireStepTypesLocally(repaired, hostKey)
         return repaired
+    }
+
+    /**
+     * On-demand targeted JSON repair for a single step (for example when opening a historical
+     * Protobuf-decoded `CODE_ACTION` step in `SingleFileDiffSheet` whose diff lines or file URI
+     * were outside the automatic tail repair window).
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchSingleStepDetailJson(
+        cascadeId: String,
+        stepIndex: Int,
+        instanceUuidOverride: String? = null,
+        allowCrossHostFailover: Boolean = false,
+    ): CascadeStep? {
+        if (cascadeId.isBlank() || stepIndex < 0) return null
+        val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+        val cacheKey = "$hostKey|$cascadeId|$stepIndex"
+        stateMutex.withLock { repairedStepCache[cacheKey] }?.let { cached ->
+            if (!needsCodeActionWireRepair(cached)) return cached
+        }
+
+        val reqBody = buildJsonObject {
+            put("cascadeId", cascadeId)
+            put("stepOffset", stepIndex)
+            if (cascadeId.startsWith("v1/")) {
+                put("backend", "BACKEND_TYPE_REMOTE_AICODE")
+            }
+        }
+        val jsonResp = try {
+            callUnaryJson(
+                method = "GetCascadeTrajectorySteps",
+                body = reqBody,
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = allowCrossHostFailover,
+                perCallTimeoutMs = 4_000L,
+            )
+        } catch (e: AntigravityRpcError.Unauthorized) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+
+        val rawSteps = jsonResp["steps"] as? JsonArray ?: return null
+        var target: CascadeStep? = null
+        val decodedBatch = mutableListOf<CascadeStep>()
+        rawSteps.forEachIndexed { offset, item ->
+            JsonStepAndSummaryDecoder.decodeJsonStep(item, cascadeId, stepIndex + offset)?.let { dec ->
+                decodedBatch.add(dec)
+                if (dec.stepIndex == stepIndex) {
+                    target = dec
+                }
+            }
+        }
+        if (decodedBatch.isNotEmpty()) {
+            stateMutex.withLock {
+                for (step in decodedBatch.take(32)) {
+                    val key = "$hostKey|$cascadeId|${step.stepIndex}"
+                    if (repairedStepCache.size >= 512) {
+                        repairedStepCache.keys.firstOrNull()?.let { repairedStepCache.remove(it) }
+                    }
+                    repairedStepCache[key] = step
+                }
+            }
+        }
+        return target
+    }
+
+    private suspend fun applyLearnedWireStepTypesLocally(
+        steps: MutableList<CascadeStep>,
+        hostKey: String,
+    ) {
+        val (learnedTypes, learnedHousekeeping) = stateMutex.withLock {
+            learnedWireStepTypeByHost.toMap() to learnedHousekeepingWireKeys.toSet()
+        }
+        if (learnedTypes.isEmpty() && learnedHousekeeping.isEmpty()) return
+        for (idx in steps.indices) {
+            val current = steps[idx]
+            if (current.type != CortexStepType.UNSPECIFIED) continue
+            if (current.isWaitingForUser && current.requestedInteraction?.isUnrecognizedWireMember == true) continue
+            val rawType = current.rawTypeName ?: continue
+            val wireTypeKey = "$hostKey|$rawType"
+            val learnedType = learnedTypes[wireTypeKey]
+            when {
+                learnedType != null && (isHousekeepingStepType(learnedType) || learnedType == CortexStepType.GENERIC) ->
+                    steps[idx] = current.copy(type = learnedType, rawTypeName = null)
+                wireTypeKey in learnedHousekeeping ->
+                    steps[idx] = current.copy(type = CortexStepType.CHECKPOINT, rawTypeName = null)
+            }
+        }
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private fun isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep): Boolean {
         val typeMatches = cached.type == remote.type ||
+            (cached.isGenericToolStep && remote.isGenericToolStep) ||
             (cached.type == CortexStepType.UNSPECIFIED && cached.rawTypeName != null && cached.rawTypeName == remote.rawTypeName)
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 0L && remote.createdAtEpochMs > 0L) {
@@ -10591,19 +10737,231 @@ public class AntigravityKmpRpcClient(
             ?: "Read-only side answer for: $question"
     }
 
+    /**
+     * Fetches the code-edit revert preview for rewinding a conversation to [stepIndex]
+     * (the last kept step index; pass `clickedUserStepIndex - 1` to undo a user message).
+     *
+     * - Cloud sessions derive affected files locally from [cachedSteps] (matching Antigravity
+     *   Browser `/remote`, as `JetskiRemoteAgentProxyService` has no `GetRevertPreview` RPC).
+     * - Desktop sessions invoke `LanguageServerService/GetRevertPreview` and gracefully fall back
+     *   to local step-derived previews when unavailable.
+     */
+    @Throws(Throwable::class)
+    public suspend fun getRevertPreview(
+        cascadeId: String,
+        stepIndex: Int,
+        cachedSteps: List<CascadeStep> = emptyList(),
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): RevertPreviewResult {
+        val trimmed = cascadeId.trim()
+        val isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloud = isCloud)
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            return RevertPreviewResult(
+                files = deriveLocalRevertFilePreviews(cachedSteps, stepIndex),
+                supportsConversationOnly = true,
+                isDerivedLocally = true,
+            )
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(trimmed) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val profile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(effectiveInstanceUuid) })
+        val supportsConversationOnly = profile.parsedVersion?.let { it >= AntigravitySemVer(2, 15, 0) } ?: true
+        return try {
+            val res = callUnaryJson(
+                method = "GetRevertPreview",
+                body = buildJsonObject {
+                    put("cascadeId", trimmed)
+                    put("stepIndex", stepIndex)
+                },
+                instanceUuidOverride = effectiveInstanceUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+            val rawPreviews = res["codeEditPreviews"] as? JsonArray ?: JsonArray(emptyList())
+            val files = rawPreviews.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val uri = (obj["fileUri"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (uri.isEmpty()) return@mapNotNull null
+                val actionRaw = (obj["actionType"] as? JsonPrimitive)?.contentOrNull
+                val action = RevertCodeActionType.fromRawOrWire(actionRaw)
+                var additions = 0
+                var deletions = 0
+                val diffObj = obj["diff"] as? JsonObject
+                val diffLines = diffObj?.get("lines") as? JsonArray
+                if (diffLines != null) {
+                    for (lineElem in diffLines) {
+                        val lineObj = lineElem as? JsonObject ?: continue
+                        val lineType = (lineObj["type"] as? JsonPrimitive)?.contentOrNull?.uppercase().orEmpty()
+                        when {
+                            lineType.contains("INSERT") || lineType.contains("ADD") || lineType == "1" -> additions += 1
+                            lineType.contains("DELETE") || lineType.contains("REMOVE") || lineType == "2" -> deletions += 1
+                        }
+                    }
+                }
+                val displayName = uri
+                    .removePrefix("file://")
+                    .substringAfterLast('/')
+                    .ifBlank { uri }
+                RevertFilePreview(
+                    fileUri = uri,
+                    displayPath = displayName,
+                    actionType = action,
+                    additions = additions,
+                    deletions = deletions,
+                )
+            }
+            RevertPreviewResult(
+                files = files,
+                supportsConversationOnly = supportsConversationOnly,
+                isDerivedLocally = false,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val localFallback = deriveLocalRevertFilePreviews(cachedSteps, stepIndex)
+            val errMsg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                null
+            } else {
+                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
+            }
+            RevertPreviewResult(
+                files = localFallback,
+                errorMessage = errMsg,
+                supportsConversationOnly = supportsConversationOnly,
+                isDerivedLocally = true,
+            )
+        }
+    }
+
+    /**
+     * Rewinds a conversation so [stepIndex] is the last kept step index (passing
+     * `clickedUserStepIndex - 1` removes the clicked user message and all subsequent steps,
+     * matching Antigravity Browser).
+     *
+     * - Cloud sessions dispatch 1-hop Direct OnePlatform
+     *   `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/RevertCascadeToStep`.
+     * - Desktop sessions dispatch `exa.language_server_pb.LanguageServerService/RevertToCascadeStep`.
+     *   When [conversationOnly] is `true`, unknown-field stripping is disabled so older Desktop
+     *   hosts never silently strip `conversationOnly` and unexpectedly revert workspace files.
+     */
+    @Throws(Throwable::class)
     public suspend fun revertConversationToStep(
         cascadeId: String,
         stepIndex: Int,
+        conversationOnly: Boolean = false,
+        isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
     ) {
-        callUnaryJson(
-            method = "RevertConversationToStep",
-            body = buildJsonObject {
-                put("cascadeId", cascadeId)
-                put("stepIndex", stepIndex)
-            },
-            instanceUuidOverride = instanceUuidOverride,
-        )
+        val trimmed = cascadeId.trim()
+        val isRemoteCloud = isCloud || isKnownCloudCascade(trimmed, isCloud = isCloud)
+        val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            if (stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", "disabled")
+                }
+            } else {
+                val candidates = buildDirectCloudConversationCandidates(trimmed)
+                if (candidates.isEmpty() && !allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", "http-404:conversation-not-found")
+                }
+                val startMs = currentTimeMillis()
+                val requestId = "revert-$startMs-${Random.nextInt(100_000, 999_999)}"
+                var lastReason = "not-found"
+                for (candidate in candidates) {
+                    val reqBytes = DirectOnePlatformCodec.encodeRevertCascadeToStepRequest(
+                        conversationId = candidate,
+                        stepIndex = stepIndex,
+                        conversationOnly = conversationOnly,
+                        requestId = requestId,
+                    )
+                    try {
+                        when (
+                            val res = callDirectOnePlatformUnary(
+                                rpcMethod = "RevertCascadeToStep",
+                                requestBody = reqBytes,
+                                perCallTimeoutMs = 15_000L,
+                                allowNotFoundOn400 = true,
+                            )
+                        ) {
+                            is DirectOnePlatformUnaryResult.Ok -> {
+                                recordDirectCloudConversationMatch(trimmed, candidate)
+                                logStepSyncDiag("CloudRevert(directCloud) OK cid=${trimmed.take(28)} step=$stepIndex convOnly=$conversationOnly t=${currentTimeMillis() - startMs}ms")
+                                return
+                            }
+                            is DirectOnePlatformUnaryResult.NotFound -> {
+                                lastReason = res.detail
+                            }
+                            is DirectOnePlatformUnaryResult.Unavailable -> {
+                                lastReason = res.reason
+                                break
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastReason = if (isTransportTimeoutError(e)) "timeout" else (e.message ?: e::class.simpleName ?: "error").take(80)
+                        break
+                    }
+                    if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+                }
+                logStepSyncDiag("CloudRevert(directCloud) failed cid=${trimmed.take(28)} reason=$lastReason t=${currentTimeMillis() - startMs}ms")
+                if (!allowDesktopFallback) {
+                    throw toDirectCloudRpcError("revert conversation", lastReason, timedOut = lastReason == "timeout")
+                }
+                val (allKnownDesktopsOffline, directDisabled) = stateMutex.withLock {
+                    (cachedRelayInstances.isNotEmpty() && cachedRelayInstances.none { it.status.isReachable }) to
+                        directOnePlatformCloudUnsupported
+                }
+                if (allKnownDesktopsOffline && !directDisabled) {
+                    throw AntigravityRpcError.HttpError(
+                        502,
+                        "Antigravity Cloud could not revert conversation ($lastReason).",
+                    )
+                }
+            }
+        }
+
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(trimmed) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val body = buildJsonObject {
+            put("cascadeId", trimmed)
+            put("stepIndex", stepIndex)
+            if (conversationOnly) {
+                put("conversationOnly", true)
+            }
+        }
+        try {
+            callUnaryJson(
+                method = "RevertToCascadeStep",
+                body = body,
+                instanceUuidOverride = effectiveInstanceUuid,
+                // Safety by default: NEVER silently strip `conversationOnly=true` on older hosts,
+                // which would unexpectedly revert workspace files when the user opted out!
+                allowStripUnknownFields = !conversationOnly,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AntigravityRpcError.HttpError) {
+            val unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(e.body)
+            if (conversationOnly && (
+                    unknownField.equals("conversationOnly", ignoreCase = true) ||
+                        unknownField.equals("conversation_only", ignoreCase = true)
+                    )
+            ) {
+                throw AntigravityRpcError.HttpError(
+                    statusCode = 400,
+                    body = "This Antigravity Desktop version does not support conversation-only undo. Update Antigravity Desktop or enable 'Revert file changes'.",
+                )
+            }
+            throw e
+        }
     }
 
     /**
@@ -11860,7 +12218,7 @@ public class AntigravityKmpRpcClient(
     }
 
     @Throws(Throwable::class)
-    public suspend fun listAutomations(): List<AutomationItem> {
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = false): List<AutomationItem> {
         val (cloudProjectsSnapshot, cachedLocalNames) = stateMutex.withLock {
             cachedCloudProjectsById.toMap() to cachedLocalProjectNameById.toMap()
         }
@@ -11870,99 +12228,138 @@ public class AntigravityKmpRpcClient(
         }
         val activeOrigin = currentResolvedInstanceUuid()
         val activeRelayInstance = currentActiveRelayInstance()
-        val hasKnownRelayRoster = stateMutex.withLock { cachedRelayInstances.isNotEmpty() }
-        val shouldQueryLocal = channel != RemoteConnectionChannel.CLOUD_RELAY ||
-            activeRelayInstance != null ||
-            (activeOrigin != null && !hasKnownRelayRoster)
+        val relayRosterSnapshot = stateMutex.withLock { cachedRelayInstances.toList() }
+        val hasKnownRelayRoster = relayRosterSnapshot.isNotEmpty()
+        val localTargetUuids: List<String?> = if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
+            listOf(activeOrigin)
+        } else if (includeAllOnlineLocalHosts && hasKnownRelayRoster) {
+            val reachable = relayRosterSnapshot
+                .filter { it.status.isReachable && it.uuid.isNotBlank() }
+                .distinctBy { it.uuid }
+                .sortedWith(
+                    compareByDescending<RelayInstanceInfo> { it.uuid == activeOrigin }
+                        .thenBy { it.name.lowercase() }
+                )
+                .take(6)
+                .map { it.uuid }
+            reachable
+        } else if (activeRelayInstance != null) {
+            listOf(activeRelayInstance.uuid)
+        } else if (activeOrigin != null && !hasKnownRelayRoster) {
+            listOf(activeOrigin)
+        } else {
+            emptyList()
+        }
 
-        val (cloudResult, localOutcome) = coroutineScope {
-            val cloudDeferred = async { fetchDirectCloudTriggers(projectNames, cloudProjectsSnapshot) }
-            val localDeferred = async {
-                if (!shouldQueryLocal) {
-                    Result.success(emptyList())
-                } else {
-                    try {
-                        ensureLocalProjectIndex()
-                        val mergedNames = stateMutex.withLock {
-                            val m = LinkedHashMap<String, String>(cachedLocalProjectNameById)
-                            for ((pid, proj) in cachedCloudProjectsById) {
-                                if (!m.containsKey(pid)) m[pid] = proj.name
-                            }
-                            m
-                        }
-                        val res = callUnaryJson("GetSidecars", perCallTimeoutMs = 8_000L)
-                        val rawSidecars = res["sidecars"] as? JsonArray
-                        if (rawSidecars != null) {
-                            val decoded = rawSidecars.mapNotNull { el ->
-                                (el as? JsonObject)?.let { decodeLocalSidecarItem(it, mergedNames, activeOrigin) }
-                            }.toMutableList()
-                            if (decoded.isNotEmpty()) {
-                                val eventsResp = runCatching {
-                                    callUnaryJson("GetSidecarEvents", body = JsonObject(emptyMap()), perCallTimeoutMs = 5_000L)
-                                }.getOrNull()
-                                val events = eventsResp?.get("events") as? JsonArray
-                                if (events != null) {
-                                    val latestBySidecar = hashMapOf<String, Pair<String?, String?>>()
-                                    for (ev in events) {
-                                        val evObj = ev as? JsonObject ?: continue
-                                        val sid = ((evObj["sidecarId"] ?: evObj["sidecar_id"]) as? JsonPrimitive)?.contentOrNull
-                                            ?.takeIf { it.isNotBlank() } ?: continue
-                                        val cid = ((evObj["conversationId"] ?: evObj["conversation_id"] ?: evObj["cascadeId"]) as? JsonPrimitive)
-                                            ?.contentOrNull?.takeIf { it.isNotBlank() }
-                                        val err = ((evObj["error"] ?: evObj["errorMessage"]) as? JsonPrimitive)
-                                            ?.contentOrNull?.takeIf { it.isNotBlank() }
-                                        if (!latestBySidecar.containsKey(sid)) {
-                                            latestBySidecar[sid] = cid to err
-                                        }
-                                    }
-                                    for (i in decoded.indices) {
-                                        val ev = latestBySidecar[decoded[i].id] ?: continue
-                                        val (cid, err) = ev
-                                        decoded[i] = decoded[i].copy(
-                                            lastRunCascadeId = cid ?: decoded[i].lastRunCascadeId,
-                                            lastError = err ?: decoded[i].lastError,
-                                            needsReview = decoded[i].needsReview || err != null,
-                                            lastRunText = if (err != null) "Failed · recently" else decoded[i].lastRunText,
-                                        )
-                                    }
+        suspend fun querySingleLocalHost(targetUuid: String?): Result<List<AutomationItem>> {
+            return try {
+                ensureLocalProjectIndex(instanceUuidOverride = targetUuid)
+                val mergedNames = stateMutex.withLock {
+                    val m = LinkedHashMap<String, String>(cachedLocalProjectNameById)
+                    for ((pid, proj) in cachedCloudProjectsById) {
+                        if (!m.containsKey(pid)) m[pid] = proj.name
+                    }
+                    m
+                }
+                val res = callUnaryJson(
+                    method = "GetSidecars",
+                    instanceUuidOverride = targetUuid,
+                    allowCrossHostFailover = false,
+                    perCallTimeoutMs = 8_000L,
+                )
+                val rawSidecars = res["sidecars"] as? JsonArray
+                if (rawSidecars != null) {
+                    val decoded = rawSidecars.mapNotNull { el ->
+                        (el as? JsonObject)?.let { decodeLocalSidecarItem(it, mergedNames, targetUuid ?: activeOrigin) }
+                    }.toMutableList()
+                    if (decoded.isNotEmpty()) {
+                        val eventsResp = runCatching {
+                            callUnaryJson(
+                                method = "GetSidecarEvents",
+                                body = JsonObject(emptyMap()),
+                                instanceUuidOverride = targetUuid,
+                                allowCrossHostFailover = false,
+                                perCallTimeoutMs = 5_000L,
+                            )
+                        }.getOrNull()
+                        val events = eventsResp?.get("events") as? JsonArray
+                        if (events != null) {
+                            val latestBySidecar = hashMapOf<String, Pair<String?, String?>>()
+                            for (ev in events) {
+                                val evObj = ev as? JsonObject ?: continue
+                                val sid = ((evObj["sidecarId"] ?: evObj["sidecar_id"]) as? JsonPrimitive)?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() } ?: continue
+                                val cid = ((evObj["conversationId"] ?: evObj["conversation_id"] ?: evObj["cascadeId"]) as? JsonPrimitive)
+                                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+                                val err = ((evObj["error"] ?: evObj["errorMessage"]) as? JsonPrimitive)
+                                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+                                if (!latestBySidecar.containsKey(sid)) {
+                                    latestBySidecar[sid] = cid to err
                                 }
                             }
-                            Result.success(decoded)
-                        } else if (channel == RemoteConnectionChannel.DIRECT_HOST) {
-                            Result.success(listLegacyAutomations())
-                        } else {
-                            Result.success(emptyList())
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (channel == RemoteConnectionChannel.DIRECT_HOST &&
-                            ProtocolCompatibilityEngine.isMethodUnimplementedError(e)
-                        ) {
-                            runCatching { listLegacyAutomations() }
-                        } else {
-                            Result.failure(e)
+                            for (i in decoded.indices) {
+                                val ev = latestBySidecar[decoded[i].id] ?: continue
+                                val (cid, err) = ev
+                                decoded[i] = decoded[i].copy(
+                                    lastRunCascadeId = cid ?: decoded[i].lastRunCascadeId,
+                                    lastError = err ?: decoded[i].lastError,
+                                    needsReview = decoded[i].needsReview || err != null,
+                                    lastRunText = if (err != null) "Failed · recently" else decoded[i].lastRunText,
+                                )
+                            }
                         }
                     }
+                    Result.success(decoded)
+                } else if (channel == RemoteConnectionChannel.DIRECT_HOST) {
+                    Result.success(listLegacyAutomations())
+                } else {
+                    Result.success(emptyList())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (channel == RemoteConnectionChannel.DIRECT_HOST &&
+                    ProtocolCompatibilityEngine.isMethodUnimplementedError(e)
+                ) {
+                    runCatching { listLegacyAutomations() }
+                } else {
+                    Result.failure(e)
                 }
             }
-            cloudDeferred.await() to localDeferred.await()
+        }
+
+        val (cloudResult, localOutcomes) = coroutineScope {
+            val cloudDeferred = async { fetchDirectCloudTriggers(projectNames, cloudProjectsSnapshot) }
+            val localDeferreds = localTargetUuids.map { targetUuid ->
+                async { querySingleLocalHost(targetUuid) }
+            }
+            cloudDeferred.await() to localDeferreds.map { it.await() }
         }
 
         val (cloudItems, cloudSucceeded) = cloudResult
-        val localItems = localOutcome.getOrNull().orEmpty()
-        val localErr = localOutcome.exceptionOrNull()
-        if (localItems.isEmpty() && !cloudSucceeded && localErr != null) {
-            throw localErr
+        val localItems = mutableListOf<AutomationItem>()
+        var anyLocalSucceeded = false
+        var firstLocalErr: Throwable? = null
+        for (outcome in localOutcomes) {
+            if (outcome.isSuccess) {
+                anyLocalSucceeded = true
+                localItems.addAll(outcome.getOrNull().orEmpty())
+            } else if (firstLocalErr == null) {
+                firstLocalErr = outcome.exceptionOrNull()
+            }
+        }
+        if (localItems.isEmpty() && !anyLocalSucceeded && !cloudSucceeded && firstLocalErr != null) {
+            throw firstLocalErr
         }
 
-        val seenIds = hashSetOf<String>()
+        val seenKeys = hashSetOf<String>()
         val merged = mutableListOf<AutomationItem>()
         for (item in cloudItems) {
-            if (seenIds.add(item.id)) merged.add(item)
+            if (seenKeys.add("cloud:${item.id}")) merged.add(item)
         }
         for (item in localItems) {
-            if (seenIds.add(item.id)) merged.add(item)
+            val key = "${item.originInstanceUuid.orEmpty()}:${item.id}"
+            if (seenKeys.add(key)) merged.add(item)
         }
         return merged.sortedWith(
             compareBy<AutomationItem> {

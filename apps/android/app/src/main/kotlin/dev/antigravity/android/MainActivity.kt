@@ -87,6 +87,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppGraph.isAppInForeground = true
         val coordinator = activeCoordinator ?: return
         if (!coordinator.isVerificationMode) {
             // Once the user enters the app, clear any redundant background Live Update notification.
@@ -105,20 +106,36 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppGraph.isAppInForeground = false
         val coordinator = activeCoordinator ?: return
         if (!coordinator.isVerificationMode) {
-            publishBackgroundLiveUpdateIfNeeded()
-            coordinator.onBackground()
+            val keepingLiveSyncInService = publishBackgroundLiveUpdateIfNeeded()
+            if (!keepingLiveSyncInService) {
+                coordinator.onBackground()
+            }
         }
     }
 
-    private fun publishBackgroundLiveUpdateIfNeeded() {
-        val coordinator = activeCoordinator ?: return
-        if (coordinator.isVerificationMode) return
-        val snapshot = coordinator.liveProgressSnapshot() ?: return
-        if (snapshot.waitingTaskCount > 0 || snapshot.runningTaskCount > 0 || snapshot.completedTaskCount > 0) {
-            AgentProgressForegroundService.startOrUpdate(this, snapshot)
+    /**
+     * Publishes or updates the background Live Update notification when active or recently completed
+     * reachable tasks exist. Returns `true` when [AgentProgressForegroundService] is taking ownership
+     * of real-time background sync for active running/waiting tasks so `onStop()` keeps streams alive
+     * until tasks finish or the service stops.
+     */
+    private fun publishBackgroundLiveUpdateIfNeeded(): Boolean {
+        val coordinator = activeCoordinator ?: return false
+        if (coordinator.isVerificationMode) return false
+        val snapshot = coordinator.liveProgressSnapshot() ?: return false
+        val hasActiveTasks = snapshot.waitingTaskCount > 0 || snapshot.runningTaskCount > 0
+        if (hasActiveTasks || snapshot.completedTaskCount > 0) {
+            AgentProgressForegroundService.startOrUpdate(
+                context = this,
+                snapshot = snapshot,
+                liveSyncEnabled = hasActiveTasks,
+            )
+            return hasActiveTasks
         }
+        return false
     }
 
     private fun applyLaunchIntent(incomingIntent: Intent?) {
@@ -146,7 +163,11 @@ class MainActivity : FragmentActivity() {
             activeShowcaseScene = showcaseScene
             darkThemeOverride = resolveAppearanceOverride(dataUri)
             if (showcaseScene == AndroidShowcaseScene.LIVE_UPDATE_NOTIFICATION) {
-                AgentProgressForegroundService.startOrUpdate(this, defaultLiveProgressSpecSnapshot())
+                AgentProgressForegroundService.startOrUpdate(
+                    context = this,
+                    snapshot = defaultLiveProgressSpecSnapshot(),
+                    liveSyncEnabled = false,
+                )
             }
             return
         }

@@ -119,6 +119,7 @@ public enum CortexStepType: Int, Codable, Sendable, CaseIterable {
     case backgroundTask = 134
     case sideQuestion = 135
     case errorMessage = 136
+    case generic = 137
 
     public var jsonName: String {
         switch self {
@@ -151,14 +152,15 @@ public enum CortexStepType: Int, Codable, Sendable, CaseIterable {
         case .backgroundTask: return "CORTEX_STEP_TYPE_BACKGROUND_TASK"
         case .sideQuestion: return "CORTEX_STEP_TYPE_SIDE_QUESTION"
         case .errorMessage: return "CORTEX_STEP_TYPE_ERROR_MESSAGE"
+        case .generic: return "CORTEX_STEP_TYPE_GENERIC"
         }
     }
 
-    /// True if this step represents a file read, directory scan, search, or file edit that can be
-    /// grouped into a collapsible File Evidence card when consecutive.
+    /// True if this step represents a file read, directory scan, search, file edit, or generic tool
+    /// call that can be grouped into a collapsible `Working` / `Worked for` evidence row when consecutive.
     public var isGroupableEvidenceStep: Bool {
         switch self {
-        case .codeAction, .viewFile, .listDirectory, .search, .viewContentChunk, .runCommand:
+        case .codeAction, .viewFile, .listDirectory, .search, .viewContentChunk, .runCommand, .generic:
             return true
         default:
             return false
@@ -338,8 +340,31 @@ public struct CodeActionPayload: Codable, Sendable, Equatable {
         self.fileContent = fileContent
     }
 
+    public static func isPlaceholderUri(_ uri: String?) -> Bool {
+        let trimmed = uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("workspace/file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("file://workspace/file") == .orderedSame
+    }
+
+    public static func isPlaceholderDescription(_ description: String?) -> Bool {
+        let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("Modified file") == .orderedSame
+            || trimmed.caseInsensitiveCompare("Updated file") == .orderedSame
+    }
+
+    public var hasResolvedFilePath: Bool {
+        !Self.isPlaceholderUri(targetFileUri)
+    }
+
+    public var hasMeaningfulDescription: Bool {
+        !Self.isPlaceholderDescription(description)
+    }
+
     public var fileName: String {
-        URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
+        guard hasResolvedFilePath else { return "" }
+        return URL(string: targetFileUri)?.lastPathComponent ?? (targetFileUri as NSString).lastPathComponent
     }
 }
 
@@ -680,6 +705,13 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             || (type == .unspecified && (rawTypeName ?? "").uppercased().contains("ERROR_MESSAGE"))
     }
 
+    /// `true` when this step represents an Antigravity 2.0 unified `CORTEX_STEP_TYPE_GENERIC` tool call
+    /// (including legacy offline-cached steps decoded before explicit `.generic` support).
+    public var isGenericToolStep: Bool {
+        type == .generic
+            || (type == .unspecified && Self.isGenericRawTypeName(rawTypeName))
+    }
+
     /// `true` when this step is an internal Desktop housekeeping / LLM system notice step
     /// (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`, etc.) that Desktop
     /// hides from the user-facing transcript.
@@ -702,7 +734,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     /// `true` when this step represents a newer Desktop `CortexStepType` unknown to this app build
     /// that carries user-visible metadata (`rawTypeName` or `fallbackSummary`) and should render a fallback card.
     public var isUnrecognizedForwardStep: Bool {
-        guard type == .unspecified, !isErrorMessageStep, !isInternalHousekeepingStep else { return false }
+        guard type == .unspecified, !isErrorMessageStep, !isInternalHousekeepingStep, !isGenericToolStep else { return false }
         let hasProse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasProse { return false }
         let hasRawType = !(rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -722,6 +754,16 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         }
         if voiceSummary != nil || subagent != nil || dynamicWorkflow != nil || swarmBoard != nil || mcpToolCall != nil {
             return true
+        }
+        if isGenericToolStep {
+            let hasSummary = !(fallbackSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasSummary
+                || search != nil
+                || runCommand != nil
+                || viewFile != nil
+                || codeAction != nil
+                || status == .inProgress
+                || status == .pending
         }
         switch type {
         case .userInput:
@@ -1219,6 +1261,14 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         return fallback.filter { seen.insert($0).inserted }
     }
 
+    public static func isGenericRawTypeName(_ rawTypeName: String?) -> Bool {
+        let upper = (rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return upper == "CORTEX_STEP_TYPE_GENERIC"
+            || upper == "GENERIC"
+            || upper == "CORTEX_STEP_TYPE_GENERIC_TOOL"
+            || upper == "GENERIC_TOOL"
+    }
+
     public static func isInternalHousekeepingRawTypeName(_ rawTypeName: String?) -> Bool {
         let upper = (rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !upper.isEmpty else { return false }
@@ -1317,10 +1367,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
                 return !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .codeAction, .runCommand, .viewFile, .viewContentChunk, .search, .listDirectory,
                  .subagentInvocation, .dynamicWorkflow, .swarmBoard, .mcpToolCall,
-                 .browserSubagent, .readUrlContent, .generateImage:
+                 .browserSubagent, .readUrlContent, .generateImage, .generic:
                 return true
             default:
-                return false
+                return step.isGenericToolStep
             }
         }
         return hasSubstantiveProgress ? "Continue" : userText
@@ -1348,14 +1398,10 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
 
         func flushBuffer() {
             guard !buffer.isEmpty else { return }
-            if buffer.count == 1, let only = buffer.first, only.type == .codeAction {
-                result.append(.single(only))
-            } else {
-                let firstIdx = buffer.first?.stepIndex ?? 0
-                let lastIdx = buffer.last?.stepIndex ?? 0
-                let cid = buffer.first?.cascadeId ?? "cas"
-                result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
-            }
+            let firstIdx = buffer.first?.stepIndex ?? 0
+            let lastIdx = buffer.last?.stepIndex ?? 0
+            let cid = buffer.first?.cascadeId ?? "cas"
+            result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
             buffer.removeAll()
         }
 
@@ -1365,7 +1411,7 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
             if step.type == .taskBoundary {
                 flushBuffer()
                 result.append(.single(step))
-            } else if step.type.isGroupableEvidenceStep && !step.isWaitingForUser && step.requestedInteraction == nil {
+            } else if (step.type.isGroupableEvidenceStep || step.isGenericToolStep) && !step.isWaitingForUser && step.requestedInteraction == nil {
                 buffer.append(step)
             } else {
                 flushBuffer()

@@ -106,6 +106,18 @@ public enum ConnectionPowerPolicy: Sendable {
         return isLowPowerMode ? base * 2.0 : base
     }
 
+    /// Faster reconciliation interval used ONLY while at least one reachable task is actively
+    /// running or awaiting approval (covers Direct OnePlatform Cloud, which has no push summary
+    /// stream, and multi-host Relay accounts beyond the 2-stream cap). Reverts immediately to
+    /// `onlineFullSyncInterval` once all active tasks finish.
+    public static func activeLiveSyncInterval(
+        channel: RemoteConnectionChannel,
+        isLowPowerMode: Bool
+    ) -> TimeInterval {
+        let base: TimeInterval = (channel == .cloudRelay) ? 10.0 : 5.0
+        return isLowPowerMode ? base * 2.0 : base
+    }
+
     /// Step polling interval while an active agent turn is streaming (`stillActive == true`).
     public static func activeStreamingStepPollInterval(
         channel: RemoteConnectionChannel,

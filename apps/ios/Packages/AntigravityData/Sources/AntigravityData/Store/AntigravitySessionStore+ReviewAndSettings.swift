@@ -644,7 +644,7 @@ extension AntigravitySessionStore {
                 "已配对的 Mac/PC 当前离线，连接后才能同步修改权限设置。"
             )
             permissionSyncError = offlineMsg
-            compatibilityNoticeText = offlineMsg
+            presentCompatibilityNotice(offlineMsg)
             return false
         }
 
@@ -684,7 +684,7 @@ extension AntigravitySessionStore {
                         isUpdatingLocalPermission = false
                     }
                     permissionSyncError = msg
-                    compatibilityNoticeText = msg
+                    presentCompatibilityNotice(msg)
                     return false
                 }
             } else if let client = rpcClient {
@@ -818,7 +818,7 @@ extension AntigravitySessionStore {
                         "更新当前对话权限失败。"
                     )
                     permissionSyncError = msg
-                    compatibilityNoticeText = msg
+                    presentCompatibilityNotice(msg)
                     return false
                 }
             } else if let client = rpcClient {
@@ -1009,6 +1009,37 @@ extension AntigravitySessionStore {
 
 
     // MARK: - Live Artifacts, Diff Hydration & Git VCS (Stage / Unstage / Discard / Commit / Push / Quote)
+
+    public func repairStepDetailIfNeeded(
+        stepIndex: Int,
+        cascadeId: String? = nil
+    ) async -> CascadeStep? {
+        guard !isVerificationMode, stepIndex >= 0 else { return nil }
+        let cid = cascadeId ?? activeCascadeId
+        guard !cid.isEmpty,
+              (hasPairedBackend || isLiveBackendConnected),
+              isDeviceNetworkReachable,
+              !isNetworkingSuspended,
+              let client = rpcClient else {
+            return nil
+        }
+        let summary = summaries.first(where: { $0.cascadeId == cid })
+        guard let repaired = await client.fetchSingleStepDetailJSON(
+            cascadeId: cid,
+            stepIndex: stepIndex,
+            instanceUuidOverride: summary?.originInstanceUuid,
+            allowCrossHostFailover: summary?.isCloud == true
+        ) else {
+            return nil
+        }
+        var current = stepsByCascadeId[cid] ?? activeSteps
+        if let idx = current.firstIndex(where: { $0.stepIndex == stepIndex }) {
+            current[idx] = repaired
+            stepsByCascadeId[cid] = current
+            displayItemsCacheByCascadeId[cid] = nil
+        }
+        return repaired
+    }
 
     public var effectiveLiveTurnDiffs: [FilePatchDiff] {
         if !activeTurnDiffs.isEmpty {

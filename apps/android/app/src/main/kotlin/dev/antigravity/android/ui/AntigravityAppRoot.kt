@@ -2,7 +2,13 @@ package dev.antigravity.android.ui
 
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +21,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -44,10 +52,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
+import dev.antigravity.android.core.ui.components.AntigravityTopNoticeBanner
+import dev.antigravity.android.core.ui.components.DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS
+import dev.antigravity.android.core.ui.components.DefaultTopBarNoticeClearance
 import dev.antigravity.android.core.ui.motion.AntigravityMotion
 import dev.antigravity.android.core.ui.theme.AntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.AntigravityTheme
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.automations.AutomationDetailScreen
 import dev.antigravity.android.ui.automations.AutomationEditScreen
 import dev.antigravity.android.ui.automations.AutomationsScreen
@@ -77,6 +89,7 @@ import dev.antigravity.android.ui.review.ImplementationPlanReviewScreen
 import dev.antigravity.android.ui.review.SingleFileDiffSheet
 import dev.antigravity.android.ui.review.TurnDiffReviewScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.CapabilityNoticeEvent
 import dev.antigravity.shared.domain.EsddVerificationFixtures
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AppAppearanceMode
@@ -104,6 +117,7 @@ private sealed interface AppRoute {
     data object AddContext : AppRoute
     data class SlashMenu(val includeSideQuestionPreview: Boolean = false) : AppRoute
     data object ModelAndMode : AppRoute
+    data object VoiceMode : AppRoute
     data object StructuredQuestion : AppRoute
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
@@ -152,6 +166,7 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
+    noticeAutoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
 ) {
@@ -176,6 +191,7 @@ fun AntigravityAppRoot(
     val chatState by coordinator.chatState.collectAsState()
     val syncState by coordinator.syncState.collectAsState()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
+    val capabilityNotice by coordinator.capabilityNotice.collectAsState()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -535,6 +551,18 @@ fun AntigravityAppRoot(
 
     fun navigateTo(destination: AppRoute, keepDrawerOpen: Boolean = false) {
         dismissKeyboard()
+        val preservesChatDraft = destination is AppRoute.CascadeChat ||
+            destination == AppRoute.StructuredQuestion ||
+            destination == AppRoute.PlanReview ||
+            destination == AppRoute.TurnDiffReview ||
+            destination == AppRoute.AddContext ||
+            destination is AppRoute.SlashMenu ||
+            destination == AppRoute.ModelAndMode ||
+            destination is AppRoute.PermissionsPreset
+        if (!preservesChatDraft) {
+            coordinator.discardPendingDraftConversation()
+            coordinator.discardUnsentEmptyLocalDrafts()
+        }
         if (destination is AppRoute.CascadeChat || destination == AppRoute.StructuredQuestion) {
             when (currentRoute) {
                 AppRoute.NewConversationHome,
@@ -577,6 +605,8 @@ fun AntigravityAppRoot(
     }
 
     fun openNewConversation(projectId: String = "") {
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts()
         val matchedProject = if (projectId.isNotBlank()) {
             coordinator.workspaceStore.selectProject(projectId)
             coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
@@ -605,6 +635,8 @@ fun AntigravityAppRoot(
         if (isDrawerOpen) {
             closeDrawer()
         }
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts(excludingCascadeId = cascadeId)
         val targetSummary = syncState.summaries.firstOrNull {
             it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
@@ -619,6 +651,10 @@ fun AntigravityAppRoot(
         val didChangeCascade = cascadeId != chatState.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
+            if (!cascadeId.startsWith("cascade-new-")) {
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
+            }
         }
         previewFileDiffTarget = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
@@ -654,6 +690,7 @@ fun AntigravityAppRoot(
             AppRoute.AddContext,
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
+            AppRoute.VoiceMode,
             AppRoute.LiveUpdatesSpec,
             -> AppRoute.NewConversationHome
 
@@ -678,6 +715,7 @@ fun AntigravityAppRoot(
                 ) {
                     coordinator.discardPendingDraftConversation()
                 }
+                coordinator.discardUnsentEmptyLocalDrafts()
                 chatOriginRoute
             }
 
@@ -836,16 +874,7 @@ fun AntigravityAppRoot(
                                 navigateTo(AppRoute.PermissionsPreset(isRemote = isRemote))
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
-                            onOpenVoiceMode = {
-                                val targetCascade = coordinator.chatState.value.activeCascadeId
-                                    .ifBlank { coordinator.syncState.value.summaries.firstOrNull()?.cascadeId.orEmpty() }
-                                    .ifBlank { if (coordinator.isVerificationMode) "cas-rate-limiter" else "" }
-                                if (targetCascade.isNotBlank()) {
-                                    coordinator.chatStore.setActiveCascade(targetCascade)
-                                    currentRoute = AppRoute.CascadeChat(targetCascade)
-                                    activeChatOverlay = ChatOverlaySheet.VOICE_MODE
-                                }
-                            },
+                            onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
                             onOpenCustomizations = {
                                 navigateTo(
                                     AppRoute.RulesAndSkills(
@@ -869,6 +898,7 @@ fun AntigravityAppRoot(
                             },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
                             initialSearchOpen = initialShowcaseScene == AndroidShowcaseScene.GLOBAL_SEARCH,
+                            sendScope = scope,
                         )
                     }
 
@@ -1009,6 +1039,7 @@ fun AntigravityAppRoot(
                                         stepSyncRetryNonce += 1
                                     }
                                 },
+                                sendScope = scope,
                             )
 
                             when (activeChatOverlay) {
@@ -1184,6 +1215,13 @@ fun AntigravityAppRoot(
                         )
                     }
 
+                    AppRoute.VoiceMode -> {
+                        VoiceModeSheet(
+                            coordinator = coordinator,
+                            onDismiss = { navigateTo(AppRoute.NewConversationHome) },
+                        )
+                    }
+
                     AppRoute.StructuredQuestion -> {
                         StructuredQuestionScreen(
                             coordinator = coordinator,
@@ -1203,6 +1241,7 @@ fun AntigravityAppRoot(
                         TurnDiffReviewScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
+                            sendScope = scope,
                         )
                     }
 
@@ -1431,6 +1470,45 @@ fun AntigravityAppRoot(
                             },
                             activeHighlightCascadeId = activeChatRouteId
                                 ?: (if (coordinator.isVerificationMode) "cas-rate-limiter" else ""),
+                        )
+                    }
+                }
+
+                // Auto-dismissing floating notice toast positioned cleanly below top navigation bars
+                val visibleNotice = capabilityNotice?.takeIf {
+                    !coordinator.isVerificationMode && it.message.isNotBlank()
+                }
+                var lastRenderedNotice by remember { mutableStateOf<CapabilityNoticeEvent?>(null) }
+                if (visibleNotice != null) {
+                    lastRenderedNotice = visibleNotice
+                }
+                AnimatedVisibility(
+                    visible = visibleNotice != null,
+                    enter = slideInVertically(
+                        initialOffsetY = { -it / 2 },
+                        animationSpec = tween(durationMillis = if (designProfile.usesExpressiveMotion) 240 else 190),
+                    ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                    exit = slideOutVertically(
+                        targetOffsetY = { -it / 2 },
+                        animationSpec = tween(durationMillis = if (designProfile.usesExpressiveMotion) 200 else 160),
+                    ) + fadeOut(animationSpec = tween(durationMillis = 150)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(top = DefaultTopBarNoticeClearance, start = 14.dp, end = 14.dp),
+                ) {
+                    val rendered = visibleNotice ?: lastRenderedNotice
+                    if (rendered != null) {
+                        AntigravityTopNoticeBanner(
+                            message = rendered.message,
+                            revision = rendered.revision,
+                            autoDismissMs = noticeAutoDismissMs,
+                            dismissContentDescription = tr("Dismiss notice", "关闭提示"),
+                            onDismiss = { coordinator.dismissCapabilityError() },
+                            onAutoDismiss = { finishedRevision ->
+                                coordinator.dismissCapabilityErrorIfRevision(finishedRevision)
+                            },
                         )
                     }
                 }

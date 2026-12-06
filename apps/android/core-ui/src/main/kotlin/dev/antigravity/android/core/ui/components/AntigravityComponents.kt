@@ -3,6 +3,7 @@ package dev.antigravity.android.core.ui.components
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -10,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
@@ -45,13 +48,17 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,7 +73,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -94,10 +103,13 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import kotlin.math.ceil
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
+import dev.antigravity.android.core.ui.motion.AntigravityMotion
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.AntigravityExtendedColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.tr
+import kotlinx.coroutines.delay
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownAlertKind
 import dev.antigravity.shared.markdown.MarkdownBlock
@@ -1362,7 +1374,7 @@ private fun MarkdownTableCard(
                         if (rowIndex < rowTexts.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.width(totalTableWidth),
-                                color = colors.subtleDivider.copy(alpha = 0.65f),
+                                color = colors.subtleDivider.copy(alpha = colors.subtleDivider.alpha * 0.75f),
                             )
                         }
                     }
@@ -2021,6 +2033,131 @@ fun AntigravityWorkingIndicator(
             maxLines = 1,
             modifier = modifier,
         )
+    }
+}
+
+const val DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS: Long = 6_000L
+val DefaultTopBarNoticeClearance: Dp = 72.dp
+
+/**
+ * Auto-dismissing floating notice toast positioned cleanly below top app bars so titles,
+ * navigation icons, and header controls remain unobstructed.
+ *
+ * Stays visible long enough to read multi-line error/compatibility notices ([DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS]),
+ * then auto-dismisses cleanly while supporting immediate tap-to-close or upward swipe.
+ */
+@Composable
+fun AntigravityTopNoticeBanner(
+    message: String,
+    revision: Long,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    autoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
+    dismissContentDescription: String = "Dismiss notice",
+    onAutoDismiss: (Long) -> Unit = { onDismiss() },
+) {
+    val colors = LocalAntigravityColors.current
+    val profile = LocalAntigravityDesignProfile.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val maxRubberBandPx = remember(density) { with(density) { 12.dp.toPx() } }
+
+    var dragOffsetPx by remember(revision) { mutableFloatStateOf(0f) }
+    var isDragging by remember(revision) { mutableStateOf(false) }
+
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = if (isDragging) dragOffsetPx else 0f,
+        animationSpec = AntigravityMotion.drawerSettleSpring(profile),
+        label = "topNoticeDragOffsetY",
+    )
+
+    LaunchedEffect(revision, autoDismissMs) {
+        if (autoDismissMs > 0L) {
+            delay(autoDismissMs)
+            onAutoDismiss(revision)
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationY = animatedOffsetY
+            }
+            .pointerInput(revision, dismissThresholdPx, maxRubberBandPx) {
+                detectVerticalDragGestures(
+                    onDragStart = { isDragging = true },
+                    onDragCancel = {
+                        isDragging = false
+                        dragOffsetPx = 0f
+                    },
+                    onDragEnd = {
+                        val shouldDismiss = dragOffsetPx < -dismissThresholdPx
+                        isDragging = false
+                        if (shouldDismiss) {
+                            onDismiss()
+                        } else {
+                            dragOffsetPx = 0f
+                        }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        val next = dragOffsetPx + dragAmount
+                        dragOffsetPx = if (next > 0f) {
+                            (next * 0.25f).coerceAtMost(maxRubberBandPx)
+                        } else {
+                            next
+                        }
+                    },
+                )
+            }
+            .testTag("banner-compatibility-notice"),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.42f)),
+        shadowElevation = 8.dp,
+        tonalElevation = 3.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = colors.statusWaiting,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(18.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 17.sp,
+                ),
+                color = colors.inkReading,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag("btn-dismiss-compat-notice"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = dismissContentDescription,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 

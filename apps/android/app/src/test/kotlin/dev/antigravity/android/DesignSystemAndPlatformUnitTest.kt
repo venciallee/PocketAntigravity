@@ -16,7 +16,9 @@ import dev.antigravity.android.core.platform.BiometricApprovalPolicy
 import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.android.ui.chat.formatPlanQuotaLabel
 import dev.antigravity.shared.model.AgentPermissionPreset
+import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
@@ -79,6 +81,28 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals(0xFF2F66E8.toInt(), lightObsidian.accentPeriwinkleHex)
         assertEquals(0xFFB86E00.toInt(), lightObsidian.statusWaitingHex)
         assertEquals(48, AntigravityDesignTokens.MIN_TOUCH_TARGET_DP)
+
+        // Dark mode surface elevation ladder stays strictly monotonic and hairline borders stay subtle
+        assertTrue(darkObsidian.canvasObsidian.red < darkObsidian.surfaceObsidian.red)
+        assertTrue(darkObsidian.surfaceObsidian.red < darkObsidian.surfaceCard.red)
+        assertTrue(darkObsidian.surfaceCard.red < darkObsidian.surfaceElevated.red)
+        assertTrue(darkObsidian.surfaceElevated.red < darkObsidian.surfacePopover.red)
+        assertTrue(darkObsidian.cardBorder.alpha <= 0.12f)
+        assertTrue(darkObsidian.subtleDivider.alpha <= 0.12f)
+
+        // Plan quota footer never duplicates trailing "Quota" / "额度"
+        assertEquals(
+            "Antigravity Starter Quota",
+            formatPlanQuotaLabel("Antigravity Starter Quota", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Google AI Pro Quota",
+            formatPlanQuotaLabel("Google AI Pro", AppLanguage.ENGLISH),
+        )
+        assertEquals(
+            "Antigravity Starter 额度",
+            formatPlanQuotaLabel("Antigravity Starter Quota", AppLanguage.ZH_HANS),
+        )
     }
 
     @Test
@@ -193,6 +217,24 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals("未同步", staleSpecZh.shortCriticalText)
         assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+
+        // Active live sync interval stays strictly faster than idle full sync on both channels
+        assertEquals(
+            10.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                isLowPowerMode = false,
+            ),
+            0.001,
+        )
+        assertEquals(
+            5.0,
+            dev.antigravity.shared.protocol.ConnectionPowerPolicy.activeLiveSyncIntervalSeconds(
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                isLowPowerMode = false,
+            ),
+            0.001,
+        )
 
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()

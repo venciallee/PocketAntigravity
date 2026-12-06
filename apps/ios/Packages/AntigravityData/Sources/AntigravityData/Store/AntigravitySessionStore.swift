@@ -488,7 +488,15 @@ public final class AntigravitySessionStore {
     public var isSwitchingHost: Bool = false
     public var refreshingHostScopeKeys: Set<String> = []
     public var hostCapabilitiesByKey: [String: HostCapabilityProfile] = [:]
-    public var compatibilityNoticeText: String? = nil
+    public var compatibilityNoticeText: String? = nil {
+        didSet {
+            if let text = compatibilityNoticeText,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                compatibilityNoticeRevision &+= 1
+            }
+        }
+    }
+    public private(set) var compatibilityNoticeRevision: UInt64 = 0
     public var isCloudReauthRequired: Bool = false
     public var isPresentingCloudReauthSheet: Bool = false
     public var shouldClearCookiesOnNextCloudReauth: Bool = false
@@ -528,7 +536,16 @@ public final class AntigravitySessionStore {
         return activeHostCapabilities.supportState(for: capability) != .unsupported
     }
 
-    public func dismissCompatibilityNotice() {
+    public func presentCompatibilityNotice(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        compatibilityNoticeText = trimmed
+    }
+
+    public func dismissCompatibilityNotice(matchingRevision: UInt64? = nil) {
+        if let matchingRevision, compatibilityNoticeRevision != matchingRevision {
+            return
+        }
         compatibilityNoticeText = nil
     }
 
@@ -574,10 +591,10 @@ public final class AntigravitySessionStore {
             )
         }
         if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
-            compatibilityNoticeText = activeHostCapabilities.userFacingUnsupportedMessage(for: capability)
+            presentCompatibilityNotice(activeHostCapabilities.userFacingUnsupportedMessage(for: capability))
         } else {
             let formatted = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
-            compatibilityNoticeText = "\(fallbackActionLabel) failed: \(formatted)"
+            presentCompatibilityNotice("\(fallbackActionLabel) failed: \(formatted)")
         }
     }
 

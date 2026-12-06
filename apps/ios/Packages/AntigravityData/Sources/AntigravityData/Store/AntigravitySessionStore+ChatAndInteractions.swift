@@ -56,6 +56,7 @@ extension AntigravitySessionStore {
             startVoiceMode()
             return true
         case "/new":
+            composerAttachments.removeAll()
             let targetProj = selectedProjectId.isEmpty
                 ? (projects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })?.id
                     ?? AntigravityCloudDetector.noProjectDisplayName)
@@ -92,14 +93,15 @@ extension AntigravitySessionStore {
         composerAttachments.removeAll { $0.id == chipId }
     }
 
+    @discardableResult
     public func sendCurrentDraft(
         bypassStreamingQueue: Bool = false,
         skipUpgradeWait: Bool = false,
         deliveryStrategyOverride: MessageDeliveryStrategy? = nil
-    ) {
+    ) -> Bool {
         let trimmed = composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let workflowPrefix = composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty || !composerAttachments.isEmpty || !workflowPrefix.isEmpty else { return }
+        guard !trimmed.isEmpty || !composerAttachments.isEmpty || !workflowPrefix.isEmpty else { return false }
 
         let combinedText: String = {
             if workflowPrefix.isEmpty {
@@ -115,18 +117,10 @@ extension AntigravitySessionStore {
         }()
 
         if workflowPrefix.isEmpty {
-            let lowerTrim = trimmed.lowercased()
-            if lowerTrim == "/mode" {
-                composerDraftText = ""
-                if !selectedModelConfig.isOrchestrator {
-                    selectedModelConfig.mode = (selectedModelConfig.mode == .planning) ? .fast : .planning
-                }
-                return
-            }
             if let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
                 composerDraftText = ""
                 _ = executeImmediateSlashClientAction(clientCmd)
-                return
+                return true
             }
         }
 
@@ -143,7 +137,7 @@ extension AntigravitySessionStore {
                 composerWorkflowCommand = nil
                 composerDraftText = ""
                 composerAttachments.removeAll()
-                return
+                return true
             }
             resolvedDeliveryStrategy = .nextInvocation
         } else if !bypassStreamingQueue && isActivelyStreamingMidTurn && deliveryStrategyOverride == .whenIdle {
@@ -153,7 +147,7 @@ extension AntigravitySessionStore {
             composerAttachments.removeAll()
             isAutoScrollPinnedToBottom = true
             userScrollToBottomNonce &+= 1
-            return
+            return true
         } else if resolvedDeliveryStrategy == .whenIdle && bypassStreamingQueue {
             resolvedDeliveryStrategy = .unspecified
         }
@@ -164,11 +158,17 @@ extension AntigravitySessionStore {
         let mentionLabels = composerAttachments.map(\.label)
 
         // Materialize an unsent pending draft conversation (e.g. Automations "Create with Prompt") only on Send.
-        // If the target device is offline in paired live mode, block send cleanly without creating orphan sessions.
+        // If the target device is offline in paired live mode, block send cleanly without wiping user input or creating orphan sessions.
         var materializedDirectly = false
         if let draft = pendingDraftConversation, activeCascadeId.isEmpty {
             guard isPendingDraftTargetHostOnline else {
-                return
+                let targetHostLabel = draft.isCloud
+                    ? "Antigravity Cloud"
+                    : resolvedHostName(forInstanceUuid: draft.originInstanceUuid, fallback: draft.originHostName)
+                stepLoadErrorText = isDeviceNetworkReachable
+                    ? "\(targetHostLabel) is offline. Switch to an online device or wait for it to reconnect."
+                    : "No internet connection. Reconnect to send."
+                return false
             }
             materializedDirectly = true
             pendingDraftConversation = nil
@@ -853,6 +853,7 @@ extension AntigravitySessionStore {
                 }
             }
         }
+        return true
     }
 
     /// Retries the most recent failed live message send for `cascadeId` without duplicating its user bubble
@@ -1060,6 +1061,7 @@ extension AntigravitySessionStore {
     internal func replayPendingOutboxInternal(promotePersistentFailureToRetry: Bool) async {
         let canReachAnyBackend = (isLiveBackendConnected && activeHost.isOnline)
             || (isCloudOnline && !isCloudReauthRequired)
+            || hasAnyOnlineLocalHost
         guard !isReplayingOutbox,
               !isVerificationMode,
               !isNetworkingSuspended,
@@ -1074,12 +1076,15 @@ extension AntigravitySessionStore {
 
         let cfg = selectedModelConfig
         if let engine = kmpEngine {
-            let replayedByKmp = await engine.replayPendingOutbox(
+            let kmpReplay = await engine.replayPendingOutboxWithMigrations(
                 modelId: cfg.modelId,
                 effort: cfg.effort,
                 mode: cfg.mode
             )
-            if replayedByKmp > 0 {
+            for (oldId, newId) in kmpReplay.migratedCascadeIds where !oldId.isEmpty && !newId.isEmpty && oldId != newId {
+                migrateCascadeSession(from: oldId, to: newId)
+            }
+            if kmpReplay.replayedCount > 0 {
                 lastBackendActivityAt = Date()
                 let refreshedExpiry = Date().addingTimeInterval(90)
                 for cid in Array(pendingOptimisticTurnsByCascadeId.keys) {
@@ -1115,6 +1120,7 @@ extension AntigravitySessionStore {
         for entry in pending {
             let stillReachable = (isLiveBackendConnected && activeHost.isOnline)
                 || (isCloudOnline && !isCloudReauthRequired)
+                || hasAnyOnlineLocalHost
             guard !isNetworkingSuspended, isDeviceNetworkReachable, stillReachable else { break }
             guard entry.kind == .userMessage,
                   let messageBody = entry.messageText?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1447,7 +1453,7 @@ extension AntigravitySessionStore {
         if payload == nil,
            targetStep.effectiveRequestedInteraction?.isUnrecognizedWireMember == true,
            (hasPairedBackend || isLiveBackendConnected) {
-            compatibilityNoticeText = "This approval type uses a newer Antigravity Desktop schema. Approve or deny it directly in Antigravity Desktop, then refresh."
+            presentCompatibilityNotice("This approval type uses a newer Antigravity Desktop schema. Approve or deny it directly in Antigravity Desktop, then refresh.")
             return
         }
         lastDispatchedInteraction = payload
@@ -2006,19 +2012,83 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func revertConversationToStep(_ stepIndex: Int) {
+    /// Fetches the affected-file preview for undoing a user message at `userStepIndex`
+    /// (rewinding the trajectory to `userStepIndex - 1`, matching Antigravity Browser).
+    public func fetchRevertPreview(forUserStepIndex userStepIndex: Int) async -> RevertPreviewResult {
+        let cid = activeCascadeId
+        let cachedSteps = stepsByCascadeId[cid] ?? []
+        let targetStepIndex = userStepIndex - 1
+        let summary = summaries.first(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let isCloud = resolveEffectiveCloudRuntime(for: cid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        guard isLive, let clientRef = rpcClient else {
+            return RevertPreviewResult(
+                files: RevertPreviewResult.deriveLocally(from: cachedSteps, targetStepIndex: targetStepIndex),
+                supportsConversationOnly: true,
+                isDerivedLocally: true
+            )
+        }
+        return await clientRef.getRevertPreview(
+            cascadeId: cid,
+            stepIndex: targetStepIndex,
+            cachedSteps: cachedSteps,
+            isCloud: isCloud,
+            instanceUuidOverride: originUuid
+        )
+    }
+
+    /// Undoes a delivered user message (`stepIndex - 1`), restores its prompt text into the composer
+    /// for edit-and-resend, and rolls back cleanly if the host rejects the revert RPC.
+    public func revertUserMessage(
+        _ step: CascadeStep,
+        conversationOnly: Bool = false
+    ) {
+        let targetStepIndex = step.stepIndex - 1
+        let restoredText = step.userInput
+        revertConversationToStep(
+            targetStepIndex,
+            conversationOnly: conversationOnly,
+            restoredDraftText: restoredText
+        )
+    }
+
+    public func revertConversationToStep(
+        _ stepIndex: Int,
+        conversationOnly: Bool = false,
+        restoredDraftText: String? = nil
+    ) {
         guard let previousSteps = stepsByCascadeId[activeCascadeId] else { return }
-        let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: activeCascadeId)
+        let cid = activeCascadeId
+        let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: cid)
         let previousFeedback = stepFeedbackByStepId
-        syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
+        let previousDraft = composerDraftText
+        let summaryIdx = summaries.firstIndex(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let summary = summaryIdx.map { summaries[$0] }
+        let isCloud = resolveEffectiveCloudRuntime(for: cid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let previousSummaryStatus = summary?.status
+        let shouldMarkIdle = previousSummaryStatus == .inProgress || previousSummaryStatus == .pending
+
+        syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
         let removedStepIds = Set(previousSteps.filter { $0.stepIndex > stepIndex }.map(\.id))
         for removedId in removedStepIds {
             stepFeedbackByStepId.removeValue(forKey: removedId)
         }
         var steps = previousSteps
         steps.removeAll { $0.stepIndex > stepIndex }
-        stepsByCascadeId[activeCascadeId] = steps
-        let cid = activeCascadeId
+        stepsByCascadeId[cid] = steps
+        if let restoredDraftText {
+            composerDraftText = restoredDraftText
+        }
+        if shouldMarkIdle, let idx = summaryIdx, summaries.indices.contains(idx) {
+            summaries[idx].status = .done
+        }
+
         let clientRef = rpcClient
         let storeRef = projectionStore
         let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
@@ -2026,7 +2096,13 @@ extension AntigravitySessionStore {
             await storeRef.saveProjectedSteps(steps, for: cid)
             guard let clientRef else { return }
             do {
-                try await clientRef.revertConversationToStep(cascadeId: cid, stepIndex: stepIndex)
+                try await clientRef.revertConversationToStep(
+                    cascadeId: cid,
+                    stepIndex: stepIndex,
+                    conversationOnly: conversationOnly,
+                    isCloud: isCloud,
+                    instanceUuidOverride: originUuid
+                )
                 await self?.refreshHostCapabilitiesFromClient()
             } catch {
                 guard let self, isLive else { return }
@@ -2035,6 +2111,16 @@ extension AntigravitySessionStore {
                 }
                 self.stepFeedbackByStepId = previousFeedback
                 self.stepsByCascadeId[cid] = previousSteps
+                if let restoredDraftText, self.composerDraftText == restoredDraftText {
+                    self.composerDraftText = previousDraft
+                }
+                if shouldMarkIdle,
+                   let prevStatus = previousSummaryStatus,
+                   let idx = self.summaries.firstIndex(where: {
+                       $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+                   }) {
+                    self.summaries[idx].status = prevStatus
+                }
                 await storeRef.saveProjectedSteps(previousSteps, for: cid)
                 await self.handleLiveCapabilityWriteError(
                     error,

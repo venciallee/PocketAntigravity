@@ -231,6 +231,7 @@ extension AntigravityRPCClient {
 
     private static func isStepAnchorMatch(cached: CascadeStep, remote: CascadeStep) -> Bool {
         let typeMatches = cached.type == remote.type
+            || (cached.isGenericToolStep && remote.isGenericToolStep)
             || (cached.type == .unspecified && cached.rawTypeName != nil && cached.rawTypeName == remote.rawTypeName)
         guard typeMatches else { return false }
         let cachedTs = cached.createdAt.timeIntervalSince1970
@@ -4742,6 +4743,15 @@ extension AntigravityRPCClient {
         )
     }
 
+    private static func needsCodeActionWireRepair(_ step: CascadeStep) -> Bool {
+        guard step.type == .codeAction, let ca = step.codeAction else { return false }
+        if !ca.hasResolvedFilePath { return true }
+        return ca.diffPreviewLines.isEmpty
+            && (ca.fileContent?.isEmpty ?? true)
+            && ca.additions == 0
+            && ca.deletions == 0
+    }
+
     private static func hasStepsNeedingWireRepair(
         _ steps: [CascadeStep],
         allowNonCriticalRepair: Bool
@@ -4758,7 +4768,13 @@ extension AntigravityRPCClient {
                 && tailSpan <= 24
                 && step.type == .unspecified
                 && step.rawTypeName != nil
-            if needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair {
+            let needsCodeActionRepair = allowNonCriticalRepair
+                && tailSpan <= 24
+                && needsCodeActionWireRepair(step)
+            if needsInteractionRepair
+                || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16))
+                || needsStepTypeRepair
+                || needsCodeActionRepair {
                 return true
             }
         }
@@ -4797,6 +4813,22 @@ extension AntigravityRPCClient {
                   (current.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
                   !(matched.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
             updated = matched
+        } else if current.type == .codeAction {
+            if let matchedCa = matched.codeAction {
+                let curCa = current.codeAction
+                let improvesPath = (curCa == nil || curCa?.hasResolvedFilePath == false) && matchedCa.hasResolvedFilePath
+                let improvesDiff = ((curCa?.diffPreviewLines.isEmpty ?? true) && !matchedCa.diffPreviewLines.isEmpty)
+                    || ((curCa?.fileContent?.isEmpty ?? true) && !(matchedCa.fileContent?.isEmpty ?? true))
+                    || ((curCa?.additions ?? 0) == 0 && (curCa?.deletions ?? 0) == 0 && (matchedCa.additions > 0 || matchedCa.deletions > 0))
+                let improvesDesc = (curCa == nil || curCa?.hasMeaningfulDescription == false) && matchedCa.hasMeaningfulDescription
+                if improvesPath || improvesDiff || improvesDesc {
+                    updated = matched
+                }
+            } else if matched.type != .unspecified,
+                      matched.type != .codeAction,
+                      current.codeAction?.hasResolvedFilePath != true {
+                updated = matched
+            }
         }
         if let recoveredInteraction = matched.requestedInteraction,
            !recoveredInteraction.isUnrecognizedWireMember,
@@ -4855,12 +4887,20 @@ extension AntigravityRPCClient {
                 && tailSpan <= 24
                 && step.type == .unspecified
                 && step.rawTypeName != nil
-            return needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair
+            let needsCodeActionRepair = allowNonCriticalRepair
+                && tailSpan <= 24
+                && Self.needsCodeActionWireRepair(step)
+            return needsInteractionRepair
+                || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16))
+                || needsStepTypeRepair
+                || needsCodeActionRepair
         }
-        guard !targets.isEmpty else { return steps }
-
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         var repaired = steps
+        if targets.isEmpty {
+            applyLearnedWireStepTypesLocally(to: &repaired, hostKey: hostKey)
+            return repaired
+        }
         var fetchedJsonByStepIndex: [Int: CascadeStep] = [:]
         var networkProbes = 0
 
@@ -4880,7 +4920,7 @@ extension AntigravityRPCClient {
             if !needsInteractionRepair,
                let wireTypeKey,
                let learnedType = learnedWireStepTypeByHost[wireTypeKey],
-               Self.isHousekeepingStepType(learnedType) {
+               (Self.isHousekeepingStepType(learnedType) || learnedType == .generic) {
                 var normalized = current
                 normalized.type = learnedType
                 normalized.rawTypeName = nil
@@ -4962,7 +5002,83 @@ extension AntigravityRPCClient {
                 }
             }
         }
+        applyLearnedWireStepTypesLocally(to: &repaired, hostKey: hostKey)
         return repaired
+    }
+
+    /// On-demand targeted JSON repair for a single step (for example when tapping a historical
+    /// Protobuf-decoded `codeAction` step in `SingleFileDiffSheetView` whose diff lines or file URI
+    /// were outside the automatic tail repair window).
+    public func fetchSingleStepDetailJSON(
+        cascadeId: String,
+        stepIndex: Int,
+        instanceUuidOverride: String? = nil,
+        allowCrossHostFailover: Bool = false
+    ) async -> CascadeStep? {
+        guard !cascadeId.isEmpty, stepIndex >= 0 else { return nil }
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        let cacheKey = "\(hostKey)|\(cascadeId)|\(stepIndex)"
+        if let cached = repairedStepCache[cacheKey], !Self.needsCodeActionWireRepair(cached) {
+            return cached
+        }
+
+        var reqBody: [String: JSONValue] = [
+            "cascadeId": .string(cascadeId),
+            "stepOffset": .int(stepIndex)
+        ]
+        if cascadeId.hasPrefix("v1/") {
+            reqBody["backend"] = .string("BACKEND_TYPE_REMOTE_AICODE")
+        }
+        guard let jsonResp = try? await callUnaryJSON(
+            method: "GetCascadeTrajectorySteps",
+            body: reqBody,
+            instanceUuidOverride: instanceUuidOverride,
+            allowCrossHostFailover: allowCrossHostFailover,
+            timeoutInterval: 4.0
+        ),
+        let rawSteps = jsonResp["steps"]?.arrayValue, !rawSteps.isEmpty else {
+            return nil
+        }
+
+        var target: CascadeStep?
+        var decodedBatch: [CascadeStep] = []
+        for (offset, item) in rawSteps.enumerated() {
+            if let dec = Self.decodeJSONStep(item, cascadeId: cascadeId, fallbackIndex: stepIndex + offset) {
+                decodedBatch.append(dec)
+                if dec.stepIndex == stepIndex {
+                    target = dec
+                }
+            }
+        }
+        for step in decodedBatch.prefix(32) {
+            cacheRepairedStep(step, forKey: "\(hostKey)|\(cascadeId)|\(step.stepIndex)")
+        }
+        return target
+    }
+
+    private func applyLearnedWireStepTypesLocally(to steps: inout [CascadeStep], hostKey: String) {
+        guard !learnedWireStepTypeByHost.isEmpty || !learnedHousekeepingWireKeys.isEmpty else { return }
+        for idx in steps.indices {
+            let current = steps[idx]
+            guard current.type == .unspecified else { continue }
+            if current.isWaitingForUser && current.requestedInteraction?.isUnrecognizedWireMember == true {
+                continue
+            }
+            guard let rawType = current.rawTypeName else { continue }
+            let wireTypeKey = "\(hostKey)|\(rawType)"
+            if let learnedType = learnedWireStepTypeByHost[wireTypeKey],
+               (Self.isHousekeepingStepType(learnedType) || learnedType == .generic) {
+                var normalized = current
+                normalized.type = learnedType
+                normalized.rawTypeName = nil
+                steps[idx] = normalized
+            } else if learnedHousekeepingWireKeys.contains(wireTypeKey) {
+                var normalized = current
+                normalized.type = .checkpoint
+                normalized.rawTypeName = nil
+                steps[idx] = normalized
+            }
+        }
     }
 
 

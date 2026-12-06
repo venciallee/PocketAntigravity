@@ -3,12 +3,33 @@ import AntigravityData
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Synchronizes active `AntigravitySessionStore` agent runs into real iOS Dynamic Island
 /// and Lock Screen Live Activities (`Activity<AntigravityActivityAttributes>`).
+///
+/// Design invariants:
+/// - Counts ONLY non-archived conversations whose backing host/runtime is currently reachable
+///   (`store.isHostOnline(for:)`), preventing offline cached host shards from showing phantom runs.
+/// - Requests a bounded `UIApplication.beginBackgroundTask` grace window when entering background
+///   with active runs so status transitions (running -> waiting / completed) push to Dynamic Island
+///   in real time, then cleanly suspends networking and marks any still-active Live Activity stale
+///   immediately once OS background execution ends (eliminating the 5-minute frozen snapshot gap).
 @MainActor
 public final class LiveActivityCoordinator {
     public static let shared = LiveActivityCoordinator()
+
+    /// Freshness horizon while live background updates are actively running (refreshed every 6-10s).
+    /// Also bounds staleness if iOS terminates the process before `expirationHandler` runs.
+    private static let activeLiveStaleInterval: TimeInterval = 45
+    private static let completedStaleInterval: TimeInterval = 1200
+
+    private struct StaleActivityTarget: Sendable {
+        let id: String
+        let state: AntigravityActivityAttributes.ContentState
+    }
 
     private var activeCascadeId: String? = nil
     private var isAppInForeground: Bool = true
@@ -17,17 +38,32 @@ public final class LiveActivityCoordinator {
     private var runStartTimes: [String: Date] = [:]
     private var lastAlertedWaitingKey: String? = nil
 
+    private var lastActivityOpTask: Task<Void, Never>? = nil
+    private var backgroundSyncTask: Task<Void, Never>? = nil
+    private var isBackgroundLiveSyncActive: Bool = false
+    private var backgroundSuspendCallback: (@MainActor () -> Void)? = nil
+    #if canImport(UIKit) && os(iOS)
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
     private init() {}
 
+    /// True when at least one reachable non-archived task is currently running or awaiting confirmation.
+    public func hasActiveLiveTasks(in store: AntigravitySessionStore) -> Bool {
+        store.hasActiveLiveTasks
+    }
+
     /// Updates whether the app is actively visible in the foreground.
-    /// - Entering foreground (`true`): immediately dismisses the Dynamic Island Live Activity
-    ///   so it never redundantly duplicates the in-app status, and acknowledges completed counts.
-    /// - Leaving foreground (`false`): publishes or updates the Dynamic Island if any tasks
+    /// - Entering foreground (`true`): cancels any background grace loop, immediately dismisses the
+    ///   Dynamic Island Live Activity so it never redundantly duplicates in-app status, and
+    ///   acknowledges completed counts.
+    /// - Leaving foreground (`false`): publishes or updates the Dynamic Island if any reachable tasks
     ///   are waiting for confirmation, running, or completed while away.
     public func setAppForeground(_ isForeground: Bool, store: AntigravitySessionStore) {
         guard !store.isVerificationMode else { return }
         isAppInForeground = isForeground
         if isForeground {
+            stopBackgroundLiveSync(markPaused: false, invokeSuspend: false)
             completedWhileAwayIds.removeAll()
             lastAlertedWaitingKey = nil
             endAllActivities(preserveRunStartTimes: true)
@@ -35,6 +71,130 @@ public final class LiveActivityCoordinator {
         } else {
             sync(with: store)
         }
+    }
+
+    /// Keeps live summary sync briefly alive in the background (via `UIApplication.beginBackgroundTask`)
+    /// ONLY while reachable tasks are actively running or awaiting approval, updating the Dynamic Island
+    /// in real time as tasks finish. As soon as all tasks settle—or when iOS ends the background grant—
+    /// immediately invokes `onSuspendNetworking` and marks any remaining non-completed Live Activity
+    /// stale (`Paused` / `未同步`) so it never freezes on an outdated count.
+    public func beginBackgroundLiveSyncIfNeeded(
+        store: AntigravitySessionStore,
+        onSuspendNetworking: @escaping @MainActor () -> Void
+    ) {
+        guard !store.isVerificationMode else { return }
+        sync(with: store)
+
+        guard !isAppInForeground,
+              hasActiveLiveTasks(in: store),
+              store.isDeviceNetworkReachable else {
+            stopBackgroundLiveSync(markPaused: false, invokeSuspend: false)
+            onSuspendNetworking()
+            if !isAppInForeground && !store.isDeviceNetworkReachable {
+                markActiveActivitiesStaleNow()
+            }
+            return
+        }
+
+        if isBackgroundLiveSyncActive {
+            backgroundSuspendCallback = onSuspendNetworking
+            return
+        }
+
+        #if canImport(UIKit) && os(iOS)
+        backgroundSuspendCallback = onSuspendNetworking
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketAGYLiveActivitySync") {
+            Task { @MainActor in
+                LiveActivityCoordinator.shared.stopBackgroundLiveSync(
+                    markPaused: true,
+                    invokeSuspend: true,
+                    isExpiration: true
+                )
+            }
+        }
+        guard taskId != .invalid else {
+            backgroundSuspendCallback = nil
+            onSuspendNetworking()
+            markActiveActivitiesStaleNow()
+            return
+        }
+        backgroundTaskId = taskId
+        isBackgroundLiveSyncActive = true
+        sync(with: store)
+
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = Task { @MainActor [weak self, weak store] in
+            while !Task.isCancelled {
+                guard let self, let store, !self.isAppInForeground, self.isBackgroundLiveSyncActive else {
+                    break
+                }
+                let pollSeconds: TimeInterval = store.isLowPowerModeEnabled ? 10.0 : 6.0
+                try? await Task.sleep(nanoseconds: UInt64(pollSeconds * 1_000_000_000))
+                guard !Task.isCancelled, !self.isAppInForeground, self.isBackgroundLiveSyncActive else {
+                    break
+                }
+                if !self.hasActiveLiveTasks(in: store) {
+                    break
+                }
+                await store.refreshActiveLiveProgressOnce()
+                guard !Task.isCancelled, !self.isAppInForeground, self.isBackgroundLiveSyncActive else {
+                    break
+                }
+                self.sync(with: store)
+                if !self.hasActiveLiveTasks(in: store) {
+                    break
+                }
+            }
+            if let self, self.isBackgroundLiveSyncActive && !self.isAppInForeground {
+                let stillHasActive = store.map { self.hasActiveLiveTasks(in: $0) } ?? false
+                self.stopBackgroundLiveSync(markPaused: stillHasActive, invokeSuspend: true)
+            }
+        }
+        #else
+        onSuspendNetworking()
+        #endif
+    }
+
+    /// Cancels the background live-sync grace loop, optionally suspending networking and marking
+    /// any remaining non-completed Dynamic Island Live Activity stale immediately.
+    public func stopBackgroundLiveSync(
+        markPaused: Bool,
+        invokeSuspend: Bool,
+        isExpiration: Bool = false,
+        fallbackSuspend: (@MainActor () -> Void)? = nil
+    ) {
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = nil
+        isBackgroundLiveSyncActive = false
+        let suspendCallback = backgroundSuspendCallback
+        backgroundSuspendCallback = nil
+
+        if invokeSuspend {
+            if let suspendCallback {
+                suspendCallback()
+            } else {
+                fallbackSuspend?()
+            }
+        }
+        if markPaused && !isAppInForeground {
+            markActiveActivitiesStaleNow()
+        }
+
+        #if canImport(UIKit) && os(iOS)
+        if backgroundTaskId != .invalid {
+            let idToEnd = backgroundTaskId
+            backgroundTaskId = .invalid
+            if isExpiration || !invokeSuspend {
+                UIApplication.shared.endBackgroundTask(idToEnd)
+            } else {
+                let pendingOp = lastActivityOpTask
+                Task { @MainActor in
+                    await pendingOp?.value
+                    UIApplication.shared.endBackgroundTask(idToEnd)
+                }
+            }
+        }
+        #endif
     }
 
     public func sync(with store: AntigravitySessionStore) {
@@ -49,11 +209,11 @@ public final class LiveActivityCoordinator {
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
-        let nonArchived = store.summaries.filter { !$0.isArchived }
-        let waitingSummaries = nonArchived.filter { $0.status == .waiting || $0.status == .blocked }
-        let runningSummaries = nonArchived.filter { $0.status == .inProgress || $0.status == .pending }
+        let eligible = eligibleSummaries(in: store)
+        let waitingSummaries = eligible.filter { $0.status == .waiting || $0.status == .blocked }
+        let runningSummaries = eligible.filter { $0.status == .inProgress || $0.status == .pending }
 
-        let summaryById = Dictionary(nonArchived.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
+        let summaryById = Dictionary(eligible.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
         let completedSummaries = completedWhileAwayIds.compactMap { summaryById[$0] }
         let completedCount = completedSummaries.count
 
@@ -133,6 +293,16 @@ public final class LiveActivityCoordinator {
             }
         }
 
+        let staleDate: Date = {
+            if !(isRunning || isWaiting) {
+                return Date().addingTimeInterval(Self.completedStaleInterval)
+            }
+            if store.isNetworkingSuspended && !isBackgroundLiveSyncActive {
+                return Date()
+            }
+            return Date().addingTimeInterval(Self.activeLiveStaleInterval)
+        }()
+
         let activeActivities = Activity<AntigravityActivityAttributes>.activities.filter {
             $0.activityState == .active
         }
@@ -144,16 +314,17 @@ public final class LiveActivityCoordinator {
             let existingId = existing.id
             let duplicateIds = activeActivities.dropFirst().map(\.id)
             if !duplicateIds.isEmpty {
-                Task.detached(priority: .utility) {
+                enqueueActivityOperation {
                     await Self.endActivities(ids: duplicateIds)
                 }
             }
             let titleForAlert = alertTitle
             let bodyForAlert = alertBody
-            Task.detached(priority: .utility) {
+            enqueueActivityOperation {
                 await Self.updateActivity(
                     activityId: existingId,
                     contentState: contentState,
+                    staleDate: staleDate,
                     alertTitle: titleForAlert,
                     alertBody: bodyForAlert
                 )
@@ -165,17 +336,18 @@ public final class LiveActivityCoordinator {
         let attributes = AntigravityActivityAttributes(
             cascadeId: cascadeId,
             cascadeTitle: summary.title,
-            hostName: store.activeHost.hostname,
+            hostName: summary.isCloud
+                ? "Antigravity"
+                : store.resolvedHostName(forInstanceUuid: summary.originInstanceUuid, fallback: summary.originHostName),
             workspaceName: AntigravityCloudDetector.displayProjectLabel(summary.projectSlug),
             branchName: summary.branchName.isEmpty ? "main" : summary.branchName
         )
-        let staleInterval: TimeInterval = (isRunning || isWaiting) ? 300 : 1200
         do {
             _ = try Activity.request(
                 attributes: attributes,
                 content: ActivityContent(
                     state: contentState,
-                    staleDate: Date().addingTimeInterval(staleInterval)
+                    staleDate: staleDate
                 ),
                 pushType: nil
             )
@@ -192,7 +364,7 @@ public final class LiveActivityCoordinator {
         #if canImport(ActivityKit) && os(iOS)
         let activityIds = Activity<AntigravityActivityAttributes>.activities.map(\.id)
         if !activityIds.isEmpty {
-            Task.detached(priority: .utility) {
+            enqueueActivityOperation {
                 await Self.endActivities(ids: activityIds)
             }
         }
@@ -209,7 +381,7 @@ public final class LiveActivityCoordinator {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let existingIds = Activity<AntigravityActivityAttributes>.activities.map(\.id)
         if !existingIds.isEmpty {
-            Task.detached(priority: .utility) {
+            enqueueActivityOperation {
                 await Self.endActivities(ids: existingIds)
             }
         }
@@ -252,9 +424,50 @@ public final class LiveActivityCoordinator {
         #endif
     }
 
+    private func eligibleSummaries(in store: AntigravitySessionStore) -> [CascadeSummary] {
+        store.summaries.filter {
+            !$0.isArchived
+                && !store.isUnsentLocalNewConversation($0.cascadeId)
+                && store.isHostOnline(for: $0)
+        }
+    }
+
+    private func markActiveActivitiesStaleNow() {
+        #if canImport(ActivityKit) && os(iOS)
+        let targets: [StaleActivityTarget] = Activity<AntigravityActivityAttributes>.activities.compactMap { activity in
+            guard activity.activityState == .active, activity.content.state.phase != .completed else {
+                return nil
+            }
+            return StaleActivityTarget(id: activity.id, state: activity.content.state)
+        }
+        guard !targets.isEmpty else { return }
+        let now = Date()
+        enqueueActivityOperation {
+            for target in targets {
+                await Self.updateActivity(
+                    activityId: target.id,
+                    contentState: target.state,
+                    staleDate: now,
+                    alertTitle: nil,
+                    alertBody: nil
+                )
+            }
+        }
+        #endif
+    }
+
+    private func enqueueActivityOperation(_ operation: @escaping @Sendable () async -> Void) {
+        let previous = lastActivityOpTask
+        let next = Task.detached(priority: .utility) {
+            await previous?.value
+            await operation()
+        }
+        lastActivityOpTask = next
+    }
+
     private func refreshTrackedActiveTasks(from store: AntigravitySessionStore, recordCompletions: Bool) {
-        let nonArchived = store.summaries.filter { !$0.isArchived }
-        let activeNow = nonArchived.filter {
+        let eligible = eligibleSummaries(in: store)
+        let activeNow = eligible.filter {
             $0.status == .waiting || $0.status == .blocked || $0.status == .inProgress || $0.status == .pending
         }
         let activeNowIds = Set(activeNow.map(\.cascadeId))
@@ -268,7 +481,7 @@ public final class LiveActivityCoordinator {
             }
         }
 
-        let summaryById = Dictionary(nonArchived.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
+        let summaryById = Dictionary(eligible.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
         let finishedIds = trackedActiveCascadeIds.subtracting(activeNowIds)
         for finishedId in finishedIds {
             trackedActiveCascadeIds.remove(finishedId)
@@ -302,6 +515,7 @@ public final class LiveActivityCoordinator {
     private nonisolated static func updateActivity(
         activityId: String,
         contentState: AntigravityActivityAttributes.ContentState,
+        staleDate: Date,
         alertTitle: String?,
         alertBody: String?
     ) async {
@@ -312,7 +526,7 @@ public final class LiveActivityCoordinator {
         }
         let content = ActivityContent(
             state: contentState,
-            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1200 : 300)
+            staleDate: staleDate
         )
         if let alertTitle, let alertBody {
             let alert = AlertConfiguration(

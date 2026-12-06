@@ -21,6 +21,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -35,6 +36,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -3337,12 +3339,12 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsNotSelected()
         composeRule.onNodeWithTag("toast-assistant-feedback-1").assertDoesNotExist()
 
-        // 3c. Tapping Revert presents the hoisted centered confirmation dialog with Cancel & Revert actions
+        // 3c. Tapping Revert presents the hoisted Confirm Undo dialog with file-changes toggle, Cancel & Revert actions
         composeRule.onNodeWithTag("btn-user-revert-0").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dialog-confirm-user-revert").assertIsDisplayed()
-        composeRule.onNodeWithText("Revert conversation to this message?", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Steps after this message will be removed.", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Confirm Undo", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle-revert-files").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-confirm-user-revert").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-cancel-user-revert").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-cancel-user-revert").performClick()
@@ -3377,6 +3379,17 @@ class AndroidInteractiveE2eTest {
             projectSlug = "cloud:venciallee/PocketAntigravity",
             title = "Auto-pinned mobile chat",
             isCloud = true,
+        )
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Auto-pinned mobile chat",
+                ),
+            ),
         )
         assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
 
@@ -5386,7 +5399,798 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc65_addContextLiveWebParityDesktopAndCloudEndToEnd() {
+    fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 200,
+                    type = CortexStepType.GENERIC,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    fallbackSummary = "Kotlin multiplatform coroutine cancellation guide",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 201,
+                    type = CortexStepType.GENERIC,
+                    status = CortexStepStatus.PENDING,
+                    fallbackSummary = "Swift 6 structured concurrency best practices",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 202,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
+                    fallbackSummary = "Cached generic tool query",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 203,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Tool summary ready.",
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Generic tool steps must NEVER render as expanded UnknownForwardStepCard ("Generic")
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-200").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
+        composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
+
+        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+        }
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+        }
+
+        composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc67_topNoticeBannerSitsBelowChatTopBarAndAutoDismissesCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.chatStore.setActiveCascade("cas-rate-limiter", markLoadingIfEmpty = false)
+        // Use live (non-verification) mode so the floating notice toast renders just like production
+        coordinator.isVerificationMode = false
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                noticeAutoDismissMs = 2_000L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Navigate into Chat screen via Home -> Sidebar -> Conversation so the chat top bar is visible
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+
+        // 1. Trigger an action failure notice (e.g., revert HTTP 500)
+        val errorMessage = "Reverting conversation failed: HTTP 500: Unknown Error."
+        composeRule.runOnIdle {
+            coordinator.presentCapabilityNotice(errorMessage)
+        }
+        composeRule.waitForIdle()
+
+        // 2. Banner is displayed cleanly BELOW the chat top navigation bar (never covering title/back button)
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertIsDisplayed()
+        composeRule.onNodeWithText(errorMessage).assertIsDisplayed()
+        val backBounds = composeRule.onNodeWithTag("btn-chat-back").fetchSemanticsNode().boundsInRoot
+        val bannerBounds = composeRule.onNodeWithTag("banner-compatibility-notice").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Notice banner (top=${bannerBounds.top}) must sit below the top navigation bar (back bottom=${backBounds.bottom})",
+            bannerBounds.top >= backBounds.bottom,
+        )
+
+        // 3. Auto-dismisses cleanly after the configured duration without requiring a manual tap
+        composeRule.mainClock.advanceTimeBy(2_500L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertDoesNotExist()
+        assertNull(coordinator.capabilityNotice.value)
+
+        // 4. Manual tap on X dismisses immediately before the timer finishes
+        composeRule.runOnIdle {
+            coordinator.presentCapabilityNotice("Manual dismiss check")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-dismiss-compat-notice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("banner-compatibility-notice").assertDoesNotExist()
+        assertNull(coordinator.capabilityNotice.value)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc65_composerSlashAllClientActionsChainingSkillsAndPendingDraftEndToEnd() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // 1. Home bare `/` floats above branch picker, hides /compact & /new, shows Actions + Skills
+        val branchBoundsBefore = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        val slashBounds = composeRule.onNodeWithTag("composer-slash-popup").fetchSemanticsNode().boundsInRoot
+        val branchBoundsAfter = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Floating / popup (bottom=${slashBounds.bottom}) must sit above home-branch-picker (top=${branchBoundsAfter.top})",
+            slashBounds.bottom <= branchBoundsAfter.top + 4f,
+        )
+        assertTrue(
+            "Typing '/' must not shift home-branch-picker upward",
+            kotlin.math.abs(branchBoundsAfter.top - branchBoundsBefore.top) <= 4f,
+        )
+        composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-compact").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-new").fetchSemanticsNodes().size)
+
+        // 2. Alias matching (`/planning` -> `/plan`), path non-trigger (`fix apps/ios/App`), trailing-space dismissal
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/planning")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("fix apps/ios/App")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan ")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+
+        // 3. Composable chaining hides already-used `/plan` and hides CLIENT_ACTION commands
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan /")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-plan").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-model").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("composer-slash-item-grill-me").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan /grill-me ")
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+
+        // 4. Home client slash actions: `/model` click, `/mode` + Send, `/permissions` click, `/voice` + Send, `/clear` + Send
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/mod")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-item-model").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/mode")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-home-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/perm")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-item-permissions").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("preset-option-default_policy").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/voice")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-home-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-voice-mode").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-end-voice-mode").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-voice-mode").assertDoesNotExist()
+
+        coordinator.workspaceStore.addComposerChip(
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "chip-home-clear",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION,
+                label = "@README.md",
+                targetUri = "file:///Users/dev/app/README.md",
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/clear")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-home-send").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 5. Submit prompt-prefix `/plan /grill-me verify auth` from Home -> navigates into Chat with exact prompt
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan /grill-me verify auth")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-home-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+        assertTrue(
+            coordinator.chatState.value.steps.any {
+                it.type == CortexStepType.USER_INPUT && it.userInput == "/plan /grill-me verify auth"
+            },
+        )
+
+        // 6. Active Chat exposes `/compact` & `/new` (`/clear`), and client actions work via popup & Send
+        coordinator.chatStore.setDraftInputText("/cl")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-new").assertIsDisplayed()
+
+        coordinator.chatStore.setDraftInputText("/mode")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+
+        coordinator.chatStore.setDraftInputText("/permissions")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("preset-option-default_policy").performClick()
+        composeRule.waitForIdle()
+
+        // 7. PendingDraft conversation executes client actions (`/mode` + Send) instead of materializing/sending to LLM
+        val summaryCountBeforeDraft = coordinator.syncState.value.summaries.size
+        coordinator.chatStore.setPendingDraftConversation(
+            draft = dev.antigravity.shared.model.PendingDraftConversation(
+                projectId = "ledger-svc",
+                projectName = "ledger-svc",
+                workspaceUri = "file:///Users/dev/code/ledger-svc",
+                isCloud = false,
+                title = "Draft Chat",
+            ),
+            workflowCommand = null,
+            draftText = "/mode",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        assertEquals(summaryCountBeforeDraft, coordinator.syncState.value.summaries.size)
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+
+        // 8. `/new` in Chat clears attachments and navigates back to Home
+        coordinator.workspaceStore.addComposerChip(
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "chip-chat-clear",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION,
+                label = "@ratelimit.go",
+                targetUri = "file:///Users/dev/code/ledger-svc/ratelimit.go",
+            ),
+        )
+        coordinator.chatStore.setPendingDraftConversation(null)
+        coordinator.chatStore.setActiveCascade("cas-rate-limiter")
+        coordinator.chatStore.setDraftInputText("/new")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-item-new").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc66_composerMentionAllCategoriesBrowseFiltersChipRemovalAndSendEndToEnd() {
+        val searchHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnSearchUnimplemented = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sentPayloads = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty().split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            val reqBodyOut = java.io.ByteArrayOutputStream()
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    reqBodyOut.write(buf, 0, r)
+                                    rem -= r
+                                }
+                            }
+                            val reqBody = reqBodyOut.toString("UTF-8")
+
+                            var statusLine = "HTTP/1.1 200 OK"
+                            val bodyText = when {
+                                path.endsWith("/GetWorkspaceInfos") -> """
+                                    {"workspaceInfos":[{"workspaceUri":"file:///Users/dev/ledger-svc","gitBranch":"main"}]}
+                                """.trimIndent()
+                                path.endsWith("/GetAllCascadeTrajectories") -> """
+                                    {
+                                      "trajectorySummaries": {
+                                        "cas-prev-local": {
+                                          "summary": "Auth Refactor",
+                                          "stepCount": 2,
+                                          "status": "CASCADE_RUN_STATUS_DONE",
+                                          "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/ledger-svc", "gitBranch": "main"}]
+                                        },
+                                        "v1/cloud-conv-1": {
+                                          "summary": "Cloud Pipeline Audit",
+                                          "stepCount": 2,
+                                          "status": "CASCADE_RUN_STATUS_DONE",
+                                          "workspaces": [
+                                            {"workspaceFolderAbsoluteUri": "file:///home/antigravity"},
+                                            {"workspaceFolderAbsoluteUri": "file:///home/antigravity/demo/cloud-repo", "gitBranch": "main"}
+                                          ]
+                                        }
+                                      }
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"},"userStatus":{"name":"Dev User","email":"dev@example.com"}}"""
+                                path.endsWith("/GetAllPlugins") -> {
+                                    statusLine = "HTTP/1.1 404 Not Found"
+                                    """{"code":"unimplemented","message":"not implemented"}"""
+                                }
+                                path.endsWith("/GetCustomizationsCatalog") -> """
+                                    {
+                                      "skills": [
+                                        {"name": "go-testing", "description": "Table-driven Go tests", "scope": "Workspace", "isEnabled": true},
+                                        {"name": "hidden-skill", "description": "Disabled skill", "scope": "Workspace", "isEnabled": false}
+                                      ],
+                                      "rules": [
+                                        {"name": "AGENTS.md", "scope": "Workspace", "preview": "Simple and safe rules", "isActive": true}
+                                      ],
+                                      "plugins": [
+                                        {"id": "plugin-github", "name": "GitHub", "provider": "GitHub", "description": "PRs & Issues", "isInstalled": true, "isEnabled": true}
+                                      ]
+                                    }
+                                """.trimIndent()
+                                path.endsWith("/SearchWorkspaceFiles") -> {
+                                    searchHits.incrementAndGet()
+                                    if (returnSearchUnimplemented.get()) {
+                                        statusLine = "HTTP/1.1 404 Not Found"
+                                        """{"code":"unimplemented","message":"SearchWorkspaceFiles not implemented"}"""
+                                    } else {
+                                        """
+                                        {
+                                          "recentFiles": [
+                                            {"path": "middleware/ratelimit.go", "displayName": "ratelimit.go", "uri": "file:///Users/dev/ledger-svc/middleware/ratelimit.go", "isDirectory": false, "isRecent": true}
+                                          ],
+                                          "files": [
+                                            {"path": "README.md", "displayName": "README.md", "uri": "file:///Users/dev/ledger-svc/README.md", "isDirectory": false, "isRecent": false},
+                                            {"path": "internal/auth/", "displayName": "auth/", "uri": "file:///Users/dev/ledger-svc/internal/auth/", "isDirectory": true, "isRecent": false}
+                                          ]
+                                        }
+                                        """.trimIndent()
+                                    }
+                                }
+                                path.endsWith("/StartCascade") -> """{"cascadeId":"cas-live-mention-e2e"}"""
+                                path.endsWith("/SendUserCascadeMessage") -> {
+                                    sentPayloads.add(reqBody)
+                                    """{"ok":true}"""
+                                }
+                                path.endsWith("/GetCascadeTrajectorySteps") -> """
+                                    {
+                                      "steps": [
+                                        {
+                                          "stepIndex": 0,
+                                          "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                                          "status": "CORTEX_STEP_STATUS_DONE",
+                                          "userInput": {
+                                            "userResponse": "/plan audit auth",
+                                            "items": [
+                                              {"text": "/plan audit auth"},
+                                              {"item": {"file": {"absoluteUri": "file:///Users/dev/ledger-svc/middleware/ratelimit.go", "label": "@ratelimit.go"}}},
+                                              {"item": {"mention": {"kind": "rule_mention", "targetUri": "rule://workspace/AGENTS.md", "label": "@rule:AGENTS.md"}}},
+                                              {"item": {"mention": {"kind": "conversation_mention", "targetUri": "cas-prev-local", "label": "@Auth Refactor"}}}
+                                            ]
+                                          }
+                                        }
+                                      ]
+                                    }
+                                """.trimIndent()
+                                else -> """{}"""
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "$statusLine\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (err: Throwable) {
+                            if (serverRunning.get()) {
+                                serverErrors.add("${err::class.simpleName}:${err.message}")
+                            }
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            kotlinx.coroutines.runBlocking {
+                val handshake = coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
+                coordinator.refreshCustomizations()
+            }
+            assertTrue(
+                "Local project ledger-svc must be synced before Home composer test",
+                coordinator.syncState.value.projects.any { it.id == "ledger-svc" && it.runtime != ProjectRuntimeTarget.CLOUD },
+            )
+            coordinator.workspaceStore.selectProject("ledger-svc")
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Custom enabled skill `/go-testing` is visible in Home `/` menu while disabled `/hidden-skill` is excluded
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/go")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-slash-item-go-testing").assertIsDisplayed()
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/hidden")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+
+            // 2. Email address must NOT trigger `@` popup
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("contact dev@example.com")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertDoesNotExist()
+
+            // 3. Bare `@` on Local Home triggers SearchWorkspaceFiles and shows all 4 browse filter pills + sections
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    searchHits.get() >= 1
+                }
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (err: Throwable) {
+                val projDiag = coordinator.syncState.value.projects.map { "${it.id}:${it.runtime}:${it.workspaceUri}" }
+                val selId = coordinator.workspaceStore.state.value.selectedProjectId
+                val rowCount = composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size
+                val ruleCount = composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().size
+                val bannerCount = composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().size
+                val errorBannerCount = composeRule.onAllNodesWithTag("mention-host-error-banner").fetchSemanticsNodes().size
+                val directProbe = kotlinx.coroutines.runBlocking {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = "",
+                        workspaceUri = "file:///Users/dev/ledger-svc",
+                        isCloudSession = false,
+                    )
+                }
+                val popupTree = runCatching {
+                    composeRule.onNodeWithTag("composer-mention-popup").printToString()
+                }.getOrElse { it.toString() }
+                throw AssertionError(
+                    "Bare '@' mention search failed: searchHits=${searchHits.get()}, rowCount=$rowCount, " +
+                        "ruleCount=$ruleCount, bannerCount=$bannerCount, errorBannerCount=$errorBannerCount, " +
+                        "selectedProjectId=$selId, isVerify=${coordinator.isVerificationMode}, projects=$projDiag, " +
+                        "serverErrors=$serverErrors, directProbe=$directProbe\npopupTree:\n$popupTree",
+                    err,
+                )
+            }
+            composeRule.onNodeWithTag("mention-filter-all").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-rules").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-conversations").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-plugins").assertIsDisplayed()
+
+            // Filter by Rules -> select AGENTS.md -> attaches RULE_MENTION chip
+            composeRule.onNodeWithTag("mention-filter-rules").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.RULE_MENTION && it.label == "@rule:AGENTS.md"
+                },
+            )
+
+            // Attach Plugin (`PLUGIN_MENTION`) and remove its chip cleanly before adding remaining chips
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-plugin:plugin-github").performClick()
+            composeRule.waitForIdle()
+            assertEquals(2, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
+            composeRule.onNodeWithContentDescription("Remove @GitHub").performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
+            // Combine `/plan ` + `@rate` -> selects FILE_MENTION chip and preserves `/plan `
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @rate")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-file:middleware/ratelimit.go").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan ")
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION && it.label == "@ratelimit.go"
+                },
+            )
+
+            // Attach Conversation (`CONVERSATION_MENTION`)
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Auth")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-conv:cas-prev-local").performClick()
+            composeRule.waitForIdle()
+            assertEquals(3, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
+            // 4. Send `/plan audit auth` with 3 remaining typed chips -> verify wire payload
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan audit auth")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-home-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
+            }
+            val firstPayload = sentPayloads.first()
+            assertTrue("/plan audit auth" in firstPayload)
+            assertTrue("ratelimit.go" in firstPayload)
+            assertTrue("rule_mention" in firstPayload)
+            assertTrue("conversation_mention" in firstPayload)
+
+            // 5. Navigate via real Back + Sidebar UI to idle local Chat and send attachment-only message (empty text + `@README.md` chip)
+            fun openConversationViaSidebar(cascadeId: String) {
+                composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("conversation-row-$cascadeId").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("conversation-row-$cascadeId").performClick()
+                composeRule.waitForIdle()
+                assertEquals(cascadeId, coordinator.chatState.value.activeCascadeId)
+            }
+
+            openConversationViaSidebar("cas-prev-local")
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+            coordinator.chatStore.setDraftInputText("@README")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-file:README.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-file:README.md").performClick()
+            composeRule.waitForIdle()
+            assertEquals("", coordinator.chatState.value.draftInputText)
+            val beforeAttachmentOnlySends = sentPayloads.size
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > beforeAttachmentOnlySends }
+            val attachOnlyPayload = sentPayloads.last()
+            assertTrue("Inspect attached context: @README.md" in attachOnlyPayload)
+            assertTrue("README.md" in attachOnlyPayload)
+
+            // 6. Cloud conversation enforces strict Cloud guard on BOTH `/` and `@` (no /browser, no Plugins pill, no host files, 0 SearchWorkspaceFiles RPCs)
+            openConversationViaSidebar("v1/cloud-conv-1")
+            val hitsBeforeCloud = searchHits.get()
+            coordinator.chatStore.setDraftInputText("/")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+            coordinator.chatStore.setDraftInputText("/br")
+            composeRule.waitForIdle()
+            assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-browser").fetchSemanticsNodes().size)
+
+            coordinator.chatStore.setDraftInputText("@")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-rules").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-conversations").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("mention-filter-plugins").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
+            assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
+
+            // 7. Switching back to local conversation clears stale '@' draft, and unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules usable
+            returnSearchUnimplemented.set(true)
+            openConversationViaSidebar("cas-prev-local")
+            assertEquals("", coordinator.chatState.value.draftInputText)
+            coordinator.chatStore.setDraftInputText("@")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-host-unsupported-banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc71_unsentNewConversationDraftIsHiddenFromSidebarDrawerUntilFirstMessageSent() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val existingSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "server-conv-drawer-1",
+            title = "Existing Drawer Session",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            branchName = "main",
+            status = CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(existingSummary),
+        )
+        coordinator.workspaceStore.updateDisplayOptions { it.copy(autoPinOnMessage = true) }
+
+        val draftId = coordinator.createLocalDraftConversation(
+            workspaceUri = "file:///Users/dev/sample-svc",
+            projectSlug = "sample-svc",
+            title = "New Conversation",
+            isCloud = false,
+        )
+        assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                    activeHighlightCascadeId = draftId,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Existing session renders, while unsent empty draft is completely hidden from Projects & Pinned
+        composeRule.onNodeWithText("Existing Drawer Session", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Unsent empty local draft must never render as a conversation row in the sidebar drawer",
+            0,
+            composeRule.onAllNodesWithTag("conversation-row-$draftId").fetchSemanticsNodes().size,
+        )
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertDoesNotExist()
+
+        // 2. Once the first user message step is sent, the conversation immediately appears in the drawer
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Audit drawer visibility",
+                ),
+            ),
+        )
+        composeRule.waitForIdle()
+
+        assertFalse(coordinator.isUnsentLocalNewConversation(draftId))
+        composeRule.onNodeWithTag("conversation-row-$draftId").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc68_addContextLiveWebParityDesktopAndCloudEndToEnd() {
         val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
         val drivePluginEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -5584,7 +6388,7 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Desktop Home: '+' opens Add Context overlay with Web-parity items (incl. Photos, Device Files, Files, Folder, Mentions, Actions, Browser, Drive [Set up])
+            // 1. Desktop Home: '+' opens Add Context overlay with Web-parity items
             composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
@@ -5632,7 +6436,7 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
-            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup (with Google Drive row) -> select Conversation
+            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup -> select Conversation
             composeRule.onNodeWithTag("btn-add-context").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-mentions").performClick()

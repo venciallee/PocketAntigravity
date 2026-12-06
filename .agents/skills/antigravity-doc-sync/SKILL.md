@@ -14,7 +14,7 @@ Use this skill whenever `scripts/sync-antigravity-docs.py` detects a new Google 
    - Cross-check remaining gaps against `shared/core-protocol/`, `apps/ios/Packages/AntigravityData/`, `apps/ios/App/`, and `apps/android/`.
    - Classify each gap strictly:
      - **Tier 1 (Ready PR)**: Model catalog / thinking levels, slash commands, Markdown/UI/theme updates, ESDD parity.
-     - **Tier 2 (Draft PR + Protocol Probe Checklist in PR Body)**: New `LanguageServerService` RPCs or unverified Protobuf field numbers (never fabricate field numbers).
+     - **Tier 2 (Draft PR + Protocol Probe Checklist in PR Body)**: New `LanguageServerService` or `JetskiRemoteAgentProxyService` RPCs or unverified Protobuf field numbers — **never fabricate RPC names or field numbers**. Verify every new RPC method name, service (`LanguageServerService` vs `JetskiRemoteAgentProxyService`), and request/response schema against Antigravity Browser/Desktop descriptors and update `specs/upstream-rpc-catalog.json` before wiring client code.
      - **Tier 3 (RFC Issue Only)**: Heavy native frameworks or backend infrastructure.
 2. **Implement & Preserve Invariants (`AGENTS.md`)**:
    - Ship shared model/protocol/domain changes in `shared/` first and keep iOS (`apps/ios/`) and Android (`apps/android/`) in parity.

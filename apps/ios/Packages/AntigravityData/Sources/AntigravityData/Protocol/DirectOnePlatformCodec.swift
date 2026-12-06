@@ -1321,6 +1321,18 @@ public enum DirectOnePlatformCodec: Sendable {
                 conv.writeStringField(1, uri)
                 conv.writeStringField(2, chip.label)
                 scopeWriter.writeMessageField(23, conv.data)
+            case .ruleMention, .pluginMention, .skill, .action:
+                // Direct Cloud OnePlatform proto has no dedicated rule/plugin scope message;
+                // preserve the typed mention cleanly as an explicit text context item instead of misclassifying it as a file.
+                let tag: String = switch chip.kind {
+                case .ruleMention: "rule"
+                case .pluginMention: "plugin"
+                case .skill: "skill"
+                default: "workflow"
+                }
+                var tw = ProtoWriter()
+                tw.writeStringField(1, "[Attached \(tag): \(chip.label)]")
+                out.append(tw.data)
             default:
                 var file = ProtoWriter()
                 file.writeStringField(5, uri)
@@ -1473,6 +1485,25 @@ public enum DirectOnePlatformCodec: Sendable {
     public static func encodeDeleteConversationRequest(conversationId: String) -> Data {
         var w = ProtoWriter()
         w.writeStringField(1, conversationId)
+        return w.data
+    }
+
+    /// Encodes `google.gca.aicode.v1alpha.RevertCascadeToStepRequest`:
+    /// - field 1 (`string`): `conversation_id`
+    /// - field 2 (`int32`): `step_index` (signed two's-complement varint; `-1` reverts step 0)
+    /// - field 3 (`bool`): `conversation_only`
+    /// - field 4 (`string`): `request_id`
+    public static func encodeRevertCascadeToStepRequest(
+        conversationId: String,
+        stepIndex: Int,
+        conversationOnly: Bool = false,
+        requestId: String = ""
+    ) -> Data {
+        var w = ProtoWriter()
+        w.writeStringField(1, conversationId)
+        w.writeInt32Field(2, stepIndex, writeIfZero: true)
+        w.writeBoolField(3, conversationOnly)
+        w.writeStringField(4, requestId)
         return w.data
     }
 
