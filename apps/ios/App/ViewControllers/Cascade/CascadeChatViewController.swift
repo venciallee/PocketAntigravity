@@ -37,7 +37,6 @@ public struct CascadeChatViewController: View {
     @State private var isSettlingAutoScroll: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
-    @State private var chatViewportHeight: CGFloat = 520
     @State private var chatComposerHeight: CGFloat = 116
     @State private var isChatMentionPopupDismissed: Bool = false
 
@@ -486,10 +485,6 @@ public struct CascadeChatViewController: View {
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext
         let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
-        let popupMaxHeight = min(
-            340,
-            max(120, chatViewportHeight - max(chatComposerHeight, 104) - 24)
-        )
 
         VStack(spacing: 0) {
             chatTopNavigationBar
@@ -505,7 +500,13 @@ public struct CascadeChatViewController: View {
                     .overlay(AntigravityTheme.subtleDivider)
             }
 
-            ZStack(alignment: .bottom) {
+            GeometryReader { chatProxy in
+                let popupMaxHeight = min(
+                    340,
+                    max(120, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
+                )
+
+                ZStack(alignment: .bottom) {
                     VStack(spacing: 0) {
                         ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
@@ -964,15 +965,9 @@ public struct CascadeChatViewController: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { newHeight in
-                    if newHeight > 1, abs(chatViewportHeight - newHeight) > 1 {
-                        chatViewportHeight = newHeight
-                    }
-                }
+                .frame(width: chatProxy.size.width, height: chatProxy.size.height)
                 .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
+            }
         }
         .background(AntigravityTheme.canvasObsidian)
         .onChange(of: chatDraftText) { _, _ in
