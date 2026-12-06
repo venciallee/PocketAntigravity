@@ -818,6 +818,8 @@ public final class AntigravitySessionStore {
 
     @ObservationIgnored internal var syncedStepsMarkerByCascadeId: [String: (stepCount: Int, updatedAt: Date)] = [:]
     @ObservationIgnored internal var pendingOptimisticTurnsByCascadeId: [String: [PendingOptimisticUserTurn]] = [:]
+    @ObservationIgnored internal var lastServerConfirmedStepsByCascadeId: [String: [CascadeStep]] = [:]
+    @ObservationIgnored internal var inFlightOutboxIds: Set<UUID> = []
     @ObservationIgnored internal var kmpDeltaOffsetIgnoredHosts: Set<String> = []
     internal var lastNetworkStatus: NetworkReachabilityStatus? = nil
     internal var isNetworkExpensiveOrConstrained: Bool = false
@@ -901,6 +903,60 @@ public final class AntigravitySessionStore {
                     || $0.status == .blocked
                     || $0.isQueuedInOutbox
             }
+    }
+
+    internal func recordServerConfirmedSteps(cascadeId: String, remoteSteps: [CascadeStep]) {
+        guard !cascadeId.isEmpty, !remoteSteps.isEmpty else { return }
+        let existing = lastServerConfirmedStepsByCascadeId[cascadeId] ?? []
+        let merged: [CascadeStep]
+        if existing.isEmpty {
+            merged = remoteSteps
+        } else if let firstIncomingIdx = remoteSteps.first?.stepIndex,
+                  firstIncomingIdx > 0,
+                  (existing.first?.stepIndex ?? firstIncomingIdx) < firstIncomingIdx {
+            var byIdx: [Int: CascadeStep] = [:]
+            for step in existing where step.stepIndex < firstIncomingIdx {
+                byIdx[step.stepIndex] = step
+            }
+            for step in remoteSteps {
+                byIdx[step.stepIndex] = step
+            }
+            merged = byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+        } else {
+            merged = remoteSteps
+        }
+        lastServerConfirmedStepsByCascadeId[cascadeId] = merged
+    }
+
+    nonisolated internal static func isUserTurnConfirmedInServerSteps(
+        remoteSteps: [CascadeStep],
+        baselineMaxStepIndex: Int?,
+        messageText: String,
+        createdAt: Date? = nil
+    ) -> Bool {
+        guard !remoteSteps.isEmpty else { return false }
+        let normalized = normalizeOptimisticPrompt(messageText)
+        if let baseline = baselineMaxStepIndex, baseline >= 0 {
+            return remoteSteps.contains { step in
+                step.stepIndex > baseline
+                    && step.type == .userInput
+                    && !step.isQueuedInOutbox
+                    && optimisticPromptMatchesRemote(step.userInput, normalizedOptimistic: normalized)
+            }
+        }
+        guard let latestMatchingUser = remoteSteps.last(where: { step in
+            step.type == .userInput
+                && !step.isQueuedInOutbox
+                && optimisticPromptMatchesRemote(step.userInput, normalizedOptimistic: normalized)
+        }) else {
+            return false
+        }
+        if let createdAt,
+           createdAt.timeIntervalSince1970 > 1.0,
+           latestMatchingUser.createdAt.timeIntervalSince1970 > 1.0 {
+            return latestMatchingUser.createdAt.timeIntervalSince1970 >= createdAt.timeIntervalSince1970 - 15.0
+        }
+        return true
     }
 
     /// Preserves locally sent optimistic `USER_INPUT` turns whenever a remote step fetch or initial
@@ -1435,6 +1491,7 @@ public final class AntigravitySessionStore {
         if !incomingSteps.isEmpty {
             self.locallyCreatedEmptyCascadeIds.remove(cid)
             let existing = self.stepsByCascadeId[cid] ?? []
+            recordServerConfirmedSteps(cascadeId: cid, remoteSteps: incomingSteps)
             let rawMergedSteps = Self.mergeIncomingStepsPreservingCachedPrefix(
                 existing: existing,
                 incoming: incomingSteps,

@@ -29,6 +29,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var retryCount: Int
     public var nextRetryAt: Date?
     public var lastErrorMessage: String?
+    public var clientMessageId: String?
+    public var baselineMaxStepIndex: Int?
+    public var hasAttemptedLiveDispatch: Bool
 
     public init(
         id: UUID = UUID(),
@@ -48,7 +51,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         stepIndex: Int? = nil,
         retryCount: Int = 0,
         nextRetryAt: Date? = nil,
-        lastErrorMessage: String? = nil
+        lastErrorMessage: String? = nil,
+        clientMessageId: String? = nil,
+        baselineMaxStepIndex: Int? = nil,
+        hasAttemptedLiveDispatch: Bool = false
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -68,6 +74,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.retryCount = retryCount
         self.nextRetryAt = nextRetryAt
         self.lastErrorMessage = lastErrorMessage
+        self.clientMessageId = clientMessageId
+        self.baselineMaxStepIndex = baselineMaxStepIndex
+        self.hasAttemptedLiveDispatch = hasAttemptedLiveDispatch
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -75,6 +84,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
         case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
         case stepIndex, retryCount, nextRetryAt, lastErrorMessage
+        case clientMessageId, baselineMaxStepIndex, hasAttemptedLiveDispatch
     }
 
     public init(from decoder: Decoder) throws {
@@ -97,6 +107,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
         self.nextRetryAt = try c.decodeIfPresent(Date.self, forKey: .nextRetryAt)
         self.lastErrorMessage = try c.decodeIfPresent(String.self, forKey: .lastErrorMessage)
+        self.clientMessageId = try c.decodeIfPresent(String.self, forKey: .clientMessageId)
+        self.baselineMaxStepIndex = try c.decodeIfPresent(Int.self, forKey: .baselineMaxStepIndex)
+        // Legacy persisted entries lacked this flag; conservatively assume a prior attempt may have
+        // reached the server so replay verifies server steps before re-dispatching.
+        self.hasAttemptedLiveDispatch = try c.decodeIfPresent(Bool.self, forKey: .hasAttemptedLiveDispatch) ?? true
     }
 }
 
@@ -112,6 +127,7 @@ public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
     public let errorMessage: String
     public let attemptCount: Int
     public let failedAt: Date
+    public let clientMessageId: String?
 
     public init(
         cascadeId: String,
@@ -121,7 +137,8 @@ public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
         deliveryStrategy: MessageDeliveryStrategy = .unspecified,
         errorMessage: String = "Failed to send message",
         attemptCount: Int = 0,
-        failedAt: Date = Date()
+        failedAt: Date = Date(),
+        clientMessageId: String? = nil
     ) {
         self.cascadeId = cascadeId
         self.stepIndex = stepIndex
@@ -131,11 +148,12 @@ public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
         self.errorMessage = errorMessage
         self.attemptCount = attemptCount
         self.failedAt = failedAt
+        self.clientMessageId = clientMessageId
     }
 
     private enum CodingKeys: String, CodingKey {
         case cascadeId, stepIndex, message, attachments, deliveryStrategy
-        case errorMessage, attemptCount, failedAt
+        case errorMessage, attemptCount, failedAt, clientMessageId
     }
 
     public init(from decoder: Decoder) throws {
@@ -148,6 +166,7 @@ public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
         self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage) ?? "Failed to send message"
         self.attemptCount = try c.decodeIfPresent(Int.self, forKey: .attemptCount) ?? 0
         self.failedAt = try c.decodeIfPresent(Date.self, forKey: .failedAt) ?? Date()
+        self.clientMessageId = try c.decodeIfPresent(String.self, forKey: .clientMessageId)
     }
 }
 

@@ -327,6 +327,25 @@ public protocol AntigravityKmpEnginePort: Sendable {
         deliveryStrategy: MessageDeliveryStrategy
     ) async throws -> KmpSendMessageResult
 
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy,
+        clientMessageId: String?
+    ) async throws -> KmpSendMessageResult
+
     func resolveWaitingInteraction(
         step: CascadeStep,
         decision: InteractionDecision,
@@ -665,6 +684,44 @@ public extension AntigravityKmpEnginePort {
             instanceUuidOverride: instanceUuidOverride,
             isOptimisticDraft: isOptimisticDraft,
             localProjectId: nil,
+            deliveryStrategy: deliveryStrategy
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy,
+        clientMessageId: String?
+    ) async throws -> KmpSendMessageResult {
+        _ = clientMessageId
+        return try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
             deliveryStrategy: deliveryStrategy
         )
     }

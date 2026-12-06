@@ -3489,6 +3489,7 @@ public class AntigravityCoreCoordinator(
         localProjectId: String? = null,
         deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
         preserveDraftInput: Boolean = false,
+        clientMessageId: String? = null,
     ): SendMessageOutcome {
         if (cascadeId.isNotBlank()) {
             clearNotificationStateForCascade(cascadeId)
@@ -3610,6 +3611,7 @@ public class AntigravityCoreCoordinator(
                 conversationSyncStore.protectSummaryTemporarily(readyCid)
                 startLiveChatStream(readyCid)
             },
+            clientMessageId = clientMessageId,
         )
         applySendMessageOutcome(
             originalCascadeId = cascadeId,

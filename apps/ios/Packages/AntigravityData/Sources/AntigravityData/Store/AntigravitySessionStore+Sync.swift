@@ -2474,6 +2474,7 @@ extension AntigravitySessionStore {
                     let currentCached = self.stepsByCascadeId[cascadeId] ?? []
                     let effectiveRemoteSteps: [CascadeStep] = {
                         guard !remoteSteps.isEmpty else { return [] }
+                        self.recordServerConfirmedSteps(cascadeId: cascadeId, remoteSteps: remoteSteps)
                         let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
                             existing: currentCached,
                             incoming: remoteSteps,

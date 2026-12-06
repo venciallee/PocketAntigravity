@@ -340,6 +340,44 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         localProjectId: String?,
         deliveryStrategy: AntigravityData.MessageDeliveryStrategy
     ) async throws -> AntigravityData.KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
+            deliveryStrategy: deliveryStrategy,
+            clientMessageId: nil
+        )
+    }
+
+    public func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [AntigravityData.ComposerAttachmentChip],
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AntigravityData.AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: AntigravityData.MessageDeliveryStrategy,
+        clientMessageId: String?
+    ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
@@ -363,7 +401,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 isOptimisticDraft: isOptimisticDraft,
                 localProjectId: localProjectId,
                 deliveryStrategy: kmpDelivery,
-                preserveDraftInput: false
+                preserveDraftInput: false,
+                clientMessageId: clientMessageId
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,

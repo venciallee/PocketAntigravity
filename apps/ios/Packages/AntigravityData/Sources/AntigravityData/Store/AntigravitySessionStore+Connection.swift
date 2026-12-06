@@ -1639,6 +1639,8 @@ extension AntigravitySessionStore {
         inFlightPreloadTasksByCascadeId.removeAll()
         syncedStepsMarkerByCascadeId.removeAll()
         pendingOptimisticTurnsByCascadeId.removeAll()
+        lastServerConfirmedStepsByCascadeId.removeAll()
+        inFlightOutboxIds.removeAll()
         displayItemsCacheByCascadeId.removeAll()
         migratedCascadeIdByDraftId.removeAll()
         selectedProjectIsFallback = false
@@ -2434,6 +2436,8 @@ extension AntigravitySessionStore {
         return lower.contains("antigravity cloud timed out")
             || lower.contains("the request timed out")
             || lower.contains("request timeout")
+            || lower.contains("gateway timeout")
+            || lower.contains("timed out")
             || lower.contains("deadline exceeded")
     }
 

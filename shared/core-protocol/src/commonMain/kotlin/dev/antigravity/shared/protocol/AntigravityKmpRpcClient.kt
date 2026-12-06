@@ -3281,10 +3281,15 @@ public class AntigravityKmpRpcClient(
             if (isShortBoundedProbe && !isInstanceUnregistered) throw e
             val isHttp404 = e is AntigravityRpcError.HttpError && e.statusCode == 404
             val isTrajectoryNotFound = ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)
+            val isNonIdempotentWrite = method == "SendUserCascadeMessage" ||
+                method == "StartCascade" ||
+                method == "HandleCascadeUserInteraction"
             val shouldFailover = !isTrajectoryNotFound && (
                 isInstanceUnregistered ||
-                    e !is AntigravityRpcError ||
-                    (e is AntigravityRpcError.HttpError && e.statusCode in setOf(404, 502, 503, 504))
+                    (!isNonIdempotentWrite && (
+                        e !is AntigravityRpcError ||
+                            (e is AntigravityRpcError.HttpError && e.statusCode in setOf(404, 502, 503, 504))
+                        ))
                 )
             if (shouldFailover) {
                 val prevNameForTarget = currentCachedRelayInstances().firstOrNull { it.uuid == initialTargetUuid }?.name
@@ -3365,6 +3370,12 @@ public class AntigravityKmpRpcClient(
                 put("cascadeId", body["cascadeId"] ?: JsonPrimitive(""))
                 (body["backend"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backend", it) }
                 (body["backendType"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { put("backendType", it) }
+                (body["deliveryStrategy"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() && it != "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED" }
+                    ?.let { put("deliveryStrategy", it) }
+                (body["clientMessageId"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { put("clientMessageId", it) }
                 val rawItems = (body["items"] as? JsonArray) ?: buildJsonArray {
                     val fallbackText = (body["userResponse"] as? JsonPrimitive)?.contentOrNull
                     if (!fallbackText.isNullOrEmpty()) add(buildJsonObject { put("text", fallbackText) })
@@ -9597,11 +9608,7 @@ public class AntigravityKmpRpcClient(
             .resolveForRuntime(isRemote = isRemoteCloud)
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
-                "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
-            } else {
-                null
-            }
+            ?: "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + inline media + @file/@folder/@code scope items + model override directly

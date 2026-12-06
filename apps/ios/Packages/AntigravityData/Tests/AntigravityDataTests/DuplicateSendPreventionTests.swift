@@ -1,0 +1,492 @@
+import Foundation
+import XCTest
+@testable import AntigravityData
+
+private final class DuplicateSendMockURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (resp, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+
+    static func readBody(from request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buf, maxLength: buf.count)
+            if read > 0 { data.append(buf, count: read) } else { break }
+        }
+        return data
+    }
+}
+
+private final class SafeTargetRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    func append(_ value: String) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    var snapshot: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+private actor DedupeTestKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "DedupeTestDouble" }
+    nonisolated var hasActiveBackendClient: Bool { true }
+    nonisolated var isSummaryStreamHealthy: Bool { true }
+
+    private(set) var sendCalls: [(cascadeId: String, message: String, clientMessageId: String?)] = []
+    private var firstCallStarted: CheckedContinuation<Void, Never>?
+    private var releaseFirstCall: CheckedContinuation<Void, Never>?
+    private let suspendFirstCall: Bool
+    private var forcedRemoteSteps: [CascadeStep] = []
+
+    init(suspendFirstCall: Bool = false, forcedRemoteSteps: [CascadeStep] = []) {
+        self.suspendFirstCall = suspendFirstCall
+        self.forcedRemoteSteps = forcedRemoteSteps
+    }
+
+    func setForcedRemoteSteps(_ steps: [CascadeStep]) {
+        forcedRemoteSteps = steps
+    }
+
+    func waitForFirstSendToStart() async {
+        if !sendCalls.isEmpty { return }
+        await withCheckedContinuation { cont in
+            firstCallStarted = cont
+        }
+    }
+
+    func finishFirstSend() {
+        releaseFirstCall?.resume()
+        releaseFirstCall = nil
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(
+            latencyMs: 12,
+            workspaces: [],
+            summaries: [
+                CascadeSummary(
+                    cascadeId: "demo-live-cid",
+                    title: "Demo Chat",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    branchName: "main",
+                    status: .inProgress,
+                    stepCount: 5,
+                    currentStepIndex: 5,
+                    totalSteps: 5,
+                    updatedAt: Date(),
+                    relativeTimeLabel: "now",
+                    statusSubtitle: "Running",
+                    isPinned: false,
+                    isArchived: false,
+                    isUnread: false,
+                    modelLabel: "Gemini",
+                    lastMessagePreview: "prev"
+                )
+            ]
+        )
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        try await connectDirectLan(
+            endpointURLString: relayURLString,
+            csrfToken: "",
+            certSHA256: nil,
+            hostName: hostName,
+            isRestoringSavedSession: isRestoringSavedSession
+        )
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 12, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [])
+    }
+
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] {
+        forcedRemoteSteps
+    }
+
+    func preloadSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?, requireRemoteRefresh: Bool) async throws -> [CascadeStep] {
+        forcedRemoteSteps
+    }
+
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String {
+        "demo-live-cid"
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: .unspecified,
+            clientMessageId: nil
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy,
+        clientMessageId: String?
+    ) async throws -> KmpSendMessageResult {
+        let callNumber = sendCalls.count + 1
+        sendCalls.append((cascadeId, message, clientMessageId))
+        if suspendFirstCall && callNumber == 1 {
+            firstCallStarted?.resume()
+            firstCallStarted = nil
+            await withCheckedContinuation { cont in
+                releaseFirstCall = cont
+            }
+        }
+        return KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+}
+
+final class DuplicateSendPreventionTests: XCTestCase {
+
+    func testCloudRelaySanitizerPreservesClientMessageIdAndDeliveryStrategy() async throws {
+        let host = RemoteHostInstance(
+            instanceId: "a1b2c3d4-0001-4000-8000-000000000001-v2",
+            hostname: "demo-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2")!
+        )
+        let client = AntigravityRPCClient(host: host, sessionCookie: "SAPISID=demo")
+        let rawBody: [String: JSONValue] = [
+            "cascadeId": .string("demo-cid-1"),
+            "items": .array([.object(["text": .string("sample follow-up")])]),
+            "deliveryStrategy": .string("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"),
+            "clientMessageId": .string("msg-idemp-swift-1"),
+        ]
+        let sanitized = try await client.sanitizeCloudRelayPayload(method: "SendUserCascadeMessage", body: rawBody)
+        XCTAssertEqual(sanitized["clientMessageId"]?.stringValue, "msg-idemp-swift-1")
+        XCTAssertEqual(sanitized["deliveryStrategy"]?.stringValue, "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION")
+
+        // UNSPECIFIED deliveryStrategy is omitted while clientMessageId is still preserved
+        let unspecifiedBody: [String: JSONValue] = [
+            "cascadeId": .string("demo-cid-1"),
+            "items": .array([.object(["text": .string("plain prompt")])]),
+            "deliveryStrategy": .string("MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED"),
+            "clientMessageId": .string("msg-idemp-swift-2"),
+        ]
+        let sanitizedUnspecified = try await client.sanitizeCloudRelayPayload(method: "SendUserCascadeMessage", body: unspecifiedBody)
+        XCTAssertEqual(sanitizedUnspecified["clientMessageId"]?.stringValue, "msg-idemp-swift-2")
+        XCTAssertNil(sanitizedUnspecified["deliveryStrategy"])
+    }
+
+    @MainActor
+    func testProxyCommand504TimeoutDoesNotQueueIntoOutbox() {
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 504, body: "ProxyCommand/SendUserCascadeMessage timed out"),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 504, body: "504 Gateway Timeout"),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertTrue(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 503, body: "Selected host is offline"),
+                isDeviceNetworkReachable: true
+            )
+        )
+    }
+
+    func testSendUserCascadeMessageDoesNotFailoverToPeerOn504AndAlwaysSendsClientMessageId() async throws {
+        let uuidA = "a1b2c3d4-0001-4000-8000-000000000001-v2"
+        let uuidB = "a1b2c3d4-0002-4000-8000-000000000002-v2"
+        let recorder = SafeTargetRecorder()
+        let innerBodyRecorder = SafeTargetRecorder()
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [DuplicateSendMockURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+
+        DuplicateSendMockURLProtocol.handler = { req in
+            let url = req.url!
+            let path = url.path
+            if path.hasSuffix("/ListInstances") {
+                let json = """
+                [[["\(uuidA)",["demo-host-win1","2.38.0",true],1,[1740000000,0]],["\(uuidB)",["demo-host-win2","2.38.0",true],1,[1740000000,0]]],5]
+                """
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(json.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                let isSendMethod = (url.query ?? "").contains("SendUserCascadeMessage")
+                if !isSendMethod {
+                    let okTuple = """
+                    ["e30=",[["content-type","application/json"]]]
+                    """
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                    return (resp, Data(okTuple.utf8))
+                }
+                let raw = DuplicateSendMockURLProtocol.readBody(from: req)
+                if let outer = try? JSONSerialization.jsonObject(with: raw) as? [Any],
+                   let target = outer.first as? String {
+                    recorder.append(target)
+                    if outer.count > 2,
+                       let b64 = outer[2] as? String,
+                       let decoded = Data(base64Encoded: b64),
+                       let text = String(data: decoded, encoding: .utf8) {
+                        innerBodyRecorder.append(text)
+                    }
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 504, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+                return (resp, Data("Gateway Timeout".utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+        defer { DuplicateSendMockURLProtocol.handler = nil }
+
+        let host = RemoteHostInstance(
+            instanceId: uuidA,
+            hostname: "demo-host-win1",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(uuidA)")!
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=demo_sapisid; SID=demo_sid",
+            relayApiKey: "AIzaSyVERIFY000000000000000000000000000",
+            urlSession: session
+        )
+
+        do {
+            try await client.sendUserCascadeMessage(
+                cascadeId: "demo-cid-no-failover",
+                message: "check single attempt",
+                modelId: "MODEL_PLACEHOLDER_M37"
+            )
+            XCTFail("Expected HTTP 504 error")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 504)
+        }
+
+        XCTAssertEqual(recorder.snapshot, [uuidA], "SendUserCascadeMessage must NOT fail over to peer window on ambiguous 504")
+        XCTAssertEqual(innerBodyRecorder.snapshot.count, 1)
+        XCTAssertTrue(
+            innerBodyRecorder.snapshot[0].contains("\"clientMessageId\""),
+            "Cloud Relay SendUserCascadeMessage must include clientMessageId even for UNSPECIFIED deliveryStrategy"
+        )
+    }
+
+    @MainActor
+    func testIosDualOutboxInFlightGuardPreventsConcurrentDuplicateReplay() async throws {
+        let engine = DedupeTestKmpEngineDouble(suspendFirstCall: true)
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dedupe-inflight-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        store.isDeviceNetworkReachable = true
+
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18787",
+            csrfToken: "csrf-verify",
+            hostName: "demo-mac"
+        )
+        XCTAssertTrue(connected)
+        for _ in 0..<50 where store.isReplayingOutbox {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        store.activeCascadeId = "demo-live-cid"
+        store.activeRoute = .cascadeChat("demo-live-cid")
+        store.composerDraftText = "sample prompt"
+
+        XCTAssertTrue(store.sendCurrentDraft(bypassStreamingQueue: true))
+        await engine.waitForFirstSendToStart()
+
+        // Concurrent replay while first send is still in flight MUST skip the in-flight entry
+        await store.replayPendingOutbox()
+        let callsDuringFlight = await engine.sendCalls
+        XCTAssertEqual(callsDuringFlight.count, 1, "Swift Dual-Outbox must never re-send an in-flight entry")
+        XCTAssertNotNil(callsDuringFlight.first?.clientMessageId, "Send must propagate a stable clientMessageId")
+
+        await engine.finishFirstSend()
+    }
+
+    @MainActor
+    func testPersistedOutboxSkipsReplayWhenServerAlreadyHasDeliveredTurnAndPreservesRepeatedPromptAfterBaseline() async throws {
+        let deliveredStep = CascadeStep(
+            cascadeId: "demo-live-cid",
+            stepIndex: 558,
+            type: .userInput,
+            status: .done,
+            createdAt: Date(),
+            userInput: "already landed prompt"
+        )
+        let engine = DedupeTestKmpEngineDouble(suspendFirstCall: false, forcedRemoteSteps: [deliveredStep])
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dedupe-server-check-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+
+        // 1. Orphaned entry from an interrupted in-flight send that already landed at step 558 (> baseline 557)
+        let orphanedEntry = OutboxEntry(
+            cascadeId: "demo-live-cid",
+            kind: .userMessage,
+            messageText: "already landed prompt",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            isCloud: false,
+            clientMessageId: "msg-stable-558",
+            baselineMaxStepIndex: 557,
+            hasAttemptedLiveDispatch: true
+        )
+        await projection.enqueueOutbox(orphanedEntry)
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        store.isDeviceNetworkReachable = true
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18787",
+            csrfToken: "csrf-verify",
+            hostName: "demo-mac"
+        )
+        XCTAssertTrue(connected)
+        for _ in 0..<50 where store.isReplayingOutbox {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        await store.replayPendingOutbox()
+        let callsAfterConfirmedSkip = await engine.sendCalls
+        XCTAssertEqual(callsAfterConfirmedSkip.count, 0, "Replay must NOT re-send a turn already confirmed on server")
+        let remainingAfterSkip = await projection.loadPendingOutbox()
+        XCTAssertTrue(remainingAfterSkip.isEmpty, "Confirmed outbox entry must be pruned from disk")
+
+        // 2. Repeated identical text sent in a LATER turn (baseline 558) MUST still replay cleanly
+        let secondTurnEntry = OutboxEntry(
+            cascadeId: "demo-live-cid",
+            kind: .userMessage,
+            messageText: "already landed prompt",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            isCloud: false,
+            clientMessageId: "msg-stable-560",
+            baselineMaxStepIndex: 558,
+            hasAttemptedLiveDispatch: true
+        )
+        await projection.enqueueOutbox(secondTurnEntry)
+        await store.replayPendingOutbox()
+
+        let callsAfterLegitRepeat = await engine.sendCalls
+        XCTAssertEqual(callsAfterLegitRepeat.count, 1, "Legitimate repeated prompt after baseline step must still replay")
+        XCTAssertEqual(callsAfterLegitRepeat.first?.clientMessageId, "msg-stable-560")
+    }
+}

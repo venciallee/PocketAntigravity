@@ -51,6 +51,9 @@ public data class DurableOutboxEntry(
     public val mode: CascadeExecutionMode? = null,
     public val isModelAlias: Boolean = false,
     public val knownStepCount: Int = 0,
+    public val clientMessageId: String? = null,
+    public val baselineMaxStepIndex: Int? = null,
+    public val hasAttemptedLiveDispatch: Boolean = false,
 )
 
 /**
