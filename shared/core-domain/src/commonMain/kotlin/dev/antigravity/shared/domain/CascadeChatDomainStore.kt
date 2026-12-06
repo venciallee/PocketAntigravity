@@ -1869,7 +1869,7 @@ public class CascadeChatDomainStore(
                         lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
                     )
                 }
-                return SendMessageOutcome(targetCascadeId, dispatchedLive = true, queuedInOutbox = false)
+                return@coroutineScope SendMessageOutcome(targetCascadeId, dispatchedLive = true, queuedInOutbox = false)
             }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isOffline = if (isCloud && isDeviceNetworkReachable) {
