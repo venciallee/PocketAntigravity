@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -110,6 +111,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -145,6 +147,7 @@ import dev.antigravity.shared.model.ConversationSortField
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
@@ -821,11 +824,44 @@ fun AgentsHomeScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             val stateLabel = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线")
-                                            Text(
-                                                text = "$stateLabel · ${host.version}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (hostOnline) colors.statusDone else colors.statusError,
-                                            )
+                                            val versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, lang)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Text(
+                                                    text = stateLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (hostOnline) colors.statusDone else colors.statusError,
+                                                    maxLines = 1,
+                                                )
+                                                if (versionBadge != null) {
+                                                    Text(
+                                                        text = "·",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.inkMuted,
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Sell,
+                                                            contentDescription = null,
+                                                            tint = colors.inkMuted,
+                                                            modifier = Modifier.size(11.dp),
+                                                        )
+                                                        Text(
+                                                            text = versionBadge,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontFamily = FontFamily.Monospace,
+                                                            ),
+                                                            color = colors.inkSecondary,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     },
                                     leadingIcon = {
@@ -1484,7 +1520,7 @@ fun AgentsHomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (workspaceState.attachedComposerChips.isNotEmpty()) {
                                     ComposerAttachmentsStrip(
@@ -1520,12 +1556,15 @@ fun AgentsHomeScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 42.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(homeEditHighlightBg)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
                                         .focusRequester(homeInputFocusRequester)
                                         .testTag("home-composer-input"),
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 16.sp,
+                                        lineHeight = 22.sp,
                                         color = colors.inkReading,
                                     ),
                                     cursorBrush = SolidColor(colors.accentPeriwinkle),
@@ -1622,54 +1661,61 @@ fun AgentsHomeScreen(
                                         }
                                     },
                                     idleCenterContent = {
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    onOpenModelPicker()
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                                .testTag("btn-model-picker"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        // Wrap model pill inside a non-clickable weighted container so trailing empty
+                                        // space between the model label and permissions icon never triggers model selection.
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.CenterStart,
                                         ) {
-                                            Text(
-                                                text = modelPillParts.name,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (!modelPillParts.effort.isNullOrBlank()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable(enabled = !voiceController.isVoiceSessionUiActive) {
+                                                        keyboardController?.hide()
+                                                        focusManager.clearFocus()
+                                                        onOpenModelPicker()
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                    .testTag("btn-model-picker"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
                                                 Text(
-                                                    text = modelPillParts.effort,
+                                                    text = modelPillParts.name,
                                                     style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Normal,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
                                                     ),
-                                                    color = colors.inkSecondary,
+                                                    color = colors.inkReading,
                                                     maxLines = 1,
-                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (!modelPillParts.effort.isNullOrBlank()) {
+                                                    Text(
+                                                        text = modelPillParts.effort,
+                                                        style = MaterialTheme.typography.labelMedium.copy(
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.Normal,
+                                                        ),
+                                                        color = colors.inkSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = tr("Select model", "选择模型"),
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(15.dp),
                                                 )
                                             }
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Select model", "选择模型"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(15.dp),
-                                            )
                                         }
 
                                         // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield, aligned with iOS & CascadeChatScreen)
                                         Surface(
                                             onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
+                                            enabled = !voiceController.isVoiceSessionUiActive,
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .semantics { stateDescription = activePermissionPreset.rawValue }
@@ -1852,7 +1898,9 @@ private fun GlobalSearchModalSheet(
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
-        val nonArchived = summaries.filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
+        val nonArchived = summaries
+            .distinctBy { it.cascadeId }
+            .filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
         if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
@@ -1944,73 +1992,77 @@ private fun GlobalSearchModalSheet(
                         }
                     }
 
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                text = "$displayProject · ${item.statusSubtitle}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingContent = {
-                            Box(
-                                modifier = Modifier.size(24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when {
-                                    item.status == CortexStepStatus.WAITING -> {
-                                        StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
-                                    }
-                                    item.status == CortexStepStatus.IN_PROGRESS || item.status == CortexStepStatus.PENDING -> {
-                                        StatusDot(color = colors.statusRunning, size = 9.dp, glow = false)
-                                    }
-                                    item.isUnread -> {
-                                        StatusDot(color = colorScheme.primary, size = 9.dp, glow = false)
-                                    }
-                                    else -> {
-                                        Icon(
-                                            imageVector = if (item.isCloud) Icons.Outlined.Cloud else Icons.Rounded.ChatBubbleOutline,
-                                            contentDescription = null,
-                                            tint = colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = "$displayProject · ${item.statusSubtitle}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingContent = {
+                                Box(
+                                    modifier = Modifier.size(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        item.status == CortexStepStatus.WAITING -> {
+                                            StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
+                                        }
+                                        item.status == CortexStepStatus.IN_PROGRESS || item.status == CortexStepStatus.PENDING -> {
+                                            StatusDot(color = colors.statusRunning, size = 9.dp, glow = false)
+                                        }
+                                        item.isUnread -> {
+                                            StatusDot(color = colorScheme.primary, size = 9.dp, glow = false)
+                                        }
+                                        else -> {
+                                            Icon(
+                                                imageVector = if (item.isCloud) Icons.Outlined.Cloud else Icons.Rounded.ChatBubbleOutline,
+                                                contentDescription = null,
+                                                tint = colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        trailingContent = {
-                            Text(
-                                text = AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectConversation(item.cascadeId) }
-                            .testTag("search-result-${item.cascadeId}"),
-                    )
-
-                    if (index < filtered.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp, end = 16.dp),
-                            color = colors.subtleDivider,
+                            },
+                            trailingContent = {
+                                Text(
+                                    text = AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectConversation(item.cascadeId) }
+                                .testTag("search-result-${item.cascadeId}"),
                         )
+
+                        if (index < filtered.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier
+                                    .padding(start = 56.dp, end = 16.dp)
+                                    .testTag("search-result-divider-${item.cascadeId}"),
+                                color = colors.subtleDivider,
+                            )
+                        }
                     }
                 }
             }

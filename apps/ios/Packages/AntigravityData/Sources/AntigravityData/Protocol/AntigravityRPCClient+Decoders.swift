@@ -39,7 +39,9 @@ extension AntigravityRPCClient {
         if upper.contains("EPHEMERAL_MESSAGE")
             || upper.contains("SYSTEM_MESSAGE")
             || upper.contains("SYSTEM_PROMPT")
-            || upper.contains("INTERNAL_MESSAGE") {
+            || upper.contains("INTERNAL_MESSAGE")
+            || upper.contains("UPDATE_FOCUS")
+            || upper.contains("UPDATE_STEPS") {
             return .ephemeralMessage
         }
         if upper.contains("CONVERSATION_HISTORY") { return .conversationHistory }
@@ -69,10 +71,11 @@ extension AntigravityRPCClient {
             "toolSummary", "tool_summary",
             "displayText", "display_text",
             "displayName", "display_name",
-            "proposedCommandLine", "commandLine", "command", "input",
-            "absolutePathUri", "fileUri", "filePath", "targetFileUri", "path", "target",
-            "url", "domain", "question", "title", "reason", "description", "focus",
-            "message", "action", "summary", "query", "toolName", "serverName",
+            "CommandLine", "proposedCommandLine", "commandLine", "command", "input",
+            "absolutePathUri", "fileUri", "filePath", "targetFileUri", "Path", "path", "target",
+            "url", "Url", "domain", "question", "title", "reason", "Description", "description",
+            "message", "action", "summary", "Query", "query", "Prompt", "prompt", "Role", "role",
+            "focus", "toolName", "serverName",
             "fullError", "full_error"
         ]
         for key in preferredKeys {
@@ -80,7 +83,19 @@ extension AntigravityRPCClient {
                 return s.count > 240 ? String(s.prefix(240)) : s
             }
         }
-        let ignoredPrimitiveKeys: Set<String> = ["type", "status", "cascadeId", "stepIndex"]
+        if maxDepth > 0 {
+            for nestedKey in ["args", "arguments", "input", "parameters", "params"] {
+                if let nested = obj[nestedKey], nested.objectValue != nil,
+                   let found = extractReadableSummary(from: nested, maxDepth: maxDepth - 1) {
+                    return found
+                }
+            }
+        }
+        let ignoredPrimitiveKeys: Set<String> = [
+            "type", "status", "cascadeId", "stepIndex", "id", "callId", "toolCallId", "tool_call_id",
+            "WaitMsBeforeAsync", "BypassSandbox", "IsDaemon", "NotificationTimeoutSeconds",
+            "StartLine", "EndLine", "ByteOffset", "Overwrite", "Append"
+        ]
         for key in obj.keys.sorted() where !ignoredPrimitiveKeys.contains(key) {
             if let s = nonEmptyString(obj[key]?.stringValue) {
                 return s.count > 240 ? String(s.prefix(240)) : s
@@ -1034,50 +1049,117 @@ extension AntigravityRPCClient {
         if genericObj != nil && stepType == .unspecified {
             stepType = .generic
         }
-        if searchPayload == nil, let genericObj {
-            let nestedWebSearch = genericObj["searchWeb"]?.objectValue
-                ?? genericObj["search_web"]?.objectValue
-                ?? genericObj["webSearch"]?.objectValue
-                ?? genericObj["web_search"]?.objectValue
-            let nestedSearch = nestedWebSearch
-                ?? genericObj["grepSearch"]?.objectValue
-                ?? genericObj["findByName"]?.objectValue
-            let genericToolName = (
-                nonEmptyString(genericObj["toolName"]?.stringValue)
-                    ?? nonEmptyString(genericObj["tool_name"]?.stringValue)
-                    ?? nonEmptyString(genericObj["name"]?.stringValue)
-                    ?? nonEmptyString(genericObj["tool"]?.stringValue)
-            )?.lowercased()
+        let topLevelUiControl = obj["updateFocus"]?.objectValue
+            ?? obj["update_focus"]?.objectValue
+            ?? obj["updateSteps"]?.objectValue
+            ?? obj["update_steps"]?.objectValue
+        if topLevelUiControl != nil && interaction == nil && stepStatus != .waiting && stepStatus != .blocked {
+            stepType = .ephemeralMessage
+        }
+        if let genericObj, stepType != .ephemeralMessage {
+            let rawToolName = nonEmptyString(genericObj["toolName"]?.stringValue)
+                ?? nonEmptyString(genericObj["tool_name"]?.stringValue)
+                ?? nonEmptyString(genericObj["name"]?.stringValue)
+                ?? nonEmptyString(genericObj["tool"]?.stringValue)
+            let genericToolName = rawToolName.map { raw -> String in
+                let stripped = raw.hasPrefix("default_api:")
+                    ? String(raw.dropFirst("default_api:".count))
+                    : raw
+                return stripped.lowercased()
+            }
             let genericArgs = genericObj["args"]?.objectValue
                 ?? genericObj["arguments"]?.objectValue
                 ?? genericObj["input"]?.objectValue
                 ?? genericObj["parameters"]?.objectValue
                 ?? genericObj["params"]?.objectValue
-            let isSearchTool = nestedSearch != nil || (
-                genericToolName == "search_web"
-                    || genericToolName == "web_search"
-                    || genericToolName == "grep_search"
-                    || genericToolName == "find_by_name"
-                    || genericToolName == "code_search"
-            )
-            if isSearchTool {
-                let src = nestedSearch ?? genericArgs ?? genericObj
-                if let query = nonEmptyString(src["query"]?.stringValue)
-                    ?? nonEmptyString(src["pattern"]?.stringValue)
-                    ?? nonEmptyString(genericObj["query"]?.stringValue)
-                    ?? nonEmptyString(genericObj["summary"]?.stringValue) {
-                    let isWeb = nestedWebSearch != nil
-                        || genericToolName == "search_web"
+            let argSrc = genericArgs ?? genericObj
+            let genericCmdLine = nonEmptyString(argSrc["CommandLine"]?.stringValue)
+                ?? nonEmptyString(argSrc["commandLine"]?.stringValue)
+                ?? nonEmptyString(argSrc["proposedCommandLine"]?.stringValue)
+                ?? nonEmptyString(argSrc["command"]?.stringValue)
+            let genericPath = nonEmptyString(argSrc["Path"]?.stringValue)
+                ?? nonEmptyString(argSrc["path"]?.stringValue)
+                ?? nonEmptyString(argSrc["filePath"]?.stringValue)
+                ?? nonEmptyString(argSrc["fileUri"]?.stringValue)
+            let genericQuery = nonEmptyString(argSrc["query"]?.stringValue)
+                ?? nonEmptyString(argSrc["Query"]?.stringValue)
+                ?? nonEmptyString(argSrc["pattern"]?.stringValue)
+
+            let hasFocusOnly = nonEmptyString(argSrc["focus"]?.stringValue) != nil
+                && genericCmdLine == nil && genericPath == nil && genericQuery == nil
+            let hasStepsChecklist: Bool = {
+                guard let stepsVal = argSrc["steps"],
+                      genericCmdLine == nil && genericPath == nil && genericQuery == nil else {
+                    return false
+                }
+                if let arr = stepsVal.arrayValue {
+                    return arr.isEmpty || arr.contains(where: { item in
+                        guard let itemObj = item.objectValue else { return false }
+                        return itemObj["title"] != nil || itemObj["status"] != nil
+                    })
+                }
+                if let s = stepsVal.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    return s.hasPrefix("[") && (s.contains("\"status\"") || s.contains("\"title\""))
+                }
+                return false
+            }()
+
+            if interaction == nil && stepStatus != .waiting && stepStatus != .blocked
+                && (genericToolName == "update_steps"
+                    || genericToolName == "update_focus"
+                    || genericToolName == "updatesteps"
+                    || genericToolName == "updatefocus"
+                    || hasFocusOnly
+                    || hasStepsChecklist) {
+                stepType = .ephemeralMessage
+            } else if runCmdPayload == nil,
+                      let genericCmdLine,
+                      genericToolName == nil || genericToolName == "run_command" || genericToolName == "shell_exec" {
+                let cwd = nonEmptyString(argSrc["Cwd"]?.stringValue) ?? nonEmptyString(argSrc["cwd"]?.stringValue) ?? "~"
+                runCmdPayload = RunCommandPayload(
+                    commandId: genericObj["commandId"]?.stringValue ?? "cmd-\(stepIndex)",
+                    commandLine: genericCmdLine,
+                    proposedCommandLine: genericCmdLine,
+                    cwd: cwd,
+                    exitCode: genericObj["exitCode"]?.intValue
+                )
+                if stepType == .unspecified || stepType == .generic {
+                    stepType = .runCommand
+                }
+            } else if searchPayload == nil {
+                let nestedWebSearch = genericObj["searchWeb"]?.objectValue
+                    ?? genericObj["search_web"]?.objectValue
+                    ?? genericObj["webSearch"]?.objectValue
+                    ?? genericObj["web_search"]?.objectValue
+                let nestedSearch = nestedWebSearch
+                    ?? genericObj["grepSearch"]?.objectValue
+                    ?? genericObj["findByName"]?.objectValue
+                let isSearchTool = nestedSearch != nil || (
+                    genericToolName == "search_web"
                         || genericToolName == "web_search"
-                    let scope = nonEmptyString(src["domain"]?.stringValue)
-                        ?? nonEmptyString(src["searchPath"]?.stringValue)
-                        ?? nonEmptyString(src["searchDirectory"]?.stringValue)
-                        ?? nonEmptyString(src["searchPathUri"]?.stringValue)
-                        ?? (isWeb ? "web" : ".")
-                    let count = src["results"]?.arrayValue?.count ?? src["matchCount"]?.intValue ?? 0
-                    searchPayload = SearchPayload(query: query, scopeDirectory: scope, matchCount: count)
-                    if stepType == .unspecified || stepType == .generic {
-                        stepType = .search
+                        || genericToolName == "grep_search"
+                        || genericToolName == "find_by_name"
+                        || genericToolName == "code_search"
+                )
+                if isSearchTool {
+                    let src = nestedSearch ?? genericArgs ?? genericObj
+                    if let query = nonEmptyString(src["query"]?.stringValue)
+                        ?? nonEmptyString(src["pattern"]?.stringValue)
+                        ?? nonEmptyString(genericObj["query"]?.stringValue)
+                        ?? nonEmptyString(genericObj["summary"]?.stringValue) {
+                        let isWeb = nestedWebSearch != nil
+                            || genericToolName == "search_web"
+                            || genericToolName == "web_search"
+                        let scope = nonEmptyString(src["domain"]?.stringValue)
+                            ?? nonEmptyString(src["searchPath"]?.stringValue)
+                            ?? nonEmptyString(src["searchDirectory"]?.stringValue)
+                            ?? nonEmptyString(src["searchPathUri"]?.stringValue)
+                            ?? (isWeb ? "web" : ".")
+                        let count = src["results"]?.arrayValue?.count ?? src["matchCount"]?.intValue ?? 0
+                        searchPayload = SearchPayload(query: query, scopeDirectory: scope, matchCount: count)
+                        if stepType == .unspecified || stepType == .generic {
+                            stepType = .search
+                        }
                     }
                 }
             }

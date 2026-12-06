@@ -1149,7 +1149,7 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
-                        } else if let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                        } else if let summary = step.displayToolSummary, !summary.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1166,7 +1166,8 @@ public struct CascadeEvidenceGroupCardView: View {
                                 }
                             }
                             .frame(minHeight: 24)
-                        } else if step.isGenericToolStep && (step.status == .inProgress || step.status == .pending) {
+                        } else if (step.isGenericToolStep || step.isUnrecognizedForwardStep)
+                                    && (step.status == .inProgress || step.status == .pending) {
                             HStack(spacing: 8) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11.5))
@@ -1539,7 +1540,7 @@ public struct CascadeStepCellView: View {
 
             case .generic:
                 if !step.isWaitingForUser,
-                   let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let summary = step.displayToolSummary,
                    !summary.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "wrench.and.screwdriver")
@@ -1559,9 +1560,9 @@ public struct CascadeStepCellView: View {
             default:
                 if step.isErrorMessageStep {
                     ErrorMessageStepCardView(step: step, store: store)
-                } else if step.isGenericToolStep {
+                } else if step.isGenericToolStep || step.isUnrecognizedForwardStep {
                     if !step.isWaitingForUser,
-                       let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let summary = step.displayToolSummary,
                        !summary.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "wrench.and.screwdriver")
@@ -1581,13 +1582,6 @@ public struct CascadeStepCellView: View {
                     AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("step-prose-\(step.stepIndex)")
-                } else if step.isUnrecognizedForwardStep {
-                    UnknownStepFallbackCardView(
-                        stepIndex: step.stepIndex,
-                        rawTypeName: step.rawTypeName,
-                        fallbackSummary: step.fallbackSummary,
-                        status: step.status
-                    )
                 }
             }
 
@@ -1980,64 +1974,5 @@ private struct ErrorMessageStepCardView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
-    }
-}
-
-/// Forward-compatible fallback card rendered when a newer Antigravity Desktop emits a `CortexStepType`
-/// unrecognized by this iOS build, preserving visibility instead of silently dropping the step.
-private struct UnknownStepFallbackCardView: View {
-    let stepIndex: Int
-    let rawTypeName: String?
-    let fallbackSummary: String?
-    let status: CortexStepStatus
-    @Environment(\.appLanguage) private var lang
-
-    private var formattedTypeLabel: String {
-        let raw = (rawTypeName ?? "Unknown Step")
-            .replacingOccurrences(of: "CORTEX_STEP_TYPE_", with: "")
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? lang.t("Newer Desktop Step", "新版桌面端步骤") : raw.capitalized
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                Text(formattedTypeLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineLimit(1)
-                Spacer()
-                Text(status.localizedTitle(for: lang))
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(AntigravityTheme.surfaceBadge, in: Capsule())
-            }
-            if let summary = fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(4)
-            }
-            Text(lang.t(
-                "Synced from a newer Antigravity Desktop version · Update iOS app for full view",
-                "来自更新版本 Antigravity 桌面端的步骤 · 请更新 iOS 客户端以查看完整内容"
-            ))
-                .font(.system(size: 11))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .accessibilityIdentifier("card-unknown-forward-step-\(stepIndex)")
     }
 }

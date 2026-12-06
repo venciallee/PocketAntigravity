@@ -37,6 +37,8 @@ class MainActivity : FragmentActivity() {
     private var activeVerifyScene by mutableStateOf<EsddVerifySceneCase?>(null)
     private var activeShowcaseScene by mutableStateOf<AndroidShowcaseScene?>(null)
     private var darkThemeOverride by mutableStateOf<Boolean?>(null)
+    private var deepLinkCascadeId by mutableStateOf<String?>(null)
+    private var deepLinkNavigationNonce by mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +53,8 @@ class MainActivity : FragmentActivity() {
                 initialVerifyScene = activeVerifyScene,
                 initialShowcaseScene = activeShowcaseScene,
                 darkThemeOverride = darkThemeOverride,
+                deepLinkCascadeId = deepLinkCascadeId,
+                deepLinkNavigationNonce = deepLinkNavigationNonce,
                 onResolvedDarkThemeChanged = { isDark ->
                     val barStyle = if (isDark) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -208,7 +212,17 @@ class MainActivity : FragmentActivity() {
         // 4. Notification or Deep Link targeting a specific Cascade conversation or Pairing URI
         val extraCascadeId = incomingIntent?.getStringExtra(AndroidLiveUpdateBuilder.EXTRA_CASCADE_ID)
         if (!extraCascadeId.isNullOrBlank()) {
-            coordinator.chatStore.setActiveCascade(extraCascadeId)
+            val conn = coordinator.connectionState.value
+            val shouldMarkRefreshing = !coordinator.isVerificationMode &&
+                (conn.hasPairedBackend || conn.isConnected) &&
+                conn.isDeviceNetworkReachable
+            coordinator.chatStore.setActiveCascade(
+                cascadeId = extraCascadeId,
+                markLoadingIfEmpty = shouldMarkRefreshing,
+                markSyncingLatest = shouldMarkRefreshing,
+            )
+            deepLinkCascadeId = extraCascadeId
+            deepLinkNavigationNonce += 1
             return
         }
 
@@ -220,7 +234,17 @@ class MainActivity : FragmentActivity() {
             if (host == "cascade" || host == "c") {
                 val cascadeId = dataUri.lastPathSegment.orEmpty()
                 if (cascadeId.isNotEmpty()) {
-                    coordinator.chatStore.setActiveCascade(cascadeId)
+                    val conn = coordinator.connectionState.value
+                    val shouldMarkRefreshing = !coordinator.isVerificationMode &&
+                        (conn.hasPairedBackend || conn.isConnected) &&
+                        conn.isDeviceNetworkReachable
+                    coordinator.chatStore.setActiveCascade(
+                        cascadeId = cascadeId,
+                        markLoadingIfEmpty = shouldMarkRefreshing,
+                        markSyncingLatest = shouldMarkRefreshing,
+                    )
+                    deepLinkCascadeId = cascadeId
+                    deepLinkNavigationNonce += 1
                 }
             } else if (RemoteHostInstance.isDirectLanPairingUri(dataUri.toString()) ||
                 RemoteHostInstance.parseRemoteControlTarget(dataUri.toString()) != null
