@@ -729,6 +729,11 @@ public struct ChatComposerView: View {
             }
         }
         .onDisappear {
+            if isInputFocused || !isHomeComposer {
+                dismissComposerKeyboard()
+            } else {
+                isInputFocused = false
+            }
             voiceManager.stopRecording()
             voiceEditHandoffTask?.cancel()
             voiceEditHandoffTask = nil
@@ -825,6 +830,12 @@ public struct ChatComposerView: View {
         isInputFocused = false
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                _ = window.endEditing(true)
+            }
+        }
         #endif
     }
 
