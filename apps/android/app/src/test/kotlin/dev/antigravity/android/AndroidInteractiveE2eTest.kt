@@ -3344,9 +3344,9 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Borderless Working indicator replaces old boxed loading card while streaming
+        // 1. Borderless Working… indicator replaces old boxed loading card while streaming
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
-        composeRule.onNodeWithText("Working", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working…", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. Composer shows full inline model + effort (never squished), compact shield icon, and Stop button
         composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()

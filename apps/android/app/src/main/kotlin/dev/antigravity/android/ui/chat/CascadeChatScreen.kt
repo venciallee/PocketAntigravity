@@ -2106,7 +2106,7 @@ fun CascadeChatScreen(
                     if (hasWorkingFooter) {
                         item(key = "chat-inline-working-indicator") {
                             AntigravityWorkingIndicator(
-                                text = tr("Working", "处理中"),
+                                text = tr("Working…", "处理中…"),
                                 animated = !coordinator.isVerificationMode,
                                 modifier = Modifier
                                     .padding(horizontal = 4.dp, vertical = 6.dp)
