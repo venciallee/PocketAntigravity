@@ -4833,7 +4833,12 @@ public class AntigravityKmpRpcClient(
         val offsetIgnored = stateMutex.withLock { hostKey in stepOffsetIgnoredHosts }
         if (offsetIgnored) return null
 
-        val deltaOffset = existingSteps.size - 1
+        val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existingSteps)
+        val deltaOffset = if (earliestNonTerminal >= 0) {
+            minOf(existingSteps.size - 1, earliestNonTerminal)
+        } else {
+            existingSteps.size - 1
+        }
         val deltaSteps = try {
             fetchTrajectoryStepsProtobuf(
                 cascadeId = cascadeId,
@@ -4858,7 +4863,8 @@ public class AntigravityKmpRpcClient(
         val firstDelta = deltaSteps.first()
         val anchorStep = existingSteps[deltaOffset]
         val matchesAnchor = isStepAnchorMatch(anchorStep, firstDelta)
-        val looksLikeFullUnfilteredResponse = deltaSteps.size >= existingSteps.size &&
+        val looksLikeFullUnfilteredResponse = deltaOffset > 0 &&
+            deltaSteps.size >= existingSteps.size &&
             isStepAnchorMatch(existingSteps.first(), firstDelta) &&
             (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.size > knownStepCount + 1))
 
@@ -7912,7 +7918,17 @@ public class AntigravityKmpRpcClient(
         val hasContiguousInitialSteps = initialSteps.size >= 60 &&
             initialSteps.firstOrNull()?.stepIndex == 0 &&
             initialSteps.lastOrNull()?.stepIndex == initialSteps.size - 1
-        val liveTailStartIndex = if (hasContiguousInitialSteps) max(0, initialSteps.size - 16) else null
+        val liveTailStartIndex = if (hasContiguousInitialSteps) {
+            val defaultTailStart = max(0, initialSteps.size - 16)
+            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(initialSteps)
+            when {
+                earliestNonTerminal == 0 -> null
+                earliestNonTerminal in 1 until defaultTailStart -> earliestNonTerminal
+                else -> defaultTailStart
+            }
+        } else {
+            null
+        }
 
         val legacyBackendSequence = mutableListOf<String?>(null)
         if (isRemoteCloud && !isStreamFieldStripped(initialProfile.strippedFieldsByMethod["StreamAgentStateUpdates"].orEmpty(), "backend", "backend")) {

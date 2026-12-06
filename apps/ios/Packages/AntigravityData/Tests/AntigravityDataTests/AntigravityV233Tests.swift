@@ -1738,6 +1738,9 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertFalse(liveStore.isProjectPinned("sample-svc"))
         liveStore.toggleProjectPinnedPersisted("sample-svc")
         XCTAssertTrue(liveStore.isProjectPinned("sample-svc"))
+        XCTAssertFalse(liveStore.isPinnedSectionCollapsed, "Pinned section must default to expanded")
+        liveStore.togglePinnedSectionCollapsedPersisted()
+        XCTAssertTrue(liveStore.isPinnedSectionCollapsed)
         try await Task.sleep(nanoseconds: 120_000_000)
 
         let reloadedStore = AntigravitySessionStore.makeLiveStore(
@@ -1749,6 +1752,9 @@ final class AntigravityV233Tests: XCTestCase {
         )
         await reloadedStore.loadPersistedV233Preferences()
         XCTAssertTrue(reloadedStore.isProjectPinned("sample-svc"))
+        XCTAssertTrue(reloadedStore.isPinnedSectionCollapsed)
+        reloadedStore.togglePinnedSectionCollapsedPersisted()
+        XCTAssertFalse(reloadedStore.isPinnedSectionCollapsed)
 
         // 3. JSON decoder recognizes `annotations.markedAsUnread = true`
         let decodedUnread = try XCTUnwrap(

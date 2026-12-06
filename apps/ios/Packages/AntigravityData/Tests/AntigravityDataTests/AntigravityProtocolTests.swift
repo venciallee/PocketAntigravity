@@ -6820,6 +6820,107 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testExplicitNoProjectSelectionPreservedAcrossReconciliationAndCreatesStandaloneChat() {
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection(""))
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("   "))
+        XCTAssertFalse(AntigravityCloudDetector.isExplicitNoProjectSelection("sample-svc"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection(AntigravityCloudDetector.noProjectDisplayName))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("No Project"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("cloud:Recents"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("outside-of-project"))
+        XCTAssertTrue(AntigravityCloudDetector.isExplicitNoProjectSelection("无项目"))
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        let hostA = RemoteHostInstance(
+            instanceId: "uuid-mac-a",
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-a")!,
+            isOnline: true
+        )
+        let hostB = RemoteHostInstance(
+            instanceId: "uuid-mac-b",
+            hostname: "MacMini-B",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-mac-b")!,
+            isOnline: true
+        )
+        let repoA = ProjectWorkspace(
+            id: "repo-a",
+            name: "repo-a",
+            pathDisplay: "~/code/repo-a",
+            workspaceUri: "file:///Users/dev/code/repo-a",
+            runtime: .macBookPro,
+            hostName: "MacBook-A",
+            activeBranch: "main",
+            originInstanceUuid: "uuid-mac-a"
+        )
+        let repoB = ProjectWorkspace(
+            id: "repo-b",
+            name: "repo-b",
+            pathDisplay: "~/code/repo-b",
+            workspaceUri: "file:///Users/dev/code/repo-b",
+            runtime: .macBookPro,
+            hostName: "MacMini-B",
+            activeBranch: "main",
+            originInstanceUuid: "uuid-mac-b"
+        )
+        let cloudRepo = ProjectWorkspace(
+            id: "cloud:sample-org/web-app",
+            name: "sample-org/web-app",
+            pathDisplay: "Cloud · sample-org/web-app",
+            workspaceUri: "cloud://sample-org/web-app",
+            runtime: .cloud,
+            hostName: "Antigravity Cloud",
+            activeBranch: "main",
+            cloudProjectId: "cloud-web-app"
+        )
+        store.hosts = [hostA, hostB]
+        store.activeHost = hostA
+        store.projects = [repoA, repoB, cloudRepo]
+        store.selectedHostScope = .localHost(id: hostA.instanceId, name: hostA.hostname)
+
+        // 1. Selecting "No Project" normalizes to canonical Recents sentinel, clears workspaceUri, and returns nil selectedProject
+        store.selectProject("No Project")
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertEqual(store.selectedWorkspaceUri, "")
+        XCTAssertNil(store.selectedProject)
+
+        // 2. Host scope reconciliation preserves explicit No Project across local and cloud scopes
+        store.selectedHostScope = .localHost(id: hostB.instanceId, name: hostB.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertEqual(store.selectedWorkspaceUri, "")
+
+        store.selectedProjectId = "cloud:Recents"
+        store.selectedHostScope = .localHost(id: hostA.instanceId, name: hostA.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, AntigravityCloudDetector.noProjectDisplayName)
+
+        // 3. Creating a standalone local conversation from No Project leaves workspaceUri/branch/projectIds empty
+        let localCid = store.createConversationInProject(
+            AntigravityCloudDetector.noProjectDisplayName,
+            title: "Standalone Local Chat",
+            isCloudOverride: false
+        )
+        let localSummary = store.summaries.first(where: { $0.cascadeId == localCid })
+        XCTAssertNotNil(localSummary)
+        XCTAssertEqual(localSummary?.workspaceUri, "")
+        XCTAssertEqual(localSummary?.branchName, "")
+        XCTAssertEqual(localSummary?.isCloud, false)
+        XCTAssertNil(localSummary?.localProjectId)
+        XCTAssertNil(localSummary?.cloudProjectId)
+        XCTAssertEqual(localSummary?.originInstanceUuid, hostA.instanceId)
+
+        // 4. Empty unset selectedProjectId still reconciles to the host's first named project
+        store.selectedProjectId = ""
+        store.selectedHostScope = .localHost(id: hostB.instanceId, name: hostB.hostname)
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, repoB.id)
+        XCTAssertEqual(store.selectedWorkspaceUri, repoB.workspaceUri)
+    }
+
+    @MainActor
     func testUnsentEmptyNewConversationDraftIsHiddenFromProjectionsWatchAndDiscardedOnLeave() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pa-unsent-draft-test-\(UUID().uuidString)", isDirectory: true)

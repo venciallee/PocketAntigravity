@@ -966,11 +966,18 @@ public struct CascadeEvidenceGroupCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let groupId: String
     public let steps: [CascadeStep]
+    public let isTrailingItem: Bool
 
-    public init(store: AntigravitySessionStore, groupId: String, steps: [CascadeStep]) {
+    public init(
+        store: AntigravitySessionStore,
+        groupId: String,
+        steps: [CascadeStep],
+        isTrailingItem: Bool = true
+    ) {
         self.store = store
         self.groupId = groupId
         self.steps = steps
+        self.isTrailingItem = isTrailingItem
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -980,7 +987,9 @@ public struct CascadeEvidenceGroupCardView: View {
     }
 
     private var isActivelyRunning: Bool {
-        (!store.isVerificationMode || store.isLiveBackendConnected)
+        isTrailingItem
+            && store.isCascadeStreaming
+            && (!store.isVerificationMode || store.isLiveBackendConnected)
             && steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
     }
 
@@ -1199,6 +1208,7 @@ public struct CascadeStepCellView: View {
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
     public let isCloudConversation: Bool
+    public let isTrailingItem: Bool
     public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
@@ -1207,12 +1217,14 @@ public struct CascadeStepCellView: View {
         step: CascadeStep,
         isTargetHostOnline: Bool? = nil,
         isCloudConversation: Bool = false,
+        isTrailingItem: Bool = true,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
         self.isCloudConversation = isCloudConversation
+        self.isTrailingItem = isTrailingItem
         self.onRequestRevert = onRequestRevert
     }
 
@@ -1252,7 +1264,9 @@ public struct CascadeStepCellView: View {
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
                 let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
-                let isStreamingThought = stepIsActive
+                let isStreamingThought = isTrailingItem
+                    && store.isCascadeStreaming
+                    && stepIsActive
                     && prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && shouldAnimateLive
 

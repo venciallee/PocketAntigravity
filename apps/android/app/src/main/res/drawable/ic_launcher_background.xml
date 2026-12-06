@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Auto-generated from assets/brand/icon-spec.json by scripts/render-brand-icons.py. Do not edit manually. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -6,7 +7,6 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep Indigo-Obsidian vertical base gradient (#182542 -> #090D18) -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -28,12 +28,11 @@
         </aapt:attr>
     </path>
 
-    <!-- Subtle centered periwinkle radial studio aura -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="51.5"
+                android:centerY="51.41"
                 android:gradientRadius="56"
                 android:type="radial">
                 <item

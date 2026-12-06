@@ -220,9 +220,13 @@ public struct WatchSessionsListView: View {
             return "Tap the mic above to start a task, or open Pocket AGY on iPhone."
         }()
         return VStack(alignment: .leading, spacing: 6) {
-            Text(titleText)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(WatchTheme.inkPrimary)
+            HStack(spacing: 7) {
+                AntigravityBrandVectorBadge(size: 22, cornerRadius: 6)
+                Text(titleText)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(WatchTheme.inkPrimary)
+                    .lineLimit(1)
+            }
             Text(bodyText)
                 .font(.system(size: 12))
                 .foregroundStyle(WatchTheme.inkSecondary)
