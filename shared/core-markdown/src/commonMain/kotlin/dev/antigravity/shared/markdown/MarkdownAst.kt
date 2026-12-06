@@ -1,5 +1,7 @@
 package dev.antigravity.shared.markdown
 
+import dev.antigravity.shared.model.EmbedFileCategory
+import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SemanticIcon
 
 public enum class MarkdownAlertKind(
@@ -39,7 +41,9 @@ public enum class MarkdownEmbedKind(
     IMAGE("Image", SemanticIcon.EMBED_IMAGE),
     SVG("SVG Graphic", SemanticIcon.EMBED_SVG),
     VIDEO("Video", SemanticIcon.EMBED_VIDEO),
+    AUDIO("Audio", SemanticIcon.EMBED_AUDIO),
     PDF("PDF Document", SemanticIcon.EMBED_PDF),
+    DOCUMENT("Office Document", SemanticIcon.EMBED_DOCUMENT),
     MARKDOWN("Document", SemanticIcon.EMBED_MARKDOWN),
     WEB_URL("Web Preview", SemanticIcon.EMBED_WEB_LINK),
     SIDECAR("UI Extension", SemanticIcon.EMBED_SIDECAR),
@@ -48,26 +52,32 @@ public enum class MarkdownEmbedKind(
     public companion object {
         public fun detect(rawSrc: String): MarkdownEmbedKind {
             val lower = rawSrc.trim().lowercase()
-            if (lower.startsWith("sidecar://")) return SIDECAR
-            val pathNoFragment = lower.substringBefore('#')
-            val pathNoQuery = pathNoFragment.substringBefore('?')
-            return when {
-                pathNoQuery.endsWith(".html") || pathNoQuery.endsWith(".htm") -> HTML_WIDGET
-                pathNoQuery.endsWith(".svg") -> SVG
-                pathNoQuery.endsWith(".png") || pathNoQuery.endsWith(".jpg") ||
-                    pathNoQuery.endsWith(".jpeg") || pathNoQuery.endsWith(".webp") ||
-                    pathNoQuery.endsWith(".gif") || pathNoQuery.endsWith(".heic") ||
-                    pathNoQuery.endsWith(".bmp") || pathNoQuery.endsWith(".ico") ||
-                    lower.startsWith("data:image/") -> IMAGE
-                pathNoQuery.endsWith(".mp4") || pathNoQuery.endsWith(".mov") ||
-                    pathNoQuery.endsWith(".webm") || pathNoQuery.endsWith(".m4v") ||
-                    lower.startsWith("data:video/") -> VIDEO
-                pathNoQuery.endsWith(".pdf") || lower.startsWith("data:application/pdf") -> PDF
-                pathNoQuery.endsWith(".md") || pathNoQuery.endsWith(".markdown") -> MARKDOWN
-                lower.startsWith("https://") || lower.startsWith("http://") -> WEB_URL
-                else -> GENERIC
+            when {
+                lower.startsWith("sidecar://") -> return SIDECAR
+                lower.startsWith("data:image/") -> return IMAGE
+                lower.startsWith("data:video/") -> return VIDEO
+                lower.startsWith("data:audio/") -> return AUDIO
+                lower.startsWith("data:application/pdf") -> return PDF
+            }
+            return when (ResolvedEmbedResource.fileCategory(rawSrc)) {
+                EmbedFileCategory.HTML -> HTML_WIDGET
+                EmbedFileCategory.SVG -> SVG
+                EmbedFileCategory.IMAGE -> IMAGE
+                EmbedFileCategory.VIDEO -> VIDEO
+                EmbedFileCategory.AUDIO -> AUDIO
+                EmbedFileCategory.PDF -> PDF
+                EmbedFileCategory.MARKDOWN -> MARKDOWN
+                // Remote Office links keep opening as web pages; host files get the document preview.
+                EmbedFileCategory.DOCUMENT -> if (isWebUrl(lower)) WEB_URL else DOCUMENT
+                EmbedFileCategory.MERMAID,
+                EmbedFileCategory.TEXT,
+                null,
+                -> if (isWebUrl(lower)) WEB_URL else GENERIC
             }
         }
+
+        private fun isWebUrl(lowerSrc: String): Boolean =
+            lowerSrc.startsWith("https://") || lowerSrc.startsWith("http://")
     }
 }
 

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Read-only, per-file grants for "Open with…" on host artifact documents (ArtifactPreviewFileProvider). -->
+        <provider
+            android:name="dev.antigravity.android.core.ui.components.ArtifactPreviewFileProvider"
+            android:authorities="${applicationId}.artifactpreview"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/artifact_preview_paths" />
+        </provider>
+    </application>
+
+</manifest>

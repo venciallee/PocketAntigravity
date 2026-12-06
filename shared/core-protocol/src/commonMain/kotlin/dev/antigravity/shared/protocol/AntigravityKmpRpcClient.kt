@@ -489,6 +489,8 @@ public class AntigravityKmpRpcClient(
     private val wokenInstanceCascadeKeys = mutableSetOf<String>()
     private val pinnedInstanceByCascadeId = linkedMapOf<String, String>()
     private val capabilityProfilesByHost = linkedMapOf<String, HostCapabilityProfile>()
+    @kotlin.concurrent.Volatile
+    private var onStrippedFieldLearned: ((hostKey: String, method: String, field: String) -> Unit)? = null
     private val repairedStepCache = linkedMapOf<String, CascadeStep>()
     private val attemptedRepairStepKeys = linkedSetOf<String>()
     private val learnedWireStepTypeByHost = linkedMapOf<String, CortexStepType>()
@@ -1055,14 +1057,73 @@ public class AntigravityKmpRpcClient(
     public suspend fun allCapabilityProfiles(): Map<String, HostCapabilityProfile> =
         stateMutex.withLock { capabilityProfilesByHost.toMap() }
 
+    /**
+     * Registers an optional callback invoked whenever a host rejects an unknown proto field on a
+     * method so callers can persist learned stripped fields across cold restarts and reconnects.
+     */
+    public fun setOnStrippedFieldLearned(
+        listener: ((hostKey: String, method: String, field: String) -> Unit)?,
+    ) {
+        onStrippedFieldLearned = listener
+    }
+
+    /**
+     * Seeds previously persisted `strippedFieldsByMethod` rules per host key so cold launches
+     * skip sequential HTTP 400 `unknown field` self-healing round-trips on the first send/RPC.
+     */
+    @Throws(Throwable::class)
+    public suspend fun seedStrippedFieldsByHost(
+        strippedByHost: Map<String, Map<String, Set<String>>>,
+    ) {
+        if (strippedByHost.isEmpty()) return
+        stateMutex.withLock {
+            for ((rawHostKey, methodMap) in strippedByHost) {
+                val hostKey = rawHostKey.trim()
+                if (hostKey.isEmpty() || methodMap.isEmpty()) continue
+                var profile = getOrCreateProfileLocked(hostKey)
+                for ((method, fields) in methodMap) {
+                    val trimmedMethod = method.trim()
+                    if (trimmedMethod.isEmpty()) continue
+                    for (field in fields) {
+                        val trimmedField = field.trim()
+                        if (trimmedField.isNotEmpty()) {
+                            profile = profile.recordStrippedField(trimmedField, forMethod = trimmedMethod)
+                        }
+                    }
+                }
+                capabilityProfilesByHost[hostKey] = profile
+            }
+        }
+    }
+
     private suspend fun mutateCapabilityProfile(
         instanceUuidOverride: String? = null,
         transform: (HostCapabilityProfile) -> HostCapabilityProfile,
     ) {
+        var learnedEntries: List<Triple<String, String, String>> = emptyList()
         stateMutex.withLock {
             val key = hostCapabilityKey(instanceUuidOverride)
             val current = getOrCreateProfileLocked(key)
-            capabilityProfilesByHost[key] = transform(current)
+            val updated = transform(current)
+            capabilityProfilesByHost[key] = updated
+            if (onStrippedFieldLearned != null && updated.strippedFieldsByMethod != current.strippedFieldsByMethod) {
+                val diffs = mutableListOf<Triple<String, String, String>>()
+                for ((method, fields) in updated.strippedFieldsByMethod) {
+                    val prevFields = current.strippedFieldsByMethod[method].orEmpty()
+                    for (field in fields) {
+                        if (field !in prevFields) {
+                            diffs.add(Triple(key, method, field))
+                        }
+                    }
+                }
+                learnedEntries = diffs
+            }
+        }
+        val listener = onStrippedFieldLearned
+        if (listener != null && learnedEntries.isNotEmpty()) {
+            for ((hostKey, method, field) in learnedEntries) {
+                runCatching { listener(hostKey, method, field) }
+            }
         }
     }
 
@@ -4382,7 +4443,13 @@ public class AntigravityKmpRpcClient(
             val unwrapped = unwrapConnectFramedPayloadIfNeeded(rawBytes)
             extractProxyProtobufError(unwrapped, respHeaders, "GetCascadeTrajectorySteps")?.let { throw it }
             val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-            if (!repairUnknownSteps) return decoded
+            if (!repairUnknownSteps) {
+                if (decoded.isEmpty()) return decoded
+                val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+                val locallyRepaired = decoded.toMutableList()
+                applyLearnedWireStepTypesLocally(locallyRepaired, hostKey)
+                return locallyRepaired
+            }
             if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
                 onDecodedBeforeRepair(decoded)
             }
@@ -4412,7 +4479,13 @@ public class AntigravityKmpRpcClient(
         }
         val unwrapped = unwrapConnectFramedPayloadIfNeeded(data)
         val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-        if (!repairUnknownSteps) return decoded
+        if (!repairUnknownSteps) {
+            if (decoded.isEmpty()) return decoded
+            val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+            val locallyRepaired = decoded.toMutableList()
+            applyLearnedWireStepTypesLocally(locallyRepaired, hostKey)
+            return locallyRepaired
+        }
         if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
             onDecodedBeforeRepair(decoded)
         }
@@ -7328,12 +7401,15 @@ public class AntigravityKmpRpcClient(
             val hostKey = stateMutex.withLock { hostCapabilityKey(targetUuid) }
             val offsetIgnored = stateMutex.withLock { hostKey in stepOffsetIgnoredHosts }
             var tailFastPainted = false
+            var tailHitTrajectoryNotFound = false
+            var tailHitTimeout = false
 
-            // Two-phase tail-first fast paint for long uncached conversations:
-            // Cloud Relay starts tail-first earlier (>= 50 steps, 32-step tail) to avoid unary ProxyCommand timeouts;
-            // Direct LAN keeps >= 80 steps with 48-step tail.
-            val tailMinSteps = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 50 else 80
-            val tailWindow = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 32 else 48
+            // Two-phase tail-first fast paint for uncached conversations:
+            // Cloud Relay starts tail-first earlier (>= 30 steps, 24-step tail) so medium-length
+            // conversations with screenshots or large tool outputs paint immediately without
+            // waiting on full 0..N unary ProxyCommand downloads; Direct LAN keeps >= 80 steps.
+            val tailMinSteps = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 30 else 80
+            val tailWindow = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 24 else 48
             if (onPartialSteps != null && existingStepsCount == 0 && knownStepCount >= tailMinSteps && !offsetIgnored) {
                 val tailOffset = max(0, knownStepCount - tailWindow)
                 val tailStartMs = currentTimeMillis()
@@ -7388,54 +7464,66 @@ public class AntigravityKmpRpcClient(
                 } catch (e: Throwable) {
                     if (isBinaryProtobufUnsupportedError(e)) {
                         recordBinaryProtobufStepsUnsupported(targetUuid)
+                    } else if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                        // Do not silently swallow 404 on tail fetch and repeat a doomed 0..N fetch
+                        // against the same window; jump straight to LoadTrajectory wake / peer failover.
+                        lastError = e
+                        tailHitTrajectoryNotFound = true
+                    } else if (isTransportTimeoutError(e)) {
+                        // If a small tail slice already timed out, skip the even larger 0..N unary
+                        // fetch and fall straight through to compact StreamAgentStateUpdates.
+                        lastError = e
+                        tailHitTimeout = true
                     }
-                    // Fall through cleanly to normal full fetch + wake path below.
+                    // Fall through cleanly to wake / stream / fallback path below.
                 }
             }
 
             if (!isBinaryProtobufStepsUnsupported(targetUuid)) {
-                var shouldWakeAndRetryProto = false
+                var shouldWakeAndRetryProto = tailHitTrajectoryNotFound
                 val p1StartMs = currentTimeMillis()
-                try {
-                    val protoSteps = fetchTrajectoryStepsProtobuf(
-                        cascadeId = cascadeId,
-                        startIndex = 0,
-                        endIndex = knownStepCount,
-                        instanceUuidOverride = targetUuid,
-                        allowCrossHostFailover = false,
-                        allowNonCriticalRepair = allowNonCriticalRepair,
-                        onDecodedBeforeRepair = onPartialSteps,
-                    )
-                    if (protoSteps.isNotEmpty()) {
-                        stateMutex.withLock { wokenInstanceCascadeKeys.add(wakeKey) }
+                if (!tailHitTrajectoryNotFound && !tailHitTimeout) {
+                    try {
+                        val protoSteps = fetchTrajectoryStepsProtobuf(
+                            cascadeId = cascadeId,
+                            startIndex = 0,
+                            endIndex = knownStepCount,
+                            instanceUuidOverride = targetUuid,
+                            allowCrossHostFailover = false,
+                            allowNonCriticalRepair = allowNonCriticalRepair,
+                            onDecodedBeforeRepair = onPartialSteps,
+                        )
+                        if (protoSteps.isNotEmpty()) {
+                            stateMutex.withLock { wokenInstanceCascadeKeys.add(wakeKey) }
+                            if (!isBackgroundPreload) {
+                                logStepSyncDiag(
+                                    "StepSync Path1(proto) OK cid=$cidTag target=$targetTag steps=${protoSteps.size} t=${currentTimeMillis() - p1StartMs}ms"
+                                )
+                            }
+                            return SingleInstanceFetchOutcome(protoSteps)
+                        }
+                        if (!tailFastPainted) {
+                            val alreadyWoken = stateMutex.withLock { wakeKey in wokenInstanceCascadeKeys }
+                            shouldWakeAndRetryProto = knownStepCount > 0 || !alreadyWoken
+                        }
+                    } catch (e: AntigravityRpcError.Unauthorized) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (isBinaryProtobufUnsupportedError(e)) {
+                            recordBinaryProtobufStepsUnsupported(targetUuid)
+                        } else {
+                            lastError = e
+                            if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                                shouldWakeAndRetryProto = true
+                            }
+                        }
                         if (!isBackgroundPreload) {
                             logStepSyncDiag(
-                                "StepSync Path1(proto) OK cid=$cidTag target=$targetTag steps=${protoSteps.size} t=${currentTimeMillis() - p1StartMs}ms"
+                                "StepSync Path1(proto) fail cid=$cidTag target=$targetTag err=${e.message?.take(120)} t=${currentTimeMillis() - p1StartMs}ms"
                             )
                         }
-                        return SingleInstanceFetchOutcome(protoSteps)
-                    }
-                    if (!tailFastPainted) {
-                        val alreadyWoken = stateMutex.withLock { wakeKey in wokenInstanceCascadeKeys }
-                        shouldWakeAndRetryProto = knownStepCount > 0 || !alreadyWoken
-                    }
-                } catch (e: AntigravityRpcError.Unauthorized) {
-                    throw e
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    if (isBinaryProtobufUnsupportedError(e)) {
-                        recordBinaryProtobufStepsUnsupported(targetUuid)
-                    } else {
-                        lastError = e
-                        if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
-                            shouldWakeAndRetryProto = true
-                        }
-                    }
-                    if (!isBackgroundPreload) {
-                        logStepSyncDiag(
-                            "StepSync Path1(proto) fail cid=$cidTag target=$targetTag err=${e.message?.take(120)} t=${currentTimeMillis() - p1StartMs}ms"
-                        )
                     }
                 }
 
@@ -9615,6 +9703,7 @@ public class AntigravityKmpRpcClient(
                     throw e
                 }
                 // Wake dormant disk/remote trajectory into language_server memory before retrying SendUserCascadeMessage.
+                var wakeConfirmedNotFound = false
                 try {
                     loadTrajectory(
                         cascadeId = cascadeId,
@@ -9626,12 +9715,17 @@ public class AntigravityKmpRpcClient(
                     throw wakeErr
                 } catch (wakeErr: CancellationException) {
                     throw wakeErr
-                } catch (_: Throwable) {
-                    // Best-effort wake; still retry SendUserCascadeMessage (and Cloud backend variants below).
+                } catch (wakeErr: Throwable) {
+                    if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(wakeErr)) {
+                        wakeConfirmedNotFound = true
+                    }
+                    // Best-effort wake; still retry SendUserCascadeMessage (and Cloud backend variants below)
+                    // unless LoadTrajectory confirmed 404 on a local window.
                 }
 
                 var retryError: Throwable? = null
-                if (!(isRemoteCloud && hasInlineMedia)) {
+                val skipDoomedLocalRetry = !isRemoteCloud && wakeConfirmedNotFound
+                if (!(isRemoteCloud && hasInlineMedia) && !skipDoomedLocalRetry) {
                     try {
                         callUnaryJson(
                             method = "SendUserCascadeMessage",
@@ -10538,16 +10632,9 @@ public class AntigravityKmpRpcClient(
             lower.contains("svg") ||
             lower.contains("json") ||
             lower.contains("javascript") ||
-            lower.contains("xml")
-    }
-
-    private fun maxEmbedFileBytes(mime: String): Int {
-        val lower = mime.lowercase()
-        return if (lower.startsWith("video/") || lower.contains("pdf") || lower.startsWith("image/")) {
-            16 * 1024 * 1024
-        } else {
-            4 * 1024 * 1024
-        }
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            lower.endsWith("/xml") ||
+            lower.endsWith("+xml")
     }
 
     private fun buildResolvedEmbedResource(
@@ -10557,7 +10644,7 @@ public class AntigravityKmpRpcClient(
         bytes: ByteArray,
         source: EmbedResourceSource,
     ): ResolvedEmbedResource {
-        val text = if (isTextualEmbedMime(mime)) bytes.decodeToString() else null
+        val text = if (isTextualEmbedMime(mime)) ResolvedEmbedResource.decodePreviewTextOrNull(bytes) else null
         return ResolvedEmbedResource(
             uri = uri,
             normalizedPath = normalizedTarget,
@@ -10691,7 +10778,7 @@ public class AntigravityKmpRpcClient(
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
         val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
         val mime = ResolvedEmbedResource.inferredMimeType(uri)
-        val maxBytes = maxEmbedFileBytes(mime)
+        val maxBytes = ResolvedEmbedResource.maxPreviewBytes(uri)
         val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
             cascadeId.isNotEmpty() &&
             isKnownCloudCascade(cascadeId, isCloud = false)

@@ -16,6 +16,7 @@ import dev.antigravity.shared.model.CustomizationsCatalog
 import dev.antigravity.shared.model.DiffCompareMode
 import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.DiffLineComment
+import dev.antigravity.shared.model.EmbedFileCategory
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.GitCommitDraft
@@ -1103,15 +1104,13 @@ internal object V233RpcPayloadCodec {
         }
         val lower = path.lowercase()
         val ext = pathExtension(path).lowercase()
+        val category = ResolvedEmbedResource.fileCategory(path)
         return when {
-            lower.endsWith(".pdf") -> ArtifactKind.PDF_DOCUMENT to null
+            category == EmbedFileCategory.PDF -> ArtifactKind.PDF_DOCUMENT to null
             lower.endsWith(".ipynb") -> ArtifactKind.JUPYTER_NOTEBOOK to null
-            lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
-                lower.endsWith(".bmp") -> ArtifactKind.IMAGE_ASSET to null
-            lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ||
-                lower.endsWith(".m4v") -> ArtifactKind.VIDEO_ASSET to null
-            lower.endsWith(".html") || lower.endsWith(".htm") -> ArtifactKind.GENERATIVE_UI_HTML to null
+            category == EmbedFileCategory.IMAGE -> ArtifactKind.IMAGE_ASSET to null
+            category == EmbedFileCategory.VIDEO -> ArtifactKind.VIDEO_ASSET to null
+            category == EmbedFileCategory.HTML -> ArtifactKind.GENERATIVE_UI_HTML to null
             lower.endsWith(".url.json") -> ArtifactKind.URL_BOOKMARK to null
             lower.contains("walkthrough") && (ext.isEmpty() || ext == "md" || ext == "markdown" || ext == "txt") ->
                 ArtifactKind.WALKTHROUGH to null
@@ -1135,7 +1134,7 @@ internal object V233RpcPayloadCodec {
         return if (encoding == "base64") {
             val bytes = CloudRelayJspbCodec.decodeBase64Flexible(rawContent) ?: return null
             val text = if (mime.lowercase().startsWith("text/") || mime.lowercase().contains("svg")) {
-                bytes.decodeToString()
+                ResolvedEmbedResource.decodePreviewTextOrNull(bytes)
             } else {
                 null
             }

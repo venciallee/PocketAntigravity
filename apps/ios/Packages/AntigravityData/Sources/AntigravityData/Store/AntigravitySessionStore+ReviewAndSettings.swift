@@ -8,27 +8,31 @@ extension AntigravitySessionStore {
         for step in steps {
             if let ca = step.codeAction, let content = ca.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(ca.targetFileUri)
-                let res = ResolvedEmbedResource(
-                    uri: ca.targetFileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: ca.targetFileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: ca.targetFileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
             if let vf = step.viewFile, let content = vf.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(vf.fileUri)
-                let res = ResolvedEmbedResource(
-                    uri: vf.fileUri,
-                    normalizedPath: norm,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
-                    textContent: content,
-                    binaryData: Data(content.utf8),
-                    source: .trajectoryStep
-                )
-                storeResolvedEmbedInCache(res)
+                if resolvedEmbedCache[norm]?.textContent != content {
+                    let res = ResolvedEmbedResource(
+                        uri: vf.fileUri,
+                        normalizedPath: norm,
+                        mimeType: ResolvedEmbedResource.inferredMimeType(for: vf.fileUri),
+                        textContent: content,
+                        binaryData: Data(content.utf8),
+                        source: .trajectoryStep
+                    )
+                    storeResolvedEmbedInCache(res)
+                }
             }
         }
     }
@@ -970,6 +974,9 @@ extension AntigravitySessionStore {
         if !isVerificationMode {
             preferencesStore.set(language.rawValue, forKey: Self.appLanguageDefaultsKey)
             saveAppearancePreferences()
+            Task.detached(priority: .utility) {
+                SharedAppGroupLanguageStore.save(language)
+            }
         }
     }
 
@@ -978,8 +985,12 @@ extension AntigravitySessionStore {
         preferencesStore.set(snapshot.appearanceMode.rawValue, forKey: Self.appearanceModeDefaultsKey)
         preferencesStore.set(snapshot.language.rawValue, forKey: Self.appLanguageDefaultsKey)
         let storeRef = projectionStore
+        let isVerify = isVerificationMode
         Task {
             await storeRef.saveAppearancePreferences(snapshot)
+            if !isVerify {
+                SharedAppGroupLanguageStore.save(snapshot.language)
+            }
         }
     }
 
@@ -1009,6 +1020,12 @@ extension AntigravitySessionStore {
                 preferencesStore.set(localPermissionPreset.rawValue, forKey: Self.localPermissionDefaultsKey)
             }
             appearancePreferences = prefs
+            if !isVerificationMode {
+                let syncedLanguage = prefs.language
+                Task.detached(priority: .utility) {
+                    SharedAppGroupLanguageStore.save(syncedLanguage)
+                }
+            }
             for idx in projects.indices {
                 projects[idx].isExpandedInHome = !prefs.collapsedProjectIds.contains(projects[idx].id)
             }
