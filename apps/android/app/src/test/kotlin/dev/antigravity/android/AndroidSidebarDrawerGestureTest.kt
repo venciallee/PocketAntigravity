@@ -1,5 +1,7 @@
 package dev.antigravity.android
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -400,5 +403,74 @@ class AndroidSidebarDrawerGestureTest {
         composeRule.onNodeWithTag("btn-settings-back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackGestureExitsSettingsAcrossHomeMoreSubpageAndChat() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // 1. Open Settings -> More subpage -> System Back returns to Settings -> System Back returns to Home
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("row-settings-more").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 2. Open Settings from CascadeChat Permissions overlay -> System Back returns to CascadeChat
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preset-settings-footer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackGestureExitsSettingsToWelcomeWhenUnpaired() {
+        val coordinator = AntigravityCoreCoordinator()
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher!!.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
     }
 }
