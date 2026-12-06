@@ -6436,12 +6436,17 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
-            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup -> select Conversation
+            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup with Google Drive row -> select Conversation
             composeRule.onNodeWithTag("btn-add-context").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-mentions").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-plugins").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mention-row-google-drive").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-conversations").performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("mention-row-conv:cas-existing-auth").performClick()
             composeRule.waitForIdle()
             assertTrue(

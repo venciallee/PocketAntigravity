@@ -16,7 +16,6 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var summariesMap: [String: [String: Any]] = [:]
     private var createdCounter = 0
     private var recordedFeedbackEvents: [[String: String]] = []
-    private var recordedSentMessages: [[String: Any]] = []
     private var automationsRefreshCount = 0
     private var searchWorkspaceFilesRequests: [[String: String]] = []
     private var searchWorkspaceFilesUnsupported = false
@@ -44,16 +43,6 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return automationsRefreshCount
-    }
-
-    func searchWorkspaceFilesRequestCount() -> Int {
-        searchWorkspaceFilesCount()
-    }
-
-    func sentMessagesSnapshot() -> [[String: Any]] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedSentMessages
     }
 
     func feedbackEventsSnapshot() -> [[String: String]] {
@@ -646,7 +635,6 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             trajectoriesByCascadeId[newId] = []
             responseDict = ["cascadeId": newId]
         } else if path.hasSuffix("/SendUserCascadeMessage") {
-            recordedSentMessages.append(jsonBody)
             let cid = (jsonBody["cascadeId"] as? String) ?? ""
             if let rawStr = String(data: bodyData, encoding: .utf8) {
                 recordedSentMessageBodies.append(rawStr)
@@ -2798,8 +2786,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
     }
 
     /// End-to-end simulator test verifying Antigravity-Web-aligned `+ Add Context` across
-    /// Files (live `SearchWorkspaceFiles`), Folder, Mentions (`@`), Actions (`/`), Browser (`/browser`),
-    /// Drive (`Set up` -> Global Customizations), and real `SendUserCascadeMessage` wire payload.
+    /// Cloud (hides Files/Folder/Drive), Local Desktop Files (live `SearchWorkspaceFiles`), Folder,
+    /// Mentions (`@` + Google Drive row), Actions (`/`), Browser (`/browser`), Drive (`Set up` ->
+    /// Global Customizations), and real `SendUserCascadeMessage` wire payload.
     @MainActor
     func testLiveAddContextWebParityEndToEnd() throws {
         let server = try EmbeddedDesktopMockServer()
@@ -2808,12 +2797,39 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let app = launchLiveApp(serverPort: server.port)
         let heroGreeting = app.descendants(matching: .any)["home-hero-greeting"].firstMatch
         XCTAssertTrue(heroGreeting.waitForExistence(timeout: 12))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        // 1. Open '+' Add Context live menu and verify all Desktop Web-parity items
+        // 0. EmbeddedDesktopMockServer defaults Home to the newest Cloud project (`cid-arch-research`):
+        //    verify Cloud Add Context shows Photos, Device Files, Mentions, Actions, Browser and HIDES Files/Folder/Drive.
         let addContextButton = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
         XCTAssertTrue(addContextButton.waitForExistence(timeout: 5))
         addContextButton.tap()
 
+        XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
+        XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
+        XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
+        XCTAssertFalse(app.buttons["ctx-menu-files"].exists, "Cloud Add Context must hide Desktop Files")
+        XCTAssertFalse(app.buttons["ctx-menu-folder"].exists, "Cloud Add Context must hide Desktop Folder")
+        XCTAssertFalse(app.buttons["ctx-menu-drive"].exists, "Cloud Add Context must hide Desktop Drive")
+        let closeAddContext = app.buttons["btn-close-add-context"].firstMatch
+        XCTAssertTrue(closeAddContext.waitForExistence(timeout: 4))
+        closeAddContext.tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-live-menu"].firstMatch, timeout: 4))
+
+        // Switch Home to local Desktop project `sample_app_ai` for full Remote Control Add Context parity
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        // 1. Open '+' Add Context live menu on Desktop and verify all Remote Control Web-parity items
+        addContextButton.tap()
         XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
         XCTAssertTrue(app.buttons["ctx-row-attach-device-file"].exists)
@@ -2832,7 +2848,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         fileRow.tap()
         app.buttons["btn-add-to-message"].tap()
         XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-workspace-picker"].firstMatch, timeout: 4))
-        XCTAssertGreaterThanOrEqual(server.searchWorkspaceFilesRequestCount(), 1)
+        XCTAssertGreaterThanOrEqual(server.searchWorkspaceFilesCount(), 1)
 
         // 3. Drill into Folder -> select internal/tag/ -> Add to message
         addContextButton.tap()
@@ -2850,6 +2866,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         app.buttons["ctx-menu-mentions"].tap()
         let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
         XCTAssertTrue(mentionPopup.waitForExistence(timeout: 6), "Tapping Mentions must open live floating @ mention popup")
+        app.buttons["mention-filter-plugins"].firstMatch.tap()
+        XCTAssertTrue(
+            app.buttons["mention-row-google-drive"].waitForExistence(timeout: 4),
+            "Desktop @ mention popup must expose Google Drive integration row"
+        )
+        app.buttons["mention-filter-conversations"].firstMatch.tap()
         let convRow = app.buttons["mention-row-conv:cid-arch-research"].firstMatch
         XCTAssertTrue(convRow.waitForExistence(timeout: 5), "Live @ mention popup must list real conversation candidates")
         convRow.tap()
@@ -2877,20 +2899,20 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
         sendButton.tap()
 
-        let deadline = Date().addingTimeInterval(8.0)
-        while server.sentMessagesSnapshot().isEmpty && Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        let sentVerified = waitUntilCondition(timeout: 8.0) {
+            server.sentMessageBodiesSnapshot().contains { body in
+                body.contains("/browser")
+                    && body.contains("/plan")
+                    && body.contains("internal/tag/manager.go")
+                    && body.contains("internal/tag/")
+                    && body.contains("cid-arch-research")
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+            }
         }
-        let sent = server.sentMessagesSnapshot()
-        XCTAssertFalse(sent.isEmpty, "Sending with attached Add Context chips must dispatch SendUserCascadeMessage")
-        if let firstBody = sent.first,
-           let jsonData = try? JSONSerialization.data(withJSONObject: firstBody),
-           let jsonText = String(data: jsonData, encoding: .utf8) {
-            XCTAssertTrue(jsonText.contains("/browser") && jsonText.contains("/plan"), "Payload must carry /browser + /plan: \(jsonText)")
-            XCTAssertTrue(jsonText.contains("internal/tag/manager.go"), "Payload must carry selected file URI: \(jsonText)")
-            XCTAssertTrue(jsonText.contains("internal/tag/"), "Payload must carry selected folder URI: \(jsonText)")
-            XCTAssertTrue(jsonText.contains("cid-arch-research"), "Payload must carry typed conversation mention: \(jsonText)")
-        }
+        XCTAssertTrue(
+            sentVerified,
+            "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation_mention, got: \(server.sentMessageBodiesSnapshot())"
+        )
 
         // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations
         let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch

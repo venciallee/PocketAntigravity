@@ -197,7 +197,6 @@ fun AgentsHomeScreen(
     val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
-    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val effectiveSendScope = sendScope ?: scope
 
