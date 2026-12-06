@@ -3272,13 +3272,22 @@ extension AntigravitySessionStore {
             selectedProjectId = defaultProject?.id ?? ""
             selectedWorkspaceUri = defaultProject?.workspaceUri ?? ""
         }
+        let isEditingPendingDraft: Bool = {
+            guard wasAlreadyPaired, pendingDraftConversation != nil, activeCascadeId.isEmpty else {
+                return false
+            }
+            if case .cascadeChat(let routeCid) = activeRoute {
+                return routeCid.isEmpty
+            }
+            return false
+        }()
         var isViewingActiveChat: Bool = {
             if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
                 return routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
             }
             return false
         }()
-        if activeCascadeId.isEmpty || (!isViewingActiveChat && !sortedSummaries.contains(where: { $0.cascadeId == activeCascadeId })) {
+        if !isEditingPendingDraft && (activeCascadeId.isEmpty || (!isViewingActiveChat && !sortedSummaries.contains(where: { $0.cascadeId == activeCascadeId }))) {
             activeCascadeId = sortedSummaries.first?.cascadeId ?? ""
             if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
                 isViewingActiveChat = routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
@@ -3299,10 +3308,12 @@ extension AntigravitySessionStore {
         preloadAttemptedAtByCascadeId.removeAll()
         syncedConfigCascadeIds.removeAll()
         activeTurnDiffs = []
-        pendingDraftConversation = nil
-        composerWorkflowCommand = nil
-        composerDraftText = ""
-        composerAttachments = []
+        if !isEditingPendingDraft {
+            pendingDraftConversation = nil
+            composerWorkflowCommand = nil
+            composerDraftText = ""
+            composerAttachments = []
+        }
         if lastFailedSendByCascadeId[activeCascadeId] == nil {
             stepLoadErrorText = nil
         }

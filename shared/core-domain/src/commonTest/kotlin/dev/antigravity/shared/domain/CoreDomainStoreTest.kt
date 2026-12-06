@@ -5983,6 +5983,114 @@ class CoreDomainStoreTest {
                 "listAutomations must skip local GetSidecars/ListProjects when cached relay roster knows host is offline",
             )
 
+            // 5. Verify includeAllOnlineLocalHosts=true queries online peer desktop hosts even when activeHost is offline.
+            listAutomationsLocalRpcCount = 0
+            offlineClient.listAutomations(includeAllOnlineLocalHosts = true)
+            assertTrue(
+                listAutomationsLocalRpcCount > 0,
+                "listAutomations(includeAllOnlineLocalHosts=true) must query reachable peer desktop hosts",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testReplayPendingOutboxMigratesOptimisticAutomationDraftAndTargetsOnlinePeerHost() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineHostId = "host-offline-primary"
+            val onlinePeerId = "host-online-peer"
+            val serverCascadeId = "srv-replayed-auto-1001"
+            val validKey = "AI" + "zaSyOUTBOXMIGRATE0000000000000000000"
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$offlineHostId",["Workstation-A","2.36.0",true],2,[1740000000,0]],["$onlinePeerId",["Workstation-B","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                        val respJson = when {
+                            bodyText.contains("StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
+                            else -> "{}"
+                        }
+                        val b64 = ByteString.of(*respJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val offlineHost = RemoteHostInstance(
+                instanceId = offlineHostId,
+                hostname = "Workstation-A",
+                version = "2.36.0",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$offlineHostId",
+                isOnline = false,
+            )
+            val onlinePeer = RemoteHostInstance(
+                instanceId = onlinePeerId,
+                hostname = "Workstation-B",
+                version = "2.36.0",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$onlinePeerId",
+                isOnline = true,
+            )
+            val rpcClient = AntigravityKmpRpcClient(
+                host = offlineHost,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = offlineHostId,
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(mockEngine),
+            )
+            rpcClient.listRelayInstances()
+            coordinator.connectionStore.applyExternalConnectionState(
+                hasPairedBackend = true,
+                isConnected = false,
+                isCloudOnline = true,
+                activeHost = offlineHost,
+                knownHosts = listOf(offlineHost, onlinePeer),
+                availableRelayInstances = listOf(
+                    RelayInstanceInfo(uuid = offlineHostId, name = "Workstation-A", status = RelayInstanceStatus.DISCONNECTED),
+                    RelayInstanceInfo(uuid = onlinePeerId, name = "Workstation-B", status = RelayInstanceStatus.CONNECTED),
+                ),
+                client = rpcClient,
+            )
+
+            // Enqueue an optimistic Create-with-Prompt draft targeted at the online peer host while primary host is offline.
+            val optimisticCid = "cas-auto9911"
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-auto-1",
+                    cascadeId = optimisticCid,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "/automation Summarize daily updates",
+                    stepIndex = 0,
+                    workspaceUri = "",
+                    isCloud = false,
+                    instanceUuidOverride = onlinePeerId,
+                    isOptimisticDraft = true,
+                )
+            )
+            coordinator.chatStore.setActiveCascade(optimisticCid)
+
+            val replayResult = coordinator.replayPendingOutbox()
+            assertEquals(1, replayResult.replayedCount)
+            assertEquals(serverCascadeId, replayResult.migratedCascadeIds[optimisticCid])
+            assertEquals(serverCascadeId, coordinator.chatState.value.activeCascadeId)
+
             coordinator.close()
         }
     }

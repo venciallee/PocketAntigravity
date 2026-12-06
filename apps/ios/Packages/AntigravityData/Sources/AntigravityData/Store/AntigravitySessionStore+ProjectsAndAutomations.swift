@@ -1221,7 +1221,8 @@ extension AntigravitySessionStore {
         return selectedProject?.id ?? "ledger-svc"
     }
 
-    /// Refreshes native Antigravity 2.0 Automations via `GetSidecars` + `GetSidecarEvents`.
+    /// Refreshes native Antigravity 2.0 Automations via KMP `listAutomations` (or Swift `rpcClient` fallback),
+    /// querying Cloud Direct `ListTriggers` plus local `GetSidecars` + `GetSidecarEvents` across online hosts.
     public func refreshAutomations(silent: Bool = false) async {
         if isVerificationMode && !isLiveBackendConnected {
             return
@@ -1229,7 +1230,7 @@ extension AntigravitySessionStore {
         guard !isNetworkingSuspended, isDeviceNetworkReachable else {
             return
         }
-        guard let client = rpcClient, (hasPairedBackend || isLiveBackendConnected) else {
+        guard (kmpEngine != nil || rpcClient != nil), (hasPairedBackend || isLiveBackendConnected) else {
             return
         }
         if !silent {
@@ -1240,8 +1241,20 @@ extension AntigravitySessionStore {
                 isLoadingAutomations = false
             }
         }
+        let includeAllOnlineHosts: Bool = {
+            if case .localHost = selectedHostScope { return false }
+            return true
+        }()
         do {
-            let remote = try await client.listAutomations()
+            let remote: [AutomationItem]
+            if let engine = kmpEngine,
+               let kmpItems = try await engine.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts) {
+                remote = kmpItems
+            } else if let client = rpcClient {
+                remote = try await client.listAutomations(includeAllOnlineLocalHosts: includeAllOnlineHosts)
+            } else {
+                return
+            }
             let reconciled = Self.reconcileAutomations(remote, with: summaries)
             automations = reconciled
             automationsErrorText = nil
