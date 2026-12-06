@@ -1121,7 +1121,14 @@ extension AntigravitySessionStore {
         guard !isVerificationMode else { return }
         let cid = cascadeId ?? activeCascadeId
         guard !cid.isEmpty else { return }
+        let fallbackSteps = stepsByCascadeId[cid] ?? activeSteps
         guard let client = rpcClient else {
+            let synthesizedArtifacts = ArtifactSnapshot.mergeUserVisible(remote: [], steps: fallbackSteps)
+            activeArtifacts = synthesizedArtifacts
+            harvestEmbedResources(from: synthesizedArtifacts)
+            if !synthesizedArtifacts.contains(where: { $0.artifactPath == selectedArtifactPath }) {
+                selectedArtifactPath = synthesizedArtifacts.first?.artifactPath ?? ""
+            }
             hydrateLiveTurnDiffsFromStepsIfEmpty(for: cid)
             return
         }
@@ -1129,13 +1136,13 @@ extension AntigravitySessionStore {
         isLoadingTurnDiffs = true
         defer { isLoadingTurnDiffs = false }
 
-        if let snapshots = try? await client.getArtifactSnapshots(cascadeId: cid), !snapshots.isEmpty {
-            activeArtifacts = snapshots
-            if !snapshots.contains(where: { $0.artifactPath == selectedArtifactPath }) {
-                selectedArtifactPath = snapshots[0].artifactPath
-            }
+        let remoteSnapshots = (try? await client.getArtifactSnapshots(cascadeId: cid)) ?? []
+        let mergedArtifacts = ArtifactSnapshot.mergeUserVisible(remote: remoteSnapshots, steps: fallbackSteps)
+        activeArtifacts = mergedArtifacts
+        harvestEmbedResources(from: mergedArtifacts)
+        if !mergedArtifacts.contains(where: { $0.artifactPath == selectedArtifactPath }) {
+            selectedArtifactPath = mergedArtifacts.first?.artifactPath ?? ""
         }
-        let fallbackSteps = stepsByCascadeId[cid] ?? activeSteps
         do {
             let diffs = try await client.getTurnDiff(
                 cascadeId: cid,

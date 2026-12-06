@@ -20,6 +20,7 @@ import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.CustomizationsCatalog
+import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -239,6 +240,29 @@ public class AntigravityCoreCoordinator(
     private val activePreloadJobsByCascadeId = linkedMapOf<String, Job>()
     private var preloadWorkerJob: Job? = null
     private val activeForegroundSyncCount = MutableStateFlow(0)
+    private var lastBackgroundAutomationsSyncMs: Long = 0L
+    private val backgroundAutomationsSyncIntervalMs: Long = 120_000L
+
+    private fun scheduleQuietBackgroundAutomationsRefresh(force: Boolean = false) {
+        if (!enablePostConnectHydration || isVerificationMode) return
+        val nowMs = currentTimeMillis()
+        if (!force &&
+            lastBackgroundAutomationsSyncMs > 0L &&
+            (nowMs - lastBackgroundAutomationsSyncMs) < backgroundAutomationsSyncIntervalMs
+        ) {
+            return
+        }
+        lastBackgroundAutomationsSyncMs = nowMs
+        scope.launch {
+            try {
+                refreshAutomations(silent = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort background Automations pre-sync; explicit open/pull-to-refresh surfaces errors.
+            }
+        }
+    }
     private val githubPrStatusClient = GitHubPullRequestStatusClient()
     internal var githubPrStatusClientOverride: GitHubPullRequestStatusClient? = null
     private val externallyOpenedPrKeys = MutableStateFlow<Set<String>>(emptySet())
@@ -4171,6 +4195,7 @@ public class AntigravityCoreCoordinator(
         val targetCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
         if (targetCid.isNotBlank()) {
             clearNotificationStateForCascade(targetCid)
+            conversationSyncStore.clearStepConfirmedWaiting(targetCid)
         }
         var resolvedStepIndex = stepIndex
         var resolvedStepOverride = stepOverride
@@ -5849,17 +5874,34 @@ public class AntigravityCoreCoordinator(
     ): ConversationOverviewSnapshot {
         val activeSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
         val extractedFromSteps = extractPullRequestsFromSteps(activeSteps)
-        val snapshot = if (!isVerificationMode) {
-            val remote = orchestrationStore.refreshOverview(
-                client = connectionStore.activeClient(),
-                cascadeId = cascadeId,
-            )
-            orchestrationStore.mergeFallbackOverviewPullRequests(extractedFromSteps)
-            remote
-        } else {
-            orchestrationStore.state.value.overview
-        }
         if (!isVerificationMode) {
+            val client = connectionStore.activeClient()
+            reviewStore.hydrateFromStepsIfEmpty(activeSteps)
+            val artifacts = reviewStore.refreshArtifacts(
+                client = client,
+                cascadeId = cascadeId,
+                fallbackSteps = activeSteps,
+            )
+            val diffs = reviewStore.refreshTurnDiff(
+                client = client,
+                cascadeId = cascadeId,
+                fallbackSteps = activeSteps,
+            ).ifEmpty {
+                FilePatchDiff.synthesizeFromSteps(activeSteps)
+            }
+            val snapshot = ConversationOverviewSnapshot(
+                goals = emptyList(),
+                activeSubagents = emptyList(),
+                backgroundTasks = emptyList(),
+                linkedPullRequests = extractedFromSteps,
+                changedFilesCount = diffs.size,
+                totalAdditions = diffs.sumOf { it.additions.coerceAtLeast(0) },
+                totalDeletions = diffs.sumOf { it.deletions.coerceAtLeast(0) },
+                modifiedFiles = diffs.map { it.filePath },
+                artifacts = artifacts,
+                documentLinks = emptyList(),
+            )
+            orchestrationStore.updateLiveOverview(snapshot)
             val allPrs = collectUniquePullRequests(
                 orchestrationStore.state.value.overview.linkedPullRequests,
                 extractedFromSteps,
@@ -6099,6 +6141,7 @@ public class AntigravityCoreCoordinator(
                     // Best-effort outbox replay on foreground resume.
                 }
                 scheduleConversationPreload()
+                scheduleQuietBackgroundAutomationsRefresh()
                 resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
             } else if (probe?.isCloudReachable == true) {
                 conversationSyncStore.stopSummarySubscriptionStream()
@@ -7544,6 +7587,7 @@ public class AntigravityCoreCoordinator(
                 } else if (handshake.isSelectedHostOnline) {
                     scheduleConversationPreload()
                 }
+                scheduleQuietBackgroundAutomationsRefresh(force = workspaceStore.state.value.automations.isEmpty())
                 val hasLocalHostForMetadata =
                     host.channel != RemoteConnectionChannel.CLOUD_RELAY ||
                         handshake.isSelectedHostOnline ||

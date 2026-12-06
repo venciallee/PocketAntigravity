@@ -370,7 +370,7 @@ public final class AntigravitySessionStore {
     public var activeTurnGrants: Set<String> = ["ReadOnlyWorkspace", "verification/*"]
     public var activeArtifacts: [ArtifactSnapshot]
     public var selectedArtifactPath: String = "/brain/implementation_plan.md"
-    public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
+    @ObservationIgnored public var resolvedEmbedCache: [String: ResolvedEmbedResource] = [:]
     public var planChanges: [PlanProposedFileChange]
     public var planComments: [PlanInlineComment]
 
@@ -558,6 +558,10 @@ public final class AntigravitySessionStore {
     internal var softOfflineConfirmDelaySeconds: TimeInterval = ConnectionPowerPolicy.softOfflineRecheckDelaySeconds
     internal var networkHandoffSettleSeconds: TimeInterval = ConnectionPowerPolicy.networkHandoffSettleSeconds
     internal var lastPassiveOfflineRecoveryAttemptAt: Date = .distantPast
+    /// Cascade IDs whose fetched/preloaded steps confirmed an unresolved `.waiting`/`.blocked` step
+    /// at the tail of the latest turn, protecting their `.waiting` badge from being clobbered by a
+    /// stale remote `CASCADE_RUN_STATUS_IDLE` summary at equal `stepCount`.
+    internal var stepConfirmedWaitingCascadeIds: Set<String> = []
 
     /// `true` when the summary push stream degraded after repeated weak-network failures and
     /// unary HTTP short-polling fallback is actively keeping conversations synchronized.

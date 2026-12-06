@@ -87,6 +87,30 @@ public struct DrawerStickyIndexMap: Sendable, Equatable {
     }
 
     public static let empty = DrawerStickyIndexMap()
+
+    /// Entry IDs that sit on a section or project boundary (`headerIndex` or `endIndexInclusive`).
+    /// Only these rows need static content-space geometry measurement for 2-tier sticky headers.
+    public var boundaryEntryIds: Set<String> {
+        var ids: Set<String> = []
+        ids.reserveCapacity((sections.count + projects.count) * 2)
+        for range in sections {
+            if entryIds.indices.contains(range.headerIndex) {
+                ids.insert(entryIds[range.headerIndex])
+            }
+            if entryIds.indices.contains(range.endIndexInclusive) {
+                ids.insert(entryIds[range.endIndexInclusive])
+            }
+        }
+        for range in projects {
+            if entryIds.indices.contains(range.headerIndex) {
+                ids.insert(entryIds[range.headerIndex])
+            }
+            if entryIds.indices.contains(range.endIndexInclusive) {
+                ids.insert(entryIds[range.endIndexInclusive])
+            }
+        }
+        return ids
+    }
 }
 
 /// Resolved 2-tier sticky header presentation state for the sidebar drawer.
@@ -259,6 +283,90 @@ public enum DrawerStickyHeaderResolver {
         var projects: [DrawerStickyProjectMetrics] = []
         for range in indexMap.projects {
             guard let bounds = rangeBounds(headerIndex: range.headerIndex, endIndexInclusive: range.endIndexInclusive) else {
+                continue
+            }
+            projects.append(
+                DrawerStickyProjectMetrics(
+                    id: range.projectId,
+                    section: range.section,
+                    bounds: bounds,
+                    headerHeight: projectHeaderHeights[range.projectId] ?? renderedHeight(at: range.headerIndex) ?? 0,
+                    isStickyEligible: true
+                )
+            )
+        }
+
+        return resolve(
+            sectionOrder: indexMap.sections.map(\.kind),
+            sectionBounds: sectionBounds,
+            sectionHeaderHeights: resolvedSectionHeaderHeights,
+            projects: projects
+        )
+    }
+
+    /// Resolves sticky headers in O(S + P) from static scroll-content-space boundary frames
+    /// and a single `scrollOffsetY` (`contentOffset.y + contentInsets.top`).
+    ///
+    /// Because content-space frames stay constant while scrolling, SwiftUI fires zero per-row
+    /// geometry updates during vertical scrolling; only one `onScrollGeometryChange` update runs per frame.
+    public static func resolveFromContentFrames(
+        indexMap: DrawerStickyIndexMap,
+        contentFramesByIndex: [Int: DrawerStickyBounds],
+        scrollOffsetY: Double,
+        sectionHeaderHeights: [DrawerStickySectionKind: Double],
+        projectHeaderHeights: [String: Double]
+    ) -> DrawerStickySnapshot {
+        guard !indexMap.sections.isEmpty, !contentFramesByIndex.isEmpty else {
+            return .none
+        }
+
+        func viewportBounds(headerIndex: Int, endIndexInclusive: Int) -> DrawerStickyBounds? {
+            guard endIndexInclusive >= headerIndex else { return nil }
+            let headerFrame = contentFramesByIndex[headerIndex]
+            let endFrame = contentFramesByIndex[endIndexInclusive]
+
+            let minY: Double
+            if let headerFrame {
+                minY = headerFrame.minY - scrollOffsetY
+            } else if let endFrame, (endFrame.maxY - scrollOffsetY) > activationEpsilon {
+                minY = -offscreenExtent
+            } else {
+                return nil
+            }
+
+            let maxY: Double
+            if let endFrame {
+                maxY = endFrame.maxY - scrollOffsetY
+            } else if minY < -activationEpsilon {
+                maxY = offscreenExtent
+            } else {
+                return nil
+            }
+
+            return DrawerStickyBounds(minY: minY, maxY: maxY)
+        }
+
+        func renderedHeight(at index: Int) -> Double? {
+            contentFramesByIndex[index].map { max(0, $0.maxY - $0.minY) }
+        }
+
+        var sectionBounds: [DrawerStickySectionKind: DrawerStickyBounds] = [:]
+        sectionBounds.reserveCapacity(indexMap.sections.count)
+        var resolvedSectionHeaderHeights = sectionHeaderHeights
+        for range in indexMap.sections {
+            guard let bounds = viewportBounds(headerIndex: range.headerIndex, endIndexInclusive: range.endIndexInclusive) else {
+                continue
+            }
+            sectionBounds[range.kind] = bounds
+            if resolvedSectionHeaderHeights[range.kind] == nil, let height = renderedHeight(at: range.headerIndex) {
+                resolvedSectionHeaderHeights[range.kind] = height
+            }
+        }
+
+        var projects: [DrawerStickyProjectMetrics] = []
+        projects.reserveCapacity(indexMap.projects.count)
+        for range in indexMap.projects {
+            guard let bounds = viewportBounds(headerIndex: range.headerIndex, endIndexInclusive: range.endIndexInclusive) else {
                 continue
             }
             projects.append(

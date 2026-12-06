@@ -227,3 +227,103 @@ public data class CascadeUserInteractionPayload(
         public val customResponse: String? = null,
     )
 }
+
+/**
+ * Shared Antigravity-Browser-aligned formatting for permission approval prompts
+ * (human-readable question titles and clean `~/`-abbreviated paths without raw action prefixes).
+ */
+public object ApprovalDisplayFormatter {
+    private val fileActions = setOf(
+        "write_file",
+        "edit_file",
+        "read_file",
+        "list_dir",
+        "delete_file",
+        "create_directory",
+    )
+
+    public fun isFileAction(action: String): Boolean =
+        action.trim().lowercase() in fileActions
+
+    public fun abbreviateHomePath(raw: String): String {
+        val trimmed = raw.trim().removePrefix("file://")
+        if (trimmed.isEmpty()) return ""
+        val prefixes = listOf("/Users/", "/home/")
+        for (prefix in prefixes) {
+            if (trimmed.startsWith(prefix)) {
+                val rest = trimmed.removePrefix(prefix)
+                val slashIdx = rest.indexOf('/')
+                return if (slashIdx > 0) {
+                    "~/" + rest.substring(slashIdx + 1)
+                } else if (rest.isNotEmpty() && !rest.contains('/')) {
+                    "~"
+                } else {
+                    trimmed
+                }
+            }
+        }
+        val lower = trimmed.lowercase()
+        if (lower.length >= 10 && lower[1] == ':' && lower.substring(2, 9) == "\\users\\") {
+            val rest = trimmed.substring(9)
+            val sepIdx = rest.indexOf('\\')
+            if (sepIdx > 0) {
+                return "~\\" + rest.substring(sepIdx + 1)
+            }
+        }
+        return trimmed
+    }
+
+    public fun permissionQuestionTitle(
+        action: String,
+        fallbackDescription: String? = null,
+        pluginName: String? = null,
+        isZh: Boolean = false,
+    ): String {
+        return when (action.trim().lowercase()) {
+            "write_file", "edit_file" ->
+                if (isZh) "允许写入此路径？" else "Allow write access to this path?"
+            "read_file" ->
+                if (isZh) "允许读取此路径？" else "Allow read access to this path?"
+            "list_dir" ->
+                if (isZh) "允许访问此文件夹？" else "Allow access to this folder?"
+            "delete_file" ->
+                if (isZh) "允许删除此路径？" else "Allow deleting this path?"
+            "create_directory" ->
+                if (isZh) "允许创建此文件夹？" else "Allow creating this folder?"
+            "unsandboxed" ->
+                if (isZh) "允许在沙箱外运行此命令？" else "Allow running outside sandbox?"
+            "command" ->
+                if (isZh) "允许运行此命令？" else "Allow running this command?"
+            else -> {
+                val desc = fallbackDescription?.trim().orEmpty()
+                if (desc.isNotEmpty()) {
+                    desc
+                } else {
+                    val pluginSuffix = pluginName?.trim()?.takeIf { it.isNotEmpty() }?.let { " [$it]" }.orEmpty()
+                    if (isZh) "允许执行此操作？$pluginSuffix" else "Allow this action?$pluginSuffix"
+                }
+            }
+        }
+    }
+
+    public fun formattedPermissionTarget(action: String, target: String): String {
+        val cleanAction = action.trim()
+        val lowerAction = cleanAction.lowercase()
+        val cleanTarget = target.trim()
+        if (lowerAction == "command" || lowerAction == "unsandboxed") {
+            return cleanTarget.ifEmpty { cleanAction }
+        }
+        if (lowerAction in fileActions) {
+            return if (cleanTarget.isNotEmpty() && cleanTarget != "*") {
+                abbreviateHomePath(cleanTarget)
+            } else {
+                cleanAction
+            }
+        }
+        return when {
+            cleanTarget.isNotEmpty() && cleanTarget != "*" -> "$cleanAction: $cleanTarget"
+            cleanAction.isNotEmpty() -> cleanAction
+            else -> ""
+        }
+    }
+}

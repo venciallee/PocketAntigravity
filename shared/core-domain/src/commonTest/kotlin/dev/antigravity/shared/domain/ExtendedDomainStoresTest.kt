@@ -7,6 +7,7 @@ import dev.antigravity.shared.model.AppLocalizationFormatter
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CodeActionPayload
 import dev.antigravity.shared.model.ConversationSortField
 import dev.antigravity.shared.model.CortexStepStatus
@@ -16,9 +17,13 @@ import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.NewProjectDraft
+import dev.antigravity.shared.model.PermissionInteractionSpec
 import dev.antigravity.shared.model.PrimaryTab
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectSourceKind
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
@@ -1067,7 +1072,7 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
-    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() {
+    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() = runTest {
         val unifiedStepJson = kotlinx.serialization.json.Json.parseToJsonElement(
             """
             {
@@ -1181,9 +1186,42 @@ class ExtendedDomainStoresTest {
         reviewStore.selectDiffFileByPath("Bar.kt")
         assertEquals(1, reviewStore.state.value.selectedDiffFileIndex)
 
+        val synthesizedArtifacts = dev.antigravity.shared.model.ArtifactSnapshot.mergeUserVisible(
+            remote = emptyList(),
+            steps = listOf(turn1User, step1, turn2User, step2, artifactStep),
+        )
+        assertEquals(1, synthesizedArtifacts.size)
+        assertEquals("plan.md", synthesizedArtifacts[0].title)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.IMPLEMENTATION_PLAN, synthesizedArtifacts[0].kind)
+
+        reviewStore.refreshArtifacts(
+            client = null,
+            cascadeId = "cas-live-kmp",
+            fallbackSteps = listOf(artifactStep),
+        )
+        assertEquals(1, reviewStore.state.value.artifacts.size)
+        reviewStore.addPlanComment("plan.md", "Plan", "Check scope")
+        assertEquals(1, reviewStore.state.value.planComments.size)
+
         reviewStore.resetForConversation()
         assertTrue(reviewStore.state.value.diffs.isEmpty())
+        assertTrue(reviewStore.state.value.artifacts.isEmpty())
+        assertTrue(reviewStore.state.value.planComments.isEmpty())
+        assertEquals("", reviewStore.state.value.selectedArtifactPath)
         assertEquals(0, reviewStore.state.value.selectedDiffTurn)
+
+        val orchStore = OrchestrationAndSideChannelStore()
+        orchStore.updateLiveOverview(
+            dev.antigravity.shared.model.ConversationOverviewSnapshot(
+                modifiedFiles = listOf("apps/android/Foo.kt"),
+                changedFilesCount = 1,
+                totalAdditions = 10,
+            ),
+        )
+        assertEquals(1, orchStore.state.value.overview.modifiedFiles.size)
+        orchStore.resetForConversation()
+        assertTrue(orchStore.state.value.overview.modifiedFiles.isEmpty())
+        assertEquals(0, orchStore.state.value.overview.totalAdditions)
     }
 
     @Test
@@ -2210,6 +2248,98 @@ class ExtendedDomainStoresTest {
 
         collectJob.cancel()
         coordinator.close()
+    }
+
+    @Test
+    fun backgroundStepHydrationPromotesWaitingStatusAndProtectsAgainstStaleIdleMerge() = runTest {
+        val syncStore = ConversationSyncStore(
+            scope = this,
+            projectionStorage = InMemoryProjectionStorage(),
+        )
+        val host = RemoteHostInstance(
+            instanceId = "host-local-1",
+            hostname = "dev-mac",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/host-local-1",
+            isOnline = true,
+        )
+        val initialSummary = CascadeSummary(
+            cascadeId = "cas-auto-reminder",
+            title = "Daily water reminder",
+            projectSlug = "Recents",
+            workspaceUri = "",
+            status = CortexStepStatus.UNSPECIFIED,
+            stepCount = 4,
+            updatedAtEpochMs = 1_700_000_000_000L,
+            isCloud = false,
+            originInstanceUuid = "host-local-1",
+            originHostName = "dev-mac",
+            hasResolvedTitle = true,
+        )
+        syncStore.upsertSummary(initialSummary)
+
+        val preloadedSteps = listOf(
+            CascadeStep(
+                cascadeId = "cas-auto-reminder",
+                stepIndex = 0,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "/automation remind me at 9pm",
+            ),
+            CascadeStep(
+                cascadeId = "cas-auto-reminder",
+                stepIndex = 1,
+                type = CortexStepType.GENERIC,
+                status = CortexStepStatus.WAITING,
+                requestedInteraction = RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.PERMISSION,
+                    permission = PermissionInteractionSpec(
+                        action = "write_file",
+                        target = "/Users/dev/.gemini/config/sidecars/daily-reminder/sidecar.json",
+                        actionDescription = "Writing sidecar.json",
+                    ),
+                ),
+            ),
+        )
+
+        val changed = syncStore.applyHydratedStepsMetadata(
+            host = host,
+            cascadeId = "cas-auto-reminder",
+            steps = preloadedSteps,
+            persist = false,
+        )
+        assertTrue(changed, "Hydrating preloaded steps with a waiting step must update summary status")
+        val afterHydrate = syncStore.state.value.summaries.first { it.cascadeId == "cas-auto-reminder" }
+        assertEquals(CortexStepStatus.WAITING, afterHydrate.status)
+        assertEquals("Writing sidecar.json", afterHydrate.pendingInteractionTitle)
+        assertTrue(afterHydrate.isUnread)
+
+        // A stale remote IDLE summary at equal stepCount & timestamp must NOT clobber the step-confirmed WAITING status.
+        syncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    initialSummary.copy(status = CortexStepStatus.UNSPECIFIED, stepCount = 4),
+                ),
+            ),
+        )
+        val afterStaleIdle = syncStore.state.value.summaries.first { it.cascadeId == "cas-auto-reminder" }
+        assertEquals(CortexStepStatus.WAITING, afterStaleIdle.status)
+
+        // Once the server advances stepCount / transitions to DONE, WAITING clears cleanly.
+        syncStore.applyStreamEvent(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.JetboxDecodedEvent(
+                summaries = listOf(
+                    initialSummary.copy(
+                        status = CortexStepStatus.DONE,
+                        stepCount = 5,
+                        updatedAtEpochMs = 1_700_000_005_000L,
+                    ),
+                ),
+            ),
+        )
+        val afterAdvance = syncStore.state.value.summaries.first { it.cascadeId == "cas-auto-reminder" }
+        assertEquals(CortexStepStatus.DONE, afterAdvance.status)
+        assertNull(afterAdvance.pendingInteractionTitle)
     }
 
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =

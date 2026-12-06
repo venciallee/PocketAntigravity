@@ -27,34 +27,11 @@ extension AntigravityRPCClient {
             let metadata = obj["artifactMetadata"]?.objectValue
             let urlPayload = obj["urlArtifactPayload"]?.objectValue
             let rawKindStr = Self.nonEmptyString(obj["kind"]?.stringValue)
-            let resolvedKind: (kind: ArtifactKind, rawKindName: String?) = {
-                if let rawKindStr {
-                    if let parsed = ArtifactKind(rawValue: rawKindStr) {
-                        return (parsed, parsed == .unsupportedAsset ? rawKindStr : nil)
-                    }
-                    return (.unsupportedAsset, rawKindStr)
-                }
-                if urlPayload != nil { return (.urlBookmark, nil) }
-                let lower = path.lowercased()
-                let ext = (path as NSString).pathExtension.lowercased()
-                let category = ResolvedEmbedResource.fileCategory(for: path)
-                if category == .pdf { return (.pdfDocument, nil) }
-                if lower.hasSuffix(".ipynb") { return (.jupyterNotebook, nil) }
-                if category == .image { return (.imageAsset, nil) }
-                if category == .video { return (.videoAsset, nil) }
-                if category == .html { return (.generativeUIHTML, nil) }
-                if lower.hasSuffix(".url.json") { return (.urlBookmark, nil) }
-                if lower.contains("walkthrough") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
-                    return (.walkthrough, nil)
-                }
-                if lower.contains("task") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
-                    return (.taskList, nil)
-                }
-                if ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt" {
-                    return (.implementationPlan, nil)
-                }
-                return (.unsupportedAsset, ext.uppercased())
-            }()
+            let resolvedKind = ArtifactSnapshot.inferKind(
+                rawKindStr: rawKindStr,
+                path: path,
+                hasUrlPayload: urlPayload != nil
+            )
             let content = obj["content"]?.stringValue
                 ?? obj["textContent"]?.stringValue
                 ?? obj["body"]?.stringValue
@@ -70,9 +47,10 @@ extension AntigravityRPCClient {
             let requestFeedback = obj["requestFeedback"]?.boolValue
                 ?? metadata?["requestFeedback"]?.boolValue
                 ?? false
-            let userFacing = obj["userFacing"]?.boolValue
+            let rawUserFacing = obj["userFacing"]?.boolValue
                 ?? metadata?["userFacing"]?.boolValue
                 ?? true
+            let userFacing = rawUserFacing && !ArtifactSnapshot.isInternalOrUploadedPath(path)
             let version = obj["version"]?.intValue
                 ?? metadata?["version"]?.intValue
                 ?? 1

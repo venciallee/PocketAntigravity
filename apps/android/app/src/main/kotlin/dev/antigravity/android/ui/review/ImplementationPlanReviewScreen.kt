@@ -25,19 +25,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -61,12 +63,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
+import dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver
+import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.ArtifactKind
+import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.PlanInlineComment
 import dev.antigravity.shared.model.PlanProposedFileChange
 import kotlinx.coroutines.CoroutineStart
@@ -88,17 +95,79 @@ fun ImplementationPlanReviewScreen(
     val colors = LocalAntigravityColors.current
     val reviewState by coordinator.reviewStore.state.collectAsState()
     val chatState by coordinator.chatState.collectAsState()
+    val syncState by coordinator.syncState.collectAsState()
+    val embedResolver = LocalEmbedResourceResolver.current
     val scope = rememberCoroutineScope()
 
-    val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-flaky-settlement" }
+    val isVerify = coordinator.isVerificationMode
+    val activeCascadeId = chatState.activeCascadeId.ifBlank { if (isVerify) "cas-flaky-settlement" else "" }
     val planChanges = reviewState.planChanges
     val planComments = reviewState.planComments
     val pendingCount = planComments.count { !it.statusLabel.equals("Sent", ignoreCase = true) }
         .let { if (it == 0 && planComments.isNotEmpty()) planComments.size else it }
 
+    val visibleArtifacts = remember(reviewState.artifacts) {
+        reviewState.artifacts.filter { it.isUserVisibleArtifact }
+    }
+    val livePlanArtifact = remember(visibleArtifacts, reviewState.selectedArtifactPath, isVerify) {
+        if (isVerify) {
+            null
+        } else {
+            visibleArtifacts.firstOrNull {
+                it.artifactPath == reviewState.selectedArtifactPath && it.kind == ArtifactKind.IMPLEMENTATION_PLAN
+            } ?: visibleArtifacts.firstOrNull {
+                it.kind == ArtifactKind.IMPLEMENTATION_PLAN
+            } ?: visibleArtifacts.firstOrNull {
+                it.artifactPath == reviewState.selectedArtifactPath
+            }
+        }
+    }
+    val hasWaitingStep = remember(chatState.activeSteps) {
+        chatState.activeSteps.any { it.status == CortexStepStatus.WAITING }
+    }
+    val isAwaitingReview = isVerify || (livePlanArtifact != null && (livePlanArtifact.requestFeedback || hasWaitingStep))
+    val activeSummaryTitle = remember(syncState.summaries, activeCascadeId) {
+        syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }?.title?.trim().orEmpty()
+    }
+
     var showCommentComposer by remember { mutableStateOf(false) }
     var newCommentText by remember { mutableStateOf("") }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var isLoadingPlan by remember(activeCascadeId) { mutableStateOf(false) }
+    var resolvedLiveContent by remember(livePlanArtifact?.artifactPath) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeCascadeId) {
+        if (!isVerify && activeCascadeId.isNotBlank()) {
+            isLoadingPlan = true
+            try {
+                val client = coordinator.connectionStore.activeClient()
+                coordinator.reviewStore.refreshArtifacts(
+                    client = client,
+                    cascadeId = activeCascadeId,
+                    fallbackSteps = chatState.activeSteps,
+                )
+            } finally {
+                isLoadingPlan = false
+            }
+        }
+    }
+
+    LaunchedEffect(livePlanArtifact?.artifactPath, livePlanArtifact?.content, embedResolver) {
+        val target = livePlanArtifact ?: return@LaunchedEffect
+        if (isVerify || target.content.isNotBlank() || embedResolver == null) return@LaunchedEffect
+        isLoadingPlan = true
+        try {
+            resolvedLiveContent = embedResolver(target.artifactPath)?.textContent
+        } finally {
+            isLoadingPlan = false
+        }
+    }
+
+    val headerSubtitle = when {
+        isVerify -> "Fix flaky TestSettlementBatch · v${reviewState.selectedArtifact?.version ?: 2}"
+        livePlanArtifact != null -> "${livePlanArtifact.title} · v${livePlanArtifact.version}"
+        else -> activeSummaryTitle
+    }
 
     Scaffold(
         modifier = modifier
@@ -133,137 +202,365 @@ fun ImplementationPlanReviewScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "Fix flaky TestSettlementBatch · v${reviewState.selectedArtifact?.version ?: 2}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // Comment Counter Pill `[💬 N]`
-                Surface(
-                    onClick = { showCommentComposer = !showCommentComposer },
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 54.dp, minHeight = 36.dp)
-                        .testTag("plan-comments-badge"),
-                    shape = RoundedCornerShape(100.dp),
-                    color = colors.surfacePill,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubbleOutline,
-                            contentDescription = tr("Comments", "评论"),
-                            tint = colors.inkReading,
-                            modifier = Modifier.size(14.dp),
-                        )
+                    if (headerSubtitle.isNotBlank()) {
                         Text(
-                            text = planComments.size.toString(),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.inkReading,
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = {},
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = AntigravityDesignTokens.MinTouchTarget,
-                        minHeight = AntigravityDesignTokens.MinTouchTarget,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = tr("More options", "更多选项"),
-                        tint = colors.inkSecondary,
-                    )
+                if (isVerify || livePlanArtifact != null) {
+                    // Comment Counter Pill `[💬 N]`
+                    Surface(
+                        onClick = { showCommentComposer = !showCommentComposer },
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .defaultMinSize(minWidth = 54.dp, minHeight = 36.dp)
+                            .testTag("plan-comments-badge"),
+                        shape = RoundedCornerShape(100.dp),
+                        color = colors.surfacePill,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = tr("Comments", "评论"),
+                                tint = colors.inkReading,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = planComments.size.toString(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.inkReading,
+                            )
+                        }
+                    }
                 }
             }
         },
         bottomBar = {
-            val lang = LocalAppLanguage.current
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvasObsidian)
-                    .navigationBarsPadding(),
-            ) {
-                HorizontalDivider(color = colors.subtleDivider)
-                Row(
+            if (isVerify || isAwaitingReview || planComments.isNotEmpty()) {
+                val lang = LocalAppLanguage.current
+                val canSendComments = pendingCount > 0
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .background(colors.canvasObsidian)
+                        .navigationBarsPadding(),
                 ) {
-                    FilledTonalButton(
-                        onClick = {
-                            coordinator.reviewStore.proceedPlan()
-                            onProceed()
-                        },
+                    HorizontalDivider(color = colors.subtleDivider)
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .testTag("btn-plan-proceed"),
-                        shape = RoundedCornerShape(100.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.surfaceElevated,
-                            contentColor = colors.inkReading,
-                        ),
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = tr("Proceed", "继续执行"),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                coordinator.notifyUserTaskDispatched()
-                                val client = coordinator.connectionStore.activeClient()
-                                coordinator.reviewStore.sendPlanComments(
-                                    client = client,
-                                    cascadeId = activeCascadeId,
+                        if (isAwaitingReview) {
+                            FilledTonalButton(
+                                onClick = {
+                                    coordinator.reviewStore.proceedPlan()
+                                    onProceed()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                                    .testTag("btn-plan-proceed"),
+                                shape = RoundedCornerShape(100.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = colors.surfaceElevated,
+                                    contentColor = colors.inkReading,
+                                ),
+                            ) {
+                                Text(
+                                    text = tr("Proceed", "继续执行"),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
                                 )
                             }
-                            statusNotice = lang.t(
-                                "Sent $pendingCount review comments to agent",
-                                "已向代理发送 $pendingCount 条评审意见",
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .testTag("btn-plan-send-comments"),
-                        shape = RoundedCornerShape(100.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accentPeriwinkle,
-                            contentColor = colors.inkOnPrimaryCta,
-                        ),
-                    ) {
-                        Text(
-                            text = tr("Send $pendingCount comments", "发送 $pendingCount 条评论"),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
+                        }
+
+                        Button(
+                            onClick = {
+                                if (!canSendComments) return@Button
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    coordinator.notifyUserTaskDispatched()
+                                    val client = coordinator.connectionStore.activeClient()
+                                    coordinator.reviewStore.sendPlanComments(
+                                        client = client,
+                                        cascadeId = activeCascadeId,
+                                    )
+                                }
+                                statusNotice = lang.t(
+                                    "Sent $pendingCount review comments to agent",
+                                    "已向代理发送 $pendingCount 条评审意见",
+                                )
+                            },
+                            enabled = canSendComments,
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                                .testTag("btn-plan-send-comments"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.inkOnPrimaryCta,
                             ),
-                            maxLines = 1,
-                        )
+                        ) {
+                            Text(
+                                text = tr("Send $pendingCount comments", "发送 $pendingCount 条评论"),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
         },
     ) { innerPadding ->
         val bodyLang = LocalAppLanguage.current
+        if (!isVerify) {
+            if (livePlanArtifact == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(horizontal = 28.dp)
+                        .testTag("plan-empty-state"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isLoadingPlan) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                            Text(
+                                text = tr("Loading implementation plan…", "正在加载实施计划…"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = tr("No implementation plan yet", "当前对话暂无实施计划"),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkReading,
+                            )
+                            Text(
+                                text = tr(
+                                    "When the agent writes an implementation plan for this conversation, it will appear here.",
+                                    "当代理为此对话生成实施计划时，将显示在这里。",
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val effectiveMarkdown = livePlanArtifact.content.ifBlank { resolvedLiveContent.orEmpty() }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(13.dp),
+                ) {
+                    if (isAwaitingReview) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("plan-paused-banner"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.32f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceAmberTint)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                StatusDot(color = colors.statusWaiting, size = 8.dp)
+                                Text(
+                                    text = tr(
+                                        "Agent is paused until you review. Tap or select any text to comment.",
+                                        "代理已暂停等待你审阅。点击或选中任意文本即可添加评论。",
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.statusWaiting,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = livePlanArtifact.title,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 22.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = colors.inkReading,
+                    )
+
+                    if (effectiveMarkdown.isBlank() && isLoadingPlan) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                            Text(
+                                text = tr("Loading plan content…", "正在加载计划内容…"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    } else if (effectiveMarkdown.isBlank()) {
+                        Text(
+                            text = tr("Plan content is unavailable on this host.", "当前主机暂无法加载此计划内容。"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                        )
+                    } else {
+                        MarkdownContentView(markdown = effectiveMarkdown)
+                    }
+
+                    if (planComments.isNotEmpty()) {
+                        Text(
+                            text = tr("Review Comments (${planComments.size})", "审阅评论（${planComments.size}）"),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkReading,
+                        )
+                        planComments.forEach { comment ->
+                            PendingInlineCommentCard(comment = comment)
+                        }
+                    }
+
+                    if (showCommentComposer) {
+                        AntigravitySurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            borderColor = colors.accentPeriwinkle.copy(alpha = 0.55f),
+                            contentPadding = PaddingValues(12.dp),
+                        ) {
+                            Text(
+                                text = tr(
+                                    "New comment on ${FilePatchDiff.cleanDisplayFilePath(livePlanArtifact.artifactPath)}",
+                                    "针对 ${FilePatchDiff.cleanDisplayFilePath(livePlanArtifact.artifactPath)} 的新评论",
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentPeriwinkle,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (newCommentText.isEmpty()) {
+                                    Text(
+                                        text = tr("Write your review feedback...", "输入你的审阅意见…"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = newCommentText,
+                                    onValueChange = { newCommentText = it },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 14.sp,
+                                        color = colors.inkReading,
+                                    ),
+                                    cursorBrush = SolidColor(colors.accentPeriwinkle),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("plan-new-comment-input"),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val text = newCommentText.trim()
+                                        if (text.isNotEmpty()) {
+                                            coordinator.reviewStore.addPlanComment(
+                                                targetFilePath = livePlanArtifact.artifactPath,
+                                                quotedSpan = livePlanArtifact.title,
+                                                body = text,
+                                            )
+                                            newCommentText = ""
+                                            showCommentComposer = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(100.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.accentPeriwinkle,
+                                        contentColor = colors.inkOnPrimaryCta,
+                                    ),
+                                ) {
+                                    Text(tr("Add comment", "添加评论"))
+                                }
+                            }
+                        }
+                    }
+
+                    if (statusNotice != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.statusDone.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, colors.statusDone.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = statusNotice.orEmpty(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.statusDone,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()

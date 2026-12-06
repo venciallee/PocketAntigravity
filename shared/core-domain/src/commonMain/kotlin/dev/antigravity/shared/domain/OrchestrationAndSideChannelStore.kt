@@ -100,6 +100,28 @@ public class OrchestrationAndSideChannelStore(
         }
     }
 
+    public fun resetForConversation() {
+        _state.update { prev ->
+            prev.copy(
+                overview = ConversationOverviewSnapshot(),
+                lastCapabilityError = null,
+            )
+        }
+    }
+
+    public fun updateLiveOverview(snapshot: ConversationOverviewSnapshot) {
+        _state.update { prev ->
+            val resolvedMap = prev.resolvedPullRequests
+            val mergedPrs = snapshot.linkedPullRequests.map { pr ->
+                resolvedMap[pr.canonicalKey]?.takeIf { it.normalizedState != "UNKNOWN" } ?: pr
+            }
+            prev.copy(
+                overview = snapshot.copy(linkedPullRequests = mergedPrs),
+                lastCapabilityError = null,
+            )
+        }
+    }
+
     public fun mergeFallbackOverviewPullRequests(extractedPullRequests: List<GitHubPullRequestInfo>) {
         if (extractedPullRequests.isEmpty()) return
         _state.update { prev ->

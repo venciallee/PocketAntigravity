@@ -41,6 +41,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -1216,6 +1218,52 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24d_multiImagePreviewSupportsHorizontalSwipePaging() {
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        val items = listOf(
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-1",
+                title = "photo-1.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-2",
+                title = "photo-2.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog(
+                    items = items,
+                    initialIndex = 0,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
+
+        // Swipe left at 1x zoom must advance HorizontalPager cleanly to photo-2.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-2.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("2 / 2")
+
+        // Swipe right back to photo-1.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
     }
 
     @Test
@@ -3009,55 +3057,46 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
+        // 2. Typing while streaming keeps the composer ultra-clean (Claude-style: no stacked bar, no inline Steer pill)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-queue-now").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
-        coordinator.settingsStore.updateAppearance {
-            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
+        // 3. Single queued message renders as a dimmed right-aligned bubble; tapping opens native M3 popover menu
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.chatStore.setDraftInputText("")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
         composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
-        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        // 4. Tapping bubble -> Undo send restores message back to composer cleanly
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-undo").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals("预期", coordinator.chatState.value.draftInputText)
+
+        // 5. Multiple queued messages stay collapsed in ONE dimmed bubble with `+1` badge
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第二条排队消息")
+        coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
         assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
         val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
-        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
+        composeRule.onNodeWithText("+1", useUnmergedTree = true).assertIsDisplayed()
 
-        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        // 6. Tapping bubble -> Send next now steers head (#1) with NEXT_INVOCATION while preserving active draft
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
-        composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
-
-        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
-        coordinator.chatStore.setDraftInputText("Keep my active draft")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
         composeRule.waitForIdle()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
         assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
@@ -3069,8 +3108,18 @@ class AndroidInteractiveE2eTest {
             },
         )
 
-        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
-        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        // 7. Adding another queued item -> tapping bubble -> View all opens native Bottom Sheet; Clear All empties & dismisses
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第三条排队消息")
+        composeRule.waitForIdle()
+        val thirdQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$thirdQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-clear-all").performClick()
         composeRule.waitForIdle()
         assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
         assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
@@ -6565,7 +6614,7 @@ class AndroidInteractiveE2eTest {
             )
             coordinator.chatStore.setDraftInputText("steer auth dir")
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
             val sendsBeforeQueue = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -6579,7 +6628,9 @@ class AndroidInteractiveE2eTest {
                     it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
                 },
             )
-            composeRule.onNodeWithTag("btn-steer-queued-${queuedFollowUp.id}").performClick()
+            composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeQueue }
             val steeredPayload = sentPayloads.last()
             assertTrue("steer auth dir" in steeredPayload)
@@ -7232,16 +7283,20 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Live mode renders inline unsandboxed command permission card + above-composer waiting strip + scope menu
+            // 1. Live mode renders a single docked Antigravity-Browser-style approval card above the composer
+            //    with numbered options and ZERO duplicate amber approval strip.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-status-review-approval").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-generic-gate-more-10").performClick()
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("menu-always-allow-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-option-deny-10").assertIsDisplayed()
 
-            // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
-            composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            // 2. Selecting option 2 ("Yes, and always allow in this conversation") + Submit approves directly
+            //    WITHOUT mandatory BiometricPrompt.
+            composeRule.onNodeWithTag("btn-approval-option-chat-10").performClick()
+            composeRule.onNodeWithTag("btn-generic-gate-allow-10").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 coordinator.chatState.value.lastDispatchedInteraction != null
             }
@@ -8440,6 +8495,66 @@ class AndroidInteractiveE2eTest {
             serverRunning.set(false)
             runCatching { server.close() }
             serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc83_liveOverviewAndPlanReviewShowCleanEmptyStatesWithoutDemoFallbackOrUploadedMedia() {
+        val coordinator = AntigravityCoreCoordinator()
+        try {
+            coordinator.isVerificationMode = false
+            coordinator.chatStore.setActiveCascade("cas-research-only", markLoadingIfEmpty = false)
+            // Seed an uploaded media snapshot that must be ignored by Overview & Plan Review
+            val uploadedMedia = dev.antigravity.shared.model.ArtifactSnapshot(
+                artifactPath = "file:///Users/dev/.gemini/antigravity/brain/cas-research-only/.user_uploaded/uploaded_media_0_1796574724655",
+                title = "uploaded_media_0_1796574724655",
+                summary = "",
+                kind = dev.antigravity.shared.model.ArtifactKind.UNKNOWN,
+                content = "",
+                userFacing = false,
+            )
+            coordinator.reviewStore.seedFixture(
+                artifacts = listOf(uploadedMedia),
+                planChanges = emptyList(),
+                planComments = emptyList(),
+                diffs = emptyList(),
+                selectedArtifactPath = uploadedMedia.artifactPath,
+            )
+
+            var showPlanReview by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showPlanReview) {
+                        dev.antigravity.android.ui.chat.ConversationOverviewSheet(
+                            coordinator = coordinator,
+                            onDismiss = {},
+                        )
+                    } else {
+                        dev.antigravity.android.ui.review.ImplementationPlanReviewScreen(
+                            coordinator = coordinator,
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Overview shows clean empty state — no Plan Review button, no fake Subagents/Background Tasks, no uploaded_media
+            composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
+            composeRule.onNodeWithTag("overview-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithText("Plan Review").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("Background Tasks", ignoreCase = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+
+            // 2. Live Plan Review with no real plan shows clean empty state — never hardcoded TestSettlementBatch demo data or paused banner
+            showPlanReview = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("plan-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("plan-paused-banner").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("TestSettlementBatch", substring = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
         }
     }
 }
