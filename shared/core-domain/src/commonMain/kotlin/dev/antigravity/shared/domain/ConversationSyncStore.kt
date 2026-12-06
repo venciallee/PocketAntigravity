@@ -1094,10 +1094,36 @@ public class ConversationSyncStore(
             (prev - oldId) + (newId to existingOverride)
         }
         _state.update { prev ->
-            val next = prev.summaries.map { s ->
-                if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
-            }.distinctBy { it.cascadeId }
-            prev.copy(summaries = next)
+            val oldSummary = prev.summaries.firstOrNull { it.cascadeId == oldId }
+            val existingNew = prev.summaries.firstOrNull {
+                it.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, newId)
+            }
+            val next = if (oldSummary != null && existingNew != null) {
+                val mergedNew = mergeIncomingSummary(
+                    existing = oldSummary.copy(cascadeId = existingNew.cascadeId),
+                    incoming = existingNew,
+                )
+                prev.summaries.mapNotNull { s ->
+                    when {
+                        s.cascadeId == oldId -> null
+                        s.cascadeId == existingNew.cascadeId -> mergedNew
+                        else -> s
+                    }
+                }
+            } else {
+                prev.summaries.map { s ->
+                    if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
+                }.distinctBy { it.cascadeId }
+            }
+            val nextCached = if (oldId in prev.cachedStepCascadeIds) {
+                (prev.cachedStepCascadeIds - oldId) + newId
+            } else {
+                prev.cachedStepCascadeIds
+            }
+            prev.copy(
+                summaries = next,
+                cachedStepCascadeIds = nextCached,
+            )
         }
     }
 
@@ -1672,6 +1698,28 @@ public class ConversationSyncStore(
         if (shards.isNotEmpty()) {
             projectionStorage.saveHostShards(shards)
         }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistHostShardForSummary(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val key = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(key),
+        )
     }
 
     private fun computeRefreshedHostKeys(

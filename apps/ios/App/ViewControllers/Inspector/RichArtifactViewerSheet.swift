@@ -19,6 +19,8 @@ public struct RichArtifactViewerSheet: View {
     @State private var commentDraft: String = ""
     @State private var selectedRegion: CGRect? = nil
     @State private var dragStart: CGPoint? = nil
+    @State private var resolvedResource: ResolvedEmbedResource? = nil
+    @State private var isLoadingResource: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -45,6 +47,8 @@ public struct RichArtifactViewerSheet: View {
                         jupyterArtifactView(art)
                     case .imageAsset:
                         imageAnnotationArtifactView(art)
+                    case .videoAsset:
+                        videoArtifactView(art)
                     case .generativeUIHTML, .urlBookmark:
                         webArtifactView(art)
                     case .unsupportedAsset:
@@ -72,6 +76,17 @@ public struct RichArtifactViewerSheet: View {
             }
         }
         .accessibilityIdentifier("sheet_rich_artifact_viewer")
+        .task(id: artifactPath) {
+            guard let art = artifact else { return }
+            let needsRemote = art.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || art.kind == .imageAsset
+                || art.kind == .videoAsset
+                || art.kind == .pdfDocument
+            guard needsRemote else { return }
+            isLoadingResource = true
+            defer { isLoadingResource = false }
+            resolvedResource = await store.resolveEmbedResource(uri: art.artifactPath)
+        }
     }
 
     // MARK: - PDF Viewer (`PDFKit`)
@@ -79,9 +94,24 @@ public struct RichArtifactViewerSheet: View {
     private func pdfArtifactView(_ art: ArtifactSnapshot) -> some View {
         VStack(spacing: 12) {
             #if canImport(PDFKit) && canImport(UIKit)
-            PDFKitDocumentContainer(base64OrPath: art.content, fallbackTitle: art.title)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+            if let resolvedData = resolvedResource?.binaryData, !resolvedData.isEmpty {
+                SandboxedPDFPreviewView(data: resolvedData)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else if !art.content.isEmpty {
+                PDFKitDocumentContainer(base64OrPath: art.content, fallbackTitle: art.title)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else if isLoadingResource {
+                ProgressView()
+                    .tint(AntigravityTheme.accentPeriwinkle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text(lang.t("PDF preview unavailable: \(art.title)", "暂无法预览 PDF：\(art.title)"))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             #else
             Text(lang.t("PDF preview: \(art.title)", "PDF 预览：\(art.title)"))
                 .foregroundStyle(AntigravityTheme.inkReading)
@@ -204,22 +234,54 @@ public struct RichArtifactViewerSheet: View {
 
     private func imageAnnotationArtifactView(_ art: ArtifactSnapshot) -> some View {
         let existingComments = store.imageRegionComments.filter { $0.artifactPath == art.artifactPath }
+        let decodedImage: UIImage? = {
+            #if canImport(UIKit)
+            if let data = resolvedResource?.binaryData, let img = UIImage(data: data) {
+                return img
+            }
+            let trimmed = art.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               let data = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters),
+               let img = UIImage(data: data) {
+                return img
+            }
+            return nil
+            #else
+            return nil
+            #endif
+        }()
         return VStack(spacing: 12) {
             GeometryReader { geo in
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 16)
                         .fill(AntigravityTheme.surfaceCard)
                         .overlay(
-                            VStack(spacing: 8) {
-                                Image(systemName: "photo.artframe")
-                                    .font(.system(size: 40))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            Group {
+                                #if canImport(UIKit)
+                                if let decodedImage {
+                                    Image(uiImage: decodedImage)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                                } else if isLoadingResource {
+                                    ProgressView().tint(AntigravityTheme.accentPeriwinkle)
+                                } else {
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "photo.artframe")
+                                            .font(.system(size: 40))
+                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                        Text(art.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(AntigravityTheme.inkReading)
+                                        Text(lang.t("Drag across image to annotate a specific region", "在图片上拖动以标注特定区域"))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    }
+                                }
+                                #else
                                 Text(art.title)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                Text(lang.t("Drag across image to annotate a specific region", "在图片上拖动以标注特定区域"))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                #endif
                             }
                         )
 
@@ -315,20 +377,71 @@ public struct RichArtifactViewerSheet: View {
         .padding(16)
     }
 
+    // MARK: - Video Artifact Player (`AVKit`)
+
+    private func videoArtifactView(_ art: ArtifactSnapshot) -> some View {
+        VStack(spacing: 12) {
+            #if canImport(AVKit) && canImport(UIKit)
+            if let data = resolvedResource?.binaryData, !data.isEmpty {
+                SandboxedVideoPlayerView(
+                    binaryData: data,
+                    remoteURL: nil,
+                    fileNameHint: art.title.isEmpty ? art.artifactPath : art.title
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else if let remoteURL = URL(string: art.content),
+                      (art.content.lowercased().hasPrefix("http://") || art.content.lowercased().hasPrefix("https://")) {
+                SandboxedVideoPlayerView(
+                    binaryData: nil,
+                    remoteURL: remoteURL,
+                    fileNameHint: art.title
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            } else if isLoadingResource {
+                ProgressView()
+                    .tint(AntigravityTheme.accentPeriwinkle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text(lang.t("Video preview unavailable: \(art.title)", "暂无法预览视频：\(art.title)"))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            #else
+            Text(lang.t("Video preview is available on iOS.", "视频预览仅在 iOS 上可用。"))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+            #endif
+        }
+        .padding(16)
+    }
+
     // MARK: - Generative UI / URL Artifact Sandboxed WebView
 
     private func webArtifactView(_ art: ArtifactSnapshot) -> some View {
-        #if canImport(WebKit) && canImport(UIKit)
-        SandboxedArtifactWebView(htmlOrUrl: art.content, isDarkMode: colorScheme == .dark)
-            .ignoresSafeArea(edges: .bottom)
-        #else
-        ScrollView {
-            Text(art.content)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .padding(16)
+        let effectiveContent = !art.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? art.content
+            : (resolvedResource?.textContent ?? "")
+        return Group {
+            if effectiveContent.isEmpty && isLoadingResource {
+                ProgressView()
+                    .tint(AntigravityTheme.accentPeriwinkle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                #if canImport(WebKit) && canImport(UIKit)
+                SandboxedArtifactWebView(htmlOrUrl: effectiveContent, isDarkMode: colorScheme == .dark)
+                    .ignoresSafeArea(edges: .bottom)
+                #else
+                ScrollView {
+                    Text(effectiveContent)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(16)
+                }
+                #endif
+            }
         }
-        #endif
     }
 
     private func unsupportedArtifactView(_ art: ArtifactSnapshot) -> some View {
