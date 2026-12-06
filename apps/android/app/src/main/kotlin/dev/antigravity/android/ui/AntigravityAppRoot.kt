@@ -1390,13 +1390,21 @@ fun AntigravityAppRoot(
                                     scannedInput = route.targetRelayUrl,
                                     webViewFinalUrl = captured.finalUrl,
                                 )
+                                val parsedTarget = RemoteHostInstance.parseRemoteControlTarget(effectiveUrl)
                                 val ckSummary = SapisidHashGenerator.summarizeCookieNames(captured.cookieHeader)
                                 val keySummary = captured.relayApiKey?.let { "len:${it.length}" } ?: "none"
                                 Log.i(
                                     "CloudRelay",
                                     "Android handshake start target=$effectiveUrl authUser=${captured.authUser ?: "auto"} key=$keySummary ck=$ckSummary",
                                 )
-                                currentRoute = AppRoute.Pairing
+                                coordinator.beginOptimisticConnectingSession(
+                                    hostName = parsedTarget?.instanceId.orEmpty(),
+                                    channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                    endpointUrlString = effectiveUrl,
+                                    instanceId = parsedTarget?.instanceId,
+                                )
+                                userExplicitlyOpenedPairing = false
+                                navigateTo(AppRoute.NewConversationHome)
                                 scope.launch {
                                     val result = runCatching {
                                         coordinator.connectCloudRelay(
@@ -1412,12 +1420,17 @@ fun AntigravityAppRoot(
                                             "CloudRelay",
                                             "Android handshake OK host=${hs?.resolvedHostname} instances=${hs?.availableRelayInstances?.size} latencyMs=${hs?.latencyMs}",
                                         )
-                                        navigateTo(AppRoute.NewConversationHome)
+                                        if (currentRoute is AppRoute.Pairing) {
+                                            navigateTo(AppRoute.NewConversationHome)
+                                        }
                                     } else {
                                         Log.w(
                                             "CloudRelay",
                                             "Android handshake failed: ${result.exceptionOrNull()?.message}",
                                         )
+                                        if (!coordinator.connectionState.value.hasPairedBackend) {
+                                            currentRoute = AppRoute.Pairing
+                                        }
                                     }
                                 }
                             },
@@ -1596,6 +1609,14 @@ fun AntigravityAppRoot(
                                 if (existingCookie.isNullOrBlank()) {
                                     navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
                                 } else {
+                                    coordinator.beginOptimisticConnectingSession(
+                                        hostName = relayTarget.instanceId,
+                                        channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                        endpointUrlString = relayTarget.canonicalRelayUrlString,
+                                        instanceId = relayTarget.instanceId,
+                                    )
+                                    userExplicitlyOpenedPairing = false
+                                    navigateTo(AppRoute.NewConversationHome)
                                     scope.launch {
                                         val result = runCatching {
                                             coordinator.connectCloudRelay(
@@ -1605,9 +1626,13 @@ fun AntigravityAppRoot(
                                             )
                                         }
                                         if (result.isSuccess) {
-                                            navigateTo(AppRoute.NewConversationHome)
+                                            if (currentRoute is AppRoute.Pairing) {
+                                                navigateTo(AppRoute.NewConversationHome)
+                                            }
                                         } else if (result.exceptionOrNull() is dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
                                             navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
+                                        } else if (!coordinator.connectionState.value.hasPairedBackend) {
+                                            currentRoute = AppRoute.Pairing
                                         }
                                     }
                                 }
