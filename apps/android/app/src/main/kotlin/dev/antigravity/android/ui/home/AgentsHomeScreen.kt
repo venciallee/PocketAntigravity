@@ -190,6 +190,7 @@ fun AgentsHomeScreen(
     val lang = LocalAppLanguage.current
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -325,11 +326,15 @@ fun AgentsHomeScreen(
 
     val scopedSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         hostScope,
         connectionState.knownHosts,
         connectionState.activeHost,
     ) {
-        syncState.summaries.filter { coordinator.summaryMatchesHostScope(it, hostScope) }
+        syncState.summaries.filter {
+            !coordinator.isUnsentLocalNewConversation(it.cascadeId) &&
+                coordinator.summaryMatchesHostScope(it, hostScope)
+        }
     }
 
     val needsApprovalSummary = remember(scopedSummaries, coordinator.isVerificationMode) {
@@ -1771,7 +1776,7 @@ private fun GlobalSearchModalSheet(
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
-        val nonArchived = summaries.filter { !it.isArchived }
+        val nonArchived = summaries.filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
         if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
@@ -2037,6 +2042,7 @@ fun AgentsSidebarDrawerContent(
     val colors = MaterialTheme.antigravityColors
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
@@ -2055,6 +2061,7 @@ fun AgentsSidebarDrawerContent(
 
     val visibleSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         displayOptions,
         hostScope,
         connectionState.knownHosts,
@@ -2063,6 +2070,7 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
+                if (coordinator.isUnsentLocalNewConversation(s.cascadeId)) return@filter false
                 val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
                 val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
                     s.status == CortexStepStatus.IN_PROGRESS ||

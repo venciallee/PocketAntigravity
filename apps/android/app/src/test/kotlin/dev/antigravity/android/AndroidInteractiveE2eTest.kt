@@ -3380,6 +3380,17 @@ class AndroidInteractiveE2eTest {
             title = "Auto-pinned mobile chat",
             isCloud = true,
         )
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Auto-pinned mobile chat",
+                ),
+            ),
+        )
         assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
 
         composeRule.setContent {
@@ -6091,6 +6102,91 @@ class AndroidInteractiveE2eTest {
             runCatching { server.close() }
             serverThread.join(1_000L)
         }
+    }
+
+    @Test
+    fun atc71_unsentNewConversationDraftIsHiddenFromSidebarDrawerUntilFirstMessageSent() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val existingSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "server-conv-drawer-1",
+            title = "Existing Drawer Session",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            branchName = "main",
+            status = CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(existingSummary),
+        )
+        coordinator.workspaceStore.updateDisplayOptions { it.copy(autoPinOnMessage = true) }
+
+        val draftId = coordinator.createLocalDraftConversation(
+            workspaceUri = "file:///Users/dev/sample-svc",
+            projectSlug = "sample-svc",
+            title = "New Conversation",
+            isCloud = false,
+        )
+        assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                    activeHighlightCascadeId = draftId,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Existing session renders, while unsent empty draft is completely hidden from Projects & Pinned
+        composeRule.onNodeWithText("Existing Drawer Session", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Unsent empty local draft must never render as a conversation row in the sidebar drawer",
+            0,
+            composeRule.onAllNodesWithTag("conversation-row-$draftId").fetchSemanticsNodes().size,
+        )
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertDoesNotExist()
+
+        // 2. Once the first user message step is sent, the conversation immediately appears in the drawer
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Audit drawer visibility",
+                ),
+            ),
+        )
+        composeRule.waitForIdle()
+
+        assertFalse(coordinator.isUnsentLocalNewConversation(draftId))
+        composeRule.onNodeWithTag("conversation-row-$draftId").assertIsDisplayed()
     }
 }
 

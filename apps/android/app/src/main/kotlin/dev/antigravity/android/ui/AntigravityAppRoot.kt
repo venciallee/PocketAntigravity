@@ -548,6 +548,18 @@ fun AntigravityAppRoot(
 
     fun navigateTo(destination: AppRoute, keepDrawerOpen: Boolean = false) {
         dismissKeyboard()
+        val preservesChatDraft = destination is AppRoute.CascadeChat ||
+            destination == AppRoute.StructuredQuestion ||
+            destination == AppRoute.PlanReview ||
+            destination == AppRoute.TurnDiffReview ||
+            destination == AppRoute.AddContext ||
+            destination is AppRoute.SlashMenu ||
+            destination == AppRoute.ModelAndMode ||
+            destination is AppRoute.PermissionsPreset
+        if (!preservesChatDraft) {
+            coordinator.discardPendingDraftConversation()
+            coordinator.discardUnsentEmptyLocalDrafts()
+        }
         if (destination is AppRoute.CascadeChat || destination == AppRoute.StructuredQuestion) {
             when (currentRoute) {
                 AppRoute.NewConversationHome,
@@ -590,6 +602,8 @@ fun AntigravityAppRoot(
     }
 
     fun openNewConversation(projectId: String = "") {
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts()
         val matchedProject = if (projectId.isNotBlank()) {
             coordinator.workspaceStore.selectProject(projectId)
             coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
@@ -618,6 +632,8 @@ fun AntigravityAppRoot(
         if (isDrawerOpen) {
             closeDrawer()
         }
+        coordinator.discardPendingDraftConversation()
+        coordinator.discardUnsentEmptyLocalDrafts(excludingCascadeId = cascadeId)
         val targetSummary = syncState.summaries.firstOrNull {
             it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
@@ -696,6 +712,7 @@ fun AntigravityAppRoot(
                 ) {
                     coordinator.discardPendingDraftConversation()
                 }
+                coordinator.discardUnsentEmptyLocalDrafts()
                 chatOriginRoute
             }
 

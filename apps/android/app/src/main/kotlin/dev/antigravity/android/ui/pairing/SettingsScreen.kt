@@ -379,7 +379,11 @@ fun SettingsAndCustomizationsScreen(
                             else -> tr("Cloud Relay", "云中继")
                         }
                         val latencyMs = connectionState.lastPingLatencyMs ?: activeHost?.latencyMs ?: 42
-                        val sessionCount = if (coordinator.isVerificationMode) 12 else syncState.summaries.size
+                        val sessionCount = if (coordinator.isVerificationMode) {
+                            12
+                        } else {
+                            syncState.summaries.count { !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
+                        }
                         var countdownRemainingSec by remember(connectionState.nextReconnectAtEpochMs, isOnlineConnected) {
                             mutableStateOf(
                                 connectionState.nextReconnectAtEpochMs?.let { nextAt ->
