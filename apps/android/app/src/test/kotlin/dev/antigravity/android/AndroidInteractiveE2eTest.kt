@@ -4948,26 +4948,18 @@ class AndroidInteractiveE2eTest {
             enableForegroundHeartbeatLoop = false,
         )
         coordinator.applyEsddVerifyScene(EsddVerifySceneCase.CREATE_PROJECT)
-        coordinator.isVerificationMode = true
-
-        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
-            instanceId = "dev-box-1",
-            hostname = "Dev-Workstation",
-            endpointUrl = "https://relay.example.com",
-            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
-            isReachable = true,
-            availabilityState = dev.antigravity.shared.model.HostAvailabilityState.ONLINE,
-        )
-        coordinator.connectionStore.seedVerificationConnection(
-            activeHost = onlineHost,
-            knownHosts = listOf(onlineHost),
-            statusText = "Connected",
-            isCloudOnline = true,
-        )
+        coordinator.isVerificationMode = false
         kotlinx.coroutines.runBlocking {
-            coordinator.connectionStore.markLiveSyncSucceeded(
-                activeHost = onlineHost,
-                discoveredHosts = listOf(onlineHost),
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "dev-box-1",
+                        name = "Dev-Workstation",
+                        version = "2.38.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
                 latencyMs = 15,
                 succeededInstanceUuids = listOf("dev-box-1"),
                 allowCrossHostPromotion = true,
@@ -5019,6 +5011,7 @@ class AndroidInteractiveE2eTest {
             it.workspaceUri == "file:///Users/dev/workspace/mobile-app"
         }
         assertNotNull(created)
+        assertEquals("mobile-app", created?.name)
         assertEquals("Dev-Workstation", created?.hostName)
         assertEquals("dev-box-1", created?.originInstanceUuid)
 

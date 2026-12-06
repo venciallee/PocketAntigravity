@@ -468,7 +468,7 @@ public object RemoteFolderPathUtils {
 
     private fun percentDecodePath(path: String): String {
         if (!path.contains('%')) return path
-        val out = ByteArray(path.length)
+        val out = ByteArray(path.encodeToByteArray().size)
         var outIdx = 0
         var i = 0
         while (i < path.length) {

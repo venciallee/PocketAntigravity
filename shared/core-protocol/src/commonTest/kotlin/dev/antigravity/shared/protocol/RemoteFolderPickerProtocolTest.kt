@@ -30,7 +30,7 @@ class RemoteFolderPickerProtocolTest {
         instanceId = "host-demo-1",
         hostname = "dev-workstation",
         endpointUrl = "http://127.0.0.1:42100",
-        channel = RemoteConnectionChannel.DIRECT_LAN,
+        channel = RemoteConnectionChannel.DIRECT_HOST,
     )
 
     @Test
@@ -126,7 +126,7 @@ class RemoteFolderPickerProtocolTest {
             }
         }
 
-        val client = AntigravityKmpRpcClient(host = testHost, httpClient = HttpClient(engine))
+        val client = AntigravityKmpRpcClient(host = testHost, httpClientOverride = HttpClient(engine))
         val home = client.fetchRemoteHomeDirectory()
         assertEquals("/Users/dev", home)
 
@@ -176,7 +176,7 @@ class RemoteFolderPickerProtocolTest {
                 )
             }
         }
-        val upstreamClient = AntigravityKmpRpcClient(host = testHost, httpClient = HttpClient(upstreamEngine))
+        val upstreamClient = AntigravityKmpRpcClient(host = testHost, httpClientOverride = HttpClient(upstreamEngine))
         val created = upstreamClient.createProjectWorkspace(
             NewProjectDraft(
                 runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,
@@ -213,7 +213,7 @@ class RemoteFolderPickerProtocolTest {
                 else -> respond("{}", HttpStatusCode.NotFound)
             }
         }
-        val legacyClient = AntigravityKmpRpcClient(host = testHost, httpClient = HttpClient(legacyEngine))
+        val legacyClient = AntigravityKmpRpcClient(host = testHost, httpClientOverride = HttpClient(legacyEngine))
         val legacyCreated = legacyClient.createProjectWorkspace(
             NewProjectDraft(
                 runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,

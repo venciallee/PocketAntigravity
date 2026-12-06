@@ -196,6 +196,18 @@ public class WorkspaceAndAutomationStore(
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
+        private val VERIFICATION_SEED_DIRECTORIES: Set<String> = setOf(
+            "/",
+            "/Users",
+            "/Users/dev",
+            "/Users/dev/workspace",
+            "/Users/dev/workspace/ledger-svc",
+            "/Users/dev/workspace/web-console",
+            "/Users/dev/workspace/design-tokens",
+            "/Users/dev/Documents",
+            "/Users/dev/Desktop",
+            "/Users/dev/.config",
+        )
 
         private fun loadPersistedCollapsedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
             val raw = preferencesStore.getString(KEY_COLLAPSED_PROJECT_IDS) ?: return emptySet()
@@ -843,20 +855,5 @@ public class WorkspaceAndAutomationStore(
         value: ComposerAttachmentChip,
     ) {
         if (!containsKey(key)) put(key, value)
-    }
-
-    private companion object {
-        val VERIFICATION_SEED_DIRECTORIES: Set<String> = setOf(
-            "/",
-            "/Users",
-            "/Users/dev",
-            "/Users/dev/workspace",
-            "/Users/dev/workspace/ledger-svc",
-            "/Users/dev/workspace/web-console",
-            "/Users/dev/workspace/design-tokens",
-            "/Users/dev/Documents",
-            "/Users/dev/Desktop",
-            "/Users/dev/.config",
-        )
     }
 }
