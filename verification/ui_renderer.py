@@ -1671,8 +1671,46 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
         return _wrap_mobile_page(state_id, body, js, selectors, rpc_port)
 
     if state_id == "UE12_TURN_DIFF_REVIEW":
+        open_icon = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4.5 9.5L9.5 4.5M5.2 4.5H9.5V8.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        files = [
+            ("middleware/", "ratelimit.go", "+96", "-4"),
+            ("router/", "transfers.go", "+18", "-6"),
+            ("middleware/", "ratelimit_test.go", "+10", "-2"),
+            ("config/", "limits.yaml", "+4", "-2"),
+        ]
+
+        def file_header(idx: int) -> str:
+            directory, name, adds, dels = files[idx]
+            return f"""
+            <div data-testid="diff-file-header-{idx}" style="position:sticky; top:0; z-index:2; min-height:44px; background:#101114; border-top:1px solid rgba(255,255,255,0.07); border-bottom:1px solid rgba(255,255,255,0.07); padding:0 4px 0 14px; display:flex; align-items:center; gap:8px;">
+              <span class="mono" style="flex:1; min-width:0; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"><span style="color:#636772;">{directory}</span><span style="color:#F5F7FA; font-weight:600;">{name}</span></span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">{adds}</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">{dels}</span>
+              <button data-testid="btn-open-file-{idx}" aria-label="Open {name}" style="width:44px; height:44px; color:#8E929B; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">{open_icon}</button>
+            </div>"""
+
+        def gap_row(hidden: int) -> str:
+            return f"""
+            <div data-testid="diff-hunk-gap" style="background:#0F0F12; padding:7px 12px; display:flex; align-items:center; gap:10px;">
+              <span style="width:24px; text-align:center; font-size:12px; font-weight:600; color:#636772;">&middot;&middot;&middot;</span>
+              <span style="font-size:12px; color:#8E929B;">{hidden} unchanged lines</span>
+            </div>"""
+
+        file_rows = "".join(
+            f"""
+              <button data-testid="diff-file-row-{idx}" style="width:100%; min-height:52px; padding:6px 20px; display:flex; align-items:center; gap:10px; text-align:left; cursor:pointer;">
+                <span style="flex:1; min-width:0;">
+                  <span class="mono" style="display:block; font-size:14px; font-weight:600; color:#F5F7FA;">{name}</span>
+                  <span class="mono" style="display:block; font-size:11.5px; color:#636772;">{directory}</span>
+                </span>
+                <span class="mono" style="font-size:12px; font-weight:600; color:#6FD8A6;">{adds}</span>
+                <span class="mono" style="font-size:12px; font-weight:600; color:#F07167;">{dels}</span>
+              </button>"""
+            for idx, (directory, name, adds, dels) in enumerate(files)
+        )
+
         body = f"""
-        <div style="padding:56px 0 0 0; display:flex; flex-direction:column; height:100%;">
+        <div style="padding:56px 0 0 0; display:flex; flex-direction:column; height:100%; position:relative;">
           <!-- Minimal Top Bar -->
           <div style="padding:0 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
             <div style="display:flex; align-items:center; gap:10px; min-width:0;">
@@ -1682,84 +1720,110 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
                 <div style="font-size:12px; color:#8E929B; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Add rate limiter to /transfers</div>
               </div>
             </div>
-            <div data-testid="diff-summary-pill" class="mono" style="padding:6px 11px; border-radius:100px; background:#18181B; border:1px solid rgba(255,255,255,0.08); font-size:12.5px; font-weight:600; display:flex; gap:5px; flex-shrink:0;">
-              <span style="color:#6FD8A6;">+128</span><span style="color:#F07167;">-14</span>
-            </div>
-          </div>
-
-          <!-- Horizontal Changed-File Pill Strip -->
-          <div data-testid="diff-file-switcher" style="padding:10px 14px 8px 14px; display:flex; align-items:center; gap:8px; overflow-x:auto;">
-            <button data-testid="diff-file-chip-0" style="min-height:44px; padding:0 12px; border-radius:12px; background:#141416; border:1.2px solid rgba(141,184,255,0.68); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
-              <span class="mono" style="font-size:12.5px; font-weight:600; color:#F5F7FA;">ratelimit.go</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+96</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-4</span>
-            </button>
-            <button data-testid="diff-file-chip-1" style="min-height:44px; padding:0 12px; border-radius:12px; background:#18181B; border:1px solid rgba(255,255,255,0.08); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
-              <span class="mono" style="font-size:12.5px; font-weight:500; color:#8E929B;">transfers.go</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+18</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-6</span>
-            </button>
-            <button data-testid="diff-file-chip-2" style="min-height:44px; padding:0 12px; border-radius:12px; background:#18181B; border:1px solid rgba(255,255,255,0.08); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
-              <span class="mono" style="font-size:12.5px; font-weight:500; color:#8E929B;">ratelimit_test.go</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+10</span>
-              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-2</span>
+            <!-- Summary pill doubles as the Go-to-file button -->
+            <button data-testid="diff-summary-pill" aria-label="4 files, +128 -14. Go to file" style="min-height:44px; display:flex; align-items:center; flex-shrink:0; cursor:pointer;">
+              <span class="mono" style="padding:6px 11px; border-radius:100px; background:#18181B; border:1px solid rgba(255,255,255,0.08); font-size:12.5px; font-weight:600; display:flex; align-items:center; gap:5px;">
+                <span style="color:#8E929B; font-weight:500; font-family:-apple-system, system-ui, sans-serif;">4 files</span><span style="color:#6FD8A6;">+128</span><span style="color:#F07167;">-14</span><span style="color:#636772; display:flex;">{ICONS['chev_down']}</span>
+              </span>
             </button>
           </div>
 
-          <!-- Slim Active File Path Strip -->
-          <div data-testid="diff-active-file-bar" style="background:#101114; border-top:1px solid rgba(255,255,255,0.07); border-bottom:1px solid rgba(255,255,255,0.07); padding:8px 14px; display:flex; align-items:center; justify-content:space-between;">
-            <span id="active-file-path" class="mono" style="font-size:12px; font-weight:500; color:#D1D5DF;">middleware/ratelimit.go</span>
-            <span id="active-file-counter" class="mono" style="font-size:11.5px; color:#636772;">1 / 4</span>
-          </div>
+          <!-- Every changed file in one continuous scroll, each under a sticky header -->
+          <div data-testid="diff-file-list" style="flex:1; min-height:0; margin-top:8px; overflow-y:auto; overflow-x:hidden; position:relative;">
+            <section id="diff-file-section-0">
+              {file_header(0)}
+              {gap_row(17)}
+              <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">18</span><span style="color:#C594F6;">type</span> bucket <span style="color:#C594F6;">struct</span> {{</div>
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">19</span>&nbsp;&nbsp;&nbsp;&nbsp;tokens <span style="color:#8DB8FF;">float64</span></div>
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">20</span>&nbsp;&nbsp;&nbsp;&nbsp;last&nbsp;&nbsp;&nbsp;time.<span style="color:#8DB8FF;">Time</span></div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">21 +</span>&nbsp;&nbsp;&nbsp;&nbsp;mu&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sync.<span style="color:#8DB8FF;">Mutex</span></div>
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">22</span>}}</div>
+                <div style="padding:0 14px; color:#656976;">23</div>
+                <div style="padding:0 14px; background:rgba(240,113,103,0.14); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">24 -</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(240,113,103,0.32); padding:1px 3px; border-radius:3px;">5 * time.Minute</span></div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#D8F3E3;"><span style="color:#6FD8A6; margin-right:6px;">24 +</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(111,216,166,0.30); padding:1px 3px; border-radius:3px;">cfg.BucketTTL</span></div>
+                <div style="padding:0 14px; color:#656976;">25</div>
+                <div style="padding:0 14px; color:#C8CCD8; white-space:nowrap;"><span style="color:#656976; margin-right:16px;">26</span><span style="color:#C594F6;">func</span> (l *Limiter) Allow(tenant <span style="color:#8DB8FF;">string</span>) <span style="color:#8DB8FF;">bool</span> {{</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">27 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b := l.bucketFor(tenant)</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">28 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.mu.Lock(); <span style="color:#C594F6;">defer</span> b.mu.Unlock()</div>
+                <div data-testid="diff-line-29" style="padding:1px 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; cursor:pointer;"><span style="color:#6FD8A6; margin-right:6px;">29 +</span>&nbsp;&nbsp;&nbsp;&nbsp;now := time.Now()</div>
+              </div>
 
-          <!-- Hunk gap: lines hidden above "@@ -18,9 +18,27 @@ Allow" -->
-          <div data-testid="diff-hunk-gap" style="background:#0F0F12; padding:7px 12px; display:flex; align-items:center; gap:10px;">
-            <span style="width:24px; text-align:center; font-size:12px; font-weight:600; color:#636772;">&middot;&middot;&middot;</span>
-            <span style="font-size:12px; color:#8E929B;">17 unchanged lines</span>
-          </div>
+              <!-- On-Demand Inline Comment Composer (Collapsed by default until a line is tapped) -->
+              <div data-testid="line-comment-composer" id="line29-composer-card" style="display:none; margin:8px 12px; background:#141416; border:1px solid rgba(141,184,255,0.45); border-radius:16px; padding:12px 14px;">
+                <div style="display:flex; align-items:center; justify-content:space-between;">
+                  <span class="mono" style="font-size:12px; font-weight:600; color:#8DB8FF;">Line 29</span>
+                  <button data-testid="btn-close-line-comment" style="color:#636772; font-size:14px; cursor:pointer;">✕</button>
+                </div>
+                <textarea id="line29-comment-input" rows="2" style="width:100%; resize:none; margin-top:6px; font-size:14px; line-height:20px; color:#F5F7FA;">Use l.clock.Now() — inject the clock so tests stay deterministic.</textarea>
+                <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+                  <button data-testid="btn-send-to-agent" style="min-height:40px; padding:0 16px; border-radius:20px; background:#8DB8FF; color:#0A0E17; font-size:13px; font-weight:700; cursor:pointer;">Send to agent</button>
+                </div>
+              </div>
 
-          <!-- Full-Viewport Syntax Diff Surface -->
-          <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">18</span><span style="color:#C594F6;">type</span> bucket <span style="color:#C594F6;">struct</span> {{</div>
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">19</span>&nbsp;&nbsp;&nbsp;&nbsp;tokens <span style="color:#8DB8FF;">float64</span></div>
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">20</span>&nbsp;&nbsp;&nbsp;&nbsp;last&nbsp;&nbsp;&nbsp;time.<span style="color:#8DB8FF;">Time</span></div>
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">21 +</span>&nbsp;&nbsp;&nbsp;&nbsp;mu&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sync.<span style="color:#8DB8FF;">Mutex</span></div>
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">22</span>}}</div>
-            <div style="padding:0 14px; color:#656976;">23</div>
-            <div style="padding:0 14px; background:rgba(240,113,103,0.14); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">24 -</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(240,113,103,0.32); padding:1px 3px; border-radius:3px;">5 * time.Minute</span></div>
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#D8F3E3;"><span style="color:#6FD8A6; margin-right:6px;">24 +</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(111,216,166,0.30); padding:1px 3px; border-radius:3px;">cfg.BucketTTL</span></div>
-            <div style="padding:0 14px; color:#656976;">25</div>
-            <div style="padding:0 14px; color:#C8CCD8; white-space:nowrap;"><span style="color:#656976; margin-right:16px;">26</span><span style="color:#C594F6;">func</span> (l *Limiter) Allow(tenant <span style="color:#8DB8FF;">string</span>) <span style="color:#8DB8FF;">bool</span> {{</div>
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">27 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b := l.bucketFor(tenant)</div>
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">28 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.mu.Lock(); <span style="color:#C594F6;">defer</span> b.mu.Unlock()</div>
-            <div data-testid="diff-line-29" style="padding:1px 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; cursor:pointer;"><span style="color:#6FD8A6; margin-right:6px;">29 +</span>&nbsp;&nbsp;&nbsp;&nbsp;now := time.Now()</div>
-          </div>
+              <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">30 +</span>&nbsp;&nbsp;&nbsp;&nbsp;elapsed := now.Sub(b.last).Seconds()</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">31 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.tokens = min(l.burst, b.tokens+elapsed*l</div>
+              </div>
+            </section>
 
-          <!-- On-Demand Inline Comment Composer (Collapsed by default until a line is tapped) -->
-          <div data-testid="line-comment-composer" id="line29-composer-card" style="display:none; margin:8px 12px; background:#141416; border:1px solid rgba(141,184,255,0.45); border-radius:16px; padding:12px 14px;">
-            <div style="display:flex; align-items:center; justify-content:space-between;">
-              <span class="mono" style="font-size:12px; font-weight:600; color:#8DB8FF;">Line 29</span>
-              <button data-testid="btn-close-line-comment" style="color:#636772; font-size:14px; cursor:pointer;">✕</button>
+            <section id="diff-file-section-1">
+              {file_header(1)}
+              {gap_row(41)}
+              <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">43</span><span style="color:#C594F6;">func</span> RegisterTransferRoutes(r Router, lim *Limiter) {{</div>
+                <div style="padding:0 14px; background:rgba(240,113,103,0.14); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">44 -</span>&nbsp;&nbsp;&nbsp;&nbsp;r.Post(<span style="color:#E8B98A;">"/transfers"</span>, handleTransfer)</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">45 +</span>&nbsp;&nbsp;&nbsp;&nbsp;r.Use(<span style="background:rgba(111,216,166,0.30); padding:1px 3px; border-radius:3px;">middleware.RateLimit(lim)</span>)</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">46 +</span>&nbsp;&nbsp;&nbsp;&nbsp;r.Post(<span style="color:#E8B98A;">"/transfers"</span>, handleTransfer)</div>
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">47</span>}}</div>
+              </div>
+            </section>
+
+            <section id="diff-file-section-2">
+              {file_header(2)}
+              <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">10</span><span style="color:#C594F6;">func</span> TestLimiterAllow(t *testing.T) {{</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">11 +</span>&nbsp;&nbsp;&nbsp;&nbsp;lim := NewLimiter(10, 2)</div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">12 +</span>&nbsp;&nbsp;&nbsp;&nbsp;require.True(t, lim.Allow(<span style="color:#E8B98A;">"tenant-acme"</span>))</div>
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">13</span>}}</div>
+              </div>
+            </section>
+
+            <section id="diff-file-section-3">
+              {file_header(3)}
+              {gap_row(7)}
+              <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+                <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">8</span>transfers:</div>
+                <div style="padding:0 14px; background:rgba(240,113,103,0.14); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">9 -</span>&nbsp;&nbsp;bucket_ttl: <span style="background:rgba(240,113,103,0.32); padding:1px 3px; border-radius:3px;">5m</span></div>
+                <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#D8F3E3;"><span style="color:#6FD8A6; margin-right:6px;">10 +</span>&nbsp;&nbsp;bucket_ttl: <span style="background:rgba(111,216,166,0.30); padding:1px 3px; border-radius:3px;">10m</span></div>
+              </div>
+            </section>
+
+            <!-- Subtle Tap-a-Line Footer Hint -->
+            <div data-testid="diff-tap-line-hint" style="padding:20px 16px; text-align:center; font-size:12.5px; color:#636772;">
+              Tap any line to comment and send to agent
             </div>
-            <textarea id="line29-comment-input" rows="2" style="width:100%; resize:none; margin-top:6px; font-size:14px; line-height:20px; color:#F5F7FA;">Use l.clock.Now() — inject the clock so tests stay deterministic.</textarea>
-            <div style="display:flex; justify-content:flex-end; margin-top:8px;">
-              <button data-testid="btn-send-to-agent" style="min-height:40px; padding:0 16px; border-radius:20px; background:#8DB8FF; color:#0A0E17; font-size:13px; font-weight:700; cursor:pointer;">Send to agent</button>
-            </div>
           </div>
 
-          <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">30 +</span>&nbsp;&nbsp;&nbsp;&nbsp;elapsed := now.Sub(b.last).Seconds()</div>
-            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">31 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.tokens = min(l.burst, b.tokens+elapsed*l</div>
-          </div>
-
-          <!-- Subtle Tap-a-Line Footer Hint -->
-          <div data-testid="diff-tap-line-hint" style="padding:20px 16px; text-align:center; font-size:12.5px; color:#636772;">
-            Tap any line to comment and send to agent
+          <!-- Go-to-file list (opened from the summary pill) -->
+          <div id="goto-file-backdrop" style="display:none; position:absolute; inset:0; z-index:10; background:rgba(0,0,0,0.54);"></div>
+          <div data-testid="diff-file-switcher" style="display:none; position:absolute; left:0; right:0; bottom:0; z-index:11; background:#141416; border-radius:28px 28px 0 0; padding:10px 0 34px 0;">
+            <div style="width:36px; height:5px; border-radius:3px; background:rgba(255,255,255,0.28); margin:0 auto 14px auto;"></div>
+            <div style="padding:0 20px 8px 20px; font-size:16px; font-weight:700; color:#F5F7FA;">Go to file</div>
+            {file_rows}
           </div>
         </div>
         """
+        file_paths = [directory + name for directory, name, _, _ in files]
         js = f"""
         const composerCard = document.getElementById('line29-composer-card');
+        const fileSwitcher = document.querySelector("[data-testid='diff-file-switcher']");
+        const fileSwitcherBackdrop = document.getElementById('goto-file-backdrop');
+        const filePaths = {json.dumps(file_paths)};
+        const setFileSwitcherOpen = (open) => {{
+          fileSwitcher.style.display = open ? 'block' : 'none';
+          fileSwitcherBackdrop.style.display = open ? 'block' : 'none';
+        }};
         document.querySelector("[data-testid='diff-line-29']").addEventListener('click', () => {{
           const open = composerCard.style.display !== 'block';
           composerCard.style.display = open ? 'block' : 'none';
@@ -1781,10 +1845,15 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
           document.body.dataset.lineCommentSent = 'true';
           composerCard.style.display = 'none';
         }});
-        document.querySelector("[data-testid='diff-file-chip-1']").addEventListener('click', () => {{
-          document.getElementById('active-file-path').textContent = 'router/transfers.go';
-          document.getElementById('active-file-counter').textContent = '2 / 4';
-          document.body.dataset.activeDiffFile = 'router/transfers.go';
+        document.querySelector("[data-testid='diff-summary-pill']").addEventListener('click', () => setFileSwitcherOpen(true));
+        fileSwitcherBackdrop.addEventListener('click', () => setFileSwitcherOpen(false));
+        filePaths.forEach((path, idx) => {{
+          document.querySelector("[data-testid='diff-file-row-" + idx + "']").addEventListener('click', () => {{
+            setFileSwitcherOpen(false);
+            const list = document.querySelector("[data-testid='diff-file-list']");
+            list.scrollTop = document.getElementById('diff-file-section-' + idx).offsetTop;
+            document.body.dataset.activeDiffFile = path;
+          }});
         }});
         """
         return _wrap_mobile_page(state_id, body, js, selectors, rpc_port)

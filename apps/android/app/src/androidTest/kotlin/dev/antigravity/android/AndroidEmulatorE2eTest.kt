@@ -148,7 +148,7 @@ class AndroidEmulatorE2eTest {
         }
         launchVerifyScene("UE12_TURN_DIFF_REVIEW").use {
             composeRule.onNodeWithTag("diff-summary-pill").assertIsDisplayed()
-            composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
+            composeRule.onNodeWithTag("diff-file-header-0").assertIsDisplayed()
             composeRule.onNodeWithTag("diff-line-29").assertIsDisplayed()
         }
     }

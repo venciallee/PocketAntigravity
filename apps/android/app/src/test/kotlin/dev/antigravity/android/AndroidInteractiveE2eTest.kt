@@ -603,11 +603,14 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("diff-summary-pill").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-file-chip-0").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-active-file-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-header-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-file-0").assertIsDisplayed()
         composeRule.onNodeWithTag("diff-line-29").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-tap-line-hint").assertIsDisplayed()
+        // The Go-to-file list stays closed until the summary pill is tapped.
+        composeRule.onNodeWithTag("diff-file-switcher").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-chip-0").assertDoesNotExist()
+        // Verification mode has no live host, so there is no revert menu.
+        composeRule.onNodeWithTag("btn-file-menu-0").assertDoesNotExist()
 
         // Non-protocol clutter & default-open comment card must NOT exist
         composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
@@ -624,10 +627,31 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertTrue(coordinator.reviewStore.state.value.diffLineComments.any { it.lineNumber == 29 && it.sentToAgent })
 
-        // Switch files via file chip strip
-        composeRule.onNodeWithTag("diff-file-chip-1").performClick()
+        // All files are in one list; the tap hint closes it.
+        composeRule.onNodeWithTag("diff-file-list").performScrollToNode(hasTestTag("diff-file-header-3"))
+        composeRule.onNodeWithTag("diff-file-list").performScrollToNode(hasTestTag("diff-tap-line-hint"))
+        composeRule.onNodeWithTag("diff-tap-line-hint").assertIsDisplayed()
+
+        // Go to file: summary pill -> list -> row 1 scrolls to that file's header.
+        composeRule.onNodeWithTag("diff-summary-pill").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-row-3").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-row-1").performClick()
         composeRule.waitForIdle()
         assertEquals(1, coordinator.reviewStore.state.value.selectedDiffFileIndex)
+        composeRule.onNodeWithTag("diff-file-switcher").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-header-1").assertIsDisplayed()
+
+        // The header's open button shows that file alone, without offering the full review again.
+        composeRule.onNodeWithTag("btn-open-file-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-single-file-open-full-review").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-single-file-done").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-header-1").assertIsDisplayed()
     }
 
     @Test
