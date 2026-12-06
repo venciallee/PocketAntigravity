@@ -896,3 +896,125 @@ public data class ImageRegionComment(
     public val author: String = "You",
     public val createdAtEpochMs: Long = 0L,
 )
+
+/**
+ * Upstream `exa.language_server_pb.CodeRevertActionType` returned by
+ * `LanguageServerService/GetRevertPreview` or derived locally for Cloud sessions.
+ */
+@Serializable(with = RevertCodeActionTypeSerializer::class)
+public enum class RevertCodeActionType(
+    public val protoWireName: String,
+) {
+    UNSPECIFIED("CODE_REVERT_ACTION_TYPE_UNSPECIFIED"),
+    MODIFY("CODE_REVERT_ACTION_TYPE_MODIFY"),
+    CREATE("CODE_REVERT_ACTION_TYPE_CREATE"),
+    DELETE("CODE_REVERT_ACTION_TYPE_DELETE");
+
+    public fun localizedBadge(lang: AppLanguage): String = when (this) {
+        CREATE -> lang.t("Create", "还原新建")
+        DELETE -> lang.t("Delete", "删除")
+        MODIFY, UNSPECIFIED -> lang.t("Modified", "还原修改")
+    }
+
+    public companion object {
+        public fun fromRawOrWire(raw: String?): RevertCodeActionType {
+            val cleaned = raw?.trim()?.uppercase().orEmpty()
+            if (cleaned.isEmpty()) return UNSPECIFIED
+            entries.firstOrNull { it.name == cleaned || it.protoWireName == cleaned }?.let { return it }
+            return when {
+                cleaned == "1" || cleaned.contains("MODIFY") -> MODIFY
+                cleaned == "2" || cleaned.contains("CREATE") -> CREATE
+                cleaned == "3" || cleaned.contains("DELETE") -> DELETE
+                else -> UNSPECIFIED
+            }
+        }
+    }
+}
+
+public object RevertCodeActionTypeSerializer : ResilientEnumSerializer<RevertCodeActionType>(
+    serialName = "dev.antigravity.shared.model.RevertCodeActionType",
+    entriesProvider = { RevertCodeActionType.entries },
+    fallbackProvider = { RevertCodeActionType.UNSPECIFIED },
+    extraMatcher = { raw -> RevertCodeActionType.fromRawOrWire(raw) },
+)
+
+@Serializable
+public data class RevertFilePreview(
+    public val fileUri: String,
+    public val displayPath: String,
+    public val actionType: RevertCodeActionType = RevertCodeActionType.MODIFY,
+    public val additions: Int = 0,
+    public val deletions: Int = 0,
+)
+
+@Serializable
+public data class RevertPreviewResult(
+    public val files: List<RevertFilePreview> = emptyList(),
+    public val errorMessage: String? = null,
+    public val supportsConversationOnly: Boolean = true,
+    public val isDerivedLocally: Boolean = false,
+)
+
+/**
+ * Derives affected workspace files locally from cached steps after [targetStepIndex],
+ * matching Antigravity Browser's client-side Cloud preview (`Mc2QKe`).
+ */
+public fun deriveLocalRevertFilePreviews(
+    steps: List<CascadeStep>,
+    targetStepIndex: Int,
+): List<RevertFilePreview> {
+    val byUri = LinkedHashMap<String, RevertFilePreview>()
+    val sorted = steps
+        .asSequence()
+        .filter { it.stepIndex > targetStepIndex }
+        .sortedBy { it.stepIndex }
+    for (step in sorted) {
+        if (step.type != CortexStepType.CODE_ACTION) continue
+        if (step.status != CortexStepStatus.DONE) continue
+        val ca = step.codeAction ?: continue
+        if (ca.isArtifactFile) continue
+        val uri = ca.targetFileUri.trim()
+        if (uri.isEmpty()) continue
+        val existing = byUri[uri]
+        if (existing == null) {
+            val inferredAction = when {
+                ca.additions > 0 && ca.deletions == 0 && ca.description.contains("create", ignoreCase = true) ->
+                    RevertCodeActionType.DELETE
+                ca.deletions > 0 && ca.additions == 0 && ca.description.contains("delete", ignoreCase = true) ->
+                    RevertCodeActionType.CREATE
+                else -> RevertCodeActionType.MODIFY
+            }
+            byUri[uri] = RevertFilePreview(
+                fileUri = uri,
+                displayPath = ca.fileName.ifBlank { uri },
+                actionType = inferredAction,
+                additions = ca.additions.coerceAtLeast(0),
+                deletions = ca.deletions.coerceAtLeast(0),
+            )
+        } else {
+            byUri[uri] = existing.copy(
+                additions = existing.additions + ca.additions.coerceAtLeast(0),
+                deletions = existing.deletions + ca.deletions.coerceAtLeast(0),
+            )
+        }
+    }
+    return byUri.values.toList()
+}
+
+/**
+ * Returns `true` when a conversation step is eligible for the Revert ("Undo to this point") action,
+ * aligned with Antigravity Browser (`shd` + `Lhd`):
+ * - Only delivered user-input steps (`USER_INPUT`, not queued in outbox, not failed/pending).
+ * - On Cloud (`remote`) sessions, interrupting steer steps sent while the agent was running are
+ *   not revertible.
+ */
+public fun canRevertUserStep(
+    step: CascadeStep,
+    isCloudConversation: Boolean,
+): Boolean {
+    if (step.type != CortexStepType.USER_INPUT) return false
+    if (step.isQueuedInOutbox) return false
+    if (step.status == CortexStepStatus.ERROR || step.status == CortexStepStatus.PENDING) return false
+    if (isCloudConversation && step.deliveryStrategy.isSteer) return false
+    return true
+}

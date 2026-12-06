@@ -46,6 +46,7 @@ public struct UserPromptContextBubbleView: View {
     public let stepIndex: Int?
     public let showFooterActions: Bool
     public let isAnimatedRelativeTime: Bool
+    public let isRevertEligible: Bool
     public let onRequestRevert: (() -> Void)?
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
@@ -62,6 +63,7 @@ public struct UserPromptContextBubbleView: View {
         stepIndex: Int? = nil,
         showFooterActions: Bool = false,
         isAnimatedRelativeTime: Bool = true,
+        isRevertEligible: Bool = true,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.promptText = promptText
@@ -74,6 +76,7 @@ public struct UserPromptContextBubbleView: View {
         self.stepIndex = stepIndex
         self.showFooterActions = showFooterActions
         self.isAnimatedRelativeTime = isAnimatedRelativeTime
+        self.isRevertEligible = isRevertEligible
         self.onRequestRevert = onRequestRevert
     }
 
@@ -168,13 +171,17 @@ public struct UserPromptContextBubbleView: View {
             Button(lang.t("Cancel", "取消"), role: .cancel) {}
             Button(lang.t("Revert", "回退"), role: .destructive) {
                 if let stepIndex {
-                    store?.revertConversationToStep(stepIndex)
+                    store?.revertConversationToStep(
+                        stepIndex - 1,
+                        conversationOnly: false,
+                        restoredDraftText: promptText
+                    )
                 }
             }
         } message: {
             Text(lang.t(
-                "Steps after this message will be removed.",
-                "此消息之后的步骤将被移除。"
+                "This message and subsequent steps will be removed, and its text will return to the composer.",
+                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
     }
@@ -182,7 +189,7 @@ public struct UserPromptContextBubbleView: View {
     @ViewBuilder
     private var userBubbleFooterRow: some View {
         let canCopy = !copyablePromptText.isEmpty
-        let canRevert = (stepIndex != nil && (onRequestRevert != nil || store != nil))
+        let canRevert = isRevertEligible && !isQueuedInOutbox && (stepIndex != nil && (onRequestRevert != nil || store != nil))
         let hasTimestamp = createdAt.map { $0.timeIntervalSince1970 > 1_000_000_000 } ?? false
         if hasTimestamp || canCopy || canRevert {
             HStack(spacing: 10) {
@@ -1171,6 +1178,7 @@ public struct CascadeStepCellView: View {
     @Bindable public var store: AntigravitySessionStore
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
+    public let isCloudConversation: Bool
     public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
@@ -1178,11 +1186,13 @@ public struct CascadeStepCellView: View {
         store: AntigravitySessionStore,
         step: CascadeStep,
         isTargetHostOnline: Bool? = nil,
+        isCloudConversation: Bool = false,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
+        self.isCloudConversation = isCloudConversation
         self.onRequestRevert = onRequestRevert
     }
 
@@ -1197,6 +1207,10 @@ public struct CascadeStepCellView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
+                let eligibleForRevert = RevertPreviewResult.canRevertUserStep(
+                    step,
+                    isCloudConversation: isCloudConversation
+                )
                 UserPromptContextBubbleView(
                     promptText: step.userInput,
                     contextChips: step.attachedMentions,
@@ -1208,7 +1222,8 @@ public struct CascadeStepCellView: View {
                     stepIndex: step.stepIndex,
                     showFooterActions: shouldAnimateLive,
                     isAnimatedRelativeTime: shouldAnimateLive,
-                    onRequestRevert: onRequestRevert
+                    isRevertEligible: eligibleForRevert,
+                    onRequestRevert: eligibleForRevert ? onRequestRevert : nil
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")

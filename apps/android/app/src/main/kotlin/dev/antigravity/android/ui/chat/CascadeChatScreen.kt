@@ -99,6 +99,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -115,6 +116,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -179,12 +181,15 @@ import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RevertCodeActionType
+import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
+import dev.antigravity.shared.model.canRevertUserStep
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -347,6 +352,7 @@ fun CascadeChatScreen(
     var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
     var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
     var pendingRevertStepIndex by remember(activeCascadeId) { mutableStateOf<Int?>(null) }
+    var revertConversationOnlyPref by remember { mutableStateOf(false) }
     LaunchedEffect(activeCascadeId) {
         voiceController.stopRecording()
     }
@@ -2051,6 +2057,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                    isCloudConversation = resolvedIsCloud,
                                     onRevertToStep = { targetIndex ->
                                         pendingRevertStepIndex = targetIndex
                                     },
@@ -2233,6 +2240,32 @@ fun CascadeChatScreen(
     }
 
     pendingRevertStepIndex?.let { targetIndex ->
+        var revertPreview by remember(activeCascadeId, targetIndex) { mutableStateOf<RevertPreviewResult?>(null) }
+        var isLoadingRevertPreview by remember(activeCascadeId, targetIndex) { mutableStateOf(true) }
+        LaunchedEffect(activeCascadeId, targetIndex) {
+            isLoadingRevertPreview = true
+            try {
+                revertPreview = coordinator.fetchRevertPreviewForUserMessage(
+                    cascadeId = activeCascadeId,
+                    userStepIndex = targetIndex,
+                    isCloudOverride = resolvedIsCloud,
+                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                revertPreview = RevertPreviewResult(
+                    errorMessage = t.message,
+                    supportsConversationOnly = true,
+                    isDerivedLocally = true,
+                )
+            } finally {
+                isLoadingRevertPreview = false
+            }
+        }
+        val supportsConversationOnly = revertPreview?.supportsConversationOnly ?: true
+        val effectiveConversationOnly = if (supportsConversationOnly) revertConversationOnlyPref else false
+
         AlertDialog(
             onDismissRequest = { pendingRevertStepIndex = null },
             modifier = Modifier.testTag("dialog-confirm-user-revert"),
@@ -2242,7 +2275,7 @@ fun CascadeChatScreen(
             textContentColor = colors.inkSecondary,
             title = {
                 Text(
-                    text = tr("Revert conversation to this message?", "回退对话到此消息？"),
+                    text = tr("Confirm Undo", "确认回退"),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2250,10 +2283,179 @@ fun CascadeChatScreen(
                 )
             },
             text = {
-                Text(
-                    text = tr("Steps after this message will be removed.", "此消息之后的步骤将被移除。"),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (effectiveConversationOnly) {
+                            tr(
+                                "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
+                                "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。",
+                            )
+                        } else {
+                            tr(
+                                "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
+                                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceCard)
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = tr("Revert file changes", "同时还原文件改动"),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkReading,
+                            )
+                            if (!supportsConversationOnly) {
+                                Text(
+                                    text = tr(
+                                        "Conversation-only undo requires Antigravity Desktop 2.15+.",
+                                        "仅回退对话需要 Antigravity Desktop 2.15 及以上版本。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = !effectiveConversationOnly,
+                            onCheckedChange = { revertFiles ->
+                                if (supportsConversationOnly) {
+                                    revertConversationOnlyPref = !revertFiles
+                                }
+                            },
+                            enabled = supportsConversationOnly,
+                            modifier = Modifier.testTag("toggle-revert-files"),
+                        )
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(if (effectiveConversationOnly) 0.45f else 1f),
+                    ) {
+                        if (isLoadingRevertPreview) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.inkMuted,
+                                )
+                                Text(
+                                    text = tr("Checking affected files…", "正在检查受影响的文件…"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        } else {
+                            val preview = revertPreview
+                            val errMsg = preview?.errorMessage
+                            if (!errMsg.isNullOrBlank()) {
+                                Text(
+                                    text = tr("Could not load file preview: $errMsg", "无法获取文件变更预览：$errMsg"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.statusWaiting,
+                                )
+                            }
+                            val files = preview?.files.orEmpty()
+                            if (files.isEmpty()) {
+                                Text(
+                                    text = tr(
+                                        "This undo action will not make any workspace file changes.",
+                                        "本次回退不会改动任何工作区文件。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            } else {
+                                Text(
+                                    text = tr("Affected files (${files.size})", "受影响的文件（${files.size}）"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkSecondary,
+                                )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 150.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    files.forEach { file ->
+                                        val badgeColor = when (file.actionType) {
+                                            RevertCodeActionType.CREATE -> colors.statusDone
+                                            RevertCodeActionType.DELETE -> colors.statusError
+                                            RevertCodeActionType.MODIFY, RevertCodeActionType.UNSPECIFIED -> colors.accentPeriwinkle
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceCard)
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = file.displayPath,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = colors.inkReading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (file.additions > 0 || file.deletions > 0) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    if (file.additions > 0) {
+                                                        Text(
+                                                            text = "+${file.additions}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = colors.statusDone,
+                                                        )
+                                                    }
+                                                    if (file.deletions > 0) {
+                                                        Text(
+                                                            text = "-${file.deletions}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = colors.statusError,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = file.actionType.localizedBadge(lang),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(badgeColor.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -2261,10 +2463,11 @@ fun CascadeChatScreen(
                         pendingRevertStepIndex = null
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
-                                coordinator.chatStore.revertToStep(
-                                    client = coordinator.connectionStore.activeClient(),
+                                coordinator.revertToUserMessage(
                                     cascadeId = activeCascadeId,
-                                    stepIndex = targetIndex,
+                                    userStepIndex = targetIndex,
+                                    conversationOnly = effectiveConversationOnly,
+                                    isCloudOverride = resolvedIsCloud,
                                     instanceUuidOverride = activeSummary?.originInstanceUuid,
                                 )
                             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2327,6 +2530,7 @@ private fun CascadeStepItemView(
     showFooterActions: Boolean = false,
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
+    isCloudConversation: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
 ) {
     when {
@@ -2547,6 +2751,7 @@ private fun CascadeStepItemView(
                 isBackendOnline = isBackendOnline,
                 onFlushQueuedOutbox = onFlushQueuedOutbox,
                 showFooterActions = showFooterActions,
+                canRevert = canRevertUserStep(step = step, isCloudConversation = isCloudConversation),
                 onRevertToStep = { onRevertToStep(step.stepIndex) },
             )
         }
@@ -2585,6 +2790,7 @@ private fun UserInputStepView(
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
     showFooterActions: Boolean = false,
+    canRevert: Boolean = true,
     onRevertToStep: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
@@ -2741,20 +2947,22 @@ private fun UserInputStepView(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable { onRevertToStep() }
-                        .testTag("btn-user-revert-${step.stepIndex}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = tr("Revert to this message", "回退到此消息"),
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(15.dp),
-                    )
+                if (canRevert) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { onRevertToStep() }
+                            .testTag("btn-user-revert-${step.stepIndex}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = tr("Revert to this message", "回退到此消息"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }

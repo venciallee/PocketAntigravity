@@ -567,6 +567,7 @@ public struct CascadeChatViewController: View {
                                                             isTargetHostOnline: store.isDeviceNetworkReachable
                                                                 && isActiveSessionHostOnline
                                                                 && (isActiveSessionCloud || store.isLiveBackendConnected),
+                                                            isCloudConversation: isActiveSessionCloud,
                                                             onRequestRevert: {
                                                                 pendingRevertStep = step
                                                             }
@@ -603,10 +604,15 @@ public struct CascadeChatViewController: View {
                                                                         )
                                                                     }
                                                                 }
-                                                                Button(role: .destructive) {
-                                                                    pendingRevertStep = step
-                                                                } label: {
-                                                                    Label(lang.t("Revert to This Step", "回退到此步骤"), systemImage: "arrow.uturn.backward")
+                                                                if RevertPreviewResult.canRevertUserStep(
+                                                                    step,
+                                                                    isCloudConversation: isActiveSessionCloud
+                                                                ) {
+                                                                    Button(role: .destructive) {
+                                                                        pendingRevertStep = step
+                                                                    } label: {
+                                                                        Label(lang.t("Undo to Here", "回退到此消息"), systemImage: "arrow.uturn.backward")
+                                                                    }
                                                                 }
                                                             }
                                                     case .evidenceGroup(let groupId, let groupedSteps):
@@ -1061,29 +1067,19 @@ public struct CascadeChatViewController: View {
             isUserScrolling = false
             store.stopLiveChatStream()
         }
-        .alert(
-            pendingRevertStep?.type == .userInput
-                ? lang.t("Revert conversation to this message?", "回退对话到此消息？")
-                : lang.t("Revert conversation to this step?", "回退对话到此步骤？"),
-            isPresented: Binding(
-                get: { pendingRevertStep != nil },
-                set: { if !$0 { pendingRevertStep = nil } }
-            ),
-            presenting: pendingRevertStep
-        ) { target in
-            Button(lang.t("Cancel", "取消"), role: .cancel) {
-                pendingRevertStep = nil
-            }
-            Button(lang.t("Revert", "回退"), role: .destructive) {
-                store.revertConversationToStep(target.stepIndex)
-                pendingRevertStep = nil
-            }
-        } message: { target in
-            Text(
-                target.type == .userInput
-                    ? lang.t("Steps after this message will be removed.", "此消息之后的步骤将被移除。")
-                    : lang.t("Steps after this step will be removed.", "此步骤之后的内容将被移除。")
+        .sheet(item: $pendingRevertStep) { target in
+            RevertConfirmationSheetView(
+                store: store,
+                targetStep: target,
+                onCancel: {
+                    pendingRevertStep = nil
+                },
+                onConfirm: { conversationOnly in
+                    store.revertUserMessage(target, conversationOnly: conversationOnly)
+                    pendingRevertStep = nil
+                }
             )
+            .antigravityAdaptiveSheet(detents: [.medium, .large])
         }
     }
 
@@ -1965,6 +1961,248 @@ public struct CascadeChatViewController: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("btn-stop-turn")
+        }
+    }
+}
+
+/// Native adaptive Revert confirmation sheet aligned with Antigravity Browser's `Confirm Undo` modal:
+/// displays affected workspace files (`GetRevertPreview` on Desktop, local step derivation on Cloud),
+/// offers a persistent "Revert file changes" (`!conversationOnly`) toggle, and clarifies that the
+/// message returns to the composer for edit-and-resend.
+private struct RevertConfirmationSheetView: View {
+    @Bindable var store: AntigravitySessionStore
+    let targetStep: CascadeStep
+    let onCancel: () -> Void
+    let onConfirm: (Bool) -> Void
+
+    @Environment(\.appLanguage) private var lang
+    @AppStorage("antigravity.revertConversationOnly.v1") private var savedConversationOnly: Bool = false
+    @State private var preview: RevertPreviewResult? = nil
+    @State private var isLoadingPreview: Bool = true
+
+    private var supportsConversationOnly: Bool {
+        preview?.supportsConversationOnly ?? true
+    }
+
+    private var effectiveConversationOnly: Bool {
+        supportsConversationOnly ? savedConversationOnly : false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "arrow.uturn.backward.circle.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.statusError)
+                Text(lang.t("Confirm Undo", "确认回退"))
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                Spacer(minLength: 0)
+            }
+
+            Text(
+                effectiveConversationOnly
+                    ? lang.t(
+                        "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
+                        "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。"
+                    )
+                    : lang.t(
+                        "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
+                        "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
+                    )
+            )
+            .font(.system(size: 14, weight: .regular))
+            .foregroundStyle(AntigravityTheme.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(
+                    isOn: Binding(
+                        get: { !effectiveConversationOnly },
+                        set: { revertFiles in
+                            guard supportsConversationOnly else { return }
+                            AntigravityHaptics.selection()
+                            savedConversationOnly = !revertFiles
+                        }
+                    )
+                ) {
+                    Text(lang.t("Revert file changes", "同时还原文件改动"))
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                }
+                .disabled(!supportsConversationOnly)
+                .tint(AntigravityTheme.accentPeriwinkle)
+                .accessibilityIdentifier("toggle-revert-files")
+
+                if !supportsConversationOnly {
+                    Text(
+                        lang.t(
+                            "Conversation-only undo requires Antigravity Desktop 2.15+.",
+                            "仅回退对话需要 Antigravity Desktop 2.15 及以上版本。"
+                        )
+                    )
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
+            )
+
+            previewSection
+                .opacity(effectiveConversationOnly ? 0.45 : 1.0)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 12) {
+                Button {
+                    onCancel()
+                } label: {
+                    Text(lang.t("Cancel", "取消"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            Capsule()
+                                .fill(AntigravityTheme.surfaceCard)
+                                .overlay(
+                                    Capsule()
+                                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(AntigravityTactileButtonStyle())
+                .accessibilityIdentifier("btn-cancel-user-revert")
+
+                Button {
+                    AntigravityHaptics.lightImpact()
+                    onConfirm(effectiveConversationOnly)
+                } label: {
+                    Text(lang.t("Revert", "回退"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Capsule().fill(AntigravityTheme.statusError))
+                }
+                .buttonStyle(AntigravityTactileButtonStyle())
+                .accessibilityIdentifier("btn-confirm-user-revert")
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .antigravitySheetContentBackground(isPresentedAsNativeSheet: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dialog-confirm-user-revert")
+        .task(id: targetStep.id) {
+            isLoadingPreview = true
+            let result = await store.fetchRevertPreview(forUserStepIndex: targetStep.stepIndex)
+            guard !Task.isCancelled else { return }
+            preview = result
+            isLoadingPreview = false
+        }
+    }
+
+    @ViewBuilder
+    private var previewSection: some View {
+        if isLoadingPreview {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(lang.t("Checking affected files…", "正在检查受影响的文件…"))
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+            }
+            .padding(.horizontal, 4)
+        } else if let preview {
+            VStack(alignment: .leading, spacing: 8) {
+                if let errMsg = preview.errorMessage, !errMsg.isEmpty {
+                    Text(lang.t("Could not load file preview: \(errMsg)", "无法获取文件变更预览：\(errMsg)"))
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if preview.files.isEmpty {
+                    Text(
+                        lang.t(
+                            "This undo action will not make any workspace file changes.",
+                            "本次回退不会改动任何工作区文件。"
+                        )
+                    )
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                } else {
+                    Text(
+                        lang.t(
+                            "Affected files (\(preview.files.count))",
+                            "受影响的文件（\(preview.files.count)）"
+                        )
+                    )
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(preview.files) { file in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.text")
+                                        .font(.system(size: 12, weight: .regular))
+                                        .foregroundStyle(AntigravityTheme.inkMuted)
+                                    Text(file.displayPath)
+                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    if file.additions > 0 || file.deletions > 0 {
+                                        HStack(spacing: 4) {
+                                            if file.additions > 0 {
+                                                Text("+\(file.additions)")
+                                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                            }
+                                            if file.deletions > 0 {
+                                                Text("-\(file.deletions)")
+                                                    .foregroundStyle(AntigravityTheme.statusError)
+                                            }
+                                        }
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    }
+                                    Text(file.actionType.localizedBadge(language: lang))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(badgeColor(for: file.actionType))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule().fill(badgeColor(for: file.actionType).opacity(0.14))
+                                        )
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(AntigravityTheme.surfaceCard)
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 110)
+                }
+            }
+        }
+    }
+
+    private func badgeColor(for action: RevertCodeActionType) -> Color {
+        switch action {
+        case .create: return AntigravityTheme.statusDone
+        case .delete: return AntigravityTheme.statusError
+        case .modify, .unspecified: return AntigravityTheme.accentPeriwinkle
         }
     }
 }

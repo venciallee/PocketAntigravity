@@ -148,8 +148,8 @@ public enum class HostCapability(
     ),
     REVERT_TO_STEP(
         displayTitle = "Revert Conversation to Step",
-        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("RevertConversationToStep"),
+        minimumRecommendedVersion = AntigravitySemVer(2, 15, 0),
+        rpcMethods = listOf("RevertToCascadeStep", "GetRevertPreview"),
     ),
     PERMISSION_PRESET(
         displayTitle = "Permission Settings Sync",

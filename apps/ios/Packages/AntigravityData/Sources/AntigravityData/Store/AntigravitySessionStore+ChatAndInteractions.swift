@@ -2006,19 +2006,83 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func revertConversationToStep(_ stepIndex: Int) {
+    /// Fetches the affected-file preview for undoing a user message at `userStepIndex`
+    /// (rewinding the trajectory to `userStepIndex - 1`, matching Antigravity Browser).
+    public func fetchRevertPreview(forUserStepIndex userStepIndex: Int) async -> RevertPreviewResult {
+        let cid = activeCascadeId
+        let cachedSteps = stepsByCascadeId[cid] ?? []
+        let targetStepIndex = userStepIndex - 1
+        let summary = summaries.first(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let isCloud = resolveEffectiveCloudRuntime(for: cid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        guard isLive, let clientRef = rpcClient else {
+            return RevertPreviewResult(
+                files: RevertPreviewResult.deriveLocally(from: cachedSteps, targetStepIndex: targetStepIndex),
+                supportsConversationOnly: true,
+                isDerivedLocally: true
+            )
+        }
+        return await clientRef.getRevertPreview(
+            cascadeId: cid,
+            stepIndex: targetStepIndex,
+            cachedSteps: cachedSteps,
+            isCloud: isCloud,
+            instanceUuidOverride: originUuid
+        )
+    }
+
+    /// Undoes a delivered user message (`stepIndex - 1`), restores its prompt text into the composer
+    /// for edit-and-resend, and rolls back cleanly if the host rejects the revert RPC.
+    public func revertUserMessage(
+        _ step: CascadeStep,
+        conversationOnly: Bool = false
+    ) {
+        let targetStepIndex = step.stepIndex - 1
+        let restoredText = step.userInput
+        revertConversationToStep(
+            targetStepIndex,
+            conversationOnly: conversationOnly,
+            restoredDraftText: restoredText
+        )
+    }
+
+    public func revertConversationToStep(
+        _ stepIndex: Int,
+        conversationOnly: Bool = false,
+        restoredDraftText: String? = nil
+    ) {
         guard let previousSteps = stepsByCascadeId[activeCascadeId] else { return }
-        let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: activeCascadeId)
+        let cid = activeCascadeId
+        let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: cid)
         let previousFeedback = stepFeedbackByStepId
-        syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
+        let previousDraft = composerDraftText
+        let summaryIdx = summaries.firstIndex(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let summary = summaryIdx.map { summaries[$0] }
+        let isCloud = resolveEffectiveCloudRuntime(for: cid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let previousSummaryStatus = summary?.status
+        let shouldMarkIdle = previousSummaryStatus == .inProgress || previousSummaryStatus == .pending
+
+        syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
         let removedStepIds = Set(previousSteps.filter { $0.stepIndex > stepIndex }.map(\.id))
         for removedId in removedStepIds {
             stepFeedbackByStepId.removeValue(forKey: removedId)
         }
         var steps = previousSteps
         steps.removeAll { $0.stepIndex > stepIndex }
-        stepsByCascadeId[activeCascadeId] = steps
-        let cid = activeCascadeId
+        stepsByCascadeId[cid] = steps
+        if let restoredDraftText {
+            composerDraftText = restoredDraftText
+        }
+        if shouldMarkIdle, let idx = summaryIdx, summaries.indices.contains(idx) {
+            summaries[idx].status = .done
+        }
+
         let clientRef = rpcClient
         let storeRef = projectionStore
         let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
@@ -2026,7 +2090,13 @@ extension AntigravitySessionStore {
             await storeRef.saveProjectedSteps(steps, for: cid)
             guard let clientRef else { return }
             do {
-                try await clientRef.revertConversationToStep(cascadeId: cid, stepIndex: stepIndex)
+                try await clientRef.revertConversationToStep(
+                    cascadeId: cid,
+                    stepIndex: stepIndex,
+                    conversationOnly: conversationOnly,
+                    isCloud: isCloud,
+                    instanceUuidOverride: originUuid
+                )
                 await self?.refreshHostCapabilitiesFromClient()
             } catch {
                 guard let self, isLive else { return }
@@ -2035,6 +2105,16 @@ extension AntigravitySessionStore {
                 }
                 self.stepFeedbackByStepId = previousFeedback
                 self.stepsByCascadeId[cid] = previousSteps
+                if let restoredDraftText, self.composerDraftText == restoredDraftText {
+                    self.composerDraftText = previousDraft
+                }
+                if shouldMarkIdle,
+                   let prevStatus = previousSummaryStatus,
+                   let idx = self.summaries.firstIndex(where: {
+                       $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+                   }) {
+                    self.summaries[idx].status = prevStatus
+                }
                 await storeRef.saveProjectedSteps(previousSteps, for: cid)
                 await self.handleLiveCapabilityWriteError(
                     error,
