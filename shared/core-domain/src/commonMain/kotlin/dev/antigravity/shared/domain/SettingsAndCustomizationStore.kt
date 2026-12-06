@@ -769,6 +769,25 @@ public class SettingsAndCustomizationStore(
         resetCustomizations()
     }
 
+    public fun setCustomizationsLoading(
+        scopeKey: String,
+        hostName: String?,
+    ) {
+        _state.update { prev ->
+            val scopeOrHostChanged = prev.customizationsScopeKey != scopeKey ||
+                (hostName != null && prev.customizationsHostName != hostName)
+            prev.copy(
+                customizations = if (scopeOrHostChanged) CustomizationsCatalog.empty else prev.customizations,
+                customizationsLoadPhase = CustomizationsLoadPhase.LOADING,
+                customizationsErrorMessage = null,
+                customizationsHostName = hostName ?: prev.customizationsHostName,
+                customizationsScopeKey = scopeKey,
+                isRefreshingCustomizations = true,
+                lastCapabilityError = null,
+            )
+        }
+    }
+
     public fun setCustomizationsDisconnected(
         scopeKey: String,
         hostName: String?,
