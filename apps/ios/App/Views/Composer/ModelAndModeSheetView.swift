@@ -15,7 +15,10 @@ public struct ModelAndModeSheetView: View {
     public static let sheetSurfaceColor = AntigravityTheme.surfaceSheet
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var orchestratorPillNamespace
+    @Namespace private var effortPillNamespace
 
     @State private var showMoreModels: Bool = false
     @State private var showUsagePage: Bool = false
@@ -320,8 +323,18 @@ public struct ModelAndModeSheetView: View {
                                         .background {
                                             if isPresetSelected {
                                                 Capsule()
-                                                    .fill(Color.clear)
-                                                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                                                    .fill(AntigravityTheme.surfaceSegmentedSelection)
+                                                    .overlay(
+                                                        Capsule()
+                                                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                                                    )
+                                                    .shadow(
+                                                        color: colorScheme == .light ? Color.black.opacity(0.08) : Color.clear,
+                                                        radius: colorScheme == .light ? 3 : 0,
+                                                        x: 0,
+                                                        y: colorScheme == .light ? 1 : 0
+                                                    )
+                                                    .matchedGeometryEffect(id: "activeOrchestratorPill", in: orchestratorPillNamespace)
                                             }
                                         }
                                         .contentShape(Rectangle())
@@ -333,14 +346,14 @@ public struct ModelAndModeSheetView: View {
                         .padding(4)
                         .background(
                             Capsule()
-                                .fill(Color.primary.opacity(0.08))
+                                .fill(AntigravityTheme.surfaceSegmentedTrack)
                         )
                         .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, isOrchSelected && orchestratorModels.count > 1 ? 14 : 13)
-                .background(isOrchSelected ? AntigravityTheme.surfaceSelectionTint : Color.clear)
+                .background(isOrchSelected ? AntigravityTheme.surfaceSheetSelectionWash : Color.clear)
 
                 if !primaries.isEmpty {
                     Divider().overlay(AntigravityTheme.subtleDivider)
@@ -436,7 +449,7 @@ public struct ModelAndModeSheetView: View {
                             .padding(.vertical, 2)
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(AntigravityTheme.surfaceElevated)
+                                    .fill(AntigravityTheme.surfaceSheetChip)
                             )
                     }
 
@@ -472,8 +485,18 @@ public struct ModelAndModeSheetView: View {
                                 .background {
                                     if isEffortSelected {
                                         Capsule()
-                                            .fill(Color.clear)
-                                            .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                                            .fill(AntigravityTheme.surfaceSegmentedSelection)
+                                            .overlay(
+                                                Capsule()
+                                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                                            )
+                                            .shadow(
+                                                color: colorScheme == .light ? Color.black.opacity(0.08) : Color.clear,
+                                                radius: colorScheme == .light ? 3 : 0,
+                                                x: 0,
+                                                y: colorScheme == .light ? 1 : 0
+                                            )
+                                            .matchedGeometryEffect(id: "activeEffortPill", in: effortPillNamespace)
                                     }
                                 }
                                 .contentShape(Rectangle())
@@ -485,14 +508,14 @@ public struct ModelAndModeSheetView: View {
                 .padding(4)
                 .background(
                     Capsule()
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(AntigravityTheme.surfaceSegmentedTrack)
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, isSelected && supportsEfforts ? 15 : 14)
-        .background(isSelected ? AntigravityTheme.surfaceSelectionTint : Color.clear)
+        .background(isSelected ? AntigravityTheme.surfaceSheetSelectionWash : Color.clear)
     }
 
     private func effortDisplayLabel(_ level: ThinkingEffortLevel) -> String {
@@ -538,7 +561,7 @@ public struct ModelAndModeSheetView: View {
                         .padding(.vertical, 2.5)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(AntigravityTheme.surfaceElevated)
+                                .fill(AntigravityTheme.surfaceSheetChip)
                         )
 
                     Spacer()
@@ -703,7 +726,7 @@ public struct ModelAndModeSheetView: View {
 
             if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
                 HStack {
-                    Text(lang.t("\(plan) Quota", "\(plan) 额度"))
+                    Text(Self.formattedPlanQuotaLabel(plan: plan, language: lang))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkMuted)
                     Spacer()
@@ -870,13 +893,31 @@ public struct ModelAndModeSheetView: View {
             let width = max(0, geo.size.width * min(1, max(0, fraction)))
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(AntigravityTheme.surfaceElevated)
+                    .fill(AntigravityTheme.surfaceProgressTrack)
                 Capsule()
                     .fill(AntigravityTheme.accentPeriwinkle)
                     .frame(width: width)
             }
         }
         .frame(height: 5)
+    }
+
+    private static func formattedPlanQuotaLabel(plan: String, language: AppLanguage) -> String {
+        let trimmed = plan.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        switch language {
+        case .english:
+            return lower.hasSuffix("quota") ? trimmed : "\(trimmed) Quota"
+        case .zhHans:
+            if trimmed.hasSuffix("额度") {
+                return trimmed
+            }
+            if lower.hasSuffix(" quota") {
+                return "\(trimmed.dropLast(6)) 额度"
+            }
+            return "\(trimmed) 额度"
+        }
     }
 
     // MARK: - Actions

@@ -77,10 +77,17 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
     public func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !reduceTransparency {
-            if let tint {
+            // In Dark Mode, anchor untinted Liquid Glass controls with a smoked obsidian tint so
+            // floating buttons & search pills stay crisp instead of lifting to chalky bright gray.
+            let resolvedTint: Color? = tint ?? (
+                colorScheme == .dark
+                    ? Color(red: 0.10, green: 0.10, blue: 0.12, opacity: 0.56)
+                    : nil
+            )
+            if let resolvedTint {
                 content
                     .glassEffect(
-                        isInteractive ? .regular.tint(tint).interactive() : .regular.tint(tint),
+                        isInteractive ? .regular.tint(resolvedTint).interactive() : .regular.tint(resolvedTint),
                         in: shape
                     )
             } else {
@@ -99,7 +106,14 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
     private func fallbackGlassSurface(_ content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(shape.fill(tint ?? AntigravityTheme.surfacePopover))
+                .background(
+                    shape.fill(AntigravityTheme.surfacePopover)
+                        .overlay {
+                            if let tint {
+                                shape.fill(tint)
+                            }
+                        }
+                )
                 .overlay(shape.strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1))
                 .shadow(
                     color: AntigravityTheme.glassShadow,
@@ -110,14 +124,14 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
         } else {
             let tintOverlay: Color = {
                 if let tint {
-                    return tint.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                    return tint
                 }
                 return colorScheme == .dark
-                    ? Color.white.opacity(0.06)
+                    ? AntigravityTheme.surfaceElevated.opacity(0.72)
                     : Color.white.opacity(0.46)
             }()
             let topSpecular = colorScheme == .dark
-                ? Color.white.opacity(0.28)
+                ? Color.white.opacity(0.16)
                 : Color.white.opacity(0.88)
             let bottomRim = colorScheme == .dark
                 ? Color.white.opacity(0.06)

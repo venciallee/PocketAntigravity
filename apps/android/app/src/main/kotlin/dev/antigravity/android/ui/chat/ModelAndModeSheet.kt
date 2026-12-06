@@ -657,9 +657,9 @@ fun ModelAndModeSheetScreen(
 
                     if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
                         Text(
-                            text = tr(
-                                "${settingsState.accountPlanDisplayName} Quota",
-                                "${settingsState.accountPlanDisplayName} 额度",
+                            text = formatPlanQuotaLabel(
+                                plan = settingsState.accountPlanDisplayName.orEmpty(),
+                                lang = lang,
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                             color = colors.inkMuted,
@@ -710,7 +710,7 @@ fun ModelAndModeSheetScreen(
                                 .testTag("btn-sheet-google-app"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.accentPeriwinkle,
-                                contentColor = colors.canvasObsidian,
+                                contentColor = colors.inkOnPrimaryCta,
                             ),
                         ) {
                             Text(tr("Get Google App on Google Play", "前往下载 Google"))
@@ -893,6 +893,20 @@ private fun effortDisplayLabel(level: ThinkingEffortLevel, lang: AppLanguage): S
     ThinkingEffortLevel.MEDIUM -> lang.t("Medium", "中")
     ThinkingEffortLevel.HIGH -> lang.t("High", "高")
     ThinkingEffortLevel.EXTRA -> lang.t("Extra High", "极高")
+}
+
+internal fun formatPlanQuotaLabel(plan: String, lang: AppLanguage): String {
+    val trimmed = plan.trim()
+    if (trimmed.isEmpty()) return ""
+    val lower = trimmed.lowercase()
+    return when (lang) {
+        AppLanguage.ENGLISH -> if (lower.endsWith("quota")) trimmed else "$trimmed Quota"
+        AppLanguage.ZH_HANS -> when {
+            trimmed.endsWith("额度") -> trimmed
+            lower.endsWith(" quota") -> "${trimmed.dropLast(6)} 额度"
+            else -> "$trimmed 额度"
+        }
+    }
 }
 
 @Composable
