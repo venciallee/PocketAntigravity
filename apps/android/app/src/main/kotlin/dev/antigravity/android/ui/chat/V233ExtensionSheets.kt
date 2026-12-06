@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityChip
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.DiffCounterBadge
@@ -463,11 +464,9 @@ fun ConversationOverviewSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Code,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(15.dp),
+                                    AntigravityFileIcon(
+                                        path = filePath,
+                                        size = 18.dp,
                                     )
                                     Text(
                                         text = filePath,

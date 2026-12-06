@@ -2229,9 +2229,7 @@ private struct RevertConfirmationSheetView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(preview.files) { file in
                                 HStack(spacing: 8) {
-                                    Image(systemName: "doc.text")
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(AntigravityTheme.inkMuted)
+                                    AntigravityFileIconView(path: file.displayPath, size: 18)
                                     Text(file.displayPath)
                                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                                         .foregroundStyle(AntigravityTheme.inkReading)
