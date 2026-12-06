@@ -385,6 +385,37 @@ extension AntigravitySessionStore {
         }
     }
 
+    /// Evaluates whether the backing runtime/host for `summary` is currently reachable.
+    /// Returns `true` when unpaired (fixtures / standalone unit tests) and checks Cloud vs local host
+    /// reachability individually when paired so offline cached host shards never spoof live runs.
+    public func isHostOnline(for summary: CascadeSummary) -> Bool {
+        guard hasPairedBackend else { return true }
+        guard isDeviceNetworkReachable else { return false }
+        if summary.isCloud {
+            if activeHost.channel == .cloudRelay {
+                return isCloudOnline && !isCloudReauthRequired
+            }
+            return isLiveBackendConnected && activeHost.isOnline
+        }
+        return isLocalHostOnline(
+            instanceId: summary.originInstanceUuid,
+            hostname: summary.originHostName
+        )
+    }
+
+    /// True when at least one non-archived conversation on a currently reachable host
+    /// (or any conversation in offline ESDD verification mode) is actively running or awaiting approval.
+    public var hasActiveLiveTasks: Bool {
+        summaries.contains { summary in
+            !summary.isArchived
+                && (isVerificationMode || isHostOnline(for: summary))
+                && (summary.status == .waiting
+                    || summary.status == .blocked
+                    || summary.status == .inProgress
+                    || summary.status == .pending)
+        }
+    }
+
     public func runningCount(for scope: AgentsHostFilterScope) -> Int {
         summaries.filter {
             !$0.isArchived && summaryMatchesHostScope($0, scope: scope) && ($0.status == .inProgress || $0.status == .pending)

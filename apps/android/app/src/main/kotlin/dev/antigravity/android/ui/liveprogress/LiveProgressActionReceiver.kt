@@ -26,6 +26,7 @@ class LiveProgressActionReceiver : BroadcastReceiver() {
                 if (cascadeId.isNotEmpty()) {
                     AppGraph.dismissTracker.markUserDismissed(cascadeId, stepIndex)
                 }
+                AgentProgressForegroundService.stop(context)
             }
 
             AndroidLiveUpdateBuilder.ACTION_DENY -> {

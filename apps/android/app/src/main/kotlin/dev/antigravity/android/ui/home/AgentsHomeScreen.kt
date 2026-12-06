@@ -2049,7 +2049,9 @@ fun AgentsSidebarDrawerContent(
                 val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
                 val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
                     s.status == CortexStepStatus.IN_PROGRESS ||
-                    s.status == CortexStepStatus.WAITING
+                    s.status == CortexStepStatus.PENDING ||
+                    s.status == CortexStepStatus.WAITING ||
+                    s.status == CortexStepStatus.BLOCKED
                 coordinator.summaryMatchesHostScope(s, hostScope) && matchesArchive && matchesActiveOnly
             }
         val comparator: Comparator<CascadeSummary> = when (displayOptions.sortBy) {

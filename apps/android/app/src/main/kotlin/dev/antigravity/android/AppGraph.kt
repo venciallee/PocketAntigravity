@@ -37,6 +37,9 @@ object AppGraph {
     val biometricController: BiometricApprovalController = BiometricApprovalController()
 
     @Volatile
+    var isAppInForeground: Boolean = false
+
+    @Volatile
     private var appContext: Context? = null
 
     @Volatile

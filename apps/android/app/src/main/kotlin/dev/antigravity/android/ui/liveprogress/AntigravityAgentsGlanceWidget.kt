@@ -43,17 +43,19 @@ import dev.antigravity.shared.model.LiveProgressPhase
 class AntigravityAgentsGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val summaries = runCatching {
-            AppGraph.coordinator(context).syncState.value.summaries
-        }.getOrDefault(emptyList())
+        val coordinator = runCatching { AppGraph.coordinator(context) }.getOrNull()
+        val summaries = coordinator?.syncState?.value?.summaries.orEmpty()
+        val reachableNonArchived = summaries.filter { summary ->
+            !summary.isArchived && (coordinator == null || coordinator.isVerificationMode || coordinator.isHostOnlineForSummary(summary))
+        }
 
-        val agentRows = if (summaries.isNotEmpty()) {
-            summaries
+        val agentRows = if (reachableNonArchived.isNotEmpty()) {
+            reachableNonArchived
                 .sortedWith(
                     compareByDescending<dev.antigravity.shared.model.CascadeSummary> {
                         it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
                     }.thenByDescending {
-                        it.status == CortexStepStatus.IN_PROGRESS
+                        it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
                     }.thenByDescending { it.updatedAtEpochMs },
                 )
                 .take(3)
@@ -75,18 +77,28 @@ class AntigravityAgentsGlanceWidget : GlanceAppWidget() {
                         },
                     )
                 }
-        } else {
+        } else if (summaries.isEmpty()) {
             defaultLiveProgressSpecSnapshot().multiAgentItems
+        } else {
+            emptyList()
         }
 
-        val runningCount = agentRows.count { it.phase == LiveProgressPhase.RUNNING }
-        val waitingCount = agentRows.count { it.phase == LiveProgressPhase.WAITING_APPROVAL }
+        val runningCount = reachableNonArchived.count {
+            it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
+        }.let { real ->
+            if (summaries.isEmpty()) agentRows.count { it.phase == LiveProgressPhase.RUNNING } else real
+        }
+        val waitingCount = reachableNonArchived.count {
+            it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+        }.let { real ->
+            if (summaries.isEmpty()) agentRows.count { it.phase == LiveProgressPhase.WAITING_APPROVAL } else real
+        }
 
         provideContent {
             GlanceTheme {
                 AntigravityGlanceWidgetContent(
                     rows = agentRows,
-                    runningCount = runningCount.coerceAtLeast(1),
+                    runningCount = runningCount,
                     waitingCount = waitingCount,
                 )
             }
@@ -116,8 +128,14 @@ private fun AntigravityGlanceWidgetContent(
             .clickable(actionStartActivity<MainActivity>())
             .padding(14.dp),
     ) {
+        val headerSummary = when {
+            runningCount > 0 && waitingCount > 0 -> "Pocket AGY · $runningCount running · $waitingCount needs you"
+            waitingCount > 0 -> "Pocket AGY · $waitingCount needs you"
+            runningCount > 0 -> "Pocket AGY · $runningCount running"
+            else -> "Pocket AGY · Idle"
+        }
         Text(
-            text = "Pocket AGY · $runningCount running · $waitingCount needs you",
+            text = headerSummary,
             style = TextStyle(
                 color = ColorProvider(inkSecondary),
                 fontSize = 11.sp,

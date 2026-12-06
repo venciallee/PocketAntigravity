@@ -69,6 +69,20 @@ public object ConnectionPowerPolicy {
         return if (isLowPowerMode) base * 2.0 else base
     }
 
+    /**
+     * Faster reconciliation interval used ONLY while at least one reachable task is actively
+     * running or awaiting approval (covers Direct OnePlatform Cloud, which has no push summary
+     * stream, and multi-host Relay accounts beyond the 2-stream cap). Reverts to
+     * [onlineFullSyncIntervalSeconds] immediately once all active tasks finish.
+     */
+    public fun activeLiveSyncIntervalSeconds(
+        channel: RemoteConnectionChannel,
+        isLowPowerMode: Boolean,
+    ): Double {
+        val base = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 10.0 else 5.0
+        return if (isLowPowerMode) base * 2.0 else base
+    }
+
     public fun activeStreamingStepPollIntervalSeconds(
         channel: RemoteConnectionChannel,
         isLowPowerMode: Boolean,

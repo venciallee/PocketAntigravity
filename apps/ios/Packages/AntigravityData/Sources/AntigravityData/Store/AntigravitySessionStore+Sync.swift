@@ -295,9 +295,10 @@ extension AntigravitySessionStore {
                         return nil
                     }
                     let isLowPower = self.isLowPowerModeEnabled
+                    let hasActiveTasks = self.hasActiveLiveTasks
                     if self.isLiveBackendConnected && self.activeHost.isOnline {
                         let isRelay = (self.activeHost.channel == .cloudRelay)
-                        let heartbeatInterval = isRelay
+                        let baseHeartbeat = isRelay
                             ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
                                 isLowPowerMode: isLowPower,
                                 isExpensiveNetwork: self.isNetworkExpensiveOrConstrained
@@ -308,16 +309,33 @@ extension AntigravitySessionStore {
                                 isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
                                 isStreamHealthy: self.isSummaryStreamHealthy
                             )
-                        let referenceActivity = isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                        let activeSync = ConnectionPowerPolicy.activeLiveSyncInterval(
+                            channel: self.activeHost.channel,
+                            isLowPowerMode: isLowPower
+                        )
+                        let heartbeatInterval = hasActiveTasks ? min(baseHeartbeat, activeSync) : baseHeartbeat
+                        let referenceActivity = hasActiveTasks
+                            ? self.lastFullSyncAt
+                            : (isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt)
                         let elapsedSinceActivity = Date().timeIntervalSince(referenceActivity)
                         return max(2.0, heartbeatInterval - elapsedSinceActivity)
                     } else {
                         let attempt = self.reconnectAttemptCount
-                        let delaySeconds = ConnectionPowerPolicy.offlineBackoffDelay(
+                        let baseDelay = ConnectionPowerPolicy.offlineBackoffDelay(
                             attempt: attempt,
                             isLowPowerMode: isLowPower,
                             applyJitter: true
                         )
+                        let hasActiveCloudTasks = self.isCloudOnline && !self.isCloudReauthRequired && hasActiveTasks
+                        let delaySeconds = hasActiveCloudTasks
+                            ? min(
+                                baseDelay,
+                                ConnectionPowerPolicy.activeLiveSyncInterval(
+                                    channel: self.activeHost.channel,
+                                    isLowPowerMode: isLowPower
+                                )
+                            )
+                            : baseDelay
                         self.nextReconnectAt = Date().addingTimeInterval(delaySeconds)
                         self.connectionLifecyclePhase = .offlineBackoff(
                             attempt: attempt,
@@ -341,7 +359,8 @@ extension AntigravitySessionStore {
                 if self.isLiveBackendConnected && self.activeHost.isOnline {
                     let streamHealthy = self.isSummaryStreamHealthy
                     let isRelay = (self.activeHost.channel == .cloudRelay)
-                    let heartbeatInterval = isRelay
+                    let nowHasActive = self.hasActiveLiveTasks
+                    let baseHeartbeat = isRelay
                         ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
                             isLowPowerMode: self.isLowPowerModeEnabled,
                             isExpensiveNetwork: self.isNetworkExpensiveOrConstrained
@@ -352,13 +371,22 @@ extension AntigravitySessionStore {
                             isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
                             isStreamHealthy: streamHealthy
                         )
-                    let fullSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
+                    let activeSyncInterval = ConnectionPowerPolicy.activeLiveSyncInterval(
                         channel: self.activeHost.channel,
                         isLowPowerMode: self.isLowPowerModeEnabled
                     )
+                    let heartbeatInterval = nowHasActive ? min(baseHeartbeat, activeSyncInterval) : baseHeartbeat
+                    let fullSyncInterval = nowHasActive
+                        ? activeSyncInterval
+                        : ConnectionPowerPolicy.onlineFullSyncInterval(
+                            channel: self.activeHost.channel,
+                            isLowPowerMode: self.isLowPowerModeEnabled
+                        )
                     let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= fullSyncInterval
                         || !streamHealthy
-                    let referenceActivity = isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                    let referenceActivity = nowHasActive
+                        ? self.lastFullSyncAt
+                        : (isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt)
                     let refreshedElapsed = Date().timeIntervalSince(referenceActivity)
 
                     // Skip redundant heartbeat if topology probe (Relay) or push/RPC activity (LAN) already proved freshness recently
@@ -771,6 +799,32 @@ extension AntigravitySessionStore {
         }
     }
 
+    /// Lightweight summary reconciliation used by iOS Dynamic Island's background grace window
+    /// while active runs are in flight. Never runs when offline or suspended.
+    public func refreshActiveLiveProgressOnce() async {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              isDeviceNetworkReachable,
+              hasPairedBackend,
+              (kmpEngine != nil || rpcClient != nil) else {
+            return
+        }
+        if isLiveBackendConnected && activeHost.isOnline {
+            await refreshWorkspacesAndSummaries(
+                forceFullSync: false,
+                includeAutomations: false,
+                skipRelayMetadataProbe: true
+            )
+        } else if isCloudOnline && !isCloudReauthRequired {
+            await refreshWorkspacesAndSummaries(
+                forceFullSync: false,
+                includeAutomations: false,
+                skipRelayMetadataProbe: true,
+                targetScope: .antigravityCloud
+            )
+        }
+    }
+
     internal func performLightweightHeartbeatTick(allowFullReconciliation: Bool) async {
         guard !isNetworkingSuspended, isDeviceNetworkReachable, (kmpEngine != nil || rpcClient != nil) else { return }
         let generation = hostSwitchGeneration
@@ -977,10 +1031,15 @@ extension AntigravitySessionStore {
                         connectionErrorText = nil
                         connectionStatusText = "Cloud Online · Local hosts offline"
                     }
-                    let cloudSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
-                        channel: activeHost.channel,
-                        isLowPowerMode: isLowPowerModeEnabled
-                    )
+                    let cloudSyncInterval = self.hasActiveLiveTasks
+                        ? ConnectionPowerPolicy.activeLiveSyncInterval(
+                            channel: activeHost.channel,
+                            isLowPowerMode: isLowPowerModeEnabled
+                        )
+                        : ConnectionPowerPolicy.onlineFullSyncInterval(
+                            channel: activeHost.channel,
+                            isLowPowerMode: isLowPowerModeEnabled
+                        )
                     if Date().timeIntervalSince(lastFullSyncAt) >= cloudSyncInterval {
                         await refreshWorkspacesAndSummaries(
                             forceFullSync: false,
