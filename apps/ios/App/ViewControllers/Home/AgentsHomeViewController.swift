@@ -1321,6 +1321,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     @Bindable public var store: AntigravitySessionStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var isVisible: Bool
     public var onClose: (() -> Void)?
     public var onNewConversation: (() -> Void)?
@@ -1849,25 +1850,77 @@ public struct AgentsSidebarDrawerPanelView: View {
                         ? sections.projects
                         : sections.projects.filter { !store.isProjectPinned($0.id) }
 
-                    // Pinned Section (Individually Pinned Conversations + Pinned Projects)
+                    // Pinned Section (Individually Pinned Conversations + Pinned Projects, collapsible, expanded by default)
                     if !pinnedConversations.isEmpty || !pinnedProjectGroups.isEmpty {
-                        Text(lang.t("Pinned", "已置顶"))
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 16)
-                            .padding(.bottom, 4)
-                            .accessibilityIdentifier("sidebar-section-pinned")
-
-                        ForEach(pinnedConversations) { row in
-                            drawerConversationItem(row, indentLevel: 0)
-                                .onAppear {
-                                    store.requestPreloadForVisibleConversation(row.id)
+                        let isPinnedCollapsed = searchQuery.isEmpty && store.isPinnedSectionCollapsed
+                        let pinnedEntryCount = pinnedConversations.count + pinnedProjectGroups.count
+                        let pinnedLabel = lang.t("Pinned", "已置顶")
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 2) {
+                                Button {
+                                    AntigravityHaptics.selection()
+                                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                        store.togglePinnedSectionCollapsedPersisted()
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(pinnedLabel)
+                                            .font(.system(size: 13, weight: .regular))
+                                            .foregroundStyle(AntigravityTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if isPinnedCollapsed {
+                                            Text("\(pinnedEntryCount)")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(AntigravityTheme.textMuted)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(AntigravityTheme.surfaceElevated)
+                                                )
+                                                .accessibilityIdentifier("sidebar-pinned-collapsed-count")
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                        }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(isPinnedCollapsed ? lang.t("Collapsed", "已收起") : lang.t("Expanded", "已展开"))
+                                .accessibilityIdentifier("sidebar-section-pinned")
 
-                        ForEach(pinnedProjectGroups) { group in
-                            drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
+                                Button {
+                                    AntigravityHaptics.selection()
+                                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                        store.togglePinnedSectionCollapsedPersisted()
+                                    }
+                                } label: {
+                                    Image(systemName: isPinnedCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.textMuted)
+                                        .frame(width: 34, height: 34)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isPinnedCollapsed ? lang.t("Expand \(pinnedLabel)", "展开 \(pinnedLabel)") : lang.t("Collapse \(pinnedLabel)", "收起 \(pinnedLabel)"))
+                                .accessibilityIdentifier("btn-toggle-pinned")
+                            }
+                            .padding(.leading, 18)
+                            .padding(.trailing, 10)
+                            .padding(.top, 12)
+
+                            if !isPinnedCollapsed {
+                                ForEach(pinnedConversations) { row in
+                                    drawerConversationItem(row, indentLevel: 0)
+                                        .onAppear {
+                                            store.requestPreloadForVisibleConversation(row.id)
+                                        }
+                                }
+
+                                ForEach(pinnedProjectGroups) { group in
+                                    drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
+                                }
+                            }
                         }
                     }
 

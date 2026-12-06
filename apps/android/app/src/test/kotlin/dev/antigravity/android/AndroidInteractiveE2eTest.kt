@@ -1259,6 +1259,58 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc27b_sidebarPinnedSectionDefaultsExpandedAndSupportsCollapseForConversationsAndPinnedProjects() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Default expanded: Pinned header, chevron, and pinned conversation are visible; collapsed badge hidden
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-toggle-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Pin an entire project so Pinned holds both a pinned conversation and a pinned project (2 entries)
+        coordinator.toggleProjectPinned("ledger-svc")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle -> collapses both pinned conversations and pinned projects, shows count badge ("2")
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle again -> restores both pinned conversation and pinned project
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping the Pinned section header directly also collapses & expands cleanly
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+    }
+
+    @Test
     fun atc28_unhydratedLiveConversationShowsLoadingInsteadOfNewConversationAndUpdatesWhenHydrated() {
         val unhydratedId = "8b52c910-1111-4000-8000-000000000099"
         val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)

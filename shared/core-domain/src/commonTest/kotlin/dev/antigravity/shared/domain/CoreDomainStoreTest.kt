@@ -910,12 +910,21 @@ class CoreDomainStoreTest {
             coordinator.workspaceStore.toggleProjectExpanded("sample_app_ai")
             assertTrue(coordinator.workspaceStore.isProjectCollapsed("sample_app_ai"))
 
+            // 5. Pinned section defaults expanded and persists collapsed state across restarts
+            assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+            coordinator.workspaceStore.togglePinnedSectionCollapsed()
+            assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+
             val restartedAfterCollapse = AntigravityCoreCoordinator(
                 preferencesStore = prefs,
                 projectionStorage = storage,
                 autoPreloadConversations = false,
             )
             assertTrue(restartedAfterCollapse.workspaceStore.isProjectCollapsed("sample_app_ai"))
+            assertTrue(restartedAfterCollapse.workspaceStore.isPinnedSectionCollapsed())
+
+            restartedAfterCollapse.workspaceStore.togglePinnedSectionCollapsed()
+            assertFalse(restartedAfterCollapse.workspaceStore.isPinnedSectionCollapsed())
 
             previewCoordinator.close()
             coldStarted.close()
