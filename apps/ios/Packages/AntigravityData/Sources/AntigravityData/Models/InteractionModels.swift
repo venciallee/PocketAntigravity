@@ -410,3 +410,100 @@ public struct CascadeUserInteractionPayload: Codable, Sendable, Equatable {
         self.trajectoryId = trajectoryId
     }
 }
+
+/// Shared Antigravity-Browser-aligned formatting for permission approval prompts
+/// (human-readable question titles and clean `~/`-abbreviated paths without raw action prefixes).
+public enum ApprovalDisplayFormatter: Sendable {
+    private static let fileActions: Set<String> = [
+        "write_file",
+        "edit_file",
+        "read_file",
+        "list_dir",
+        "delete_file",
+        "create_directory"
+    ]
+
+    public static func isFileAction(_ action: String) -> Bool {
+        fileActions.contains(action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    public static func abbreviateHomePath(_ raw: String) -> String {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "file://", with: "")
+        guard !trimmed.isEmpty else { return "" }
+        for prefix in ["/Users/", "/home/"] where trimmed.hasPrefix(prefix) {
+            let rest = String(trimmed.dropFirst(prefix.count))
+            if let slashIdx = rest.firstIndex(of: "/"), slashIdx > rest.startIndex {
+                let tail = rest[rest.index(after: slashIdx)...]
+                return "~/\(tail)"
+            } else if !rest.isEmpty && !rest.contains("/") {
+                return "~"
+            }
+            return trimmed
+        }
+        let lower = trimmed.lowercased()
+        if lower.count >= 10,
+           lower[lower.index(lower.startIndex, offsetBy: 1)] == ":",
+           String(lower.dropFirst(2).prefix(7)) == "\\users\\" {
+            let rest = String(trimmed.dropFirst(9))
+            if let sepIdx = rest.firstIndex(of: "\\"), sepIdx > rest.startIndex {
+                let tail = rest[rest.index(after: sepIdx)...]
+                return "~\\\(tail)"
+            }
+        }
+        return trimmed
+    }
+
+    public static func permissionQuestionTitle(
+        action: String,
+        fallbackDescription: String? = nil,
+        pluginName: String? = nil,
+        language: AppLanguage = .english
+    ) -> String {
+        switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "write_file", "edit_file":
+            return language.t("Allow write access to this path?", "允许写入此路径？")
+        case "read_file":
+            return language.t("Allow read access to this path?", "允许读取此路径？")
+        case "list_dir":
+            return language.t("Allow access to this folder?", "允许访问此文件夹？")
+        case "delete_file":
+            return language.t("Allow deleting this path?", "允许删除此路径？")
+        case "create_directory":
+            return language.t("Allow creating this folder?", "允许创建此文件夹？")
+        case "unsandboxed":
+            return language.t("Allow running outside sandbox?", "允许在沙箱外运行此命令？")
+        case "command":
+            return language.t("Allow running this command?", "允许运行此命令？")
+        default:
+            let desc = fallbackDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !desc.isEmpty {
+                return desc
+            }
+            let pluginSuffix = pluginName
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .flatMap { $0.isEmpty ? nil : " [\($0)]" } ?? ""
+            return language.t("Allow this action?\(pluginSuffix)", "允许执行此操作？\(pluginSuffix)")
+        }
+    }
+
+    public static func formattedPermissionTarget(action: String, target: String) -> String {
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerAction = cleanAction.lowercased()
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lowerAction == "command" || lowerAction == "unsandboxed" {
+            return cleanTarget.isEmpty ? cleanAction : cleanTarget
+        }
+        if fileActions.contains(lowerAction) {
+            if !cleanTarget.isEmpty && cleanTarget != "*" {
+                return abbreviateHomePath(cleanTarget)
+            }
+            return cleanAction
+        }
+        if !cleanTarget.isEmpty && cleanTarget != "*" {
+            return "\(cleanAction): \(cleanTarget)"
+        }
+        return cleanAction
+    }
+}

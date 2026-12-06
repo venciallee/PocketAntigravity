@@ -2249,6 +2249,7 @@ extension AntigravitySessionStore {
         decision: InteractionDecision
     ) {
         lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
+        stepConfirmedWaitingCascadeIds.remove(activeCascadeId)
         guard var steps = stepsByCascadeId[activeCascadeId],
               let idx = steps.firstIndex(where: { $0.stepIndex == stepIndex }) else {
             return

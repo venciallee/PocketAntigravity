@@ -1086,6 +1086,17 @@ extension AntigravitySessionStore {
                         copy.originInstanceUuid = existing.originInstanceUuid
                         copy.originHostName = copy.originHostName ?? existing.originHostName
                     }
+                    let isWaitingConfirmedBySteps = (existing.status == .waiting || existing.status == .blocked)
+                        && copy.status == .unspecified
+                        && !hasNewActivity
+                        && (stepConfirmedWaitingCascadeIds.contains(copy.cascadeId)
+                            || stepConfirmedWaitingCascadeIds.contains(existing.cascadeId))
+                    if isWaitingConfirmedBySteps {
+                        copy.status = existing.status
+                    } else if hasNewActivity || (copy.status != .waiting && copy.status != .blocked) {
+                        stepConfirmedWaitingCascadeIds.remove(copy.cascadeId)
+                        stepConfirmedWaitingCascadeIds.remove(existing.cascadeId)
+                    }
                     if let optimisticExpiry = optimisticActiveUntilByCascadeId[copy.cascadeId],
                        optimisticExpiry > now,
                        copy.status != .waiting && copy.status != .blocked && copy.status != .error {
