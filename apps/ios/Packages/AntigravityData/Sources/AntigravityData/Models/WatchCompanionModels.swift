@@ -854,6 +854,7 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
     public var devices: [WatchDeviceSnapshot]
     public var sessions: [WatchSessionSnapshot]
     public var activeApproval: WatchPendingApproval?
+    public var preferredLanguageCode: String?
 
     public init(
         version: Int = WatchCompanionSnapshot.schemaVersion,
@@ -864,7 +865,8 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
         activeDeviceOnline: Bool = true,
         devices: [WatchDeviceSnapshot],
         sessions: [WatchSessionSnapshot],
-        activeApproval: WatchPendingApproval? = nil
+        activeApproval: WatchPendingApproval? = nil,
+        preferredLanguageCode: String? = nil
     ) {
         self.version = version
         self.generatedAt = generatedAt
@@ -875,6 +877,7 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
         self.devices = devices
         self.sessions = sessions
         self.activeApproval = activeApproval
+        self.preferredLanguageCode = preferredLanguageCode
     }
 
     /// Clean initial snapshot used on a real Apple Watch before the first `WatchConnectivity` sync arrives from iPhone.
@@ -914,6 +917,7 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
             && devices == other.devices
             && sessions == other.sessions
             && activeApproval == other.activeApproval
+            && preferredLanguageCode == other.preferredLanguageCode
     }
 }
 
@@ -1758,7 +1762,8 @@ public enum WatchCompanionProjector {
             activeDeviceOnline: activeDevice.isOnline,
             devices: devices,
             sessions: projectedSessions,
-            activeApproval: firstPendingApproval
+            activeApproval: firstPendingApproval,
+            preferredLanguageCode: store.appearancePreferences.language.rawValue
         )
     }
 

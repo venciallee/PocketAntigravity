@@ -12,6 +12,9 @@ import AVKit
 #if canImport(PDFKit)
 import PDFKit
 #endif
+#if canImport(QuickLook)
+import QuickLook
+#endif
 
 // MARK: - Antigravity `<agent-embed>` Interactive Widget Card & Sandboxed WKWebView
 
@@ -202,6 +205,18 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #else
                 unavailableEmbedFooter(reason: lang.t("Video preview is available on iOS.", "视频预览仅在 iOS 上可用。"))
                 #endif
+            } else if let res = resolved, res.isAudio, (res.binaryData != nil || res.source == .directNetwork) {
+                #if canImport(AVKit) && canImport(UIKit)
+                SandboxedVideoPlayerView(
+                    binaryData: res.binaryData,
+                    remoteURL: res.source == .directNetwork ? URL(string: res.uri) : nil,
+                    fileNameHint: shortFilename.isEmpty ? "audio.m4a" : shortFilename
+                )
+                .frame(height: 120)
+                .background(Color.black)
+                #else
+                unavailableEmbedFooter(reason: lang.t("Audio preview is available on iOS.", "音频预览仅在 iOS 上可用。"))
+                #endif
             } else if let res = resolved, res.isPDF, let data = res.binaryData {
                 #if canImport(PDFKit) && canImport(UIKit)
                 SandboxedPDFPreviewView(data: data)
@@ -210,6 +225,9 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #else
                 unavailableEmbedFooter(reason: lang.t("PDF preview is available on iOS.", "PDF 预览仅在 iOS 上可用。"))
                 #endif
+            } else if let res = resolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
+                AntigravityMarkdownView(markdown: "```mermaid\n\(source)\n```", variant: .blockquote, store: store)
+                    .padding(12)
             } else if let res = resolved, let mdText = res.textContent, kind == .markdown {
                 AntigravityMarkdownView(markdown: mdText, variant: .blockquote, store: store)
                     .padding(12)
@@ -222,6 +240,24 @@ internal struct MarkdownAgentEmbedCardView: View {
                 }
                 .frame(maxHeight: 340)
                 .background(AntigravityTheme.surfaceCodeBlock)
+            } else if let res = resolved, res.isDocument, let data = res.binaryData, !data.isEmpty {
+                #if canImport(QuickLook) && canImport(UIKit)
+                QuickLookDocumentLauncher(
+                    data: data,
+                    fileName: (ResolvedEmbedResource.normalizePath(src) as NSString).lastPathComponent
+                )
+                #else
+                unavailableEmbedFooter(reason: lang.t("Document preview is available on iOS.", "文档预览仅在 iOS 上可用。"), canRetry: false)
+                #endif
+            } else if let res = resolved, let data = res.binaryData, !data.isEmpty {
+                // Fetched successfully, but no in-app renderer for this format: say so instead of a misleading retry.
+                unavailableEmbedFooter(
+                    reason: lang.t(
+                        "Preview isn't available for this file type. Copy the path to open it on your computer.",
+                        "暂不支持预览此文件类型。可复制路径后在电脑上打开。"
+                    ),
+                    canRetry: false
+                )
             } else {
                 unavailableEmbedFooter(reason: nil)
             }
@@ -256,7 +292,8 @@ internal struct MarkdownAgentEmbedCardView: View {
                 EmbedFullScreenModalView(
                     title: displayTitle,
                     src: src,
-                    resolved: resolved
+                    resolved: resolved,
+                    store: store
                 )
             }
         }
@@ -269,6 +306,7 @@ internal struct MarkdownAgentEmbedCardView: View {
             || (res.isImage && res.binaryData != nil)
             || (res.isVideo && (res.binaryData != nil || res.source == .directNetwork))
             || (res.isPDF && res.binaryData != nil)
+            || (res.textContent?.isEmpty == false)
     }
 
     private func loadEmbedResource() async {
@@ -294,7 +332,7 @@ internal struct MarkdownAgentEmbedCardView: View {
     }
 
     @ViewBuilder
-    private func unavailableEmbedFooter(reason: String?) -> some View {
+    private func unavailableEmbedFooter(reason: String?, canRetry: Bool = true) -> some View {
         let isLocalHostPath = src.lowercased().hasPrefix("file://") || src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
         VStack(alignment: .leading, spacing: 8) {
             Text(
@@ -312,7 +350,7 @@ internal struct MarkdownAgentEmbedCardView: View {
             .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if store != nil {
+                if canRetry, store != nil {
                     Button {
                         Task { await loadEmbedResource() }
                     } label: {
@@ -368,6 +406,7 @@ internal struct EmbedFullScreenModalView: View {
     let title: String
     let src: String
     let resolved: ResolvedEmbedResource?
+    var store: AntigravitySessionStore? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
@@ -431,6 +470,25 @@ internal struct EmbedFullScreenModalView: View {
                     #if canImport(PDFKit) && canImport(UIKit)
                     SandboxedPDFPreviewView(data: data)
                     #endif
+                } else if let res = resolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
+                    ScrollView {
+                        AntigravityMarkdownView(markdown: "```mermaid\n\(source)\n```", store: store)
+                            .padding(16)
+                    }
+                } else if let res = resolved, let text = res.textContent, !text.isEmpty,
+                          MarkdownEmbedKind.detect(from: src) == .markdown {
+                    ScrollView {
+                        AntigravityMarkdownView(markdown: text, store: store)
+                            .padding(16)
+                    }
+                } else if let res = resolved, let text = res.textContent, !text.isEmpty {
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(String(text.prefix(60_000)))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkLabel)
+                            .textSelection(.enabled)
+                            .padding(16)
+                    }
                 } else {
                     Text(src)
                         .font(.system(size: 13, design: .monospaced))
@@ -650,7 +708,7 @@ internal struct SandboxedVideoPlayerView: View {
             } else {
                 VStack(spacing: 8) {
                     ProgressView().tint(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Preparing video…", "正在准备视频…"))
+                    Text(lang.t("Preparing media…", "正在准备媒体…"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                 }
@@ -678,13 +736,95 @@ internal struct SandboxedVideoPlayerView: View {
         }
         guard let binaryData, !binaryData.isEmpty else { return }
         let ext = (fileNameHint as NSString).pathExtension.lowercased()
-        let safeExt = ["mp4", "mov", "m4v", "webm"].contains(ext) ? ext : "mp4"
+        let safeExt = ["mp4", "mov", "m4v", "webm", "mp3", "wav", "m4a", "aac", "ogg"].contains(ext) ? ext : "mp4"
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agy-video-\(UUID().uuidString).\(safeExt)")
         if (try? binaryData.write(to: tempURL, options: .atomic)) != nil {
             tempFileURL = tempURL
             player = AVPlayer(url: tempURL)
         }
+    }
+}
+#endif
+
+#if canImport(QuickLook) && canImport(UIKit)
+/// Opens Office / iWork documents in the system QuickLook viewer (sandboxed, read-only, no macros or scripts).
+/// The bytes are written to a per-preview temp directory with complete file protection and removed on dismiss.
+internal struct QuickLookDocumentLauncher: View {
+    let data: Data
+    let fileName: String
+
+    @Environment(\.appLanguage) private var lang
+    @State private var previewURL: URL? = nil
+    @State private var tempDirectory: URL? = nil
+    @State private var didFail: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: SemanticIcon.embedDocument.sfSymbolName)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fileName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    openPreview()
+                } label: {
+                    Text(lang.t("Open Preview", "打开预览"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            if didFail {
+                Text(lang.t("Couldn't prepare the document preview.", "无法准备文档预览。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+        }
+        .padding(12)
+        .quickLookPreview($previewURL)
+        .onChange(of: previewURL) { _, newValue in
+            if newValue == nil { removeTempDirectory() }
+        }
+    }
+
+    private func openPreview() {
+        removeTempDirectory()
+        didFail = false
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy-doc-\(UUID().uuidString)", isDirectory: true)
+        // QuickLook picks the renderer from the extension, so keep the original (sanitized) file name.
+        let safeName = fileName.replacingOccurrences(of: "/", with: "_")
+        let url = dir.appendingPathComponent(safeName.isEmpty || safeName.hasPrefix(".") ? "document\(safeName)" : safeName)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            tempDirectory = dir
+            previewURL = url
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            didFail = true
+        }
+    }
+
+    private func removeTempDirectory() {
+        if let dir = tempDirectory {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        tempDirectory = nil
     }
 }
 #endif

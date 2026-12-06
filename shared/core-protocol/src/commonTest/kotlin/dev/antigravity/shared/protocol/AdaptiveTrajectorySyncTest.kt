@@ -2666,8 +2666,8 @@ class AdaptiveTrajectorySyncTest {
             val json = Json { ignoreUnknownKeys = true }
             var streamFallbackCalls = 0
             var jsonFallbackCalls = 0
-            val tailBinaryPayload = buildBinaryPlannerSteps(32)
-            val tailB64 = tailBinaryPayload.toByteString().base64()
+            val knownStepCount = 60
+            var requestedTailStart = -1
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
@@ -2711,6 +2711,9 @@ class AdaptiveTrajectorySyncTest {
                                 }
                             }
                             if (startIdx >= 20) {
+                                // Honor the requested offset like a real server: return steps startIdx..<knownStepCount.
+                                requestedTailStart = startIdx
+                                val tailB64 = buildBinaryPlannerSteps(knownStepCount - startIdx).toByteString().base64()
                                 respond(
                                     content = """["$tailB64",[["content-type","application/proto"]]]""",
                                     status = HttpStatusCode.OK,
@@ -2750,13 +2753,18 @@ class AdaptiveTrajectorySyncTest {
             val partialSnapshots = mutableListOf<List<CascadeStep>>()
             val result = client.fetchAllTrajectorySteps(
                 cascadeId = localCid,
-                knownStepCount = 60,
+                knownStepCount = knownStepCount,
                 isCloud = false,
                 onPartialSteps = { partialSnapshots.add(it) },
             )
 
-            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat >=50 steps must paint 32 tail steps first")
-            assertEquals(32, result.size, "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out")
+            assertTrue(requestedTailStart > 0, "Long Cloud Relay local chat must request a tail slice first")
+            assertEquals(1, partialSnapshots.size, "Cloud Relay local chat must paint the tail window first")
+            assertEquals(
+                knownStepCount - requestedTailStart,
+                result.size,
+                "Must preserve painted tail steps when full 0..60 unary ProxyCommand times out",
+            )
             assertEquals(1, streamFallbackCalls, "Must fast-try StreamAgentStateUpdates before falling back to preserved tail")
             assertEquals(0, jsonFallbackCalls, "Must NOT discard tail steps and burn Path 2 JSON fallbacks")
         }
@@ -5913,6 +5921,212 @@ class AdaptiveTrajectorySyncTest {
             assertEquals("This Computer", item.projectSlug)
             assertFalse(item.scheduleSummary.contains("11111111-2222"))
             assertEquals("This Computer · Daily 21:00 · Flash", item.scheduleSummary)
+        }
+    }
+
+    @Test
+    fun testCloudRelayTail404SkipsDuplicateFullFetchAndUsesLoadTrajectoryWake() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "a1b2c3d4-0099-4000-8000-000000000099-v2"
+            val lock = Mutex()
+            var stepsCalls = 0
+            var loadCalls = 0
+            var woken = false
+            val protoBytes = buildBinaryPlannerSteps(count = 4)
+            val protoB64 = protoBytes.toByteString().base64()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["demo-mac","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val (_, rpcPath, _) = decodeProxyCommandInner(bytes.decodeToString())
+                        when (rpcPath.substringAfterLast('/')) {
+                            "LoadTrajectory" -> {
+                                lock.withLock {
+                                    loadCalls += 1
+                                    woken = true
+                                }
+                                respond(
+                                    content = encodeJspbProxyResponse("{}"),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            "GetCascadeTrajectorySteps" -> {
+                                val isWoken = lock.withLock {
+                                    stepsCalls += 1
+                                    woken
+                                }
+                                if (isWoken) {
+                                    respond(
+                                        content = """["$protoB64",[["content-type","application/proto"]]]""",
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = """[5,"not_found: trajectory not found"]""",
+                                        status = HttpStatusCode.NotFound,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // knownStepCount = 35 (>= 30) triggers tail-first fetch; on tail 404 it must jump
+            // straight to LoadTrajectory wake instead of issuing a doomed pre-wake startIndex=0 call.
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = "cas-tail-wake-35",
+                knownStepCount = 35,
+                isCloud = false,
+            )
+            assertEquals(4, steps.size)
+            assertEquals(1, lock.withLock { loadCalls }, "Dormant trajectory must wake via LoadTrajectory once")
+            assertEquals(
+                2,
+                lock.withLock { stepsCalls },
+                "Expected exactly 2 GetCascadeTrajectorySteps calls (1 tail 404 + 1 post-wake full fetch), never a redundant pre-wake full fetch",
+            )
+        }
+    }
+
+    @Test
+    fun testLocalSendSkipsSecondRetryWhenLoadTrajectoryConfirmsNotFound() = runTest {
+        withContext(Dispatchers.Default) {
+            val lock = Mutex()
+            var sendCalls = 0
+            var loadCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        lock.withLock { sendCalls += 1 }
+                        respond(
+                            content = """{"code":"not_found","message":"trajectory not found"}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    path.endsWith("/LoadTrajectory") -> {
+                        lock.withLock { loadCalls += 1 }
+                        respond(
+                            content = """{"code":"not_found","message":"trajectory not found"}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = testHost("demo-mac-send-404"),
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            assertFailsWith<Throwable> {
+                client.sendUserCascadeMessage(
+                    cascadeId = "cas-missing-on-host",
+                    message = "Large attachment follow-up",
+                    isCloud = false,
+                )
+            }
+            assertEquals(1, lock.withLock { loadCalls })
+            assertEquals(
+                1,
+                lock.withLock { sendCalls },
+                "When LoadTrajectory confirms 404, local send must not re-upload the full payload a second time",
+            )
+        }
+    }
+
+    @Test
+    fun testSeedStrippedFieldsEliminatesColdLaunch400RetryAndNotifiesCallback() = runTest {
+        withContext(Dispatchers.Default) {
+            val lock = Mutex()
+            val learned = mutableListOf<Triple<String, String, String>>()
+            var badRequestCount = 0
+            var sendCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
+                if (path.endsWith("/SendUserCascadeMessage")) {
+                    lock.withLock { sendCount += 1 }
+                    if ("\"modelConfig\"" in bodyText) {
+                        lock.withLock { badRequestCount += 1 }
+                        respond(
+                            content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"modelConfig\""}""",
+                            status = HttpStatusCode.BadRequest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val host = testHost("demo-mac-strip-seed")
+            val client1 = AntigravityKmpRpcClient(
+                host = host,
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+            client1.setOnStrippedFieldLearned { hostKey, method, field ->
+                learned.add(Triple(hostKey, method, field))
+            }
+
+            client1.sendUserCascadeMessage(cascadeId = "cas-strip-1", message = "First send", isCloud = false)
+            assertEquals(1, lock.withLock { badRequestCount })
+            assertEquals(2, lock.withLock { sendCount })
+            val firstLearned = assertNotNull(learned.firstOrNull { it.second == "SendUserCascadeMessage" && it.third == "modelConfig" })
+
+            // Cold-launch Client #2 seeded with persisted stripped fields succeeds on attempt #1 with 0 HTTP 400s
+            lock.withLock {
+                badRequestCount = 0
+                sendCount = 0
+            }
+            val client2 = AntigravityKmpRpcClient(
+                host = host,
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(engine),
+            )
+            client2.seedStrippedFieldsByHost(
+                mapOf(firstLearned.first to mapOf("SendUserCascadeMessage" to setOf("modelConfig")))
+            )
+            client2.sendUserCascadeMessage(cascadeId = "cas-strip-2", message = "Cold-launch send", isCloud = false)
+            assertEquals(0, lock.withLock { badRequestCount }, "Seeded client must strip unknown field proactively with 0 HTTP 400 retries")
+            assertEquals(1, lock.withLock { sendCount })
         }
     }
 

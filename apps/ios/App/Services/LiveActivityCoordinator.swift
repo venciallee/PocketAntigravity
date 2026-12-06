@@ -77,7 +77,7 @@ public final class LiveActivityCoordinator {
     /// ONLY while reachable tasks are actively running or awaiting approval, updating the Dynamic Island
     /// in real time as tasks finish. As soon as all tasks settle—or when iOS ends the background grant—
     /// immediately invokes `onSuspendNetworking` and marks any remaining non-completed Live Activity
-    /// stale (`Paused` / `未同步`) so it never freezes on an outdated count.
+    /// stale (`1 任务` / `1 task` muted brand badge) so it never freezes on an outdated timer.
     public func beginBackgroundLiveSyncIfNeeded(
         store: AntigravitySessionStore,
         onSuspendNetworking: @escaping @MainActor () -> Void
@@ -262,6 +262,7 @@ public final class LiveActivityCoordinator {
             }
             return CortexStepStatus.done.jsonName
         }()
+        let appLanguage = store.appearancePreferences.language
         let contentState = AntigravityActivityAttributes.ContentState(
             statusRaw: statusRawForState,
             currentStepIndex: progress.current,
@@ -278,7 +279,8 @@ public final class LiveActivityCoordinator {
             completedTaskCount: completedCount,
             startedAt: isRunning ? startTime : nil,
             focusTitle: summary.title,
-            focusCascadeId: cascadeId
+            focusCascadeId: cascadeId,
+            preferredLanguageCode: appLanguage.rawValue
         )
 
         var alertTitle: String? = nil
@@ -287,7 +289,7 @@ public final class LiveActivityCoordinator {
             let alertKey = "\(cascadeId):\(progress.current):\(pendingCmd ?? "")"
             if alertKey != lastAlertedWaitingKey {
                 lastAlertedWaitingKey = alertKey
-                let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+                let isZh = appLanguage.isChinese
                 alertTitle = isZh ? "需要你确认" : "Confirmation Required"
                 alertBody = pendingCmd ?? summary.title
             }

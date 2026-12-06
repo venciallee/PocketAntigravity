@@ -201,3 +201,55 @@ public enum WatchComplicationSnapshotStore {
         return nil
     }
 }
+
+/// Lightweight cross-process language mirror shared between the main app, Live Activity widget
+/// extension, and Watch complications so system surfaces follow the user's in-app language setting
+/// instead of diverging onto the device's OS locale.
+public enum SharedAppGroupLanguageStore {
+    public static let languageDefaultsKey = "antigravity.shared.app_language.v1"
+
+    public static func save(
+        _ language: AppLanguage,
+        suiteName: String = SharedAppGroupBridge.appGroupSuiteName
+    ) {
+        let raw = language.rawValue
+        if let suiteDefaults = UserDefaults(suiteName: suiteName) {
+            suiteDefaults.set(raw, forKey: languageDefaultsKey)
+        }
+        UserDefaults.standard.set(raw, forKey: languageDefaultsKey)
+    }
+
+    public static func loadLanguageTag(
+        suiteName: String = SharedAppGroupBridge.appGroupSuiteName
+    ) -> String? {
+        if let suiteDefaults = UserDefaults(suiteName: suiteName),
+           let raw = suiteDefaults.string(forKey: languageDefaultsKey) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        if let raw = UserDefaults.standard.string(forKey: languageDefaultsKey) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    public static func resolveIsChinese(
+        explicitLanguageTag: String? = nil,
+        suiteName: String = SharedAppGroupBridge.appGroupSuiteName,
+        systemPreferredLanguages: [String] = Locale.preferredLanguages
+    ) -> Bool {
+        if let explicit = explicitLanguageTag?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            return AppLanguage.fromTag(explicit).isChinese
+        }
+        if let stored = loadLanguageTag(suiteName: suiteName) {
+            return AppLanguage.fromTag(stored).isChinese
+        }
+        return systemPreferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    }
+}

@@ -1066,6 +1066,8 @@ def read_disk_project_configs() -> dict[str, dict]:
     return out
 
 
+# Mirrors the app-side `EmbedFileCategory` table (KMP `ArtifactModels.kt` / Swift `ArtifactModels.swift`).
+# Never add secret-bearing types (`.env`, `.pem`, `.key`, `.p12`).
 ARTIFACT_MIME_TYPES = {
     ".html": "text/html",
     ".htm": "text/html",
@@ -1086,14 +1088,58 @@ ARTIFACT_MIME_TYPES = {
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
     ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
     ".ogg": "audio/ogg",
     ".md": "text/markdown",
     ".markdown": "text/markdown",
-    ".json": "application/json",
-    ".txt": "text/plain",
     ".mmd": "text/plain",
     ".mermaid": "text/plain",
+    ".json": "application/json",
+    ".xml": "application/xml",
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".cjs": "application/javascript",
+    ".css": "text/css",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
 }
+ARTIFACT_MIME_TYPES.update(
+    {
+        f".{ext}": "text/plain"
+        for ext in (
+            "txt log yaml yml toml ini cfg conf properties gradle kts kt java swift m mm h hpp c cc cpp cs go rs "
+            "py rb php dart lua r scala ts tsx jsx vue svelte scss less sh bash zsh fish ps1 sql graphql proto diff patch"
+        ).split()
+    }
+)
+# Office / iWork documents (iOS QuickLook, Android "Open with"). Keynote `.key` is deliberately absent:
+# the extension is shared with private-key files.
+DOCUMENT_ARTIFACT_MIME_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".pages": "application/vnd.apple.pages",
+    ".numbers": "application/vnd.apple.numbers",
+}
+ARTIFACT_MIME_TYPES.update(DOCUMENT_ARTIFACT_MIME_TYPES)
+TEXT_ARTIFACT_MIME_TYPES = {"image/svg+xml", "application/json", "application/xml", "application/javascript"}
+
+
+def _is_media_artifact_mime(mime: str) -> bool:
+    """Binary previews (images, video, audio, PDF, Office documents) get the larger 16 MB ceiling."""
+    return (
+        mime.startswith(("image/", "video/", "audio/"))
+        or mime == "application/pdf"
+        or mime in DOCUMENT_ARTIFACT_MIME_TYPES.values()
+    )
+
 
 FORBIDDEN_ARTIFACT_BASENAMES = {
     ".env",
@@ -1106,7 +1152,7 @@ FORBIDDEN_ARTIFACT_BASENAMES = {
 }
 
 MAX_ARTIFACT_FILE_BYTES = 4 * 1024 * 1024  # 4 MB ceiling for text artifacts
-MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, and videos
+MAX_MEDIA_ARTIFACT_FILE_BYTES = 16 * 1024 * 1024  # 16 MB ceiling for images, PDFs, video, audio, and documents
 READ_FILE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MB per chunk for upstream-compatible offset paging
 
 
@@ -1213,14 +1259,13 @@ def read_trusted_artifact_file(
 
     ext = Path(resolved).suffix.lower()
     mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
-    is_media = mime.startswith("image/") or mime.startswith("video/") or mime == "application/pdf"
-    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if is_media else MAX_ARTIFACT_FILE_BYTES
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
     size_bytes = os.path.getsize(resolved)
     if size_bytes > max_bytes:
         return 413, {"ok": False, "error": f"Artifact file exceeds {max_bytes} byte limit"}
 
     data = Path(resolved).read_bytes()
-    is_text = mime.startswith("text/") or mime in ("image/svg+xml", "application/json")
+    is_text = mime.startswith("text/") or mime in TEXT_ARTIFACT_MIME_TYPES
     if is_text:
         try:
             text_val = data.decode("utf-8")
@@ -1264,8 +1309,7 @@ def read_trusted_upstream_read_file(
 
     ext = Path(resolved).suffix.lower()
     mime = ARTIFACT_MIME_TYPES.get(ext, "application/octet-stream")
-    is_media = mime.startswith("image/") or mime.startswith("video/") or mime == "application/pdf"
-    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if is_media else MAX_ARTIFACT_FILE_BYTES
+    max_bytes = MAX_MEDIA_ARTIFACT_FILE_BYTES if _is_media_artifact_mime(mime) else MAX_ARTIFACT_FILE_BYTES
     size_bytes = os.path.getsize(resolved)
     if size_bytes > max_bytes:
         return 413, {"code": "resource_exhausted", "message": f"File exceeds {max_bytes} byte limit"}
