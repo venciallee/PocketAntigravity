@@ -256,6 +256,7 @@ public enum class HostCapability(
             "OpenWorkspaceInFinder",
             "ProjectUpdatesStream",
             "ReadArtifactFile",
+            "ReadFile",
             "ReadProject",
             "SendPlanReviewComments",
             "SendUserCascadeMessage",

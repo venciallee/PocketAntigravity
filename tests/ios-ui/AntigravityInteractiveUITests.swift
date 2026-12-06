@@ -18,6 +18,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var recordedFeedbackEvents: [[String: String]] = []
     private var automationsRefreshCount = 0
     private var searchWorkspaceFilesRequests: [[String: String]] = []
+    private var searchWorkspaceFilesServerError = false
     private var searchWorkspaceFilesUnsupported = false
     private var recordedSentMessageBodies: [String] = []
 
@@ -25,6 +26,12 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return searchWorkspaceFilesRequests.count
+    }
+
+    func setSearchWorkspaceFilesServerError(_ failed: Bool) {
+        lock.lock()
+        searchWorkspaceFilesServerError = failed
+        lock.unlock()
     }
 
     func setSearchWorkspaceFilesUnsupported(_ unsupported: Bool) {
@@ -564,6 +571,10 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let query = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: .whitespacesAndNewlines)
             searchWorkspaceFilesRequests.append(["query": query, "workspaceUri": wsUri])
+            if searchWorkspaceFilesServerError {
+                let errData = Data("{\"code\":\"internal\",\"message\":\"workspace index unavailable\"}".utf8)
+                return (500, "application/json", errData)
+            }
             if searchWorkspaceFilesUnsupported {
                 let errData = Data("{\"code\":\"unimplemented\",\"message\":\"SearchWorkspaceFiles not implemented\"}".utf8)
                 return (404, "application/json", errData)
@@ -2663,6 +2674,25 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
         XCTAssertTrue(attachOnlySent, "Sending with only an attached @ mention chip must dispatch fallback context prompt + file item")
 
+        // Folder mention (`@tag/` -> `Kind.folder`) attach + live send wire verification
+        chatInput.tap()
+        chatInput.typeText("@tag/")
+        let folderRow = app.buttons["mention-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Typing '@tag/' must list folder internal/tag/ via SearchWorkspaceFiles")
+        folderRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@tag/"].waitForExistence(timeout: 4), "Selecting folder must attach @tag/ chip")
+        chatInput.typeText("check folder")
+        let countBeforeFolderSend = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+        let folderSent = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeFolderSend else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("check folder") && latest.contains("internal/tag/")
+        }
+        XCTAssertTrue(folderSent, "Sending with attached @tag/ folder chip must transmit folder URI on wire")
+
         // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
         chatInput.tap()
         chatInput.typeText("@READ")
@@ -2713,10 +2743,60 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
-        clearComposerText(chatInput)
 
-        // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
-        server.setSearchWorkspaceFilesUnsupported(true)
+        // Cloud live compose with `@rule` + `@conv` chips while `cid-arch-research` is streaming ->
+        // Send queues follow-up into `composer-queued-messages-strip`, then Steer dispatches NEXT_INVOCATION + both chips
+        let cloudRuleRow = app.buttons["mention-row-rule:AGENTS.md"].firstMatch
+        XCTAssertTrue(cloudRuleRow.waitForExistence(timeout: 4), "Cloud mention popup must expose @rule:AGENTS.md")
+        cloudRuleRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("@Sam")
+        let cloudConvRowItem = app.buttons["mention-row-conv:cid-sample-review"].firstMatch
+        XCTAssertTrue(cloudConvRowItem.waitForExistence(timeout: 4), "Cloud mention popup must expose conversation mention")
+        cloudConvRowItem.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("cloud steer")
+        let midTurnSteerBar = app.descendants(matching: .any)["composer-midturn-steer-bar"].firstMatch
+        XCTAssertTrue(midTurnSteerBar.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display mid-turn Queue/Steer bar")
+        let countBeforeCloudQueue = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+
+        let queuedStrip = app.descendants(matching: .any)["composer-queued-messages-strip"].firstMatch
+        XCTAssertTrue(queuedStrip.waitForExistence(timeout: 5), "Mid-turn Send with default WHEN_IDLE must enqueue follow-up into queued strip")
+        XCTAssertEqual(
+            server.sentMessageBodiesSnapshot().count,
+            countBeforeCloudQueue,
+            "Queued mid-turn follow-up must not dispatch SendUserCascadeMessage before Steer"
+        )
+        let steerQueuedBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'btn-steer-queued-'")).firstMatch
+        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 4), "Queued strip must render btn-steer-queued button")
+        steerQueuedBtn.tap()
+
+        let cloudSteeredVerified = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeCloudQueue else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("cloud steer")
+                && (latest.contains("rule_mention") || latest.contains("ruleMention"))
+                && (latest.contains("conversation_mention") || latest.contains("conversationMention"))
+                && latest.contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION")
+        }
+        XCTAssertTrue(
+            cloudSteeredVerified,
+            "Steering queued Cloud follow-up must transmit NEXT_INVOCATION + @rule + @conv mentions (sent: \(server.sentMessageBodiesSnapshot()))"
+        )
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountBeforeCloud,
+            "Cloud compose + queue + steer must still make zero SearchWorkspaceFiles RPC calls"
+        )
+
+        // 6. Local host `SearchWorkspaceFiles` error & unsupported degradation:
+        // verify HTTP 500 (`mention-host-error-banner`) FIRST before 404 negative-cache (`mention-host-unsupported-banner`)
+        server.setSearchWorkspaceFilesServerError(true)
         if backToHome.waitForExistence(timeout: 4) {
             backToHome.tap()
         }
@@ -2728,6 +2808,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
         chatInput.tap()
+        chatInput.typeText("@")
+        let errorBanner = app.descendants(matching: .any)["mention-host-error-banner"].firstMatch
+        XCTAssertTrue(
+            errorBanner.waitForExistence(timeout: 6),
+            "HTTP 500 on Desktop SearchWorkspaceFiles must display explicit mention-host-error-banner"
+        )
+        XCTAssertTrue(
+            app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
+            "Rules must remain selectable when SearchWorkspaceFiles returns a transient HTTP 500"
+        )
+        attachScreenshot(named: "07e_Live_Mention_Host_Error_Banner")
+
+        server.setSearchWorkspaceFilesServerError(false)
+        server.setSearchWorkspaceFilesUnsupported(true)
+        clearComposerText(chatInput)
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
@@ -2742,7 +2837,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
             "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
-        attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
+        attachScreenshot(named: "07f_Live_Mention_Host_Unsupported_Banner")
     }
 
     private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {

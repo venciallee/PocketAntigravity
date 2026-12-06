@@ -1102,20 +1102,94 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
 
-        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and enables image-only send
+        // Adding a photo renders the thumbnail chip on Home even with empty draft text, and tapping it opens full-screen preview
         coordinator.workspaceStore.addComposerChip(photoChip)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-image-preview-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+        // Closing preview preserves the attached composer image chip
+        composeRule.onNodeWithTag("composer-image-chip-photo-e2e-1").assertIsDisplayed()
 
-        // Tap Send with empty text + image attachment -> navigates into chat & attaches photo-1.png
+        // Tap Send with empty text + image attachment -> navigates into chat, attaches photo-1.png with thumbnail & preview
         composeRule.onNodeWithTag("btn-home-send").performClick()
         composeRule.waitForIdle()
         assertTrue(
             coordinator.chatState.value.steps.any { step ->
-                step.type == CortexStepType.USER_INPUT && "photo-1.png" in step.attachedMentions
+                step.type == CortexStepType.USER_INPUT &&
+                    "photo-1.png" in step.attachedMentions &&
+                    step.attachedMedia.any { it.label == "photo-1.png" && !it.inlineBase64Data.isNullOrBlank() }
             },
         )
         assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
+
+        // Conversation user bubble renders image thumbnail and opens full-screen lightbox on tap
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("step-media-thumb-photo-e2e-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.png")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24b_conversationAssistantMarkdownImageRendersThumbnailAndPreviewLightbox() {
+        val coordinator = AntigravityCoreCoordinator()
+        val cascadeId = "cas-md-img-preview"
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        coordinator.chatStore.setActiveCascade(cascadeId)
+        coordinator.chatStore.injectDebugSteps(
+            cascadeId = cascadeId,
+            steps = listOf(
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 0,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Rendered diagram:\n\n![System Diagram](data:image/png;base64,$samplePngBase64)",
+                    ),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val imageThumbNode = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher("testTag starts with markdown-image-thumb-") {
+                it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.TestTag) { null }
+                    ?.startsWith("markdown-image-thumb-") == true
+            },
+        )
+        assertTrue(imageThumbNode.fetchSemanticsNodes().isNotEmpty())
+        imageThumbNode[0].performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
+        composeRule.onNodeWithTag("image-preview-close").performClick()
+        composeRule.waitForIdle()
     }
 
     @Test
@@ -5911,6 +5985,7 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc66_composerMentionAllCategoriesBrowseFiltersChipRemovalAndSendEndToEnd() {
         val searchHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnSearchServerError = java.util.concurrent.atomic.AtomicBoolean(false)
         val returnSearchUnimplemented = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.Collections.synchronizedList(mutableListOf<String>())
         val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -6010,7 +6085,10 @@ class AndroidInteractiveE2eTest {
                                 """.trimIndent()
                                 path.endsWith("/SearchWorkspaceFiles") -> {
                                     searchHits.incrementAndGet()
-                                    if (returnSearchUnimplemented.get()) {
+                                    if (returnSearchServerError.get()) {
+                                        statusLine = "HTTP/1.1 500 Internal Server Error"
+                                        """{"code":"internal","message":"workspace index unavailable"}"""
+                                    } else if (returnSearchUnimplemented.get()) {
                                         statusLine = "HTTP/1.1 404 Not Found"
                                         """{"code":"unimplemented","message":"SearchWorkspaceFiles not implemented"}"""
                                     } else {
@@ -6032,7 +6110,37 @@ class AndroidInteractiveE2eTest {
                                     sentPayloads.add(reqBody)
                                     """{"ok":true}"""
                                 }
-                                path.endsWith("/GetCascadeTrajectorySteps") -> """
+                                path.endsWith("/GetCascadeTrajectorySteps") -> if (reqBody.contains("cas-live-mention-e2e")) {
+                                    """
+                                    {
+                                      "steps": [
+                                        {
+                                          "stepIndex": 0,
+                                          "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                                          "status": "CORTEX_STEP_STATUS_DONE",
+                                          "userInput": {
+                                            "userResponse": "/plan audit auth",
+                                            "items": [
+                                              {"text": "/plan audit auth"},
+                                              {"item": {"file": {"absoluteUri": "file:///Users/dev/ledger-svc/middleware/ratelimit.go", "label": "@ratelimit.go"}}},
+                                              {"item": {"mention": {"kind": "rule_mention", "targetUri": "rule://workspace/AGENTS.md", "label": "@rule:AGENTS.md"}}},
+                                              {"item": {"mention": {"kind": "conversation_mention", "targetUri": "cas-prev-local", "label": "@Auth Refactor"}}}
+                                            ]
+                                          }
+                                        },
+                                        {
+                                          "stepIndex": 1,
+                                          "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                                          "status": "CORTEX_STEP_STATUS_IN_PROGRESS",
+                                          "plannerResponse": {
+                                            "response": "Auditing auth middleware..."
+                                          }
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent()
+                                } else {
+                                    """
                                     {
                                       "steps": [
                                         {
@@ -6051,7 +6159,8 @@ class AndroidInteractiveE2eTest {
                                         }
                                       ]
                                     }
-                                """.trimIndent()
+                                    """.trimIndent()
+                                }
                                 else -> """{}"""
                             }
                             val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
@@ -6232,6 +6341,47 @@ class AndroidInteractiveE2eTest {
             assertTrue("rule_mention" in firstPayload)
             assertTrue("conversation_mention" in firstPayload)
 
+            // 4b. While `cas-live-mention-e2e` is actively streaming: attach a FOLDER mention (`@auth/`),
+            // queue the follow-up mid-turn, then Steer it -> verifies FOLDER chip + queued strip + NEXT_INVOCATION wire payload
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.isMidTurnStreamingForComposer("cas-live-mention-e2e")
+            }
+            coordinator.chatStore.setDraftInputText("@auth")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-file:internal/auth/").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-file:internal/auth/").performClick()
+            composeRule.waitForIdle()
+            assertTrue(
+                coordinator.workspaceStore.state.value.attachedComposerChips.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
+                },
+            )
+            coordinator.chatStore.setDraftInputText("steer auth dir")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
+            val sendsBeforeQueue = sentPayloads.size
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("composer-queued-messages-strip").fetchSemanticsNodes().isNotEmpty() &&
+                    coordinator.orchestrationStore.state.value.queuedMessages.isNotEmpty()
+            }
+            assertEquals("Mid-turn Send with default WHEN_IDLE must enqueue rather than dispatch immediately", sendsBeforeQueue, sentPayloads.size)
+            val queuedFollowUp = coordinator.orchestrationStore.state.value.queuedMessages.first()
+            assertTrue(
+                queuedFollowUp.attachments.any {
+                    it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
+                },
+            )
+            composeRule.onNodeWithTag("btn-steer-queued-${queuedFollowUp.id}").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeQueue }
+            val steeredPayload = sentPayloads.last()
+            assertTrue("steer auth dir" in steeredPayload)
+            assertTrue("internal/auth/" in steeredPayload)
+            assertTrue("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION" in steeredPayload)
+
             // 5. Navigate via real Back + Sidebar UI to idle local Chat and send attachment-only message (empty text + `@README.md` chip)
             fun openConversationViaSidebar(cascadeId: String) {
                 composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed().performClick()
@@ -6286,10 +6436,43 @@ class AndroidInteractiveE2eTest {
             assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
             assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
 
-            // 7. Switching back to local conversation clears stale '@' draft, and unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules usable
-            returnSearchUnimplemented.set(true)
+            // Cloud live send with `@rule` + `@conv` chips -> verifies typed mentions on wire with zero host file RPCs
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            coordinator.chatStore.setDraftInputText("@Auth")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-conv:cas-prev-local").performClick()
+            composeRule.waitForIdle()
+            coordinator.chatStore.setDraftInputText("cloud audit")
+            composeRule.waitForIdle()
+            val sendsBeforeCloud = sentPayloads.size
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeCloud }
+            val cloudPayload = sentPayloads.last()
+            assertTrue("cloud audit" in cloudPayload)
+            assertTrue("rule_mention" in cloudPayload)
+            assertTrue("conversation_mention" in cloudPayload)
+            assertEquals("Cloud send with @rule and @conv must still make zero SearchWorkspaceFiles RPCs", hitsBeforeCloud, searchHits.get())
+
+            // 7. Switching back to local conversation clears stale '@' draft; test transient HTTP 500 error banner BEFORE 404 negative-cache unsupported banner
+            coordinator.chatStore.setDraftInputText("@stale")
+            composeRule.waitForIdle()
+            returnSearchServerError.set(true)
             openConversationViaSidebar("cas-prev-local")
             assertEquals("", coordinator.chatState.value.draftInputText)
+            coordinator.chatStore.setDraftInputText("@")
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-host-error-banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-host-error-banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed()
+
+            returnSearchServerError.set(false)
+            returnSearchUnimplemented.set(true)
+            coordinator.chatStore.setDraftInputText("")
+            composeRule.waitForIdle()
             coordinator.chatStore.setDraftInputText("@")
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().isNotEmpty()

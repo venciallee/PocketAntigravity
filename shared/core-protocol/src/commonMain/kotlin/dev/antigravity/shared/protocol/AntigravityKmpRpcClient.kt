@@ -10506,6 +10506,155 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseArtifactSnapshots(res)
     }
 
+    private fun isTextualEmbedMime(mime: String): Boolean {
+        val lower = mime.lowercase()
+        return lower.startsWith("text/") ||
+            lower.contains("svg") ||
+            lower.contains("json") ||
+            lower.contains("javascript") ||
+            lower.contains("xml")
+    }
+
+    private fun maxEmbedFileBytes(mime: String): Int {
+        val lower = mime.lowercase()
+        return if (lower.startsWith("video/") || lower.contains("pdf") || lower.startsWith("image/")) {
+            16 * 1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        }
+    }
+
+    private fun buildResolvedEmbedResource(
+        uri: String,
+        normalizedTarget: String,
+        mime: String,
+        bytes: ByteArray,
+        source: EmbedResourceSource,
+    ): ResolvedEmbedResource {
+        val text = if (isTextualEmbedMime(mime)) bytes.decodeToString() else null
+        return ResolvedEmbedResource(
+            uri = uri,
+            normalizedPath = normalizedTarget,
+            mimeType = mime,
+            textContent = text,
+            binaryData = bytes,
+            source = source,
+        )
+    }
+
+    private suspend fun readDesktopFileViaReadFileRpc(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int,
+        instanceUuidOverride: String?,
+    ): ByteArray? {
+        val chunks = mutableListOf<ByteArray>()
+        var totalBytes = 0
+        var offset = 0L
+        for (attempt in 0 until 16) {
+            val res = runCatching {
+                callUnaryJson(
+                    method = "ReadFile",
+                    body = buildJsonObject {
+                        put("uri", fileUri)
+                        put("userInitiated", true)
+                        if (cascadeId.isNotEmpty()) put("conversationId", cascadeId)
+                        if (offset > 0L) put("offset", offset)
+                    },
+                    instanceUuidOverride = instanceUuidOverride,
+                    perCallTimeoutMs = 15_000L,
+                )
+            }.getOrNull() ?: break
+            val rawContent = (res["content"] as? JsonPrimitive)?.contentOrNull
+            if (rawContent.isNullOrEmpty()) break
+            val encoding = (res["encoding"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+            val chunk = CloudRelayJspbCodec.decodeBase64Flexible(rawContent)
+                ?.takeIf { it.isNotEmpty() }
+                ?: if (encoding == "utf-8") rawContent.encodeToByteArray() else null
+            if (chunk == null || chunk.isEmpty()) break
+            chunks.add(chunk)
+            totalBytes += chunk.size
+            val truncated = (res["truncated"] as? JsonPrimitive)?.booleanOrNull ?: false
+            if (!truncated || totalBytes >= maxBytes) break
+            offset = totalBytes.toLong()
+        }
+        if (totalBytes == 0) return null
+        if (chunks.size == 1) return chunks[0]
+        return ByteArray(totalBytes).also { out ->
+            var pos = 0
+            for (c in chunks) {
+                c.copyInto(out, pos)
+                pos += c.size
+            }
+        }
+    }
+
+    private suspend fun readDirectCloudFileViaOnePlatform(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int,
+    ): ByteArray? {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        if (stateMutex.withLock { directOnePlatformCloudUnsupported }) return null
+        val trimmedCid = cascadeId.trim()
+        val candidates = if (trimmedCid.isEmpty()) listOf("") else buildDirectCloudConversationCandidates(trimmedCid)
+        if (candidates.isEmpty()) return null
+
+        for (candidate in candidates) {
+            val chunks = mutableListOf<ByteArray>()
+            var totalBytes = 0
+            var offset = 0L
+            var foundMatch = false
+            for (attempt in 0 until 16) {
+                val reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
+                    uri = fileUri,
+                    conversationId = candidate,
+                    userInitiated = true,
+                    offset = offset,
+                )
+                val res = runCatching {
+                    callDirectOnePlatformUnary(
+                        rpcMethod = "ReadFile",
+                        requestBody = reqBytes,
+                        perCallTimeoutMs = 15_000L,
+                        allowNotFoundOn400 = true,
+                    )
+                }.getOrNull() ?: break
+                when (res) {
+                    is DirectOnePlatformUnaryResult.Ok -> {
+                        foundMatch = true
+                        if (trimmedCid.isNotEmpty() && candidate.isNotEmpty()) {
+                            recordDirectCloudConversationMatch(trimmedCid, candidate)
+                        }
+                        val decoded = DirectOnePlatformCodec.decodeReadFileResponse(res.payload)
+                        if (decoded.content.isEmpty()) break
+                        chunks.add(decoded.content)
+                        totalBytes += decoded.content.size
+                        if (!decoded.truncated || totalBytes >= maxBytes) break
+                        offset = totalBytes.toLong()
+                    }
+                    is DirectOnePlatformUnaryResult.NotFound -> break
+                    is DirectOnePlatformUnaryResult.Unavailable -> {
+                        if (totalBytes > 0) break
+                        return null
+                    }
+                }
+                if (!foundMatch) break
+            }
+            if (totalBytes > 0) {
+                if (chunks.size == 1) return chunks[0]
+                return ByteArray(totalBytes).also { out ->
+                    var pos = 0
+                    for (c in chunks) {
+                        c.copyInto(out, pos)
+                        pos += c.size
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     public suspend fun fetchRemoteArtifactResource(
         uri: String,
         cascadeId: String,
@@ -10514,14 +10663,34 @@ public class AntigravityKmpRpcClient(
         val normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         if (normalizedTarget.isEmpty()) return null
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
+        val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
+        val mime = ResolvedEmbedResource.inferredMimeType(uri)
+        val maxBytes = maxEmbedFileBytes(mime)
+        val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            cascadeId.isNotEmpty() &&
+            isKnownCloudCascade(cascadeId, isCloud = false)
 
-        // 1. Companion Bridge / Direct LAN `ReadArtifactFile`
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/ReadFile` for known Cloud conversations
+        var triedDirectCloud = false
+        if (isKnownCloud) {
+            triedDirectCloud = true
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
+                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            }
+        }
+
+        // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
+        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride)?.let { bytes ->
+            return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+        }
+
+        // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback
         if (channel == RemoteConnectionChannel.DIRECT_HOST) {
             val res = runCatching {
                 callUnaryJson(
                     method = "ReadArtifactFile",
                     body = buildJsonObject {
-                        put("uri", uri)
+                        put("uri", fileUri)
                         put("path", normalizedTarget)
                         put("cascadeId", cascadeId)
                     },
@@ -10533,7 +10702,7 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        // 2. Upstream `GetArtifactSnapshots`
+        // 4. Upstream `GetArtifactSnapshots`
         if (cascadeId.isNotEmpty()) {
             val snapshots = runCatching { getArtifactSnapshots(cascadeId, instanceUuidOverride) }.getOrNull().orEmpty()
             val matched = snapshots.firstOrNull { snap ->
@@ -10545,7 +10714,7 @@ public class AntigravityKmpRpcClient(
                 return ResolvedEmbedResource(
                     uri = uri,
                     normalizedPath = normalizedTarget,
-                    mimeType = ResolvedEmbedResource.inferredMimeType(uri),
+                    mimeType = mime,
                     textContent = matched.content,
                     binaryData = matched.content.encodeToByteArray(),
                     source = EmbedResourceSource.ARTIFACT_SNAPSHOT,
@@ -10553,7 +10722,14 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        // 3. Upstream `GetRevisionArtifact` fallback
+        // 5. Fallback Direct Cloud `ReadFile` on Cloud Relay if Desktop paths failed
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
+                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            }
+        }
+
+        // 6. Legacy `GetRevisionArtifact` fallback
         if (cascadeId.isNotEmpty()) {
             val revBodies = listOf(
                 buildJsonObject {
@@ -10562,7 +10738,7 @@ public class AntigravityKmpRpcClient(
                 },
                 buildJsonObject {
                     put("trajectoryId", cascadeId)
-                    put("fileUri", uri)
+                    put("fileUri", fileUri)
                 },
             )
             for (reqBody in revBodies) {
@@ -10580,7 +10756,7 @@ public class AntigravityKmpRpcClient(
                     return ResolvedEmbedResource(
                         uri = uri,
                         normalizedPath = normalizedTarget,
-                        mimeType = ResolvedEmbedResource.inferredMimeType(uri),
+                        mimeType = mime,
                         textContent = content,
                         binaryData = content.encodeToByteArray(),
                         source = EmbedResourceSource.ARTIFACT_SNAPSHOT,
