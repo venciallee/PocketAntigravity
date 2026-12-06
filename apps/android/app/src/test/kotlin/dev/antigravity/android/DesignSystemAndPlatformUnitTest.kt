@@ -259,7 +259,10 @@ class DesignSystemAndPlatformUnitTest {
                 wasManuallyCancelled = false,
             )
         )
+    }
 
+    @Test
+    fun statusAlertNotificationSpecAndActionsMatchPlatformPolicy() {
         // Standalone status alert specs & deterministic per-cascade notification IDs
         val approvalEvent = ConversationNotificationEvent(
             id = "notif-cas-1-1",
@@ -292,11 +295,11 @@ class DesignSystemAndPlatformUnitTest {
             newStatus = CortexStepStatus.DONE,
             isApproval = false,
         )
-        val doneSpec = AndroidLiveUpdateBuilder.buildStatusAlertSpec(doneEvent, isChinese = false)
-        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_STATUS_ALERTS, doneSpec.channelId)
-        assertFalse(doneSpec.requiresBiometricApprovalAction)
-        assertFalse(doneSpec.hasDenyAction)
-        assertTrue(doneSpec.notificationId != approvalSpecEn.notificationId)
+        val doneAlertSpec = AndroidLiveUpdateBuilder.buildStatusAlertSpec(doneEvent, isChinese = false)
+        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_STATUS_ALERTS, doneAlertSpec.channelId)
+        assertFalse(doneAlertSpec.requiresBiometricApprovalAction)
+        assertFalse(doneAlertSpec.hasDenyAction)
+        assertTrue(doneAlertSpec.notificationId != approvalSpecEn.notificationId)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val contentPi = android.app.PendingIntent.getActivity(
