@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityChip
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -409,6 +410,10 @@ fun TurnDiffReviewScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                AntigravityFileIcon(
+                                    path = cleanPath,
+                                    size = 16.dp,
+                                )
                                 Text(
                                     text = shortName,
                                     style = MaterialTheme.typography.labelLarge.copy(

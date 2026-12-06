@@ -143,6 +143,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.ui.platform.LocalUriHandler
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -2414,8 +2415,12 @@ fun CascadeChatScreen(
                                                 .background(colors.surfaceCard)
                                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
+                                            AntigravityFileIcon(
+                                                path = file.displayPath,
+                                                size = 18.dp,
+                                            )
                                             Text(
                                                 text = file.displayPath,
                                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -2670,11 +2675,9 @@ private fun CascadeStepItemView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                        contentDescription = null,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(16.dp),
+                    AntigravityFileIcon(
+                        path = ca.targetFileUri.ifBlank { ca.fileName },
+                        size = 22.dp,
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -3047,13 +3050,11 @@ private fun EvidenceGroupCompactRow(
                                         .padding(vertical = 3.dp, horizontal = 2.dp)
                                         .testTag("evidence-code-action-${ev.stepIndex}"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                                        contentDescription = null,
-                                        tint = colors.accentPeriwinkle,
-                                        modifier = Modifier.size(13.dp),
+                                    AntigravityFileIcon(
+                                        path = ca.targetFileUri.ifBlank { ca.fileName },
+                                        size = 18.dp,
                                     )
                                     Text(
                                         text = ca.fileName,
@@ -3100,13 +3101,12 @@ private fun EvidenceGroupCompactRow(
                                         }
                                         .padding(vertical = 3.dp, horizontal = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Description,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(13.dp),
+                                    AntigravityFileIcon(
+                                        path = vf.fileUri.ifBlank { vf.fileName },
+                                        isDirectory = ev.type == CortexStepType.LIST_DIRECTORY,
+                                        size = 18.dp,
                                     )
                                     Text(
                                         text = vf.fileName,

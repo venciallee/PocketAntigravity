@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityChip
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -304,6 +305,10 @@ fun SingleFileDiffSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                AntigravityFileIcon(
+                    path = displayPath,
+                    size = 18.dp,
+                )
                 Text(
                     text = displayPath,
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -431,15 +436,9 @@ fun SingleFileDiffSheet(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(
-                                imageVector = if (matchedViewFile != null && matchedCodeAction == null) {
-                                    Icons.Rounded.Description
-                                } else {
-                                    Icons.Rounded.Code
-                                },
-                                contentDescription = null,
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(30.dp),
+                            AntigravityFileIcon(
+                                path = displayPath,
+                                size = 34.dp,
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
