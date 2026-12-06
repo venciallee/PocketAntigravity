@@ -724,7 +724,8 @@ public object JsonStepAndSummaryDecoder {
                 ?: nonEmpty(itemsJoined)
 
             uiObj.arr("items")?.forEach { itemEl ->
-                val fileObj = (itemEl as? JsonObject)?.obj("item")?.obj("file")
+                val innerItem = (itemEl as? JsonObject)?.obj("item")
+                val fileObj = innerItem?.obj("file")
                 if (fileObj != null) {
                     val label = nonEmpty(fileObj.str("label"))
                     if (label != null) {
@@ -736,6 +737,23 @@ public object JsonStepAndSummaryDecoder {
                             val chip = if (base.startsWith("@")) base else "@$base"
                             if (base.isNotEmpty() && chip !in mentions) mentions.add(chip)
                         }
+                    }
+                }
+                val mentionObj = innerItem?.obj("mention")
+                if (mentionObj != null) {
+                    val label = nonEmpty(mentionObj.str("label"))
+                        ?: nonEmpty(mentionObj.str("targetUri"))
+                        ?: nonEmpty(mentionObj.str("target_uri"))
+                    if (label != null) {
+                        val chip = if (label.startsWith("@")) label else "@$label"
+                        if (chip !in mentions) mentions.add(chip)
+                    }
+                }
+                val quoteObj = innerItem?.obj("codeQuote") ?: innerItem?.obj("code_quote")
+                if (quoteObj != null) {
+                    val label = nonEmpty(quoteObj.str("label")) ?: nonEmpty(quoteObj.str("uri"))
+                    if (label != null && label !in mentions) {
+                        mentions.add(label)
                     }
                 }
             }

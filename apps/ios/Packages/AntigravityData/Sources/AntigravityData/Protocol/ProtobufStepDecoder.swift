@@ -1180,12 +1180,38 @@ public enum ProtobufStepCodec {
                     if let t = nonEmpty(extractStringField(itemData, targetField: 1)) {
                         itemTexts.append(t)
                     }
-                    if let scopeData = extractMessageField(itemData, targetField: 2),
-                       let fileData = extractMessageField(scopeData, targetField: 1),
-                       let fileUri = nonEmpty(extractStringField(fileData, targetField: 1)) {
-                        let name = URL(string: fileUri)?.lastPathComponent ?? (fileUri as NSString).lastPathComponent
-                        if !name.isEmpty {
-                            mentions.append("@\(name)")
+                    if let scopeData = extractMessageField(itemData, targetField: 2) {
+                        if let fileData = extractMessageField(scopeData, targetField: 1),
+                           let fileUri = nonEmpty(extractStringField(fileData, targetField: 5))
+                            ?? nonEmpty(extractStringField(fileData, targetField: 1)) {
+                            let name = URL(string: fileUri)?.lastPathComponent ?? (fileUri as NSString).lastPathComponent
+                            let chip = name.hasPrefix("@") ? name : "@\(name)"
+                            if !name.isEmpty && !mentions.contains(chip) {
+                                mentions.append(chip)
+                            }
+                        }
+                        if let dirData = extractMessageField(scopeData, targetField: 2),
+                           let dirUri = nonEmpty(extractStringField(dirData, targetField: 5))
+                            ?? nonEmpty(extractStringField(dirData, targetField: 1)) {
+                            let trimmed = dirUri.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let name = URL(string: trimmed)?.lastPathComponent ?? (trimmed as NSString).lastPathComponent
+                            let chip = name.isEmpty ? "" : "@\(name)/"
+                            if !chip.isEmpty && !mentions.contains(chip) {
+                                mentions.append(chip)
+                            }
+                        }
+                        if let quoteData = extractMessageField(scopeData, targetField: 10),
+                           let quoteUri = nonEmpty(extractStringField(quoteData, targetField: 1)),
+                           !mentions.contains(quoteUri) {
+                            mentions.append(quoteUri)
+                        }
+                        if let convData = extractMessageField(scopeData, targetField: 23),
+                           let convLabel = nonEmpty(extractStringField(convData, targetField: 2))
+                            ?? nonEmpty(extractStringField(convData, targetField: 1)) {
+                            let chip = convLabel.hasPrefix("@") ? convLabel : "@\(convLabel)"
+                            if !mentions.contains(chip) {
+                                mentions.append(chip)
+                            }
                         }
                     }
                 }

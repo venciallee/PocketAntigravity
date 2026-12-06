@@ -599,6 +599,7 @@ public struct AgentsHomeViewController: View {
             }
         }
         .onChange(of: homeDraftText) { _, _ in
+            store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
         }
         .onChange(of: store.selectedHostScope) { _, _ in

@@ -2270,22 +2270,30 @@ extension AntigravitySessionStore {
         guard !isVerificationMode, !isCloudSession else { return .empty }
         let cleanedWs = workspaceUri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if cleanedWs.hasPrefix("cloud://") { return .empty }
-        guard let engine = kmpEngine else { return .empty }
-        do {
-            return try await engine.searchWorkspaceFiles(
-                query: query,
-                workspaceUri: cleanedWs.isEmpty ? nil : cleanedWs,
-                isCloudSession: isCloudSession,
-                instanceUuidOverride: instanceUuidOverride,
-                limit: limit
-            )
-        } catch {
-            return WorkspaceFileSearchResult(
-                files: [],
-                isHostUnsupported: false,
-                unsupportedMessage: nil,
-                errorMessage: error.localizedDescription
-            )
+        if let engine = kmpEngine {
+            do {
+                return try await engine.searchWorkspaceFiles(
+                    query: query,
+                    workspaceUri: cleanedWs.isEmpty ? nil : cleanedWs,
+                    isCloudSession: isCloudSession,
+                    instanceUuidOverride: instanceUuidOverride,
+                    limit: limit
+                )
+            } catch {
+                return WorkspaceFileSearchResult(
+                    files: [],
+                    isHostUnsupported: false,
+                    unsupportedMessage: nil,
+                    errorMessage: error.localizedDescription
+                )
+            }
         }
+        guard let client = rpcClient else { return .empty }
+        return await client.searchWorkspaceFiles(
+            query: query,
+            workspaceUri: cleanedWs.isEmpty ? nil : cleanedWs,
+            limit: limit,
+            instanceUuidOverride: instanceUuidOverride
+        )
     }
 }

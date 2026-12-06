@@ -1321,6 +1321,18 @@ public enum DirectOnePlatformCodec: Sendable {
                 conv.writeStringField(1, uri)
                 conv.writeStringField(2, chip.label)
                 scopeWriter.writeMessageField(23, conv.data)
+            case .ruleMention, .pluginMention, .skill, .action:
+                // Direct Cloud OnePlatform proto has no dedicated rule/plugin scope message;
+                // preserve the typed mention cleanly as an explicit text context item instead of misclassifying it as a file.
+                let tag: String = switch chip.kind {
+                case .ruleMention: "rule"
+                case .pluginMention: "plugin"
+                case .skill: "skill"
+                default: "workflow"
+                }
+                var tw = ProtoWriter()
+                tw.writeStringField(1, "[Attached \(tag): \(chip.label)]")
+                out.append(tw.data)
             default:
                 var file = ProtoWriter()
                 file.writeStringField(5, uri)
