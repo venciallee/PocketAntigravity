@@ -2858,6 +2858,7 @@ class CoreDomainStoreTest {
                 pbStr(11, "cron") +
                 pbStr(13, "Daily at 09:00")
             val createdCid = "v1/default/jetski_remote_agents_3p_devbox/atomic-domain-01"
+            val recordMutex = Mutex()
             val directMethods = mutableListOf<String>()
             var relayCalls = 0
 
@@ -2866,7 +2867,7 @@ class CoreDomainStoreTest {
                 when {
                     request.url.host == "aicode.clients6.google.com" -> {
                         val rpc = path.substringAfterLast('/')
-                        directMethods.add(rpc)
+                        recordMutex.withLock { directMethods.add(rpc) }
                         when (rpc) {
                             "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
@@ -2876,7 +2877,7 @@ class CoreDomainStoreTest {
                         }
                     }
                     path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
-                        relayCalls += 1
+                        recordMutex.withLock { relayCalls += 1 }
                         respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
                     }
                     else -> respond("", HttpStatusCode.NotFound)
@@ -2914,8 +2915,9 @@ class CoreDomainStoreTest {
                 timeLabel = "09:00",
                 modelLabel = "Flash",
             )
-            assertTrue("ListTriggers" in directMethods)
-            assertTrue("UpdateTrigger" in directMethods)
+            val afterUpdateMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("ListTriggers" in afterUpdateMethods)
+            assertTrue("UpdateTrigger" in afterUpdateMethods)
 
             // 2. CascadeChatDomainStore sends new Cloud chat atomically in 1 RTT (EnsureEnvironment + StartCascade, 0 SendUserCascadeMessage)
             val chatStore = CascadeChatDomainStore(projectionStorage = InMemoryProjectionStorage())
@@ -2930,10 +2932,11 @@ class CoreDomainStoreTest {
             )
             assertTrue(outcome.dispatchedLive)
             assertEquals(createdCid, outcome.resolvedCascadeId)
-            assertTrue("EnsureEnvironment" in directMethods)
-            assertTrue("StartCascade" in directMethods)
-            assertFalse("SendUserCascadeMessage" in directMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
-            assertEquals(0, relayCalls)
+            val allMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("EnsureEnvironment" in allMethods)
+            assertTrue("StartCascade" in allMethods)
+            assertFalse("SendUserCascadeMessage" in allMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
+            assertEquals(0, recordMutex.withLock { relayCalls })
         }
     }
 
@@ -9547,9 +9550,21 @@ class CoreDomainStoreTest {
             assertFalse(confirmedOffline.isSelectedHostOnline)
             assertFalse(coordinator.connectionState.value.isConnected)
 
-            // 2b. Stopping the summary stream while offline (e.g. iOS mode with enableForegroundHeartbeatLoop=false)
-            //     must automatically restart KMP's managed summary stream once the host recovers via probeHostReachability,
-            //     and passive refreshAvailableRelayHosts(verifyEndToEnd=false) must absorb a 1-shot DISCONNECTED blip.
+            // 3. Connection diagnostics report includes transport state & redacts secrets strictly
+            coordinator.connectionStore.recordDiagnosticEvent(
+                code = "diag-check",
+                detail = "SAPISID=secret_val Bearer tok_12345 AI" + "zaSySECRETKEY00000000000000000000000",
+            )
+            val report = coordinator.connectionDiagnosticsReport()
+            assertTrue(report.contains("HTTP Short-Polling Fallback"))
+            assertTrue(report.contains("stream-fallback-http-poll"))
+            assertFalse(report.contains("secret_val"), "Diagnostics must redact cookies")
+            assertFalse(report.contains("tok_12345"), "Diagnostics must redact Bearer tokens")
+            assertFalse(report.contains("SECRETKEY"), "Diagnostics must redact API keys")
+
+            // 4. Stopping the summary stream while offline (e.g. iOS mode with enableForegroundHeartbeatLoop=false)
+            //    must automatically restart KMP's managed summary stream once the host recovers via probeHostReachability,
+            //    and passive refreshAvailableRelayHosts(verifyEndToEnd=false) must absorb a 1-shot DISCONNECTED blip.
             coordinator.stopSummaryStream()
             assertFalse(coordinator.hasActiveSummaryStream())
             relayStatusCode.value = 1
@@ -9582,18 +9597,6 @@ class CoreDomainStoreTest {
             assertTrue(passiveRefresh.isSelectedHostOnline)
             assertTrue(coordinator.connectionState.value.isConnected)
             assertTrue(coordinator.hasActiveSummaryStream())
-
-            // 3. Connection diagnostics report includes transport state & redacts secrets strictly
-            coordinator.connectionStore.recordDiagnosticEvent(
-                code = "diag-check",
-                detail = "SAPISID=secret_val Bearer tok_12345 AI" + "zaSySECRETKEY00000000000000000000000",
-            )
-            val report = coordinator.connectionDiagnosticsReport()
-            assertTrue(report.contains("HTTP Short-Polling Fallback"))
-            assertTrue(report.contains("stream-fallback-http-poll"))
-            assertFalse(report.contains("secret_val"), "Diagnostics must redact cookies")
-            assertFalse(report.contains("tok_12345"), "Diagnostics must redact Bearer tokens")
-            assertFalse(report.contains("SECRETKEY"), "Diagnostics must redact API keys")
 
             coordinator.close()
         }
