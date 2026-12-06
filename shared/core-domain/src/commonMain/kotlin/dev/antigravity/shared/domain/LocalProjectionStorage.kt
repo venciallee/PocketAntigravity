@@ -90,6 +90,8 @@ public interface ProjectionStoragePort {
     public suspend fun saveKnownHosts(hosts: List<RemoteHostInstance>)
     public suspend fun loadSteps(cascadeId: String): List<CascadeStep>
     public suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>)
+    public fun peekCachedSteps(cascadeId: String): List<CascadeStep>? = null
+    public suspend fun removeSteps(cascadeId: String) {}
     public suspend fun loadPendingOutbox(): List<DurableOutboxEntry>
     public suspend fun enqueueOutbox(entry: DurableOutboxEntry)
     public suspend fun removeOutbox(entryId: String)
@@ -104,6 +106,8 @@ public class InMemoryProjectionStorage : ProjectionStoragePort {
     private val shards = linkedMapOf<String, HostProjectionShard>()
     private var hosts: List<RemoteHostInstance> = emptyList()
     private val stepsByCascade = linkedMapOf<String, List<CascadeStep>>()
+    @kotlin.concurrent.Volatile
+    private var stepsReadSnapshot: Map<String, List<CascadeStep>> = emptyMap()
     private val outbox = mutableListOf<DurableOutboxEntry>()
 
     override suspend fun loadAllHostShards(): List<HostProjectionShard> = mutex.withLock {
@@ -128,8 +132,22 @@ public class InMemoryProjectionStorage : ProjectionStoragePort {
         stepsByCascade[cascadeId].orEmpty()
     }
 
+    override fun peekCachedSteps(cascadeId: String): List<CascadeStep>? =
+        stepsReadSnapshot[cascadeId]?.takeIf { it.isNotEmpty() }
+
     override suspend fun saveSteps(cascadeId: String, steps: List<CascadeStep>) {
-        mutex.withLock { stepsByCascade[cascadeId] = steps }
+        mutex.withLock {
+            stepsByCascade[cascadeId] = steps
+            stepsReadSnapshot = stepsByCascade.toMap()
+        }
+    }
+
+    override suspend fun removeSteps(cascadeId: String) {
+        mutex.withLock {
+            if (stepsByCascade.remove(cascadeId) != null) {
+                stepsReadSnapshot = stepsByCascade.toMap()
+            }
+        }
     }
 
     override suspend fun loadPendingOutbox(): List<DurableOutboxEntry> = mutex.withLock {
@@ -155,6 +173,7 @@ public class InMemoryProjectionStorage : ProjectionStoragePort {
             shards.clear()
             hosts = emptyList()
             stepsByCascade.clear()
+            stepsReadSnapshot = emptyMap()
             outbox.clear()
         }
     }

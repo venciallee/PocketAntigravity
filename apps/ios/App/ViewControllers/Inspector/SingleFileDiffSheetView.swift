@@ -268,6 +268,7 @@ public struct SingleFileDiffSheetView: View {
 
     private var compactPathStrip: some View {
         HStack(spacing: 8) {
+            AntigravityFileIconView(path: displayPath, size: 18)
             Text(displayPath)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -427,9 +428,7 @@ public struct SingleFileDiffSheetView: View {
 
     private var emptyDetailView: some View {
         VStack(spacing: 14) {
-            Image(systemName: matchedViewFile != nil && matchedCodeAction == nil ? "doc.text" : "doc.badge.gearshape")
-                .font(.system(size: 28))
-                .foregroundStyle(AntigravityTheme.inkMuted)
+            AntigravityFileIconView(path: displayPath, size: 34)
 
             Text(fileName)
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))

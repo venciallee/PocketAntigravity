@@ -38,6 +38,8 @@ public enum class MarkdownEmbedKind(
     HTML_WIDGET("Interactive Widget", SemanticIcon.EMBED_HTML_WIDGET),
     IMAGE("Image", SemanticIcon.EMBED_IMAGE),
     SVG("SVG Graphic", SemanticIcon.EMBED_SVG),
+    VIDEO("Video", SemanticIcon.EMBED_VIDEO),
+    PDF("PDF Document", SemanticIcon.EMBED_PDF),
     MARKDOWN("Document", SemanticIcon.EMBED_MARKDOWN),
     WEB_URL("Web Preview", SemanticIcon.EMBED_WEB_LINK),
     SIDECAR("UI Extension", SemanticIcon.EMBED_SIDECAR),
@@ -55,7 +57,12 @@ public enum class MarkdownEmbedKind(
                 pathNoQuery.endsWith(".png") || pathNoQuery.endsWith(".jpg") ||
                     pathNoQuery.endsWith(".jpeg") || pathNoQuery.endsWith(".webp") ||
                     pathNoQuery.endsWith(".gif") || pathNoQuery.endsWith(".heic") ||
+                    pathNoQuery.endsWith(".bmp") || pathNoQuery.endsWith(".ico") ||
                     lower.startsWith("data:image/") -> IMAGE
+                pathNoQuery.endsWith(".mp4") || pathNoQuery.endsWith(".mov") ||
+                    pathNoQuery.endsWith(".webm") || pathNoQuery.endsWith(".m4v") ||
+                    lower.startsWith("data:video/") -> VIDEO
+                pathNoQuery.endsWith(".pdf") || lower.startsWith("data:application/pdf") -> PDF
                 pathNoQuery.endsWith(".md") || pathNoQuery.endsWith(".markdown") -> MARKDOWN
                 lower.startsWith("https://") || lower.startsWith("http://") -> WEB_URL
                 else -> GENERIC

@@ -18,8 +18,9 @@ import json
 import socketserver
 import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 def encode_varint(value: int) -> bytes:
@@ -186,6 +187,22 @@ class MockServerState:
         }
         self.remote_permission_preset = 3  # TURBO
         self.conversation_annotations = {}
+        self.virtual_dirs = {
+            "/",
+            "/Users",
+            "/Users/dev",
+            "/Users/dev/workspace",
+            "/Users/dev/workspace/ledger-svc",
+            "/Users/dev/workspace/web-console",
+            "/Users/dev/workspace/design-tokens",
+            "/Users/dev/Documents",
+            "/Users/dev/Desktop",
+            "/Users/dev/.config",
+        }
+        self.virtual_files = {
+            "/Users/dev/README.md",
+            "/Users/dev/workspace/README.md",
+        }
 
     def record(self, method: str, payload: dict):
         with self.lock:
@@ -1324,6 +1341,108 @@ class LiveMockServer:
                         }
                     ]
                     self._send_json(200, {"trajectories": matches})
+                    return
+
+                if method == "GetLocalUserInfo":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "username": "dev",
+                            "homeDirUri": "file:///Users/dev",
+                            "machineType": "darwin",
+                        },
+                    )
+                    return
+
+                if method == "ReadDir":
+                    raw_uri = str(req.get("uri") or "file:///Users/dev").strip()
+                    path_str = unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                    path_str = path_str.rstrip("/") or "/"
+                    outer_state.record(method, req)
+                    with outer_state.lock:
+                        if path_str not in outer_state.virtual_dirs:
+                            self._send_json(404, {"code": "not_found", "message": f"No such directory: {path_str}"})
+                            return
+                        entries = []
+                        for d in sorted(outer_state.virtual_dirs):
+                            if d == path_str:
+                                continue
+                            parent = d.rsplit("/", 1)[0] or "/"
+                            if parent == path_str:
+                                entries.append({"uri": f"file://{d}", "fileType": "FILE_TYPE_DIRECTORY"})
+                        for f in sorted(outer_state.virtual_files):
+                            parent = f.rsplit("/", 1)[0] or "/"
+                            if parent == path_str:
+                                entries.append({"uri": f"file://{f}", "fileType": "FILE_TYPE_FILE"})
+                    self._send_json(200, {"entries": entries})
+                    return
+
+                if method == "StatUri":
+                    raw_uri = str(req.get("uri") or "").strip()
+                    path_str = unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                    path_str = path_str.rstrip("/") or "/"
+                    outer_state.record(method, req)
+                    with outer_state.lock:
+                        if path_str in outer_state.virtual_dirs:
+                            self._send_json(
+                                200,
+                                {"fileType": "FILE_TYPE_DIRECTORY", "normalizedUri": f"file://{path_str}"},
+                            )
+                            return
+                        if path_str in outer_state.virtual_files:
+                            self._send_json(
+                                200,
+                                {"fileType": "FILE_TYPE_FILE", "normalizedUri": f"file://{path_str}"},
+                            )
+                            return
+                    self._send_json(404, {"code": "not_found", "message": f"No such file or directory: {path_str}"})
+                    return
+
+                if method == "CreateDirectory":
+                    raw_uri = str(req.get("uri") or "").strip()
+                    path_str = unquote(raw_uri[7:]) if raw_uri.startswith("file://") else raw_uri
+                    path_str = path_str.rstrip("/") or "/"
+                    outer_state.record(method, req)
+                    with outer_state.lock:
+                        if path_str in outer_state.virtual_files:
+                            self._send_json(409, {"code": "already_exists", "message": f"A file already exists at {path_str}"})
+                            return
+                        cur = path_str
+                        while cur:
+                            outer_state.virtual_dirs.add(cur)
+                            if cur == "/":
+                                break
+                            cur = cur.rsplit("/", 1)[0] or "/"
+                    self._send_json(200, {})
+                    return
+
+                if method == "CreateProject":
+                    proj_obj = req.get("project") if isinstance(req.get("project"), dict) else {}
+                    proj_id = str(proj_obj.get("id") or f"proj-{int(time.time())}")
+                    proj_name = str(proj_obj.get("name") or "new-project")
+                    backend = str(req.get("backend") or proj_obj.get("backendType") or "BACKEND_TYPE_LOCAL")
+                    resources = (
+                        proj_obj.get("projectResources", {}).get("resources", [])
+                        if isinstance(proj_obj.get("projectResources"), dict)
+                        else []
+                    )
+                    folder_uri = ""
+                    for item in resources:
+                        if isinstance(item, dict) and item.get("folderUri"):
+                            folder_uri = str(item["folderUri"])
+                            break
+                    new_proj = {
+                        "id": proj_id,
+                        "name": proj_name,
+                        "path": folder_uri or f"~/code/{proj_name}",
+                        "runtime": "cloud" if "REMOTE" in backend else "local",
+                        "conversationCount": 0,
+                    }
+                    with outer_state.lock:
+                        outer_state.projects.append(new_proj)
+                    outer_state.record(method, req)
+                    self._send_json(200, {"project": {"id": proj_id, "name": proj_name}})
                     return
 
                 if method == "CreateProjectWorkspace":
