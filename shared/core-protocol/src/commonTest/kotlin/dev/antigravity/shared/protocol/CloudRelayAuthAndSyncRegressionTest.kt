@@ -2276,4 +2276,81 @@ class CloudRelayAuthAndSyncRegressionTest {
             client.close()
         }
     }
+
+    @Test
+    fun testListRelayInstancesSelfHealsHalfOpenSocketAndUnaryPoolResetPreservesStream() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "uuid-half-open-retry-1"
+            val validKey = "AI" + "zaSyHALFOPENRETRY00000000000000000000"
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "devmac01a2-dark-ray",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+
+            // 1. Client-side transport drop on first ListInstances attempt resets ONLY unary pool
+            //    and succeeds on the single fresh-TCP retry without touching streaming pool.
+            var transportAttempts = 0
+            val transportDropEngine = MockEngine { _ ->
+                transportAttempts += 1
+                if (transportAttempts == 1) {
+                    throw IllegalStateException("Connection reset by peer")
+                }
+                respond(
+                    content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+            }
+            val retryClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(transportDropEngine),
+            )
+            val instances = retryClient.listRelayInstances()
+            assertEquals(1, instances.size)
+            assertEquals(hostUuid, instances.first().uuid)
+            assertEquals(2, transportAttempts, "Client transport drop must retry once on fresh TCP socket")
+            assertEquals(1, retryClient.unaryPoolResetCount, "Retry must reset unary pool once")
+            assertEquals(0, retryClient.streamingPoolResetCount, "Unary transport retry must never kill streaming pool")
+
+            // 2. Explicit includeStreaming=false vs includeStreaming=true counters
+            retryClient.resetTransportConnectionPool(reason = "unary_only", force = true, includeStreaming = false)
+            assertEquals(2, retryClient.unaryPoolResetCount)
+            assertEquals(0, retryClient.streamingPoolResetCount)
+            retryClient.resetTransportConnectionPool(reason = "full_reset", force = true, includeStreaming = true)
+            assertEquals(3, retryClient.unaryPoolResetCount)
+            assertEquals(1, retryClient.streamingPoolResetCount)
+            retryClient.close()
+
+            // 3. Server-returned HTTP 504 response must NOT trigger transport retry (fail fast)
+            var server504Calls = 0
+            val server504Engine = MockEngine { _ ->
+                server504Calls += 1
+                respond(
+                    content = "Gateway Timeout",
+                    status = HttpStatusCode.GatewayTimeout,
+                    headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                )
+            }
+            val failFastClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(server504Engine),
+            )
+            var caught504: Throwable? = null
+            try {
+                failFastClient.listRelayInstances()
+            } catch (e: Throwable) {
+                caught504 = e
+            }
+            assertTrue(caught504 is AntigravityRpcError.HttpError && caught504.statusCode == 504)
+            assertEquals(1, server504Calls, "Server-returned HTTP 504 must fail fast without retrying")
+            assertEquals(0, failFastClient.unaryPoolResetCount)
+            failFastClient.close()
+        }
+    }
 }

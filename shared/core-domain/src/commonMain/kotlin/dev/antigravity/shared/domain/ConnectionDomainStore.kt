@@ -40,6 +40,12 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlin.Throws
 
+public data class ConnectionDiagnosticEvent(
+    public val timestampEpochMs: Long,
+    public val code: String,
+    public val detail: String,
+)
+
 public data class ConnectionState(
     public val hasPairedBackend: Boolean = false,
     public val isConnected: Boolean = false,
@@ -62,6 +68,7 @@ public data class ConnectionState(
     public val isCloudOnline: Boolean = false,
     public val nextReconnectAtEpochMs: Long? = null,
     public val isDemoMode: Boolean = false,
+    public val recentDiagnosticEvents: List<ConnectionDiagnosticEvent> = emptyList(),
 ) {
     /**
      * `true` when at least one paired local Desktop host (Mac/PC) is currently reachable.
@@ -318,6 +325,7 @@ public class ConnectionDomainStore(
     },
 ) {
     private val clientMutex = Mutex()
+    @kotlin.concurrent.Volatile
     private var currentClient: AntigravityKmpRpcClient? = null
     @kotlin.concurrent.Volatile
     private var hasActiveClientFlag: Boolean = false
@@ -386,6 +394,64 @@ public class ConnectionDomainStore(
         _state.update { it.copy(isRefreshingRelayHosts = refreshing) }
     }
 
+    public fun recordDiagnosticEvent(code: String, detail: String) {
+        val sanitizedDetail = sanitizeDiagnosticDetail(detail)
+        val event = ConnectionDiagnosticEvent(
+            timestampEpochMs = currentTimeMillis(),
+            code = code.trim().take(40).ifEmpty { "event" },
+            detail = sanitizedDetail,
+        )
+        _state.update { prev ->
+            val updated = (prev.recentDiagnosticEvents + event).takeLast(MAX_DIAGNOSTIC_EVENTS)
+            prev.copy(recentDiagnosticEvents = updated)
+        }
+    }
+
+    public fun formatDiagnosticsReport(
+        isStreamHealthy: Boolean = false,
+        isUsingShortPollingFallback: Boolean = false,
+    ): String {
+        val snapshot = _state.value
+        val client = currentClient
+        val nowMs = currentTimeMillis()
+        val channelLabel = when (snapshot.activeHost?.channel) {
+            RemoteConnectionChannel.CLOUD_RELAY -> "Cloud Relay"
+            RemoteConnectionChannel.DIRECT_HOST -> "Direct LAN"
+            null -> "Unpaired"
+        }
+        val transportLabel = when {
+            isUsingShortPollingFallback -> "HTTP Short-Polling Fallback"
+            isStreamHealthy -> "Push Stream Active"
+            snapshot.isConnected -> "Unary HTTP / Reconnecting Stream"
+            else -> "Idle"
+        }
+        val networkLabel = when {
+            !snapshot.isDeviceNetworkReachable -> "Unavailable"
+            snapshot.isNetworkExpensiveOrConstrained -> "Cellular / Constrained"
+            else -> "Reachable"
+        }
+        return buildString {
+            appendLine("Channel: $channelLabel")
+            appendLine("Phase: ${snapshot.lifecyclePhase::class.simpleName} (${snapshot.statusText})")
+            appendLine("Transport: $transportLabel")
+            appendLine("Network: $networkLabel | Suspended: ${snapshot.isNetworkingSuspended}")
+            if (client != null) {
+                appendLine(
+                    "Pool Resets: total=${client.transportPoolResetCount} " +
+                        "(unary=${client.unaryPoolResetCount}, stream=${client.streamingPoolResetCount})",
+                )
+            }
+            val events = snapshot.recentDiagnosticEvents
+            if (events.isNotEmpty()) {
+                appendLine("Recent Events (${events.size}):")
+                for (ev in events.asReversed()) {
+                    val ageSec = ((nowMs - ev.timestampEpochMs).coerceAtLeast(0L)) / 1_000L
+                    appendLine("  [-${ageSec}s] ${ev.code}: ${ev.detail}")
+                }
+            }
+        }.trimEnd()
+    }
+
     public fun startNetworkMonitoring() {
         if (isMonitoringNetwork) return
         isMonitoringNetwork = true
@@ -404,8 +470,12 @@ public class ConnectionDomainStore(
         val prevStatus = previousNetworkStatus
         previousNetworkStatus = status
         var shouldNotifyRecovery = false
+        var diagnosticEvent: Pair<String, String>? = null
         _state.update { prev ->
             if (!status.isSatisfied) {
+                if (prev.isDeviceNetworkReachable) {
+                    diagnosticEvent = "network-lost" to "Device network path unsatisfied"
+                }
                 val nextPhase = when {
                     prev.isNetworkingSuspended -> prev.lifecyclePhase
                     prev.hasPairedBackend -> ConnectionLifecyclePhase.NoNetwork
@@ -432,6 +502,11 @@ public class ConnectionDomainStore(
                 val prevFp = (prevStatus as? NetworkReachabilityStatus.Satisfied)?.interfaceFingerprint
                 val nextFp = (status as? NetworkReachabilityStatus.Satisfied)?.interfaceFingerprint
                 val interfaceSwitched = prevFp != null && nextFp != null && prevFp != nextFp
+                if (recoveredFromNoNetwork) {
+                    diagnosticEvent = "network-recovered" to "Path restored (expensive=${status.isExpensiveOrConstrained})"
+                } else if (interfaceSwitched) {
+                    diagnosticEvent = "network-handoff" to "Interface changed (expensive=${status.isExpensiveOrConstrained})"
+                }
                 if ((recoveredFromNoNetwork || interfaceSwitched) &&
                     prev.hasPairedBackend &&
                     !prev.isNetworkingSuspended
@@ -450,6 +525,7 @@ public class ConnectionDomainStore(
                 )
             }
         }
+        diagnosticEvent?.let { (code, detail) -> recordDiagnosticEvent(code, detail) }
         if (shouldNotifyRecovery) {
             onNetworkRecovered?.invoke()
         }
@@ -457,6 +533,7 @@ public class ConnectionDomainStore(
 
     public fun onBackground() {
         stopNetworkMonitoring()
+        recordDiagnosticEvent("bg-suspend", "Networking suspended for background")
         _state.update { prev ->
             prev.copy(
                 isNetworkingSuspended = true,
@@ -472,6 +549,7 @@ public class ConnectionDomainStore(
 
     public fun onForeground() {
         startNetworkMonitoring()
+        recordDiagnosticEvent("fg-resume", "Networking resumed for foreground")
         _state.update { prev ->
             val resumedPhase = if (prev.lifecyclePhase is ConnectionLifecyclePhase.Suspended) {
                 when {
@@ -994,6 +1072,16 @@ public class ConnectionDomainStore(
     public suspend fun probeHostReachability(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
+    ): HostReachabilityProbeResult = probeHostReachabilityInternal(
+        allowCrossHostFallback = allowCrossHostFallback,
+        verifyEndToEnd = verifyEndToEnd,
+        deferOfflineTransition = false,
+    )
+
+    internal suspend fun probeHostReachabilityInternal(
+        allowCrossHostFallback: Boolean = true,
+        verifyEndToEnd: Boolean = false,
+        deferOfflineTransition: Boolean = false,
     ): HostReachabilityProbeResult {
         val existingClient = activeClient()
         if (existingClient == null) {
@@ -1027,6 +1115,7 @@ public class ConnectionDomainStore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            recordDiagnosticEvent("probe-error", e.message ?: e::class.simpleName ?: "probe failed")
             if (isBackendOfflineError(e)) {
                 val isDefiniteOffline = e is AntigravityRpcError.Unauthorized ||
                     ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e) ||
@@ -1043,8 +1132,29 @@ public class ConnectionDomainStore(
             throw e
         }
 
+        // Soft-offline protection: during automatic foreground heartbeats on an already-online
+        // Cloud Relay host, defer committing an unexpected `!isSelectedHostOnline` flip so the
+        // coordinator can run one confirmation probe after a brief settle window without flashing
+        // a spurious red `Offline` pill on transient 2-3s Mac tunnel reconnects.
+        val shouldDeferOfflineCommit = deferOfflineTransition &&
+            !result.isSelectedHostOnline &&
+            stateAtStart.isConnected &&
+            stateAtStart.activeHost?.isOnline == true &&
+            stateAtStart.activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            stateAtStart.isDeviceNetworkReachable
+        if (shouldDeferOfflineCommit) {
+            recordDiagnosticEvent("soft-offline-pending", "Relay reported host offline; rechecking before UI flip")
+            return result
+        }
+
+        val wasOnline = stateAtStart.isConnected && stateAtStart.activeHost?.isOnline == true
         if (result.isSelectedHostOnline) {
             reconnectAttempt = 0
+            if (!wasOnline) {
+                recordDiagnosticEvent("probe-recovered", "Host reachable (${result.latencyMs}ms)")
+            }
+        } else if (wasOnline) {
+            recordDiagnosticEvent("probe-offline", "Host offline (e2e=$verifyEndToEnd)")
         }
         var hostsToPersist: List<RemoteHostInstance>? = null
         var rotatedHostToPersist: Pair<RelayInstanceInfo, String>? = null
@@ -1495,6 +1605,10 @@ public class ConnectionDomainStore(
             is AntigravityRpcError.HttpError -> ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             else -> error?.message
         }
+        recordDiagnosticEvent(
+            code = if (isAuthError) "auth-expired" else "hosts-offline",
+            detail = resolvedMsg ?: "Hosts marked offline",
+        )
         _state.update { prev ->
             val channel = prev.activeHost?.channel
             val nextCloudOnline = preserveCloudOnline &&
@@ -1560,6 +1674,10 @@ public class ConnectionDomainStore(
         instanceUuid: String? = null,
         errorMessage: String? = null,
     ) {
+        recordDiagnosticEvent(
+            code = "instance-offline",
+            detail = errorMessage ?: "Instance marked offline",
+        )
         _state.update { prev ->
             val targetId = instanceUuid?.takeIf { it.isNotBlank() } ?: prev.activeHost?.instanceId
             val nextRelayInstances = prev.availableRelayInstances.map { inst ->
@@ -2050,6 +2168,17 @@ public class ConnectionDomainStore(
         internal const val KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
         internal const val DIRECT_CLOUD_UNAVAILABLE_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 22_000L
+        internal const val MAX_DIAGNOSTIC_EVENTS = 25
+
+        internal fun sanitizeDiagnosticDetail(raw: String): String {
+            val singleLine = raw.replace('\n', ' ').replace('\r', ' ').trim()
+            val redacted = singleLine
+                .replace(Regex("(?i)(cookie|authorization|x-codeium-csrf-token|sapisidhash)\\s*[:=]\\s*[^,;\\s]+"), "$1=[redacted]")
+                .replace(Regex("(?i)(SAPISID|SID|HSID|SSID|APISID|SIDCC|__Secure-[^=\\s]+)=[^;\\s]+"), "$1=[redacted]")
+                .replace(Regex("AIza[0-9A-Za-z_\\-]{20,}"), "[api-key-redacted]")
+                .replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-]+"), "Bearer [redacted]")
+            return redacted.take(140)
+        }
 
         internal fun isBackendOfflineError(error: Throwable): Boolean {
             if (error is CancellationException) return false

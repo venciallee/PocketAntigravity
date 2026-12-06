@@ -23,6 +23,10 @@ import dev.antigravity.android.ui.liveprogress.defaultLiveProgressSpecSnapshot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -41,6 +45,7 @@ class MainActivity : FragmentActivity() {
     private var deepLinkCascadeId by mutableStateOf<String?>(null)
     private var deepLinkNavigationNonce by mutableStateOf(0)
     private var hasReportedFullyDrawn: Boolean = false
+    private var pendingBackgroundSuspendJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AntigravityPerfTrace.begin(AntigravityPerfTrace.SECTION_APP_LAUNCH_ACTIVITY)
@@ -102,13 +107,29 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         AppGraph.isAppInForeground = true
+        val hadPendingShortGrace = pendingBackgroundSuspendJob?.isActive == true
+        pendingBackgroundSuspendJob?.cancel()
+        pendingBackgroundSuspendJob = null
         val coordinator = activeCoordinator ?: return
         if (!coordinator.isVerificationMode) {
             // Once the user enters the app, clear any redundant background Live Update notification.
             AgentProgressForegroundService.stop(this)
             coordinator.markLiveTasksAcknowledged()
             lifecycleScope.launch {
-                runCatching { coordinator.onForeground() }
+                try {
+                    if (hadPendingShortGrace && !coordinator.connectionState.value.isNetworkingSuspended) {
+                        coordinator.refreshAvailableRelayHostsIfStale(
+                            minIntervalMs = 5_000L,
+                            verifyEndToEnd = false,
+                        )
+                    } else {
+                        coordinator.onForeground()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort foreground resume.
+                }
             }
         }
     }
@@ -125,7 +146,19 @@ class MainActivity : FragmentActivity() {
         if (!coordinator.isVerificationMode) {
             val keepingLiveSyncInService = publishBackgroundLiveUpdateIfNeeded()
             if (!keepingLiveSyncInService) {
-                coordinator.onBackground()
+                pendingBackgroundSuspendJob?.cancel()
+                pendingBackgroundSuspendJob = lifecycleScope.launch {
+                    try {
+                        delay(ConnectionPowerPolicy.SHORT_BACKGROUND_GRACE_MS)
+                        if (!AppGraph.isAppInForeground && !coordinator.isVerificationMode) {
+                            coordinator.onBackground()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort deferred background suspension.
+                    }
+                }
             }
         }
     }

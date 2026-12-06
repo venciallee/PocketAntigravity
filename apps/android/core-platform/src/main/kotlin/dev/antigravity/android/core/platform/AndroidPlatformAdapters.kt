@@ -39,6 +39,7 @@ import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
 import dev.antigravity.shared.platform.SilentCookieRenewalResult
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -228,41 +229,84 @@ class AndroidSecretStore(
  */
 class AndroidNetworkReachabilityMonitor(
     context: Context,
+    private val unsatisfiedDebounceMs: Long = ConnectionPowerPolicy.NETWORK_UNSATISFIED_DEBOUNCE_MS,
 ) : NetworkReachabilityMonitoring {
     private val connectivityManager: ConnectivityManager? =
         context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
+    private val debounceHandler = Handler(Looper.getMainLooper())
     private var activeCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastEmittedStatus: NetworkReachabilityStatus? = null
+    private var pendingUnsatisfiedRunnable: Runnable? = null
 
     @SuppressLint("MissingPermission")
     override fun start(onChange: (NetworkReachabilityStatus) -> Unit) {
         synchronized(lock) {
             stopLocked()
             val manager = connectivityManager ?: run {
+                lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
                 onChange(NetworkReachabilityStatus.Unsatisfied)
                 return
             }
 
-            onChange(currentSnapshot(manager))
+            fun dispatchStatus(status: NetworkReachabilityStatus, allowDebounce: Boolean) {
+                var emitImmediately: NetworkReachabilityStatus? = null
+                synchronized(lock) {
+                    if (status.isSatisfied) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (!allowDebounce || lastEmittedStatus == null || unsatisfiedDebounceMs <= 0L) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied && pendingUnsatisfiedRunnable == null) {
+                        val runnable = Runnable {
+                            var shouldEmit = false
+                            synchronized(lock) {
+                                pendingUnsatisfiedRunnable = null
+                                if (activeCallback != null && lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied) {
+                                    lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
+                                    shouldEmit = true
+                                }
+                            }
+                            if (shouldEmit) {
+                                onChange(NetworkReachabilityStatus.Unsatisfied)
+                            }
+                        }
+                        pendingUnsatisfiedRunnable = runnable
+                        debounceHandler.postDelayed(runnable, unsatisfiedDebounceMs)
+                    }
+                }
+                emitImmediately?.let(onChange)
+            }
+
+            dispatchStatus(currentSnapshot(manager), allowDebounce = false)
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onChange(snapshotFor(network, manager.getNetworkCapabilities(network)))
+                    dispatchStatus(snapshotFor(network, manager.getNetworkCapabilities(network)), allowDebounce = true)
                 }
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
                 ) {
-                    onChange(snapshotFor(network, networkCapabilities))
+                    dispatchStatus(snapshotFor(network, networkCapabilities), allowDebounce = true)
                 }
 
                 override fun onLost(network: Network) {
-                    onChange(currentSnapshot(manager))
+                    dispatchStatus(currentSnapshot(manager), allowDebounce = true)
                 }
 
                 override fun onUnavailable() {
-                    onChange(NetworkReachabilityStatus.Unsatisfied)
+                    dispatchStatus(NetworkReachabilityStatus.Unsatisfied, allowDebounce = true)
                 }
             }
 
@@ -270,7 +314,7 @@ class AndroidNetworkReachabilityMonitor(
                 manager.registerDefaultNetworkCallback(callback)
                 activeCallback = callback
             }.onFailure {
-                onChange(currentSnapshot(manager))
+                dispatchStatus(currentSnapshot(manager), allowDebounce = false)
             }
         }
     }
@@ -282,6 +326,9 @@ class AndroidNetworkReachabilityMonitor(
     }
 
     private fun stopLocked() {
+        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+        pendingUnsatisfiedRunnable = null
+        lastEmittedStatus = null
         val callback = activeCallback ?: return
         activeCallback = null
         runCatching {

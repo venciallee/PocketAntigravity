@@ -36,6 +36,8 @@ public struct RemotePairingViewController: View {
     @State private var pendingCloudSignInPayload: PendingCloudSignInPayload? = nil
     @State private var activeModalSheet: PairingModalSheet? = nil
     @State private var selectedPermissionsScopeRemote: Bool = false
+    @State private var isDiagnosticsExpanded: Bool = false
+    @State private var didCopyDiagnostics: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -229,10 +231,15 @@ public struct RemotePairingViewController: View {
                                         isDemoMode
                                             ? lang.t("Sample workspace · Zero network activity", "本地示例工作区 · 零网络请求")
                                             : (isOnlineConnected
-                                                ? lang.t(
-                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
-                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
-                                                )
+                                                ? (store.isUsingShortPollingFallback
+                                                    ? lang.t(
+                                                        "\(channelLabel) · \(latencyMs)ms · HTTP Polling Fallback",
+                                                        "\(channelLabel) · \(latencyMs)ms · HTTP 短链轮询兜底"
+                                                    )
+                                                    : lang.t(
+                                                        "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
+                                                        "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
+                                                    ))
                                                 : (isCloudOnlyOnline
                                                     ? lang.t(
                                                         "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
@@ -444,6 +451,91 @@ public struct RemotePairingViewController: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AntigravityTheme.statusError.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if store.hasPairedBackend && !store.isVerificationMode && !isDemoMode {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.0)) {
+                                isDiagnosticsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                Text(lang.t("Connection Diagnostics", "连接诊断"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                if store.isUsingShortPollingFallback {
+                                    Text(lang.t("HTTP Fallback", "HTTP 短链兜底"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(AntigravityTheme.statusWaiting.opacity(0.16)))
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: isDiagnosticsExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-connection-diagnostics-toggle")
+
+                        if isDiagnosticsExpanded {
+                            let report = store.connectionDiagnosticsReport()
+                            Text(report.isEmpty ? lang.t("No recent connection events.", "暂无近期连接事件。") : report)
+                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(AntigravityTheme.surfaceElevated)
+                                )
+                                .accessibilityIdentifier("connection-diagnostics-report")
+
+                            HStack {
+                                Spacer(minLength: 0)
+                                Button {
+                                    #if canImport(UIKit)
+                                    UIPasteboard.general.string = report
+                                    #endif
+                                    didCopyDiagnostics = true
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                        didCopyDiagnostics = false
+                                    }
+                                } label: {
+                                    Label(
+                                        didCopyDiagnostics ? lang.t("Copied", "已复制") : lang.t("Copy Report", "复制诊断报告"),
+                                        systemImage: didCopyDiagnostics ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(AntigravityTheme.accentPeriwinkle.opacity(0.14)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-copy-connection-diagnostics")
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(AntigravityTheme.surfaceCard)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
                 }
 
                 // 2. AVAILABLE HOSTS (`ios-settings.png`)

@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// Lightweight, secret-redacted diagnostic event recorded during connection lifecycle transitions.
+public struct ConnectionDiagnosticEvent: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let timestamp: Date
+    public let code: String
+    public let detail: String
+
+    public init(id: String = UUID().uuidString, timestamp: Date = Date(), code: String, detail: String) {
+        self.id = id
+        self.timestamp = timestamp
+        self.code = code
+        self.detail = detail
+    }
+}
+
 /// Active navigation destination in `AntigravityShellController` across all 19 UE screens.
 public enum AntigravityNavigationRoute: Sendable, Equatable, Hashable {
     case tabRoot
@@ -514,6 +529,24 @@ public final class AntigravitySessionStore {
     public var connectionLifecyclePhase: ConnectionLifecyclePhase = .disconnected
     public var isDeviceNetworkReachable: Bool = true
     public var isNetworkingSuspended: Bool = false
+    public var recentConnectionDiagnostics: [ConnectionDiagnosticEvent] = []
+    internal var isSwiftSummaryStreamInShortPollingFallback: Bool = false
+    internal var consecutiveSwiftSummaryStreamErrors: Int = 0
+    internal var nextSwiftSummaryStreamRetryAt: Date = .distantPast
+    internal var pendingBackgroundSuspensionTask: Task<Void, Never>? = nil
+    internal var shortBackgroundGraceSeconds: TimeInterval = ConnectionPowerPolicy.shortBackgroundGraceSeconds
+    internal var softOfflineConfirmDelaySeconds: TimeInterval = ConnectionPowerPolicy.softOfflineRecheckDelaySeconds
+    internal var networkHandoffSettleSeconds: TimeInterval = ConnectionPowerPolicy.networkHandoffSettleSeconds
+    internal var lastPassiveOfflineRecoveryAttemptAt: Date = .distantPast
+
+    /// `true` when the summary push stream degraded after repeated weak-network failures and
+    /// unary HTTP short-polling fallback is actively keeping conversations synchronized.
+    public var isUsingShortPollingFallback: Bool {
+        if let kmpEngine {
+            return kmpEngine.isUsingShortPollingFallback
+        }
+        return isSwiftSummaryStreamInShortPollingFallback
+    }
     public var reconnectAttemptCount: Int = 0
     public var nextReconnectAt: Date? = nil
     public var pendingOutboxCount: Int = 0

@@ -589,16 +589,31 @@ fun AgentsHomeScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Box {
+                        var lastPassiveRecoveryAtMs by remember { mutableStateOf(0L) }
                         Surface(
                             onClick = {
                                 hostMenuExpanded = true
                                 if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
+                                    val nowMs = currentTimeMillis()
+                                    val shouldAccelerateBackoff =
+                                        connectionState.lifecyclePhase is ConnectionLifecyclePhase.OfflineBackoff &&
+                                            connectionState.isDeviceNetworkReachable &&
+                                            !connectionState.requiresCloudSignIn &&
+                                            !connectionState.isConnecting &&
+                                            (nowMs - lastPassiveRecoveryAtMs) >= 3_000L
+                                    if (shouldAccelerateBackoff) {
+                                        lastPassiveRecoveryAtMs = nowMs
+                                    }
                                     scope.launch {
                                         try {
-                                            coordinator.refreshAvailableRelayHostsIfStale(
-                                                minIntervalMs = 5_000L,
-                                                verifyEndToEnd = false,
-                                            )
+                                            if (shouldAccelerateBackoff) {
+                                                coordinator.reconnectNow()
+                                            } else {
+                                                coordinator.refreshAvailableRelayHostsIfStale(
+                                                    minIntervalMs = 5_000L,
+                                                    verifyEndToEnd = false,
+                                                )
+                                            }
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (_: Throwable) {

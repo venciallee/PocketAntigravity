@@ -306,6 +306,13 @@ public protocol AntigravityKmpEnginePort: Sendable {
     /// Authoritative liveness of KMP's underlying `JetboxSubscribeToSummaries` push stream.
     var isSummaryStreamHealthy: Bool { get }
 
+    /// `true` when KMP's summary push stream degraded after repeated weak-network failures
+    /// and unary HTTP short-polling fallback is actively keeping conversations synced.
+    var isUsingShortPollingFallback: Bool { get }
+
+    /// Secret-redacted connection stability diagnostic report from KMP.
+    var connectionDiagnosticsReport: String { get }
+
     /// Indicates whether the KMP `ConnectionDomainStore` currently holds an initialized transport client.
     /// When `false` after an interrupted/timed-out handshake, iOS recovery paths must re-establish via
     /// `restoreSavedBackendSession()` instead of probing a nil KMP client.
@@ -696,6 +703,8 @@ public extension AntigravityKmpEnginePort {
     }
 
     var isSummaryStreamHealthy: Bool { false }
+    var isUsingShortPollingFallback: Bool { false }
+    var connectionDiagnosticsReport: String { "" }
     var hasActiveBackendClient: Bool { true }
     func resetTransportConnectionPool(reason: String, force: Bool) async {}
     func renewCloudSessionIfStale(force: Bool) async -> Bool { false }

@@ -869,4 +869,33 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals(0f, feed.sampleAtLogicalIndex(11), 0.0001f)
         assertEquals(0f, feed.currentLiveLevel(), 0.0001f)
     }
+
+    @Test
+    fun connectionStabilityPolicyAndDiagnosticsRedactionParity() {
+        val policy = dev.antigravity.shared.protocol.ConnectionPowerPolicy
+        assertEquals(
+            listOf(2.0, 4.0, 8.0, 16.0, 32.0, 60.0),
+            (0..5).map { policy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = false) },
+        )
+        assertEquals(
+            listOf(4.0, 8.0, 16.0, 32.0, 64.0, 120.0),
+            (0..5).map { policy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = true) },
+        )
+        assertEquals(1_500L, policy.NETWORK_UNSATISFIED_DEBOUNCE_MS)
+        assertEquals(12_000L, policy.SHORT_BACKGROUND_GRACE_MS)
+        assertEquals(2_500L, policy.SOFT_OFFLINE_RECHECK_DELAY_MS)
+        assertEquals(3, policy.STREAM_SHORT_POLL_DEGRADATION_THRESHOLD)
+
+        val coordinator = dev.antigravity.shared.domain.AntigravityCoreCoordinator()
+        coordinator.connectionStore.recordDiagnosticEvent(
+            code = "android-diag",
+            detail = "SAPISID=secret_cookie Bearer tok_abc AI" + "zaSyANDROIDSECRET0000000000000000000",
+        )
+        val report = coordinator.connectionDiagnosticsReport()
+        assertTrue(report.contains("android-diag"))
+        assertFalse(report.contains("secret_cookie"))
+        assertFalse(report.contains("tok_abc"))
+        assertFalse(report.contains("ANDROIDSECRET"))
+        coordinator.close()
+    }
 }

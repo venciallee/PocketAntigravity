@@ -926,6 +926,11 @@ public struct AgentsHomeViewController: View {
             }
             .accessibilityIdentifier("host-switcher-pill")
             .accessibilityValue(hostSwitcherAccessibilityValue)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    store.triggerPassiveOfflineRecoveryIfNeeded()
+                }
+            )
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
 
             Button {
@@ -2298,6 +2303,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
                 store.scheduleConversationPreload()
+                store.triggerPassiveOfflineRecoveryIfNeeded()
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
                 }

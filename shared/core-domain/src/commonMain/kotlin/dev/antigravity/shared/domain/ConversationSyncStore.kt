@@ -15,9 +15,12 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.WorkspaceInfo
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
+import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.FederatedWorkspaceSyncResult
 import dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder
+import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +44,7 @@ public data class ConversationSyncState(
     public val summaries: List<CascadeSummary> = emptyList(),
     public val isRefreshing: Boolean = false,
     public val isStreamHealthy: Boolean = false,
+    public val isUsingShortPollingFallback: Boolean = false,
     public val lastSyncedAtEpochMs: Long = 0L,
     public val errorText: String? = null,
     public val hydratingCascadeIds: Set<String> = emptySet(),
@@ -78,6 +82,8 @@ public class ConversationSyncStore(
     )
 
     private var summaryStreamJob: Job? = null
+    internal var summaryStreamRetryDelaysMs: LongArray = longArrayOf(1_500L, 5_000L)
+    internal var summaryStreamDegradedRetryDelayMs: Long = ConnectionPowerPolicy.STREAM_SHORT_POLL_DEGRADED_RETRY_MS
     private val refreshTracker = MutableStateFlow(RefreshConcurrencyTracker())
     private val protectedSummaryExpiryMs = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val pendingPinOverrides = MutableStateFlow<Map<String, PendingPinOverride>>(emptyMap())
@@ -356,6 +362,7 @@ public class ConversationSyncStore(
         relayTargets: List<Pair<String, String>> = emptyList(),
         onStreamActivity: (() -> Unit)? = null,
         onStreamError: ((Throwable) -> Unit)? = null,
+        onShortPollingFallbackChanged: ((Boolean) -> Unit)? = null,
     ) {
         stopSummarySubscriptionStream()
         val isRelay = host.channel == RemoteConnectionChannel.CLOUD_RELAY
@@ -369,14 +376,17 @@ public class ConversationSyncStore(
         }
         val healthMutex = Mutex()
         val healthyTargetKeys = mutableSetOf<String>()
+        val degradedTargetKeys = mutableSetOf<String>()
 
         summaryStreamJob = scope.launch {
             try {
                 coroutineScope {
                     for ((targetUuid, targetHostName) in effectiveTargets) {
                         val targetKey = targetUuid ?: "direct"
+                        val isPrimaryTarget = targetUuid == null || targetUuid == host.instanceId
                         launch {
                             var consecutiveErrors = 0
+                            var wasDegraded = false
                             while (isActive) {
                                 var receivedFrame = false
                                 try {
@@ -388,7 +398,21 @@ public class ConversationSyncStore(
                                         receivedFrame = true
                                         consecutiveErrors = 0
                                         onStreamActivity?.invoke()
-                                        healthMutex.withLock { healthyTargetKeys.add(targetKey) }
+                                        val (anyHealthy, anyDegraded, exitedFallback) = healthMutex.withLock {
+                                            healthyTargetKeys.add(targetKey)
+                                            val removed = degradedTargetKeys.remove(targetKey)
+                                            Triple(
+                                                healthyTargetKeys.isNotEmpty(),
+                                                degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty(),
+                                                removed && wasDegraded,
+                                            )
+                                        }
+                                        if (exitedFallback) {
+                                            wasDegraded = false
+                                            if (isPrimaryTarget) {
+                                                onShortPollingFallbackChanged?.invoke(false)
+                                            }
+                                        }
                                         val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
                                             obj = jsonObj,
                                             originInstanceUuid = targetUuid ?: host.instanceId,
@@ -396,37 +420,80 @@ public class ConversationSyncStore(
                                         )
                                         if (event.summaries.isNotEmpty() || event.removedCascadeIds.isNotEmpty()) {
                                             applyStreamEvent(event)
+                                            _state.update { prev ->
+                                                prev.copy(
+                                                    isStreamHealthy = anyHealthy,
+                                                    isUsingShortPollingFallback = anyDegraded,
+                                                )
+                                            }
                                         } else {
-                                            _state.update { prev -> prev.copy(isStreamHealthy = true) }
+                                            _state.update { prev ->
+                                                prev.copy(
+                                                    isStreamHealthy = anyHealthy,
+                                                    isUsingShortPollingFallback = anyDegraded,
+                                                )
+                                            }
                                         }
                                     }
                                     if (!isActive) break
                                     if (!receivedFrame) {
-                                        val anyHealthy = healthMutex.withLock {
+                                        val (anyHealthy, anyDegraded) = healthMutex.withLock {
                                             healthyTargetKeys.remove(targetKey)
-                                            healthyTargetKeys.isNotEmpty()
+                                            healthyTargetKeys.isNotEmpty() to (degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty())
                                         }
-                                        _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
+                                        _state.update { prev ->
+                                            prev.copy(
+                                                isStreamHealthy = anyHealthy,
+                                                isUsingShortPollingFallback = anyDegraded,
+                                            )
+                                        }
                                     }
                                     delay(cleanEofDelayMs)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
-                                    val anyHealthy = healthMutex.withLock {
+                                    val isDefiniteFatal = (e is AntigravityRpcError.Unauthorized) ||
+                                        ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+                                    consecutiveErrors += 1
+                                    val enterShortPollingFallback = !isDefiniteFatal &&
+                                        consecutiveErrors >= ConnectionPowerPolicy.STREAM_SHORT_POLL_DEGRADATION_THRESHOLD
+                                    val (anyHealthy, anyDegraded, enteredNow) = healthMutex.withLock {
                                         healthyTargetKeys.remove(targetKey)
-                                        healthyTargetKeys.isNotEmpty()
+                                        var newlyDegraded = false
+                                        if (enterShortPollingFallback) {
+                                            degradedTargetKeys.add(targetKey)
+                                            if (!wasDegraded) {
+                                                wasDegraded = true
+                                                newlyDegraded = true
+                                            }
+                                        }
+                                        Triple(
+                                            healthyTargetKeys.isNotEmpty(),
+                                            degradedTargetKeys.isNotEmpty() && healthyTargetKeys.isEmpty(),
+                                            newlyDegraded,
+                                        )
                                     }
-                                    _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
-                                    if (targetUuid == null || targetUuid == host.instanceId) {
+                                    _state.update { prev ->
+                                        prev.copy(
+                                            isStreamHealthy = anyHealthy,
+                                            isUsingShortPollingFallback = anyDegraded,
+                                        )
+                                    }
+                                    if (enteredNow && isPrimaryTarget) {
+                                        onShortPollingFallbackChanged?.invoke(true)
+                                    }
+                                    if (isPrimaryTarget && (isDefiniteFatal || !enterShortPollingFallback)) {
                                         onStreamError?.invoke(e)
                                     }
                                     if (!isActive) break
-                                    consecutiveErrors += 1
-                                    val backoffMs = when {
-                                        consecutiveErrors <= 1 -> 3_000L
-                                        consecutiveErrors == 2 -> 6_000L
-                                        consecutiveErrors == 3 -> 12_000L
-                                        else -> 30_000L
+                                    val backoffMs = if (enterShortPollingFallback) {
+                                        summaryStreamDegradedRetryDelayMs
+                                    } else {
+                                        val idx = (consecutiveErrors - 1).coerceIn(
+                                            0,
+                                            summaryStreamRetryDelaysMs.lastIndex.coerceAtLeast(0),
+                                        )
+                                        summaryStreamRetryDelaysMs.getOrElse(idx) { 5_000L }
                                     }
                                     delay(backoffMs)
                                 }
@@ -437,7 +504,12 @@ public class ConversationSyncStore(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                _state.update { prev -> prev.copy(isStreamHealthy = false) }
+                _state.update { prev ->
+                    prev.copy(
+                        isStreamHealthy = false,
+                        isUsingShortPollingFallback = false,
+                    )
+                }
             }
         }
     }
@@ -445,7 +517,7 @@ public class ConversationSyncStore(
     public fun stopSummarySubscriptionStream() {
         summaryStreamJob?.cancel()
         summaryStreamJob = null
-        _state.update { it.copy(isStreamHealthy = false) }
+        _state.update { it.copy(isStreamHealthy = false, isUsingShortPollingFallback = false) }
     }
 
     public fun applyStreamEvent(event: JsonStepAndSummaryDecoder.JetboxDecodedEvent) {

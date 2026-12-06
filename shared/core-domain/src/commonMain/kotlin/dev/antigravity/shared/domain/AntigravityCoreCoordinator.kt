@@ -178,10 +178,12 @@ public class AntigravityCoreCoordinator(
     private var lastCloudActiveSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
-    internal var streamErrorDebounceMs: Long = 1_500L
+    internal var streamErrorDebounceMs: Long = 2_000L
     private var lastBackgroundedAtMs: Long? = null
     internal var briefBackgroundResumeWindowMs: Long = 25_000L
     internal var briefResumeSkipFullSyncMs: Long = 30_000L
+    internal var softOfflineConfirmDelayMs: Long = ConnectionPowerPolicy.SOFT_OFFLINE_RECHECK_DELAY_MS
+    internal var networkHandoffSettleMs: Long = ConnectionPowerPolicy.NETWORK_HANDOFF_SETTLE_MS
     private val relayOfflineEpoch = MutableStateFlow(0L)
 
     private val _liveChatUpdates = MutableSharedFlow<AgentStateLiveUpdate>(
@@ -307,6 +309,15 @@ public class AntigravityCoreCoordinator(
 
     public fun isSummaryStreamHealthy(): Boolean =
         conversationSyncStore.state.value.isStreamHealthy
+
+    public fun isUsingShortPollingFallback(): Boolean =
+        conversationSyncStore.state.value.isUsingShortPollingFallback
+
+    public fun connectionDiagnosticsReport(): String =
+        connectionStore.formatDiagnosticsReport(
+            isStreamHealthy = conversationSyncStore.state.value.isStreamHealthy,
+            isUsingShortPollingFallback = conversationSyncStore.state.value.isUsingShortPollingFallback,
+        )
 
     public fun hasActiveBackendClient(): Boolean =
         connectionStore.hasActiveBackendClient()
@@ -1233,12 +1244,23 @@ public class AntigravityCoreCoordinator(
     public suspend fun probeHostReachability(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
+    ): HostReachabilityProbeResult = probeHostReachabilityInternal(
+        allowCrossHostFallback = allowCrossHostFallback,
+        verifyEndToEnd = verifyEndToEnd,
+        deferOfflineTransition = false,
+    )
+
+    internal suspend fun probeHostReachabilityInternal(
+        allowCrossHostFallback: Boolean = true,
+        verifyEndToEnd: Boolean = false,
+        deferOfflineTransition: Boolean = false,
     ): HostReachabilityProbeResult {
         val hadClientBefore = connectionStore.hasActiveBackendClient()
         relayTopologyEpoch.update { it + 1L }
-        val result = connectionStore.probeHostReachability(
+        val result = connectionStore.probeHostReachabilityInternal(
             allowCrossHostFallback = allowCrossHostFallback,
             verifyEndToEnd = verifyEndToEnd,
+            deferOfflineTransition = deferOfflineTransition,
         )
         val nowMs = currentTimeMillis()
         if (result.availableRelayInstances.isNotEmpty()) {
@@ -5477,10 +5499,11 @@ public class AntigravityCoreCoordinator(
             }
 
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
+            val isRelayHost = host?.channel == RemoteConnectionChannel.CLOUD_RELAY
             val probe = try {
                 probeHostReachability(
                     allowCrossHostFallback = allowCrossHost,
-                    verifyEndToEnd = !isBriefOnlineResume,
+                    verifyEndToEnd = !isBriefOnlineResume && !isRelayHost,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -6072,6 +6095,20 @@ public class AntigravityCoreCoordinator(
             onStreamError = { err ->
                 handleSummaryStreamError(err)
             },
+            onShortPollingFallbackChanged = { degraded ->
+                if (degraded) {
+                    connectionStore.recordDiagnosticEvent(
+                        code = "stream-fallback-http-poll",
+                        detail = "Summary push stream degraded; using unary HTTP short-polling fallback",
+                    )
+                    startForegroundConnectivityLoopIfNeeded()
+                } else {
+                    connectionStore.recordDiagnosticEvent(
+                        code = "stream-recovered",
+                        detail = "Summary push stream recovered from HTTP short-polling fallback",
+                    )
+                }
+            },
         )
     }
 
@@ -6083,6 +6120,11 @@ public class AntigravityCoreCoordinator(
         val nowMs = currentTimeMillis()
         if ((nowMs - lastStreamErrorProbeAtMs) < 5_000L) return
         lastStreamErrorProbeAtMs = nowMs
+
+        connectionStore.recordDiagnosticEvent(
+            code = "stream-drop",
+            detail = error.message ?: error::class.simpleName ?: "summary stream error",
+        )
 
         val generation = hostSwitchGeneration
         streamErrorProbeJob?.cancel()
@@ -6096,18 +6138,57 @@ public class AntigravityCoreCoordinator(
                     if (!isActive || hostSwitchGeneration != generation) return@launch
                     val refreshedConn = connectionStore.state.value
                     if (refreshedConn.isNetworkingSuspended || !refreshedConn.isDeviceNetworkReachable) return@launch
-                    // If the push stream already reconnected or live backend traffic arrived during the
-                    // short settle window, skip the redundant probe to prevent false-offline flapping.
-                    if (lastBackendActivityAtMs > nowMs || conversationSyncStore.state.value.isStreamHealthy) {
+                    // If the push stream already reconnected, live backend traffic arrived, or
+                    // the stream already degraded cleanly into HTTP short-polling fallback, skip
+                    // the redundant probe so weak networks never cause false-offline flapping.
+                    val syncSnapshot = conversationSyncStore.state.value
+                    if (lastBackendActivityAtMs > nowMs ||
+                        syncSnapshot.isStreamHealthy ||
+                        syncSnapshot.isUsingShortPollingFallback
+                    ) {
                         return@launch
                     }
                 }
-                val allowCrossHost = connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost
-                val probe = probeHostReachability(
+                val currentConn = connectionStore.state.value
+                val allowCrossHost = currentConn.selectedHostScope !is AgentsHostFilterScope.LocalHost
+                val isRelay = currentConn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
+                val isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+                // On explicit INSTANCE_NOT_REGISTERED, verify end-to-end (which already absorbs
+                // 1-shot WebChannel reconnects); on passive transport/timeout stream drops, use
+                // lightweight ListInstances so degraded cellular streaming stays ONLINE for unary
+                // HTTP short-polling fallback.
+                val shouldDeferOffline = !isAuthError && !isUnregistered && isRelay
+                var probe = probeHostReachabilityInternal(
                     allowCrossHostFallback = allowCrossHost,
-                    verifyEndToEnd = true,
+                    verifyEndToEnd = isUnregistered,
+                    deferOfflineTransition = shouldDeferOffline,
                 )
                 if (hostSwitchGeneration != generation) return@launch
+                if (!probe.isSelectedHostOnline && shouldDeferOffline) {
+                    if (softOfflineConfirmDelayMs > 0L) {
+                        delay(softOfflineConfirmDelayMs)
+                    }
+                    if (!isActive || hostSwitchGeneration != generation) return@launch
+                    val postDelayConn = connectionStore.state.value
+                    if (postDelayConn.isNetworkingSuspended || !postDelayConn.isDeviceNetworkReachable) return@launch
+                    probe = probeHostReachabilityInternal(
+                        allowCrossHostFallback = allowCrossHost,
+                        verifyEndToEnd = false,
+                        deferOfflineTransition = false,
+                    )
+                    if (hostSwitchGeneration != generation) return@launch
+                    if (probe.isSelectedHostOnline) {
+                        connectionStore.recordDiagnosticEvent(
+                            code = "soft-offline-absorbed",
+                            detail = "Host recovered on confirmation probe after stream drop",
+                        )
+                        return@launch
+                    }
+                    connectionStore.recordDiagnosticEvent(
+                        code = "host-offline-confirmed",
+                        detail = "Host confirmed offline on second probe after stream drop",
+                    )
+                }
                 if (!probe.isSelectedHostOnline) {
                     relayTopologyEpoch.update { it + 1L }
                     relayOfflineEpoch.update { it + 1L }
@@ -6140,7 +6221,12 @@ public class AntigravityCoreCoordinator(
         if (connectionStore.state.value.isConnecting) return
         scope.launch {
             try {
-                if (connectionStore.state.value.isConnecting) return@launch
+                if (networkHandoffSettleMs > 0L) {
+                    delay(networkHandoffSettleMs)
+                }
+                if (!isActive) return@launch
+                val conn = connectionStore.state.value
+                if (conn.isConnecting || conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable) return@launch
                 reconnectNow()
             } catch (e: CancellationException) {
                 throw e
@@ -6394,10 +6480,40 @@ public class AntigravityCoreCoordinator(
                         val allowCrossHost = liveConn.selectedHostScope !is AgentsHostFilterScope.LocalHost
 
                         try {
-                            val probe = probeHostReachability(
+                            var probe = probeHostReachabilityInternal(
                                 allowCrossHostFallback = allowCrossHost,
                                 verifyEndToEnd = false,
+                                deferOfflineTransition = isRelay,
                             )
+                            if (!probe.isSelectedHostOnline && isRelay) {
+                                if (softOfflineConfirmDelayMs > 0L) {
+                                    delay(softOfflineConfirmDelayMs)
+                                }
+                                if (!isActive) break
+                                val confirmConn = connectionStore.state.value
+                                if (confirmConn.isNetworkingSuspended ||
+                                    !confirmConn.isDeviceNetworkReachable ||
+                                    !confirmConn.hasPairedBackend
+                                ) {
+                                    break
+                                }
+                                probe = probeHostReachabilityInternal(
+                                    allowCrossHostFallback = allowCrossHost,
+                                    verifyEndToEnd = false,
+                                    deferOfflineTransition = false,
+                                )
+                                if (probe.isSelectedHostOnline) {
+                                    connectionStore.recordDiagnosticEvent(
+                                        code = "soft-offline-absorbed",
+                                        detail = "Transient heartbeat DISCONNECTED blip absorbed on recheck",
+                                    )
+                                } else {
+                                    connectionStore.recordDiagnosticEvent(
+                                        code = "host-offline-confirmed",
+                                        detail = "Host confirmed offline on heartbeat recheck",
+                                    )
+                                }
+                            }
                             if (!probe.isSelectedHostOnline) {
                                 conversationSyncStore.stopSummarySubscriptionStream()
                                 continue
@@ -6407,8 +6523,9 @@ public class AntigravityCoreCoordinator(
 
                             val client = connectionStore.activeClient()
                             val refreshedHost = connectionStore.state.value.activeHost
+                            val isUsingShortPollingFallback = conversationSyncStore.state.value.isUsingShortPollingFallback
                             if (client != null && refreshedHost != null) {
-                                if (probe.relayTopologyChanged || !nowStreamHealthy) {
+                                if (probe.relayTopologyChanged || (!nowStreamHealthy && !isUsingShortPollingFallback)) {
                                     startManagedSummaryStream(client, refreshedHost)
                                 }
                                 if (probe.relayTopologyChanged || needsFullSync) {

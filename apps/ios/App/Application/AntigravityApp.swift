@@ -115,6 +115,7 @@ public struct AntigravityApp: App {
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     guard activeVerifyCase == nil && activeShowcaseCase == nil else { return }
+                    ShortBackgroundGraceCoordinator.shared.cancel(store: store)
                     LiveActivityCoordinator.shared.stopBackgroundLiveSync(
                         markPaused: true,
                         invokeSuspend: true,
@@ -241,10 +242,12 @@ public struct AntigravityApp: App {
             LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             LiveActivityCoordinator.shared.beginBackgroundLiveSyncIfNeeded(store: store) {
-                store.suspendNetworkingForBackground()
+                ShortBackgroundGraceCoordinator.shared.schedule(store: store)
             }
         case .active:
-            // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
+            // User entered/returned to the app: cancel any pending short-background suspension
+            // so quick app switches (<12s) keep warm HTTP/2 connections & streams alive.
+            ShortBackgroundGraceCoordinator.shared.cancel(store: store)
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
@@ -544,5 +547,52 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
+    }
+}
+
+/// Manages the brief background-task grant backing `AntigravitySessionStore.scheduleBackgroundSuspensionWithGrace`
+/// so quick app switches (<12s) preserve warm HTTP/2 connections while longer background stays cleanly
+/// suspend networking and end the OS background assertion.
+@MainActor
+private final class ShortBackgroundGraceCoordinator {
+    static let shared = ShortBackgroundGraceCoordinator()
+    #if canImport(UIKit)
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
+    func schedule(store: AntigravitySessionStore) {
+        #if canImport(UIKit)
+        endTaskIfNeeded()
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketAGYShortBackgroundGrace") {
+            Task { @MainActor in
+                store.suspendNetworkingForBackground()
+                ShortBackgroundGraceCoordinator.shared.endTaskIfNeeded()
+            }
+        }
+        guard taskId != .invalid else {
+            store.suspendNetworkingForBackground()
+            return
+        }
+        backgroundTaskId = taskId
+        store.scheduleBackgroundSuspensionWithGrace {
+            ShortBackgroundGraceCoordinator.shared.endTaskIfNeeded()
+        }
+        #else
+        store.suspendNetworkingForBackground()
+        #endif
+    }
+
+    func cancel(store: AntigravitySessionStore) {
+        store.cancelPendingBackgroundSuspension()
+        endTaskIfNeeded()
+    }
+
+    private func endTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId != .invalid else { return }
+        let taskId = backgroundTaskId
+        backgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(taskId)
+        #endif
     }
 }
