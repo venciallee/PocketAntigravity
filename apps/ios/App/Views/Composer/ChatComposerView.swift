@@ -475,16 +475,16 @@ public struct ChatComposerView: View {
                 .accessibilityIdentifier("composer-queued-messages-strip")
             }
 
-            // Contextual Mid-Turn Steer vs Queue Bar (appears only while actively streaming with a draft)
+            // Compact Mid-Turn Steer vs Queue Strip (appears only while actively streaming with a draft)
             if isMidTurnStreaming && canSendDraft {
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Circle()
                             .fill(AntigravityTheme.accentPeriwinkle)
                             .frame(width: 6, height: 6)
-                        Text(lang.t("Agent running", "代理运行中"))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                        Text(lang.t("Running", "运行中"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
                             .lineLimit(1)
                     }
 
@@ -495,20 +495,20 @@ public struct ChatComposerView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "clock")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                             Text(lang.t("Queue", "排队"))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
                         .foregroundStyle(!defaultMidTurnIsSteer ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 4.5)
                         .background(
-                            !defaultMidTurnIsSteer ? AntigravityTheme.surfacePopover : AntigravityTheme.surfaceSubtleBox,
+                            !defaultMidTurnIsSteer ? AntigravityTheme.surfacePopover : Color.clear,
                             in: Capsule()
                         )
                         .overlay(
                             Capsule()
-                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: !defaultMidTurnIsSteer ? 1 : 0.75)
                         )
                     }
                     .buttonStyle(.plain)
@@ -520,33 +520,24 @@ public struct ChatComposerView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "bolt.fill")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                             Text(lang.t("Steer", "引导"))
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
                         .foregroundStyle(defaultMidTurnIsSteer ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.accentPeriwinkle)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
                         .background(
-                            defaultMidTurnIsSteer ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.accentPeriwinkle.opacity(0.16),
+                            defaultMidTurnIsSteer ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.accentPeriwinkle.opacity(0.14),
                             in: Capsule()
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(defaultMidTurnIsSteer ? 0 : 0.35), lineWidth: 0.75)
                         )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(lang.t("Steer agent at next step", "在下一步推理前立即引导"))
                     .accessibilityIdentifier("composer-btn-steer-now")
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("composer-midturn-steer-bar")
             }

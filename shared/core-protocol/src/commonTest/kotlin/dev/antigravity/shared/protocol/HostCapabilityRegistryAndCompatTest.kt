@@ -987,6 +987,30 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(1, preview.files.first().deletions)
         assertEquals(dev.antigravity.shared.model.RevertCodeActionType.MODIFY, preview.files.first().actionType)
 
+        // Out-of-bounds GetRevertPreview HTTP 500 produces a clean friendly message (no raw HTTP 500 or error ID)
+        val oobEngine = MockEngine { _ ->
+            respond(
+                content = """{"code":"internal","message":"failed to get revert preview: step_index out of bounds: 44 (error ID: 504a12f7a3bc464da15cdfb20306d42f)"}""",
+                status = io.ktor.http.HttpStatusCode.InternalServerError,
+                headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val oobClient = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "host-revert-oob",
+                hostname = "MacBook Pro",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42425",
+            ),
+            csrfToken = "test-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(oobEngine),
+        )
+        val oobPreview = oobClient.getRevertPreview(cascadeId = "cas-desktop-oob", stepIndex = 44)
+        assertNotNull(oobPreview.errorMessage)
+        assertFalse(oobPreview.errorMessage!!.contains("HTTP 500"), "Raw HTTP 500 must not leak into Confirm Undo sheet")
+        assertFalse(oobPreview.errorMessage!!.contains("error ID"), "Raw internal error ID must not leak into Confirm Undo sheet")
+        assertFalse(oobPreview.errorMessage!!.contains("step_index out of bounds"), "Raw backend index error must be humanized")
+
         // Default conversationOnly=false omits conversationOnly field for backward compat
         desktopClient.revertConversationToStep(cascadeId = "cas-desktop-1", stepIndex = -1, conversationOnly = false)
         val firstRevertBody = recordedDesktopBodies.last().second

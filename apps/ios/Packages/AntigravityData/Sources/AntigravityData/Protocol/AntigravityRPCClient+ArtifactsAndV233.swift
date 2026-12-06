@@ -575,9 +575,7 @@ extension AntigravityRPCClient {
             )
         } catch {
             let localFallback = RevertPreviewResult.deriveLocally(from: cachedSteps, targetStepIndex: stepIndex)
-            let errMsg = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
-                ? nil
-                : ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            let errMsg = Self.formatRevertPreviewFallbackError(error, hasLocalFiles: !localFallback.isEmpty)
             return RevertPreviewResult(
                 files: localFallback,
                 errorMessage: errMsg,
@@ -585,6 +583,35 @@ extension AntigravityRPCClient {
                 isDerivedLocally: true
             )
         }
+    }
+
+    private static func formatRevertPreviewFallbackError(
+        _ error: Error,
+        hasLocalFiles: Bool
+    ) -> String? {
+        if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+            return nil
+        }
+        let raw = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        let lower = raw.lowercased()
+        if lower.contains("step_index out of bounds") || lower.contains("out of bounds") {
+            return hasLocalFiles ? nil : "Preview unavailable while this turn is syncing."
+        }
+        var cleaned = raw
+        if let errIdRegex = try? NSRegularExpression(pattern: #"\s*\(error ID:[^)]*\)"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = errIdRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        if let httpRegex = try? NSRegularExpression(pattern: #"^HTTP\s+\d+:\s*"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = httpRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        if let prefixRegex = try? NSRegularExpression(pattern: #"^failed to get revert preview:\s*"#, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..., in: cleaned)
+            cleaned = prefixRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Preview unavailable." : cleaned
     }
 
     /// Rewinds a conversation so `stepIndex` is the last kept step index (passing

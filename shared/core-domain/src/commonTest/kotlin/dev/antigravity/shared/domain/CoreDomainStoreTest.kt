@@ -4077,7 +4077,69 @@ class CoreDomainStoreTest {
                 matchingUserSteps.single().deliveryStrategy,
             )
 
-            // 4. Resilient enum decoding
+            // 4. Repeated short phrase Steer ("好的") survives intermediate live stream polls + tail-sliced tool steps
+            //    and stays marked as unconfirmed optimistic (blocking premature Undo) until server materializes it.
+            val repeatCid = "cas-steer-repeat-phrase"
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.IN_PROGRESS),
+                ),
+            )
+            val repeatOutcome = coordinator.steerMessage(
+                cascadeId = repeatCid,
+                message = "好的",
+                workspaceUri = "file:///Users/dev/demo-repo",
+            )
+            assertTrue(repeatOutcome.dispatchedLive)
+            val afterRepeatSteer = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val optimisticSteerStep = afterRepeatSteer.last { it.type == CortexStepType.USER_INPUT }
+            assertTrue(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, optimisticSteerStep.stepIndex),
+                "Unconfirmed optimistic Steer step must be marked pending so Undo cannot send out-of-bounds stepIndex",
+            )
+
+            // Intermediate poll with another active tool step at index 2 (past baseline 1) must NOT drop repeated "好的" Steer!
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 2, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.IN_PROGRESS),
+                ),
+            )
+            val duringToolSteps = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val okUserStepsDuringTool = duringToolSteps.filter { it.type == CortexStepType.USER_INPUT && it.userInput == "好的" }
+            assertEquals(2, okUserStepsDuringTool.size, "Repeated short phrase Steer must NOT disappear during intermediate tool progress")
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.UNSPECIFIED, okUserStepsDuringTool[0].deliveryStrategy)
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION, okUserStepsDuringTool[1].deliveryStrategy)
+            assertTrue(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, okUserStepsDuringTool[1].stepIndex),
+                "Re-indexed optimistic Steer must remain pending until server commits it",
+            )
+
+            // Once server commits step 3 with "好的", pending optimistic clears and ONLY step 3 gets NEXT_INVOCATION!
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = repeatCid,
+                steps = listOf(
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 2, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = repeatCid, stepIndex = 3, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "好的"),
+                ),
+            )
+            val afterServerCommit = coordinator.chatState.value.stepsByCascadeId[repeatCid].orEmpty()
+            val committedOkSteps = afterServerCommit.filter { it.type == CortexStepType.USER_INPUT && it.userInput == "好的" }
+            assertEquals(2, committedOkSteps.size, "Repeated phrase Steer must deduplicate cleanly once server commits")
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.UNSPECIFIED, committedOkSteps[0].deliveryStrategy)
+            assertEquals(dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION, committedOkSteps[1].deliveryStrategy)
+            assertFalse(
+                coordinator.chatState.value.isPendingOptimisticStep(repeatCid, committedOkSteps[1].stepIndex),
+                "Server-confirmed step must no longer be marked pending optimistic",
+            )
+
+            // 5. Resilient enum decoding
             assertEquals(
                 dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
                 dev.antigravity.shared.model.MessageDeliveryStrategy.fromRawOrWire("send-immediately"),

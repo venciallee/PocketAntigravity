@@ -1226,7 +1226,7 @@ public struct CascadeStepCellView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
-                let eligibleForRevert = RevertPreviewResult.canRevertUserStep(
+                let eligibleForRevert = store.isStepRevertible(
                     step,
                     isCloudConversation: isCloudConversation
                 )

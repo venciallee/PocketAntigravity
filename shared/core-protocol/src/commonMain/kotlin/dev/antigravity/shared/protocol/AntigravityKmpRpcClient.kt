@@ -10838,11 +10838,7 @@ public class AntigravityKmpRpcClient(
             throw c
         } catch (e: Throwable) {
             val localFallback = deriveLocalRevertFilePreviews(cachedSteps, stepIndex)
-            val errMsg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                null
-            } else {
-                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
-            }
+            val errMsg = formatRevertPreviewFallbackError(e, hasLocalFiles = localFallback.isNotEmpty())
             RevertPreviewResult(
                 files = localFallback,
                 errorMessage = errMsg,
@@ -10850,6 +10846,24 @@ public class AntigravityKmpRpcClient(
                 isDerivedLocally = true,
             )
         }
+    }
+
+    private fun formatRevertPreviewFallbackError(
+        error: Throwable,
+        hasLocalFiles: Boolean,
+    ): String? {
+        if (ProtocolCompatibilityEngine.isMethodUnimplementedError(error)) return null
+        val raw = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        val lower = raw.lowercase()
+        if (lower.contains("step_index out of bounds") || lower.contains("out of bounds")) {
+            return if (hasLocalFiles) null else "Preview unavailable while this turn is syncing."
+        }
+        val cleaned = raw
+            .replace(Regex("""\s*\(error ID:[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^HTTP\s+\d+:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^failed to get revert preview:\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return cleaned.ifEmpty { "Preview unavailable." }
     }
 
     /**
