@@ -140,7 +140,18 @@ public final class AntigravitySessionStore {
     public var includeSideQuestionInSlashMenu: Bool = false
 
     // MARK: - Active Trajectory & Message List State (`UE07`)
-    public var activeCascadeId: String
+    public var activeCascadeId: String {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            let oldKey = Self.canonicalDraftCascadeKey(oldValue)
+            let newKey = Self.canonicalDraftCascadeKey(activeCascadeId)
+            guard oldKey != newKey else { return }
+            guard pendingDraftConversation == nil else { return }
+            withSuppressedDraftPersistence {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
             displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
@@ -157,7 +168,22 @@ public final class AntigravitySessionStore {
     public static let defaultAutomationGuidedPrompt = "Guide me through creating an automated task"
     public var pendingDraftConversation: PendingDraftConversation? = nil
     public var composerWorkflowCommand: String? = nil
-    public var composerDraftText: String = ""
+    public var homeDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistHomeDraftIfNeeded(homeDraftText)
+        }
+    }
+    public var composerDraftText: String = "" {
+        didSet {
+            guard !isApplyingPersistedDraftMutation else { return }
+            persistActiveConversationDraftIfNeeded(composerDraftText)
+        }
+    }
+    public internal(set) var draftsByCascadeId: [String: String] = [:]
+    internal var draftCascadeOrder: [String] = []
+    @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
+    @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
     public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
 
@@ -189,6 +215,9 @@ public final class AntigravitySessionStore {
     internal static let remotePermissionDefaultsKey = "antigravity.ios.permissionPreset.remote"
     public static let appearanceModeDefaultsKey = "antigravity.ios.appearanceMode"
     public static let appLanguageDefaultsKey = "antigravity.ios.appLanguage"
+    internal static let composerDraftsDefaultsKey = "antigravity.ios.composerDrafts.v1"
+    internal static let maxPersistedDraftConversations = 50
+    internal static let maxPersistedDraftLength = 16_000
     internal var hasModifiedAppearanceModeInSession: Bool = false
     internal var hasModifiedLanguageInSession: Bool = false
     internal var hasModifiedDisplayOptionsInSession: Bool = false
@@ -1699,6 +1728,197 @@ public final class AntigravitySessionStore {
         kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
     }
 
+    // MARK: - Persistent Composer Drafts (Home + Per-Conversation)
+
+    private struct PersistedConversationDraft: Codable, Sendable, Equatable {
+        let id: String
+        let text: String
+    }
+
+    private struct PersistedComposerDraftsPayload: Codable, Sendable, Equatable {
+        let home: String?
+        let conversations: [PersistedConversationDraft]?
+    }
+
+    internal static func canonicalDraftCascadeKey(_ cascadeId: String) -> String {
+        AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+    }
+
+    private static func normalizePersistedDraft(_ text: String?) -> String? {
+        guard let text else { return nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if text.count > maxPersistedDraftLength {
+            return String(text.prefix(maxPersistedDraftLength))
+        }
+        return text
+    }
+
+    public func savedDraft(forCascadeId cascadeId: String) -> String {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return "" }
+        return draftsByCascadeId[key] ?? ""
+    }
+
+    internal func withSuppressedDraftPersistence(_ body: () -> Void) {
+        let previous = isApplyingPersistedDraftMutation
+        isApplyingPersistedDraftMutation = true
+        defer { isApplyingPersistedDraftMutation = previous }
+        body()
+    }
+
+    internal func hydratePersistedComposerDrafts() {
+        guard !isVerificationMode else { return }
+        guard let raw = preferencesStore.string(forKey: Self.composerDraftsDefaultsKey),
+              let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(PersistedComposerDraftsPayload.self, from: data) else {
+            withSuppressedDraftPersistence {
+                homeDraftText = ""
+                lastPersistedHomeDraft = nil
+                draftsByCascadeId = [:]
+                draftCascadeOrder = []
+                if pendingDraftConversation == nil {
+                    composerDraftText = ""
+                }
+            }
+            return
+        }
+        let normalizedHome = Self.normalizePersistedDraft(payload.home)
+        var loadedMap: [String: String] = [:]
+        var loadedOrder: [String] = []
+        for entry in payload.conversations ?? [] {
+            let key = Self.canonicalDraftCascadeKey(entry.id)
+            guard !key.isEmpty, let value = Self.normalizePersistedDraft(entry.text) else { continue }
+            if loadedMap[key] != nil {
+                loadedOrder.removeAll { $0 == key }
+            }
+            loadedMap[key] = value
+            loadedOrder.append(key)
+        }
+        while loadedOrder.count > Self.maxPersistedDraftConversations {
+            let eldest = loadedOrder.removeFirst()
+            loadedMap.removeValue(forKey: eldest)
+        }
+        withSuppressedDraftPersistence {
+            homeDraftText = normalizedHome ?? ""
+            lastPersistedHomeDraft = normalizedHome
+            draftsByCascadeId = loadedMap
+            draftCascadeOrder = loadedOrder
+            if pendingDraftConversation == nil {
+                composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+            }
+        }
+    }
+
+    internal func persistHomeDraftIfNeeded(_ text: String) {
+        let normalized = Self.normalizePersistedDraft(text)
+        guard normalized != lastPersistedHomeDraft else { return }
+        lastPersistedHomeDraft = normalized
+        guard !isVerificationMode else { return }
+        persistComposerDraftsToPreferences()
+    }
+
+    internal func persistActiveConversationDraftIfNeeded(_ text: String) {
+        guard pendingDraftConversation == nil else { return }
+        let key = Self.canonicalDraftCascadeKey(activeCascadeId)
+        guard !key.isEmpty else { return }
+        let normalized = Self.normalizePersistedDraft(text)
+        let didChange: Bool
+        if let normalized {
+            if draftsByCascadeId[key] == normalized && draftCascadeOrder.last == key {
+                didChange = false
+            } else {
+                draftsByCascadeId[key] = normalized
+                draftCascadeOrder.removeAll { $0 == key }
+                draftCascadeOrder.append(key)
+                while draftCascadeOrder.count > Self.maxPersistedDraftConversations {
+                    let eldest = draftCascadeOrder.removeFirst()
+                    draftsByCascadeId.removeValue(forKey: eldest)
+                }
+                didChange = true
+            }
+        } else {
+            if draftsByCascadeId.removeValue(forKey: key) != nil {
+                draftCascadeOrder.removeAll { $0 == key }
+                didChange = true
+            } else {
+                didChange = false
+            }
+        }
+        if didChange && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func migrateDraft(from oldId: String, to newId: String) {
+        let oldKey = Self.canonicalDraftCascadeKey(oldId)
+        let newKey = Self.canonicalDraftCascadeKey(newId)
+        guard !oldKey.isEmpty, oldKey != newKey else { return }
+        guard let carried = draftsByCascadeId.removeValue(forKey: oldKey) else { return }
+        draftCascadeOrder.removeAll { $0 == oldKey }
+        if !newKey.isEmpty && draftsByCascadeId[newKey] == nil {
+            draftsByCascadeId[newKey] = carried
+            draftCascadeOrder.removeAll { $0 == newKey }
+            draftCascadeOrder.append(newKey)
+        }
+        if !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    public func removeDraft(forCascadeId cascadeId: String) {
+        let key = Self.canonicalDraftCascadeKey(cascadeId)
+        guard !key.isEmpty else { return }
+        let removed = draftsByCascadeId.removeValue(forKey: key) != nil
+        if removed {
+            draftCascadeOrder.removeAll { $0 == key }
+        }
+        if Self.canonicalDraftCascadeKey(activeCascadeId) == key && pendingDraftConversation == nil {
+            withSuppressedDraftPersistence {
+                composerDraftText = ""
+            }
+        }
+        if removed && !isVerificationMode {
+            persistComposerDraftsToPreferences()
+        }
+    }
+
+    internal func clearAllComposerDrafts(clearPersisted: Bool) {
+        withSuppressedDraftPersistence {
+            homeDraftText = ""
+            lastPersistedHomeDraft = nil
+            composerDraftText = ""
+            draftsByCascadeId = [:]
+            draftCascadeOrder = []
+        }
+        if clearPersisted && !isVerificationMode {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+        }
+    }
+
+    private func persistComposerDraftsToPreferences() {
+        let normalizedHome = Self.normalizePersistedDraft(homeDraftText)
+        lastPersistedHomeDraft = normalizedHome
+        let orderedEntries: [PersistedConversationDraft] = draftCascadeOrder.compactMap { key in
+            guard let value = draftsByCascadeId[key],
+                  let normalized = Self.normalizePersistedDraft(value) else {
+                return nil
+            }
+            return PersistedConversationDraft(id: key, text: normalized)
+        }
+        if normalizedHome == nil && orderedEntries.isEmpty {
+            preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
+            return
+        }
+        let payload = PersistedComposerDraftsPayload(
+            home: normalizedHome,
+            conversations: Array(orderedEntries.suffix(Self.maxPersistedDraftConversations))
+        )
+        if let data = try? JSONEncoder().encode(payload),
+           let json = String(data: data, encoding: .utf8) {
+            preferencesStore.set(json, forKey: Self.composerDraftsDefaultsKey)
+        }
+    }
+
     internal func recordPendingPinOverride(
         cascadeId: String,
         isPinned: Bool,
@@ -1926,7 +2146,10 @@ public final class AntigravitySessionStore {
         store.selectedDiffLineNumber = nil
         store.availableGitHubRepos = []
         store.composerAttachments = []
-        store.composerDraftText = ""
+        store.withSuppressedDraftPersistence {
+            store.composerDraftText = ""
+        }
+        store.hydratePersistedComposerDrafts()
         store.permissionRules = []
         store.connectionStatusText = "Not Connected"
         if let rawLocal = store.preferencesStore.string(forKey: Self.localPermissionDefaultsKey),

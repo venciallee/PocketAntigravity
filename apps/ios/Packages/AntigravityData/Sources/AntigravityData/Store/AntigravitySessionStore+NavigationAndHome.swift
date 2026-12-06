@@ -1837,7 +1837,6 @@ extension AntigravitySessionStore {
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
             if !isUnsentLocalNewConversation(cascadeId) {
-                composerDraftText = ""
                 composerAttachments = []
                 isSlashPopupDismissedManually = false
             }
@@ -2183,6 +2182,7 @@ extension AntigravitySessionStore {
         let removedSteps = stepsByCascadeId.removeValue(forKey: cascadeId)
         clearPendingPinOverride(cascadeId: cascadeId)
         clearPendingUnreadOverride(cascadeId: cascadeId)
+        removeDraft(forCascadeId: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId

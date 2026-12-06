@@ -7004,6 +7004,87 @@ class AndroidInteractiveE2eTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun atc77_composerDraftsPersistAcrossColdRestartOnHomeAndChat() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val liveHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "host-draft-e2e",
+            hostname = "Dev MacBook",
+            endpointUrl = "http://127.0.0.1:8787",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+            isOnline = true,
+            latencyMs = 10,
+        )
+        val convA = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-a",
+            title = "Draft Conversation A",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+        val convB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-draft-b",
+            title = "Draft Conversation B",
+            workspaceUri = "file:///Users/dev/demo-svc",
+            projectSlug = "demo-svc",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 1,
+            statusSubtitle = "Done",
+        )
+
+        fun buildLiveCoordinator(): AntigravityCoreCoordinator {
+            val coord = AntigravityCoreCoordinator(
+                preferencesStore = sharedPrefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coord.connectionStore.seedVerificationConnection(
+                activeHost = liveHost,
+                knownHosts = listOf(liveHost),
+                statusText = "Connected · Dev MacBook",
+            )
+            coord.conversationSyncStore.upsertSummary(convA)
+            coord.conversationSyncStore.upsertSummary(convB)
+            return coord
+        }
+
+        // Session 1: type a Home draft and a Chat draft in Conversation A
+        val firstSession = buildLiveCoordinator()
+        firstSession.chatStore.setHomeDraftInputText("Home draft before restart")
+        firstSession.chatStore.setActiveCascade("cas-draft-a")
+        firstSession.chatStore.setDraftInputText("Chat A draft before restart")
+        kotlinx.coroutines.runBlocking { firstSession.close() }
+
+        // Session 2 (cold restart with fresh coordinator & Compose tree): verify Home draft restores
+        val restartedSession = buildLiveCoordinator()
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = restartedSession,
+                )
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-composer-input").assertTextContains("Home draft before restart")
+
+            // Typing on Home updates persisted Home draft
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Updated home draft")
+            composeRule.waitForIdle()
+            assertEquals("Updated home draft", restartedSession.chatState.value.homeDraftInputText)
+
+            // Switching to Conversation A restores A's persisted draft; Conversation B stays isolated
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-b")
+            assertEquals("", restartedSession.chatState.value.draftInputText)
+            restartedSession.chatStore.setActiveCascade("cas-draft-a")
+            assertEquals("Chat A draft before restart", restartedSession.chatState.value.draftInputText)
+        } finally {
+            kotlinx.coroutines.runBlocking { restartedSession.close() }
+        }
+    }
 }
 
 

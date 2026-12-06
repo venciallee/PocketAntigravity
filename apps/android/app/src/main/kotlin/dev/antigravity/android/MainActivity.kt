@@ -200,7 +200,11 @@ class MainActivity : FragmentActivity() {
                 }
             }.trim()
             if (formatted.isNotEmpty()) {
-                coordinator.chatStore.setDraftInputText(formatted)
+                if (coordinator.chatState.value.activeCascadeId.isBlank()) {
+                    coordinator.chatStore.setHomeDraftInputText(formatted)
+                } else {
+                    coordinator.chatStore.setDraftInputText(formatted)
+                }
             }
             return
         }
