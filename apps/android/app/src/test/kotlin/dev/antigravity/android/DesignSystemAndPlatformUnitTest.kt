@@ -808,7 +808,7 @@ class DesignSystemAndPlatformUnitTest {
     fun voiceWaveformFeedScrollsContinuouslyAndPreservesBarsForCollapse() {
         val feed = dev.antigravity.android.ui.chat.VoiceWaveformFeed(capacity = 12)
         feed.resetForNewSession(isStarting = true)
-        assertEquals(1f, feed.currentStartingBlend())
+        assertEquals(1f, feed.currentStartingBlend(), 0.0001f)
 
         // 1. Sub-slot scroll advances smoothly at 120Hz (~8.33ms frames) while crossfading out of starting shimmer
         val baseNanos = 1_000_000_000L
@@ -840,17 +840,17 @@ class DesignSystemAndPlatformUnitTest {
             nowNanos = baseNanos + 60_000_000L,
         )
         val committedRightmost = feed.sampleAtLogicalIndex(11)
-        assertTrue(committedRightmost > 0.35f, "Expected committed bar > 0.35f, got $committedRightmost")
+        assertTrue("Expected committed bar > 0.35f, got $committedRightmost", committedRightmost > 0.35f)
         assertTrue(feed.currentScrollFraction(isRecording = true) < 0.2f)
 
         // 3. Freezing for collapse preserves active bar heights so exit spring collapses smoothly
         feed.freezeForCollapse()
-        assertEquals(committedRightmost, feed.sampleAtLogicalIndex(11))
-        assertEquals(0f, feed.currentScrollFraction(isRecording = false))
+        assertEquals(committedRightmost, feed.sampleAtLogicalIndex(11), 0.0001f)
+        assertEquals(0f, feed.currentScrollFraction(isRecording = false), 0.0001f)
 
         // 4. Starting a new session resets all bars cleanly to baseline dots
         feed.resetForNewSession(isStarting = true)
-        assertEquals(0f, feed.sampleAtLogicalIndex(11))
-        assertEquals(0f, feed.currentLiveLevel())
+        assertEquals(0f, feed.sampleAtLogicalIndex(11), 0.0001f)
+        assertEquals(0f, feed.currentLiveLevel(), 0.0001f)
     }
 }
