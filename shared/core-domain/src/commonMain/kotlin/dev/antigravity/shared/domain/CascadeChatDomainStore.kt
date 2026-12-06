@@ -980,10 +980,7 @@ public class CascadeChatDomainStore(
                         .filter { effectiveStepIndex < 0 || it.stepIndex <= effectiveStepIndex }
                         .filter { !it.isQueuedInOutbox }
                         .map { step ->
-                            step.copy(
-                                id = "${result.newCascadeId}-${step.stepIndex}",
-                                cascadeId = result.newCascadeId,
-                            )
+                            step.copy(cascadeId = result.newCascadeId)
                         }
                         .toList()
                     if (seededSteps.isNotEmpty()) {
