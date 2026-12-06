@@ -3350,7 +3350,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation_mention, got: \(server.sentMessageBodiesSnapshot())"
         )
 
-        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations
+        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations and Back returns to Chat
         let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
         XCTAssertTrue(chatAddContext.waitForExistence(timeout: 6))
         chatAddContext.tap()
@@ -3360,6 +3360,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForTextContaining("Customizations", in: app, timeout: 6) || waitForTextContaining("自定义", in: app, timeout: 6),
             "Tapping Drive [Set up] must navigate to Global Customizations"
+        )
+        let backButton = app.buttons["btn-back"].firstMatch
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Global Customizations must expose back button")
+        backButton.tap()
+        XCTAssertTrue(
+            chatAddContext.waitForExistence(timeout: 6),
+            "Returning from Global Customizations opened inside Chat must restore the active Chat screen"
         )
     }
 }
