@@ -5891,6 +5891,12 @@ class AndroidInteractiveE2eTest {
                     startSummaryStream = false,
                 )
                 coordinator.refreshCustomizations()
+                val localProject = coordinator.syncState.value.projects.firstOrNull {
+                    it.runtime != dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD && !it.isNoProject
+                }
+                if (localProject != null) {
+                    coordinator.workspaceStore.selectProject(localProject.id)
+                }
             }
 
             composeRule.setContent {
@@ -5915,9 +5921,21 @@ class AndroidInteractiveE2eTest {
 
             // 3. Bare `@` on Local Home triggers SearchWorkspaceFiles and shows all 4 browse filter pills + sections
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                searchHits.get() >= 1 &&
-                    composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+            composeRule.waitForIdle()
+            try {
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    searchHits.get() >= 1 &&
+                        composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (e: Throwable) {
+                val popupNodes = composeRule.onAllNodesWithTag("composer-mention-popup").fetchSemanticsNodes().size
+                val fileNodes = composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size
+                val selectedId = coordinator.workspaceStore.state.value.selectedProjectId
+                val projectsDesc = coordinator.syncState.value.projects.joinToString { "${it.id}(${it.runtime}:${it.workspaceUri})" }
+                throw AssertionError(
+                    "atc66 mention waitUntil failed: searchHits=${searchHits.get()} popupNodes=$popupNodes fileNodes=$fileNodes selectedProjectId=$selectedId projects=[$projectsDesc]",
+                    e,
+                )
             }
             composeRule.onNodeWithTag("mention-filter-all").assertIsDisplayed()
             composeRule.onNodeWithTag("mention-filter-rules").assertIsDisplayed()

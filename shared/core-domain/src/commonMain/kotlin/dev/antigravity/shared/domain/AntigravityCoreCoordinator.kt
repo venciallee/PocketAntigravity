@@ -4143,10 +4143,7 @@ public class AntigravityCoreCoordinator(
         if (scopedNonEmpty.any { it.id == currentId }) {
             return
         }
-        val preferCloudDefault = targetScope is AgentsHostFilterScope.AntigravityCloud
-        val preferred = scopedNonEmpty.firstOrNull {
-            (it.runtime == ProjectRuntimeTarget.CLOUD) == preferCloudDefault
-        } ?: scopedNonEmpty.firstOrNull()
+        val preferred = scopedNonEmpty.firstOrNull()
         workspaceStore.selectProject(preferred?.id.orEmpty())
     }
 

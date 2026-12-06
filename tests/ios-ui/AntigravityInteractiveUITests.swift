@@ -2344,6 +2344,16 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
+        // Switch Home project picker from initial Cloud project (`venciallee/iOSAntigravity`) to local Desktop
+        // project `sample_app_ai` before testing Local Desktop `/` skills and `@` host file mentions.
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -2607,7 +2617,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         localConvRow.tap()
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
-        chatInput.tap()
+        clearComposerText(chatInput)
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
