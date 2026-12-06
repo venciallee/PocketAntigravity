@@ -6888,6 +6888,105 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testSyncStepsResolvesRotatedRelayInstanceUuidByHostFamily() = runTest {
+        withContext(Dispatchers.Default) {
+            val oldUuid = "inst-rotated-old-uuid"
+            val liveUuid = "inst-rotated-live-uuid"
+            val cid = "cas-rotated-host-1"
+            val mutex = Mutex()
+            val requestedTargets = mutableListOf<String>()
+
+            val mockEngine = MockEngine { req ->
+                val path = req.url.encodedPath
+                val bytes = req.body.toByteArray()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$liveUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(bytes.decodeToString()) as kotlinx.serialization.json.JsonArray
+                        val targetUuid = (parsed[0] as kotlinx.serialization.json.JsonPrimitive).content
+                        val rpcPath = (parsed[1] as kotlinx.serialization.json.JsonPrimitive).content
+                        val method = rpcPath.substringAfterLast('/')
+                        mutex.withLock { requestedTargets.add("$targetUuid:$method") }
+                        if (targetUuid == liveUuid && method == "GetCascadeTrajectorySteps") {
+                            val respJson = """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Loaded from rotated live host"}]}}]}"""
+                            val b64 = ByteString.of(*respJson.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            val b64 = ByteString.of(*"{}".encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+                secretStore = dev.antigravity.shared.platform.InMemorySecretStore(),
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$liveUuid",
+                sessionCookie = "SAPISID=test-sapisid; __Secure-1PSID=test-sid",
+                relayApiKey = "test-relay-api-key",
+                startSummaryStream = false,
+            )
+
+            // Seed cached summary referencing stale rotated `oldUuid` for the same host family
+            coordinator.conversationSyncStore.upsertSummary(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Rotated host conversation",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 1,
+                    projectSlug = "sample-svc",
+                    isCloud = false,
+                    originInstanceUuid = oldUuid,
+                    originHostName = "mbp01a2b3c-dark-ray",
+                ),
+            )
+
+            val loaded = coordinator.syncSteps(
+                cascadeId = cid,
+                knownStepCount = 1,
+                isCloud = false,
+                instanceUuidOverride = oldUuid,
+            )
+            assertEquals(1, loaded.size)
+            assertEquals("Loaded from rotated live host", loaded.first().userInput)
+            val targets = mutex.withLock { requestedTargets.toList() }
+            assertTrue(targets.any { it.startsWith("$liveUuid:") }, "Expected live rotated target $liveUuid, got $targets")
+            assertTrue(targets.none { it.startsWith("$oldUuid:") }, "Must NOT route to stale rotated UUID $oldUuid, got $targets")
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testExplicitNoProjectSelectionPreservedAcrossHostScopeSwitches() = runTest {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,

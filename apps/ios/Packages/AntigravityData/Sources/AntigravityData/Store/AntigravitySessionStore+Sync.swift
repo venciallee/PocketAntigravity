@@ -1583,6 +1583,44 @@ extension AntigravitySessionStore {
         return true
     }
 
+    /// Resolves a possibly rotated Cloud Relay instance UUID from cached summaries to the currently
+    /// reachable instance UUID in the same Mac host family (matching KMP `AntigravityCoreCoordinator`).
+    internal func resolveLiveRelayTargetUuid(
+        rawUuid: String?,
+        hintHostName: String?
+    ) -> String? {
+        guard activeHost.channel == .cloudRelay, !availableRelayInstances.isEmpty else {
+            return rawUuid
+        }
+        let trimmedUuid = rawUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedHint = hintHostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedUuid.isEmpty,
+           let exact = availableRelayInstances.first(where: { $0.uuid == trimmedUuid }) {
+            if exact.status.isReachable { return exact.uuid }
+            let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !exactName.isEmpty,
+               let rotated = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable && $0.sameHostFamily(as: exactName)
+               }) {
+                return rotated.uuid
+            }
+            if !trimmedHint.isEmpty,
+               let rotatedByHint = availableRelayInstances.first(where: {
+                   $0.uuid != exact.uuid && $0.status.isReachable && $0.sameHostFamily(as: trimmedHint)
+               }) {
+                return rotatedByHint.uuid
+            }
+            return exact.uuid
+        }
+        if !trimmedHint.isEmpty,
+           let byName = availableRelayInstances.first(where: {
+               $0.status.isReachable && ($0.name == trimmedHint || $0.sameHostFamily(as: trimmedHint))
+           }) {
+            return byName.uuid
+        }
+        return rawUuid
+    }
+
     /// Synchronizes `GetCascadeTrajectorySteps` (local-default Binary Protobuf + targeted JSON repair + runtime JSON ceiling learning) for `cascadeId`.
     /// Polls adaptively ONLY while an agent turn is actively streaming (`500ms` LAN / `1.0s` Relay; slowed in Low Power Mode).
     /// When the conversation is idle and the push stream is healthy, stops polling completely (0 idle RPCs) and relies
@@ -1677,9 +1715,17 @@ extension AntigravitySessionStore {
             && initialSummaryIsCloud
             && hasPairedBackend
             && !isActivelyConnectingNow
+        let canReachOnlinePeerViaKmp = kmpEngine != nil
+            && (kmpEngine?.hasActiveBackendClient == true)
+            && activeHost.channel == .cloudRelay
+            && !initialSummaryIsCloud
+            && summaryHostOnline
+            && hasPairedBackend
+            && !isActivelyConnectingNow
         let hasReadyRemoteClient = rpcClient != nil
             || (kmpEngine != nil && isLiveBackendConnected)
             || canReachCloudViaKmp
+            || canReachOnlinePeerViaKmp
         let storeRef = projectionStore
 
         if isBrandNewEmptySession {
@@ -1949,7 +1995,12 @@ extension AntigravitySessionStore {
                     break
                 }
                 let knownCount = summaryMeta?.stepCount ?? 0
-                let originUuid = summaryMeta?.originInstanceUuid
+                let originUuid: String? = summaryIsCloud
+                    ? summaryMeta?.originInstanceUuid
+                    : self.resolveLiveRelayTargetUuid(
+                        rawUuid: summaryMeta?.originInstanceUuid,
+                        hintHostName: summaryMeta?.originHostName
+                    )
                 let isEmptyNewSessionNow = self.locallyCreatedEmptyCascadeIds.contains(cascadeId)
                     && !(self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                 let existingStepsSnapshot = self.stepsByCascadeId[cascadeId] ?? []
@@ -2076,7 +2127,11 @@ extension AntigravitySessionStore {
                     } else if self.lastFailedSendByCascadeId[cascadeId] == nil {
                         self.stepLoadErrorText = nil
                     }
-                    if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
+                    let stillConnectingToBackend = !self.isLiveBackendConnected
+                        && (self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting)
+                    if self.stepSyncGeneration == generation
+                        && self.activeCascadeId == cascadeId
+                        && (!effectiveRemoteSteps.isEmpty || !stillConnectingToBackend) {
                         self.isLoadingSteps = false
                     }
 
