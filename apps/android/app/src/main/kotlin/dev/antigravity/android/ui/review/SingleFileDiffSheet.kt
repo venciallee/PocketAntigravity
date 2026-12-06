@@ -85,7 +85,8 @@ fun SingleFileDiffSheet(
     filePath: String,
     stepIndex: Int? = null,
     onDismiss: () -> Unit,
-    onOpenFullReview: () -> Unit,
+    // `null` when opened from the multi-file review page itself, so the sheet does not offer to go back there.
+    onOpenFullReview: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -562,7 +563,7 @@ fun SingleFileDiffSheet(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                     )
                                 }
-                            } else if (effectiveDiffs.isNotEmpty()) {
+                            } else if (effectiveDiffs.isNotEmpty() && onOpenFullReview != null) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Surface(
                                     onClick = {
@@ -585,7 +586,7 @@ fun SingleFileDiffSheet(
                 }
             }
 
-            if (effectiveDiffs.size > 1) {
+            if (effectiveDiffs.size > 1 && onOpenFullReview != null) {
                 HorizontalDivider(color = colors.subtleDivider)
                 Row(
                     modifier = Modifier

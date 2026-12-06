@@ -206,9 +206,8 @@
       "composeScreen": "TurnDiffReviewScreen",
       "requiredTestTags": [
         "diff-summary-pill",
-        "diff-file-switcher",
-        "diff-file-chip-0",
-        "diff-active-file-bar",
+        "diff-file-header-0",
+        "btn-open-file-0",
         "diff-line-29",
         "diff-tap-line-hint"
       ]

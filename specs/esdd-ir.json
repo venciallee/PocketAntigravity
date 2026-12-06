@@ -215,10 +215,12 @@
       "requiredSelectors": [
         "[data-testid='btn-back-from-diff']",
         "[data-testid='diff-summary-pill']",
+        "[data-testid='diff-file-list']",
+        "[data-testid='diff-file-header-0']",
+        "[data-testid='btn-open-file-0']",
+        "[data-testid='diff-file-header-1']",
         "[data-testid='diff-file-switcher']",
-        "[data-testid='diff-file-chip-0']",
-        "[data-testid='diff-file-chip-1']",
-        "[data-testid='diff-active-file-bar']",
+        "[data-testid='diff-file-row-1']",
         "[data-testid='diff-line-29']",
         "[data-testid='diff-tap-line-hint']"
       ]
@@ -309,7 +311,7 @@
     { "id": "CLAIM-09", "state": "UE09_MODEL_AND_MODE", "description": "Model sheet (no Planning/Fast) renders Orchestrator, Gemini 4 Neon [New] with 4-level Thinking selector (Low/Medium/High/Extra High), Gemini 4 Carbon/Argon/Hydrogen, Claude Opus 5.5, Gemini 3.8 Flash, More models, and 5h/Weekly usage quota bars" },
     { "id": "CLAIM-10", "state": "UE10_STRUCTURED_QUESTION", "description": "Structured /plan interview Question card renders 3-step stepper pills, multi-select checkboxes, Something else write-in, Back/Next buttons, and freeform composer" },
     { "id": "CLAIM-11", "state": "UE11_PLAN_REVIEW", "description": "Implementation Plan review renders paused amber banner, MODIFY/NEW badges, pending comment card, text selection Comment/Copy callout, and Proceed / Send 2 comments bar" },
-    { "id": "CLAIM-12", "state": "UE12_TURN_DIFF_REVIEW", "description": "Changed files view renders minimalist top bar (+128 -14 pill), horizontal changed-file chips, active path strip, full-viewport syntax-highlighted unified diff, and on-demand tap-a-line comment composer (Send to agent)" },
+    { "id": "CLAIM-12", "state": "UE12_TURN_DIFF_REVIEW", "description": "Changed files view renders minimalist top bar (4 files +128 -14 pill that opens the Go-to-file list), every changed file in one continuous syntax-highlighted unified diff under sticky file headers with an open-file button, and on-demand tap-a-line comment composer (Send to agent)" },
     { "id": "CLAIM-13", "state": "UE13_LIVE_ACTIVITY_SPEC", "description": "Live Activity & Dynamic Island renders all 7 variants: Compact Running/Waiting/Done, Minimal Ring, Expanded Running/Waiting (Face ID), and Lock Screen Multi-Agent card" }
   ]
 }

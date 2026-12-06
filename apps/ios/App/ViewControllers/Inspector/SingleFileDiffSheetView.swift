@@ -16,6 +16,8 @@ public struct SingleFileDiffSheetView: View {
     @Bindable public var store: AntigravitySessionStore
     public let filePath: String
     public let stepIndex: Int?
+    /// `false` when opened from the multi-file review page itself, so the sheet does not offer to go back there.
+    public let showsReviewAllFiles: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var displayMode: DisplayMode = .diff
@@ -26,10 +28,16 @@ public struct SingleFileDiffSheetView: View {
     @State private var loadFailure: DiffLoadFailure? = nil
     @State private var didCopy: Bool = false
 
-    public init(store: AntigravitySessionStore, filePath: String, stepIndex: Int? = nil) {
+    public init(
+        store: AntigravitySessionStore,
+        filePath: String,
+        stepIndex: Int? = nil,
+        showsReviewAllFiles: Bool = true
+    ) {
         self.store = store
         self.filePath = filePath
         self.stepIndex = stepIndex
+        self.showsReviewAllFiles = showsReviewAllFiles
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -202,7 +210,7 @@ public struct SingleFileDiffSheetView: View {
 
                 contentBody
 
-                if totalChangedFilesCount > 1 {
+                if showsReviewAllFiles && totalChangedFilesCount > 1 {
                     Divider()
                         .overlay(AntigravityTheme.subtleDivider)
                     openFullReviewFooter
@@ -479,7 +487,7 @@ public struct SingleFileDiffSheetView: View {
                     .background(AntigravityTheme.surfacePill, in: Capsule())
                 }
                 .buttonStyle(.plain)
-            } else if totalChangedFilesCount > 0 {
+            } else if showsReviewAllFiles && totalChangedFilesCount > 0 {
                 Button {
                     store.presentedSheet = nil
                     dismiss()
