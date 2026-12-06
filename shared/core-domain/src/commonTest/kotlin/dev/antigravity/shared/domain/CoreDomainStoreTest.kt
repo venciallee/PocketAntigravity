@@ -8010,6 +8010,277 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testOutboxAutoBackoffExhaustionPersistsFailedSendAcrossRestartAndRestoresDraftSteps() = runTest {
+        withContext(Dispatchers.Default) {
+            val diskBlobs = mutableMapOf<String, String>()
+            val blobStore = object : SyncFileBlobStore {
+                override fun readTextSync(name: String): String? = diskBlobs[name]
+                override fun writeTextSync(name: String, content: String) {
+                    diskBlobs[name] = content
+                }
+                override fun deleteSync(name: String) {
+                    diskBlobs.remove(name)
+                }
+                override fun clearAllSync() {
+                    diskBlobs.clear()
+                }
+            }
+
+            var rejectStartCascade = false
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    rejectStartCascade && (path.endsWith("/StartCascade") || path.endsWith("/SendUserCascadeMessage")) ->
+                        respond(
+                            content = """{"code":"unavailable","message":"host offline"}""",
+                            status = HttpStatusCode.ServiceUnavailable,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val storage1 = FileBackedProjectionStorage(blobStore)
+            val coordinator1 = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage1,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator1.outboxBackoffDelaysMs = listOf(15L, 15L, 15L, 15L)
+            coordinator1.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:18992",
+                csrfToken = "csrf-backoff-fail",
+                hostName = "dev-mac",
+                startSummaryStream = false,
+            )
+
+            // Simulate host becoming unavailable when user sends a prompt on a fresh optimistic local draft
+            rejectStartCascade = true
+            val draftId = coordinator1.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "New Conversation",
+                isCloud = false,
+            )
+            val outcome = coordinator1.sendMessage(
+                cascadeId = draftId,
+                message = "Audit offline retry flow",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                isOptimisticDraft = true,
+            )
+            assertTrue(outcome.queuedInOutbox, "Transient 503 failure must enqueue in outbox for auto-retry")
+
+            // Wait for 4x exponential-backoff retries to exhaust and promote to persisted Send Failed
+            for (i in 0 until 80) {
+                if (coordinator1.chatState.value.lastFailedSendByCascadeId[draftId] != null) break
+                delay(25L)
+            }
+            val failed = coordinator1.chatState.value.lastFailedSendByCascadeId[draftId]
+            assertNotNull(failed, "Outbox must promote to persisted FailedSendRequest after 4 auto-retries")
+            assertEquals(4, failed.attemptCount)
+            assertEquals("Audit offline retry flow", failed.message)
+            assertTrue(failed.errorMessage.isNotBlank())
+            assertTrue(storage1.loadPendingOutbox().isEmpty(), "Exhausted outbox entry must be removed from pending outbox")
+            assertTrue(
+                storage1.loadFailedSends().any { it.cascadeId == draftId },
+                "Failed send must be durably written to disk",
+            )
+            assertEquals(
+                CortexStepStatus.ERROR,
+                coordinator1.syncState.value.summaries.firstOrNull { it.cascadeId == draftId }?.status,
+            )
+            assertFalse(
+                coordinator1.isUnsentLocalNewConversation(draftId),
+                "Failed local draft must remain visible in drawer with red dot",
+            )
+            coordinator1.close()
+
+            // Cold restart with fresh RAM & same disk blob store
+            val storage2 = FileBackedProjectionStorage(blobStore)
+            val coordinator2 = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage2,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coordinator2.hydrateOfflineCache()
+
+            val restoredFailed = coordinator2.chatState.value.lastFailedSendByCascadeId[draftId]
+            assertNotNull(restoredFailed, "Persisted FailedSendRequest must survive cold restart")
+            assertEquals("Audit offline retry flow", restoredFailed.message)
+            assertEquals(4, restoredFailed.attemptCount)
+
+            val restoredSteps = coordinator2.chatState.value.stepsByCascadeId[draftId].orEmpty()
+            assertTrue(
+                restoredSteps.any { it.type == CortexStepType.USER_INPUT && it.userInput == "Audit offline retry flow" },
+                "User bubble for failed local draft must hydrate from disk instead of rendering blank screen",
+            )
+
+            // Calling syncSteps for a local cas-* draft must return cached steps rather than emptyList()
+            val syncedDraftSteps = coordinator2.chatStore.syncSteps(client = null, cascadeId = draftId)
+            assertTrue(
+                syncedDraftSteps.any { it.userInput == "Audit offline retry flow" },
+                "syncSteps on cas-* draft must load persisted steps from disk",
+            )
+
+            // Switching away and returning must keep failed send state & restore stepLoadErrorText
+            coordinator2.chatStore.setActiveCascade("other-conv")
+            coordinator2.chatStore.setActiveCascade(draftId)
+            assertNotNull(coordinator2.chatState.value.lastFailedSendByCascadeId[draftId])
+            assertTrue(!coordinator2.chatState.value.stepLoadErrorText.isNullOrBlank())
+
+            // Dismissing/deleting failed send clears red dot, disk record, and orphan local draft
+            val removedDraft = coordinator2.dismissFailedSend(draftId)
+            assertTrue(removedDraft)
+            assertNull(coordinator2.chatState.value.lastFailedSendByCascadeId[draftId])
+            assertTrue(storage2.loadFailedSends().isEmpty())
+            assertFalse(coordinator2.syncState.value.summaries.any { it.cascadeId == draftId })
+            coordinator2.close()
+        }
+    }
+
+    @Test
+    fun testOutboxAutoBackoffRecoversMidRetryAndMigratesDraft() = runTest {
+        withContext(Dispatchers.Default) {
+            val serverId = "srv-recovered-42"
+            val attemptMutex = Mutex()
+            var startAttempts = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/StartCascade") -> {
+                        val attempt = attemptMutex.withLock {
+                            startAttempts += 1
+                            startAttempts
+                        }
+                        if (attempt <= 2) {
+                            respond(
+                                content = """{"code":"unavailable","message":"temporary network blip"}""",
+                                status = HttpStatusCode.ServiceUnavailable,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond(
+                                content = """{"cascadeId":"$serverId"}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    path.endsWith("/SendUserCascadeMessage") ->
+                        respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.outboxBackoffDelaysMs = listOf(15L, 15L, 15L, 15L)
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:18993",
+                csrfToken = "csrf-backoff-recover",
+                hostName = "dev-mac",
+                startSummaryStream = false,
+            )
+
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/sample-svc",
+                projectSlug = "sample-svc",
+                title = "New Conversation",
+                isCloud = false,
+            )
+            val outcome = coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "Recover during retry",
+                workspaceUri = "file:///Users/dev/sample-svc",
+                isOptimisticDraft = true,
+            )
+            assertTrue(outcome.queuedInOutbox)
+
+            for (i in 0 until 80) {
+                if (coordinator.chatState.value.lastMigratedCascadeIds[draftId] == serverId) break
+                delay(25L)
+            }
+            assertEquals(serverId, coordinator.chatState.value.lastMigratedCascadeIds[draftId])
+            assertEquals(serverId, coordinator.chatState.value.activeCascadeId)
+            assertTrue(coordinator.chatState.value.lastFailedSendByCascadeId.isEmpty())
+            assertTrue(coordinator.chatState.value.retryingOutboxByCascadeId.isEmpty())
+            assertTrue(storage.loadPendingOutbox().isEmpty())
+            assertEquals(
+                false,
+                coordinator.chatState.value.stepsByCascadeId[serverId]?.firstOrNull()?.isQueuedInOutbox,
+            )
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testStaleOutboxEntryPromotedToFailedOnColdStartHydration() = runTest {
+        withContext(Dispatchers.Default) {
+            val nowMs = 1_750_000_000_000L
+            val staleCid = "cas-stale-outbox-1"
+            val storage = InMemoryProjectionStorage()
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-stale-1",
+                    cascadeId = staleCid,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "Old offline prompt from hours ago",
+                    stepIndex = 0,
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    isOptimisticDraft = true,
+                    createdAtEpochMs = nowMs - OutboxRetryPolicy.STALE_OUTBOX_TTL_MS - 60_000L,
+                    retryCount = 1,
+                ),
+            )
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coordinator.hydratePersistedDeliveryState(nowMs = nowMs)
+
+            assertTrue(storage.loadPendingOutbox().isEmpty(), "Stale outbox entry must not remain queued for silent replay")
+            val failed = coordinator.chatState.value.lastFailedSendByCascadeId[staleCid]
+            assertNotNull(failed, "Stale outbox entry must be promoted to explicit failed send on cold restart")
+            assertEquals("Old offline prompt from hours ago", failed.message)
+            assertTrue(storage.loadFailedSends().any { it.cascadeId == staleCid })
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testApprovalFailureRollsBackWaitingStepAndPreservesErrorBanner() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cas-approval-rollback"

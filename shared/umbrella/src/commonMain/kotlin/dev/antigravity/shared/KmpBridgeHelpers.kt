@@ -418,6 +418,8 @@ public object KmpBridgeHelpers {
         ComposerAttachmentChip.Kind.entries.firstOrNull { it.name.equals(rawName, ignoreCase = true) }
             ?: ComposerAttachmentChip.Kind.FILE_MENTION
 
+    public fun attachmentKindName(kind: ComposerAttachmentChip.Kind): String = kind.name
+
     public fun errorKindTag(throwable: Throwable): String = when (throwable) {
         is AntigravityRpcError.Unauthorized -> "unauthorized"
         is AntigravityRpcError.InvalidEndpoint -> "invalidEndpoint"

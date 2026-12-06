@@ -955,7 +955,18 @@ public struct CascadeChatViewController: View {
                     store.isAutoScrollPinnedToBottom = true
                 }
 
-                if !allDisplayItems.isEmpty, let errText = store.stepLoadErrorText {
+                let hasInlineFailedBubble: Bool = {
+                    guard let failed = store.activeFailedSend else { return false }
+                    let trimmedFailed = failed.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return store.activeSteps.contains { step in
+                        step.type == .userInput && (
+                            step.stepIndex == failed.stepIndex
+                                || (!trimmedFailed.isEmpty
+                                    && step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedFailed)
+                        )
+                    }
+                }()
+                if !allDisplayItems.isEmpty, !hasInlineFailedBubble, let errText = store.stepLoadErrorText {
                     HStack(alignment: .center, spacing: 8) {
                         Circle()
                             .fill(AntigravityTheme.statusError)
@@ -1336,6 +1347,89 @@ public struct CascadeChatViewController: View {
             } else {
                 EmptyView()
             }
+        } else if let failed = store.activeFailedSend {
+            let trimmedReason = failed.errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let retrySuffix = failed.attemptCount > 0
+                ? lang.t(" (retried \(failed.attemptCount)×)", "（已重试 \(failed.attemptCount) 次）")
+                : ""
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .fill(AntigravityTheme.statusError)
+                            .frame(width: 20, height: 20)
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    Text(lang.t("Message failed to send\(retrySuffix)", "消息发送失败\(retrySuffix)"))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                }
+                if !failed.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(failed.message)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(4)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AntigravityTheme.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if !trimmedReason.isEmpty {
+                    Text(trimmedReason)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AntigravityTheme.statusError)
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        store.retryLastFailedSend(for: failed.cascadeId)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(lang.t("Retry Send", "重试发送"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(Capsule().fill(AntigravityTheme.statusError))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-empty-failed-retry")
+
+                    Button {
+                        store.dismissFailedSend(for: failed.cascadeId)
+                    } label: {
+                        Text(lang.t("Delete", "删除"))
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-empty-failed-dismiss")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AntigravityTheme.surfaceErrorCardTint)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(AntigravityTheme.borderErrorCard, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.top, 12)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-empty-failed-send-card")
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)

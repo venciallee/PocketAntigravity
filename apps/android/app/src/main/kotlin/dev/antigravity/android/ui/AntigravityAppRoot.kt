@@ -435,16 +435,21 @@ fun AntigravityAppRoot(
         }
     }
 
-    LaunchedEffect(chatState.activeCascadeId, currentRoute) {
+    LaunchedEffect(chatState.activeCascadeId, chatState.lastMigratedCascadeIds, currentRoute) {
         val route = currentRoute
-        val activeCid = chatState.activeCascadeId
-        if (!coordinator.isVerificationMode &&
-            route is AppRoute.CascadeChat &&
-            activeCid.isNotBlank() &&
-            activeCid != route.cascadeId &&
-            !chatState.stepsByCascadeId.containsKey(route.cascadeId)
-        ) {
-            currentRoute = AppRoute.CascadeChat(activeCid)
+        if (!coordinator.isVerificationMode && route is AppRoute.CascadeChat) {
+            val migratedTarget = chatState.lastMigratedCascadeIds[route.cascadeId]
+            if (!migratedTarget.isNullOrBlank() && migratedTarget != route.cascadeId) {
+                currentRoute = AppRoute.CascadeChat(migratedTarget)
+                return@LaunchedEffect
+            }
+            val activeCid = chatState.activeCascadeId
+            if (activeCid.isNotBlank() &&
+                activeCid != route.cascadeId &&
+                !chatState.stepsByCascadeId.containsKey(route.cascadeId)
+            ) {
+                currentRoute = AppRoute.CascadeChat(activeCid)
+            }
         }
     }
 

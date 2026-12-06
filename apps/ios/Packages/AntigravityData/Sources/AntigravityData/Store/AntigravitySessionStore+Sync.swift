@@ -1889,15 +1889,31 @@ extension AntigravitySessionStore {
 
         let keepApprovalFailure = (stepLoadErrorText?.hasPrefix("Approval failed:") == true)
             && (stepsByCascadeId[cascadeId]?.contains(where: \.isWaitingForUser) == true)
-        if lastFailedSendByCascadeId[cascadeId] == nil && !keepApprovalFailure {
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else if !keepApprovalFailure {
             stepLoadErrorText = nil
         }
 
-        // Local optimistic IDs (`cas-<8hex>`) have not been materialized on the server via `StartCascade` yet.
-        // Never show a stuck "Loading conversation history..." spinner or `not_found` error on them.
-        if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
+        // Local optimistic IDs (`cas-<8hex>` / `cascade-new-*`) have not been materialized on the server
+        // via `StartCascade` yet. Still load any disk-persisted steps (e.g. failed or queued offline messages)
+        // so returning to the chat never renders a blank screen.
+        if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
+            || cascadeId.hasPrefix("cascade-new-") {
             isLoadingSteps = false
             isSyncingLatestSteps = false
+            if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                let storeRef = projectionStore
+                Task { [weak self] in
+                    let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                    guard !cached.isEmpty, let self else { return }
+                    if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                        self.stepsByCascadeId[cascadeId] = cached
+                        self.harvestEmbedResources(from: cached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: cached, persist: false)
+                    }
+                }
+            }
             return
         }
 

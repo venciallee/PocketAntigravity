@@ -219,4 +219,79 @@ final class KmpUserDefaultsPreferencesAdapter: NSObject, AntigravityShared.KeyVa
         }
     }
 }
+
+/// Bridges atomic UTF-8 file persistence in Application Support (`AntigravityProjections/kmp_storage`)
+/// into KMP `SyncFileBlobStore` so KMP's Durable Outbox (`kmp_pending_outbox.json`), failed-send
+/// records (`kmp_failed_sends.json`), and local draft steps survive iOS background kills and restarts.
+final class KmpDiskFileBlobStore: NSObject, AntigravityShared.SyncFileBlobStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let directory: URL
+    private var didEnsureDirectory = false
+
+    override init() {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        self.directory = base
+            .appendingPathComponent("AntigravityProjections", isDirectory: true)
+            .appendingPathComponent("kmp_storage", isDirectory: true)
+        super.init()
+    }
+
+    private func ensureDirectoryLocked() {
+        guard !didEnsureDirectory else { return }
+        didEnsureDirectory = true
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var mutableDir = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableDir.setResourceValues(values)
+    }
+
+    private func fileURL(for name: String) -> URL {
+        let safe = name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return directory.appendingPathComponent(safe.isEmpty ? "unnamed.json" : safe)
+    }
+
+    func readTextSync(name: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = fileURL(for: name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func writeTextSync(name: String, content: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        ensureDirectoryLocked()
+        let url = fileURL(for: name)
+        if let data = content.data(using: .utf8) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func deleteSync(name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = fileURL(for: name)
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func clearAllSync() {
+        lock.lock()
+        defer { lock.unlock() }
+        let fm = FileManager.default
+        if let contents = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for url in contents {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+}
 #endif
