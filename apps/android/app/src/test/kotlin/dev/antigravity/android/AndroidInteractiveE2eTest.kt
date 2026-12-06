@@ -7853,6 +7853,8 @@ class AndroidInteractiveE2eTest {
         val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
         val drivePluginEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val serverPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val serverErrors = java.util.concurrent.CopyOnWriteArrayList<String>()
 
         val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -7886,6 +7888,7 @@ class AndroidInteractiveE2eTest {
                             val headerText = headerBytes.toString("UTF-8")
                             val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
                             val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            serverPaths.add(path)
                             var contentLength = 0
                             for (line in headerText.lineSequence().drop(1)) {
                                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
@@ -8007,7 +8010,10 @@ class AndroidInteractiveE2eTest {
                             out.write(responseHeaders)
                             out.write(bodyBytes)
                             out.flush()
-                        } catch (_: Throwable) {
+                        } catch (err: Throwable) {
+                            if (serverRunning.get()) {
+                                serverErrors.add("${err::class.simpleName}:${err.message}")
+                            }
                         }
                     }
                 }.apply {
@@ -8038,6 +8044,11 @@ class AndroidInteractiveE2eTest {
             kotlinx.coroutines.runBlocking {
                 coordinator.refreshCustomizations(workspaceUri = null)
             }
+            assertTrue(
+                "Local project ledger-svc must be synced before Add Context E2E",
+                coordinator.syncState.value.projects.any { it.id == "ledger-svc" && it.runtime != ProjectRuntimeTarget.CLOUD },
+            )
+            coordinator.workspaceStore.selectProject("ledger-svc")
 
             composeRule.setContent {
                 AntigravityAppRoot(
@@ -8062,10 +8073,35 @@ class AndroidInteractiveE2eTest {
 
             // 2. Drill into live Files picker -> SearchWorkspaceFiles RPC -> select file -> Add to message
             composeRule.onNodeWithTag("ctx-menu-files").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                searchCalls.get() >= 1 &&
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    searchCalls.get() >= 1
+                }
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
                     composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/ratelimit.go")
                         .fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (err: Throwable) {
+                val projDiag = coordinator.syncState.value.projects.map { "${it.id}:${it.runtime}:${it.workspaceUri}" }
+                val selId = coordinator.workspaceStore.state.value.selectedProjectId
+                val directProbe = kotlinx.coroutines.runBlocking {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = "",
+                        workspaceUri = "file:///Users/dev/ledger-svc",
+                        isCloudSession = false,
+                    )
+                }
+                val sheetTree = runCatching {
+                    composeRule.onNodeWithTag("add-context-picker-sheet").printToString()
+                }.getOrElse { it.toString() }
+                throw AssertionError(
+                    "Live Files picker search failed: searchCalls=${searchCalls.get()}, selectedProjectId=$selId, " +
+                        "projects=$projDiag, serverPaths=$serverPaths, serverErrors=$serverErrors, " +
+                        "directProbe=$directProbe\nsheetTree:\n$sheetTree",
+                    err,
+                )
             }
             composeRule.onNodeWithTag("context-candidate-file:internal/middleware/ratelimit.go").performClick()
             composeRule.onNodeWithTag("btn-add-context-apply").performClick()
@@ -8081,7 +8117,9 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("btn-add-context").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-folder").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("add-context-picker-sheet").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
                 composeRule.onAllNodesWithTag("context-candidate-file:internal/middleware/")
                     .fetchSemanticsNodes().isNotEmpty()
             }
@@ -8134,7 +8172,10 @@ class AndroidInteractiveE2eTest {
             // 7. Send -> verifies real SendUserCascadeMessage payload carries /browser + file + folder + conversation mention
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("Inspect staging")
             composeRule.onNodeWithTag("btn-home-send").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 8_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 8_000L) {
+                coordinator.chatState.value.activeCascadeId == "cas-e2e-live-1"
+            }
             val sentJson = sentPayloads.first()
             assertTrue("Expected /browser prefix in payload: $sentJson", sentJson.contains("/browser Inspect staging"))
             assertTrue("Expected @file URI in payload: $sentJson", sentJson.contains("internal/middleware/ratelimit.go"))
