@@ -2645,13 +2645,14 @@ private fun CascadeStepItemView(
             BrowserActivityStepCard(step = step)
         }
 
-        // 5c. Standalone Code Action File Card -> lightweight single-file diff sheet
+        // 5c. Standalone Code Action compact row -> lightweight single-file diff sheet
         step.type == CortexStepType.CODE_ACTION && step.codeAction != null -> {
             val ca = requireNotNull(step.codeAction)
             val colors = LocalAntigravityColors.current
-            Surface(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         val lower = ca.targetFileUri.lowercase()
                         if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
@@ -2660,75 +2661,74 @@ private fun CascadeStepItemView(
                             onOpenFileDiff(ca.targetFileUri, step.stepIndex)
                         }
                     }
+                    .padding(vertical = 5.dp, horizontal = 2.dp)
                     .testTag("step-code-action-${step.stepIndex}"),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.cardBorder),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
-                        contentDescription = null,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(16.dp),
+                Icon(
+                    imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                    modifier = Modifier.size(14.dp),
+                )
+                if (ca.hasResolvedFilePath) {
+                    Text(
+                        text = tr("Edited", "已编辑"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
                     )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = ca.fileName,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (ca.description.isNotBlank()) {
+                    Text(
+                        text = ca.fileName,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Text(
+                        text = tr("Edited file", "已编辑文件"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (ca.additions > 0 || ca.deletions > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (ca.additions > 0) {
                             Text(
-                                text = ca.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "+${ca.additions}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = colors.statusDone,
+                            )
+                        }
+                        if (ca.deletions > 0) {
+                            Text(
+                                text = "-${ca.deletions}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = colors.statusError,
                             )
                         }
                     }
-                    if (ca.additions > 0 || ca.deletions > 0) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (ca.additions > 0) {
-                                Text(
-                                    text = "+${ca.additions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = colors.statusDone,
-                                )
-                            }
-                            if (ca.deletions > 0) {
-                                Text(
-                                    text = "-${ca.deletions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = colors.statusError,
-                                )
-                            }
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.inkMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
 
@@ -3056,9 +3056,13 @@ private fun EvidenceGroupCompactRow(
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
-                                        text = ca.fileName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkReading,
+                                        text = if (ca.hasResolvedFilePath) ca.fileName else tr("Edited file", "已编辑文件"),
+                                        style = if (ca.hasResolvedFilePath) {
+                                            MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                                        } else {
+                                            MaterialTheme.typography.labelSmall
+                                        },
+                                        color = if (ca.hasResolvedFilePath) colors.inkReading else colors.inkSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),

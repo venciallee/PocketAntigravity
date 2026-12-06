@@ -838,6 +838,7 @@ public enum ProtobufStepCodec {
         var swarmBoardPayload: SwarmBoardPayload?
         var mcpToolCallPayload: McpToolCallPayload?
         var unknownPayloadSummary: String? = nil
+        var deferredCodeActionData: Data? = nil
 
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -861,40 +862,15 @@ public enum ProtobufStepCodec {
                 }
             case (10, 2), (23, 2), (98, 2): // code_action (10), write_to_file (23), file_change (98)
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let uri = nonEmpty(extractStringField(nested, targetField: 1))
-                        ?? nonEmpty(extractNestedStringField(nested, outerField: 1, innerField: 1))
-                        ?? "workspace/file"
-                    let desc = nonEmpty(extractStringField(nested, targetField: 4))
-                        ?? nonEmpty(extractStringField(nested, targetField: 2))
-                        ?? "Modified file"
-                    let lowerUri = uri.lowercased()
-                    let isArtifact = lowerUri.contains("/.gemini/") || lowerUri.contains("/brain/")
-                    var capturedContent: String? = nil
-                    if ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri) || isArtifact {
-                        // Look for written content in common code_action / write_to_file / create_file fields (capped at 512 KB)
-                        let candidates: [String?] = [
-                            extractStringField(nested, targetField: 2),
-                            extractStringField(nested, targetField: 3),
-                            extractNestedStringField(nested, outerField: 1, innerField: 2),
-                            extractNestedStringField(nested, outerField: 1, innerField: 3),
-                            extractNestedStringField(nested, outerField: 2, innerField: 2)
-                        ]
-                        for cand in candidates {
-                            if let c = cand, c.utf8.count <= 524_288, Self.looksLikeArtifactDocument(c, forURI: uri) {
-                                capturedContent = c
-                                break
-                            }
-                        }
+                    if let parsed = decodeCodeActionSubmessage(
+                        nested,
+                        allowEmptyUri: fieldNumber == 10 || stepType == .codeAction
+                    ) {
+                        codeActionPayload = parsed
+                        if stepType == .unspecified { stepType = .codeAction }
+                    } else {
+                        deferredCodeActionData = nested
                     }
-                    codeActionPayload = CodeActionPayload(
-                        targetFileUri: uri,
-                        description: desc,
-                        additions: 0,
-                        deletions: 0,
-                        isArtifactFile: isArtifact,
-                        fileContent: capturedContent
-                    )
-                    if stepType == .unspecified { stepType = .codeAction }
                 }
             case (13, 2), (34, 2), (42, 2), (85, 2): // grep_search (13), find (34), search_web (42), code_search (85)
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
@@ -1095,6 +1071,18 @@ public enum ProtobufStepCodec {
             }
         }
 
+        if stepType == .codeAction && codeActionPayload == nil {
+            if let deferred = deferredCodeActionData {
+                codeActionPayload = decodeCodeActionSubmessage(deferred, allowEmptyUri: true)
+            } else {
+                codeActionPayload = CodeActionPayload(
+                    targetFileUri: "",
+                    description: "",
+                    additions: 0,
+                    deletions: 0
+                )
+            }
+        }
         // Legacy mock_language_server compatibility: rawType 17 with no error payload stays .generateImage
         if rawType == 17 && errorMessagePayload == nil && plannerPayload == nil {
             stepType = .generateImage
@@ -1803,6 +1791,169 @@ public enum ProtobufStepCodec {
             }
         }
         return controlCount == 0
+    }
+
+    private static func decodeCodeActionSubmessage(
+        _ nested: Data,
+        allowEmptyUri: Bool
+    ) -> CodeActionPayload? {
+        let directUri: String? = {
+            if let f1 = nonEmpty(extractStringField(nested, targetField: 1, allowNewlines: false)),
+               looksLikeCodeActionFilePath(f1) {
+                return f1.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let f11 = nonEmpty(extractNestedStringField(nested, outerField: 1, innerField: 1, allowNewlines: false)),
+               looksLikeCodeActionFilePath(f11) {
+                return f11.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return nil
+        }()
+        let uri = directUri ?? extractDeepFileUriFromSubmessage(nested, maxDepth: 5)
+        if uri == nil && !allowEmptyUri { return nil }
+
+        let descCandidates: [String?] = [
+            extractStringField(nested, targetField: 4, allowNewlines: false),
+            extractStringField(nested, targetField: 2, allowNewlines: false)
+        ]
+        let desc = descCandidates.compactMap { cand -> String? in
+            guard let trimmed = nonEmpty(cand)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+            guard isHumanReadableText(trimmed),
+                  !looksLikeCodeActionFilePath(trimmed),
+                  !trimmed.contains("@@ -") else { return nil }
+            return trimmed
+        }.first ?? ""
+
+        let resolvedUri = uri ?? ""
+        let lowerUri = resolvedUri.lowercased()
+        let isArtifact = !resolvedUri.isEmpty && (lowerUri.contains("/.gemini/") || lowerUri.contains("/brain/"))
+
+        let diffLines = extractUnifiedDiffLinesFromSubmessage(nested, maxDepth: 4)
+        let additions = diffLines.filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count
+        let deletions = diffLines.filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count
+
+        var capturedContent: String? = nil
+        if !resolvedUri.isEmpty && (ResolvedEmbedResource.isEmbeddableTextArtifactPath(resolvedUri) || isArtifact) {
+            let candidates: [String?] = [
+                extractStringField(nested, targetField: 2),
+                extractStringField(nested, targetField: 3),
+                extractNestedStringField(nested, outerField: 1, innerField: 2),
+                extractNestedStringField(nested, outerField: 1, innerField: 3),
+                extractNestedStringField(nested, outerField: 2, innerField: 2)
+            ]
+            for cand in candidates {
+                if let c = cand, c.utf8.count <= 524_288, Self.looksLikeArtifactDocument(c, forURI: resolvedUri) {
+                    capturedContent = c
+                    break
+                }
+            }
+        }
+
+        return CodeActionPayload(
+            targetFileUri: resolvedUri,
+            description: desc,
+            additions: additions,
+            deletions: deletions,
+            isArtifactFile: isArtifact,
+            diffPreviewLines: diffLines,
+            fileContent: capturedContent
+        )
+    }
+
+    private static func looksLikeCodeActionFilePath(_ raw: String?) -> Bool {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, trimmed.count <= 1024 else { return false }
+        guard !CodeActionPayload.isPlaceholderUri(trimmed) else { return false }
+        guard !trimmed.contains("\n"), !trimmed.contains("\r") else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:") { return false }
+        if lower.hasPrefix("file://") { return trimmed.count > 8 }
+        if trimmed.hasPrefix("@@") || trimmed.hasPrefix("{") || trimmed.hasPrefix("<") { return false }
+        guard let slashIdx = trimmed.lastIndex(of: "/") else { return false }
+        let lastSeg = String(trimmed[trimmed.index(after: slashIdx)...])
+        guard !lastSeg.isEmpty, !lastSeg.hasPrefix("-") else { return false }
+        if lastSeg.contains(" ") && !lastSeg.contains(".") { return false }
+        if trimmed.hasPrefix("/") {
+            let slashCount = trimmed.filter { $0 == "/" }.count
+            return !trimmed.contains("  ") && (lastSeg.contains(".") || slashCount >= 2)
+        }
+        return lastSeg.contains(".") && !trimmed.contains(": ") && !trimmed.contains("  ")
+    }
+
+    private static func extractDeepFileUriFromSubmessage(_ data: Data, maxDepth: Int = 5) -> String? {
+        var fallbackPath: String? = nil
+
+        func walk(_ bytes: Data, depth: Int) -> String? {
+            guard !bytes.isEmpty, bytes.count <= 262_144, depth >= 0 else { return nil }
+            var offset = 0
+            var visited = 0
+            while offset < bytes.count && visited < 64 {
+                visited += 1
+                guard let tag = readVarint(from: bytes, offset: &offset) else { break }
+                let fieldNumber = Int(tag >> 3)
+                let wireType = Int(tag & 0x07)
+                guard fieldNumber > 0 && fieldNumber <= 536_870_911 else { break }
+                if wireType == 2 {
+                    guard let slice = readLengthDelimited(from: bytes, offset: &offset) else { break }
+                    if slice.isEmpty { continue }
+                    if slice.count <= 1024,
+                       let candidate = decodeValidatedUtf8String(slice, allowNewlines: false),
+                       looksLikeCodeActionFilePath(candidate) {
+                        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.lowercased().hasPrefix("file://") {
+                            return trimmed
+                        }
+                        if fallbackPath == nil {
+                            fallbackPath = trimmed
+                        }
+                        continue
+                    }
+                    if depth > 0 && slice.count <= 262_144,
+                       let nestedHit = walk(slice, depth: depth - 1) {
+                        return nestedHit
+                    }
+                } else {
+                    skipField(wireType: wireType, data: bytes, offset: &offset)
+                }
+            }
+            return nil
+        }
+
+        return walk(data, depth: maxDepth) ?? fallbackPath
+    }
+
+    private static func extractUnifiedDiffLinesFromSubmessage(_ data: Data, maxDepth: Int = 4) -> [String] {
+        func walk(_ bytes: Data, depth: Int) -> [String]? {
+            guard !bytes.isEmpty, bytes.count <= 262_144, depth >= 0 else { return nil }
+            var offset = 0
+            var visited = 0
+            while offset < bytes.count && visited < 64 {
+                visited += 1
+                guard let tag = readVarint(from: bytes, offset: &offset) else { break }
+                let fieldNumber = Int(tag >> 3)
+                let wireType = Int(tag & 0x07)
+                guard fieldNumber > 0 && fieldNumber <= 536_870_911 else { break }
+                if wireType == 2 {
+                    guard let slice = readLengthDelimited(from: bytes, offset: &offset) else { break }
+                    if slice.isEmpty || slice.count > 262_144 { continue }
+                    if let text = decodeValidatedUtf8String(slice, allowNewlines: true),
+                       text.contains("\n"),
+                       (text.contains("@@ -") || (text.hasPrefix("--- ") && text.contains("\n+++ "))) {
+                        let lines = Array(text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").prefix(1200))
+                        if lines.contains(where: { $0.hasPrefix("+") && !$0.hasPrefix("+++") }) ||
+                            lines.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("---") }) {
+                            return lines
+                        }
+                    }
+                    if depth > 0, let nested = walk(slice, depth: depth - 1) {
+                        return nested
+                    }
+                } else {
+                    skipField(wireType: wireType, data: bytes, offset: &offset)
+                }
+            }
+            return nil
+        }
+        return walk(data, depth: maxDepth) ?? []
     }
 
     private static func looksLikeArtifactDocument(_ content: String, forURI uri: String) -> Bool {
