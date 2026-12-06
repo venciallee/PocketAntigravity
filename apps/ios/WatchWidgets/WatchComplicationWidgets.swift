@@ -255,9 +255,7 @@ private struct StatusComplicationView: View {
             let count = entry.runningSessions.count
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Circle()
-                        .fill(Self.periwinkle)
-                        .frame(width: 7, height: 7)
+                    AntigravityBrandMonochromeMark(tint: Self.periwinkle, size: 11)
                     Text(count == 1 ? t("1 RUNNING", "进行中 1") : t("\(count) RUNNING", "进行中 \(count)"))
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(Self.periwinkle)
@@ -276,9 +274,7 @@ private struct StatusComplicationView: View {
             let hostName = entry.snapshot?.activeDeviceName ?? "Pocket AGY"
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Circle()
-                        .fill(Self.emerald)
-                        .frame(width: 7, height: 7)
+                    AntigravityBrandMonochromeMark(tint: Self.emerald, size: 11)
                     Text("AGENTS")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(Self.emerald)
@@ -323,9 +319,7 @@ private struct StatusComplicationView: View {
                         .foregroundStyle(Self.periwinkle)
                 }
             } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Self.emerald)
+                AntigravityBrandMonochromeMark(tint: Self.emerald, size: 22)
             }
         }
         .widgetAccentable()
