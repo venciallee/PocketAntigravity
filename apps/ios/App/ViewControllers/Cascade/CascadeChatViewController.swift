@@ -1281,7 +1281,7 @@ public struct CascadeChatViewController: View {
         } else if isShowingHistoryLoadPill {
             if store.isCascadeStreaming {
                 AntigravityWorkingIndicatorView(
-                    title: lang.t("Working", "处理中"),
+                    title: lang.t("Working…", "处理中…"),
                     isAnimated: shouldAnimateLive
                 )
                 .padding(.horizontal, 4)

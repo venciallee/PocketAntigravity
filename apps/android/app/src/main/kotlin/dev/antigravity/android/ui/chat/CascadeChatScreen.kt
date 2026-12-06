@@ -1561,7 +1561,7 @@ fun CascadeChatScreen(
                             contentAlignment = Alignment.TopStart,
                         ) {
                             AntigravityWorkingIndicator(
-                                text = tr("Working", "处理中"),
+                                text = tr("Working…", "处理中…"),
                                 animated = !coordinator.isVerificationMode,
                                 modifier = Modifier
                                     .padding(horizontal = 4.dp, vertical = 6.dp)
