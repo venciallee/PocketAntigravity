@@ -7481,6 +7481,7 @@ class AndroidInteractiveE2eTest {
                         onOpenSideQuestion = {},
                         onOpenSwarmBoard = {},
                         onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
                     )
                 }
             }

@@ -1527,20 +1527,22 @@ fun CascadeChatScreen(
                     )
                 }
 
-                if (isComposerTakenOverByApproval && waitingForDock != null && dockInteraction != null) {
+                if (isComposerTakenOverByApproval) {
+                    val takeoverStep = waitingForDock!!
+                    val takeoverInteraction = dockInteraction!!
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         GenericFallbackInteractionCard(
-                            step = waitingForDock,
-                            requested = dockInteraction,
+                            step = takeoverStep,
+                            requested = takeoverInteraction,
                             onResolve = { decision ->
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
                                 dispatchWaitingInteractionDecision(
-                                    step = waitingForDock,
+                                    step = takeoverStep,
                                     decision = decision,
                                 )
                             },
@@ -1548,7 +1550,7 @@ fun CascadeChatScreen(
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
                                 dispatchWaitingInteractionDecision(
-                                    step = waitingForDock,
+                                    step = takeoverStep,
                                     decision = InteractionDecision.Reject,
                                     denialFeedback = feedback,
                                 )
