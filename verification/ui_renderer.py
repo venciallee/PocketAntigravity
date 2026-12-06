@@ -1672,97 +1672,102 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
     if state_id == "UE12_TURN_DIFF_REVIEW":
         body = f"""
         <div style="padding:56px 0 0 0; display:flex; flex-direction:column; height:100%;">
-          <!-- Top Bar -->
-          <div style="padding:0 16px; display:flex; align-items:center; justify-content:space-between;">
-            <div style="display:flex; align-items:center; gap:9px;">
-              <span style="color:#8EB4FF; display:flex;">{ICONS['chev_left']}</span>
-              <div>
-                <div style="font-size:16px; font-weight:700; color:#F5F7FA;">Review changes</div>
-                <div style="font-size:12px; color:#7D818D;">Add rate limiter to /transfers</div>
+          <!-- Minimal Top Bar -->
+          <div style="padding:0 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+              <button data-testid="btn-back-from-diff" style="width:44px; height:44px; border-radius:22px; background:#18181B; border:1px solid rgba(255,255,255,0.08); color:#F5F7FA; display:flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;">{ICONS['chev_left']}</button>
+              <div style="min-width:0;">
+                <div style="font-size:16.5px; font-weight:700; color:#F5F7FA;">Changed files</div>
+                <div style="font-size:12px; color:#8E929B; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Add rate limiter to /transfers</div>
               </div>
             </div>
-            <div style="display:flex; align-items:center; gap:10px;">
-              <button data-testid="btn-accept-all-diffs" style="height:36px; padding:0 14px; border-radius:18px; background:#1D1F27; color:#F5F7FA; font-size:13.5px; font-weight:600; cursor:pointer;">Accept all</button>
-              <span style="color:#D5D8E2; display:flex;">{ICONS['sliders']}</span>
+            <div data-testid="diff-summary-pill" class="mono" style="padding:6px 11px; border-radius:100px; background:#18181B; border:1px solid rgba(255,255,255,0.08); font-size:12.5px; font-weight:600; display:flex; gap:5px; flex-shrink:0;">
+              <span style="color:#6FD8A6;">+128</span><span style="color:#F07167;">-14</span>
             </div>
           </div>
 
-          <!-- Turn Pills -->
-          <div style="padding:12px 16px 0 16px; display:flex; align-items:center; gap:8px;">
-            <button style="height:34px; padding:0 13px; border-radius:17px; background:#17181E; color:#B5B9C6; font-size:13px; font-weight:500;">Turn 1</button>
-            <button style="height:34px; padding:0 13px; border-radius:17px; background:#17181E; color:#B5B9C6; font-size:13px; font-weight:500;">Turn 2</button>
-            <button data-testid="turn-pill-3-latest" style="height:34px; padding:0 14px; border-radius:17px; background:#FFFFFF; color:#0A0E17; font-size:13px; font-weight:700;">Turn 3 · latest</button>
-            <button style="height:34px; padding:0 13px; border-radius:17px; background:#17181E; color:#B5B9C6; font-size:13px; font-weight:500;">All</button>
+          <!-- Horizontal Changed-File Pill Strip -->
+          <div data-testid="diff-file-switcher" style="padding:10px 14px 8px 14px; display:flex; align-items:center; gap:8px; overflow-x:auto;">
+            <button data-testid="diff-file-chip-0" style="min-height:44px; padding:0 12px; border-radius:12px; background:#141416; border:1.2px solid rgba(141,184,255,0.68); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
+              <span class="mono" style="font-size:12.5px; font-weight:600; color:#F5F7FA;">ratelimit.go</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+96</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-4</span>
+            </button>
+            <button data-testid="diff-file-chip-1" style="min-height:44px; padding:0 12px; border-radius:12px; background:#18181B; border:1px solid rgba(255,255,255,0.08); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
+              <span class="mono" style="font-size:12.5px; font-weight:500; color:#8E929B;">transfers.go</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+18</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-6</span>
+            </button>
+            <button data-testid="diff-file-chip-2" style="min-height:44px; padding:0 12px; border-radius:12px; background:#18181B; border:1px solid rgba(255,255,255,0.08); display:inline-flex; align-items:center; gap:6px; cursor:pointer; flex-shrink:0;">
+              <span class="mono" style="font-size:12.5px; font-weight:500; color:#8E929B;">ratelimit_test.go</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#6FD8A6;">+10</span>
+              <span class="mono" style="font-size:11.5px; font-weight:600; color:#F07167;">-2</span>
+            </button>
           </div>
 
-          <!-- File Pager Card -->
-          <div data-testid="file-pager-card" style="margin:12px 16px 0 16px; height:54px; border-radius:16px; background:#141519; border:1px solid rgba(255,255,255,0.06); padding:0 14px; display:flex; align-items:center; justify-content:space-between;">
-            <span style="color:#8A8E9B;">{ICONS['chev_right'].replace('M5 3L9 7L5 11', 'M9 3L5 7L9 11')}</span>
-            <div style="text-align:center;">
-              <div class="mono" style="font-size:13.5px; font-weight:600; color:#F5F7FA;">middleware/ratelimit.go</div>
-              <div style="font-size:12px; color:#7D818D; margin-top:1px;">File 1 of 4 · <span style="color:#57C88A; font-weight:600;">+96</span> <span style="color:#F07167; font-weight:600;">-4</span></div>
-            </div>
-            <span style="color:#8A8E9B;">{ICONS['chev_right']}</span>
+          <!-- Slim Active File Path Strip -->
+          <div data-testid="diff-active-file-bar" style="background:#101114; border-top:1px solid rgba(255,255,255,0.07); border-bottom:1px solid rgba(255,255,255,0.07); padding:8px 14px; display:flex; align-items:center; justify-content:space-between;">
+            <span id="active-file-path" class="mono" style="font-size:12px; font-weight:500; color:#D1D5DF;">middleware/ratelimit.go</span>
+            <span id="active-file-counter" class="mono" style="font-size:11.5px; color:#636772;">1 / 4</span>
           </div>
 
-          <!-- Hunk Header -->
-          <div style="margin-top:10px; background:#121318; border-top:1px solid rgba(255,255,255,0.05); border-bottom:1px solid rgba(255,255,255,0.05); padding:7px 16px; display:flex; align-items:center; justify-content:space-between;">
-            <span class="mono" style="font-size:12px; color:#8A8E9B;">@@ -18,9 +18,27 @@ Allow</span>
-            <button data-testid="btn-revert-hunk" style="font-size:12.5px; font-weight:600; color:#D5D8E2; cursor:pointer;">Revert hunk</button>
+          <!-- Quiet Hunk Header -->
+          <div style="background:#0F0F12; padding:6px 14px;">
+            <span class="mono" style="font-size:11.5px; color:#636772;">@@ -18,9 +18,27 @@ Allow</span>
           </div>
 
-          <!-- Syntax Diff Surface -->
-          <div class="mono" style="font-size:12px; line-height:20.5px; overflow:hidden;">
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">18</span><span style="color:#C792EA;">type</span> bucket <span style="color:#C792EA;">struct</span> {{</div>
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">19</span>&nbsp;&nbsp;&nbsp;&nbsp;tokens <span style="color:#82AAFF;">float64</span></div>
-            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">20</span>&nbsp;&nbsp;&nbsp;&nbsp;last&nbsp;&nbsp;&nbsp;time.<span style="color:#82AAFF;">Time</span></div>
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#E5E7EF;"><span style="color:#57C88A; margin-right:6px;">21 +</span>&nbsp;&nbsp;&nbsp;&nbsp;mu&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sync.<span style="color:#82AAFF;">Mutex</span></div>
+          <!-- Full-Viewport Syntax Diff Surface -->
+          <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">18</span><span style="color:#C594F6;">type</span> bucket <span style="color:#C594F6;">struct</span> {{</div>
+            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">19</span>&nbsp;&nbsp;&nbsp;&nbsp;tokens <span style="color:#8DB8FF;">float64</span></div>
+            <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">20</span>&nbsp;&nbsp;&nbsp;&nbsp;last&nbsp;&nbsp;&nbsp;time.<span style="color:#8DB8FF;">Time</span></div>
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">21 +</span>&nbsp;&nbsp;&nbsp;&nbsp;mu&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;sync.<span style="color:#8DB8FF;">Mutex</span></div>
             <div style="padding:0 14px; color:#C8CCD8;"><span style="color:#656976; margin-right:16px;">22</span>}}</div>
             <div style="padding:0 14px; color:#656976;">23</div>
-            <div style="padding:0 14px; background:rgba(240,113,103,0.15); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">24 -</span><span style="color:#C792EA;">const</span> ttl = <span style="background:rgba(240,113,103,0.30); padding:1px 3px; border-radius:3px;">5 * time.Minute</span></div>
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#D8F3E3;"><span style="color:#57C88A; margin-right:6px;">24 +</span><span style="color:#C792EA;">const</span> ttl = <span style="background:rgba(87,200,138,0.28); padding:1px 3px; border-radius:3px;">cfg.BucketTTL</span></div>
+            <div style="padding:0 14px; background:rgba(240,113,103,0.14); color:#F3C6C3;"><span style="color:#F07167; margin-right:6px;">24 -</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(240,113,103,0.32); padding:1px 3px; border-radius:3px;">5 * time.Minute</span></div>
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#D8F3E3;"><span style="color:#6FD8A6; margin-right:6px;">24 +</span><span style="color:#C594F6;">const</span> ttl = <span style="background:rgba(111,216,166,0.30); padding:1px 3px; border-radius:3px;">cfg.BucketTTL</span></div>
             <div style="padding:0 14px; color:#656976;">25</div>
-            <div style="padding:0 14px; color:#C8CCD8; white-space:nowrap;"><span style="color:#656976; margin-right:16px;">26</span><span style="color:#C792EA;">func</span> (l *Limiter) Allow(tenant <span style="color:#82AAFF;">string</span>) <span style="color:#82AAFF;">bool</span> {{</div>
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#E5E7EF;"><span style="color:#57C88A; margin-right:6px;">27 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b := l.bucketFor(tenant)</div>
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#E5E7EF;"><span style="color:#57C88A; margin-right:6px;">28 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.mu.Lock(); <span style="color:#C792EA;">defer</span> b.mu.Unlock()</div>
-            <div data-testid="diff-line-29" style="padding:1px 14px; background:#1B2846; color:#F5F7FA; cursor:pointer;"><span style="color:#8EB4FF; margin-right:6px;">29 +</span>&nbsp;&nbsp;&nbsp;&nbsp;now := time.Now()</div>
+            <div style="padding:0 14px; color:#C8CCD8; white-space:nowrap;"><span style="color:#656976; margin-right:16px;">26</span><span style="color:#C594F6;">func</span> (l *Limiter) Allow(tenant <span style="color:#8DB8FF;">string</span>) <span style="color:#8DB8FF;">bool</span> {{</div>
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">27 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b := l.bucketFor(tenant)</div>
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF;"><span style="color:#6FD8A6; margin-right:6px;">28 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.mu.Lock(); <span style="color:#C594F6;">defer</span> b.mu.Unlock()</div>
+            <div data-testid="diff-line-29" style="padding:1px 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; cursor:pointer;"><span style="color:#6FD8A6; margin-right:6px;">29 +</span>&nbsp;&nbsp;&nbsp;&nbsp;now := time.Now()</div>
           </div>
 
-          <!-- Inline Comment Composer on Line 29 -->
-          <div data-testid="line-comment-composer" style="margin:8px 12px; background:#17181F; border:1px solid rgba(255,255,255,0.09); border-radius:18px; padding:12px 14px;">
-            <div style="font-size:12px; color:#8A8E9B;">Comment on line 29</div>
-            <textarea id="line29-comment-input" rows="2" style="width:100%; resize:none; margin-top:6px; font-size:14.5px; line-height:20px; color:#F5F7FA;">Use l.clock.Now() — the plan says to inject the clock so tests can control time.</textarea>
-            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
-              <button data-testid="btn-add-to-review" style="height:36px; padding:0 14px; border-radius:18px; background:#252731; color:#F5F7FA; font-size:13px; font-weight:600; cursor:pointer;">Add to review</button>
-              <button data-testid="btn-send-to-agent" style="height:36px; padding:0 15px; border-radius:18px; background:#8EB4FF; color:#0A0E17; font-size:13px; font-weight:700; cursor:pointer;">Send to agent</button>
+          <!-- On-Demand Inline Comment Composer (Collapsed by default until a line is tapped) -->
+          <div data-testid="line-comment-composer" id="line29-composer-card" style="display:none; margin:8px 12px; background:#141416; border:1px solid rgba(141,184,255,0.45); border-radius:16px; padding:12px 14px;">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <span class="mono" style="font-size:12px; font-weight:600; color:#8DB8FF;">Line 29</span>
+              <button data-testid="btn-close-line-comment" style="color:#636772; font-size:14px; cursor:pointer;">✕</button>
+            </div>
+            <textarea id="line29-comment-input" rows="2" style="width:100%; resize:none; margin-top:6px; font-size:14px; line-height:20px; color:#F5F7FA;">Use l.clock.Now() — inject the clock so tests stay deterministic.</textarea>
+            <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+              <button data-testid="btn-send-to-agent" style="min-height:40px; padding:0 16px; border-radius:20px; background:#8DB8FF; color:#0A0E17; font-size:13px; font-weight:700; cursor:pointer;">Send to agent</button>
             </div>
           </div>
 
-          <div class="mono" style="font-size:12px; line-height:20.5px; overflow:hidden;">
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#57C88A; margin-right:6px;">30 +</span>&nbsp;&nbsp;&nbsp;&nbsp;elapsed := now.Sub(b.last).Seconds()</div>
-            <div style="padding:0 14px; background:rgba(87,200,138,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#57C88A; margin-right:6px;">31 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.tokens = min(l.burst, b.tokens+elapsed*l</div>
+          <div class="mono" style="font-size:12.5px; line-height:25px; overflow:hidden;">
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">30 +</span>&nbsp;&nbsp;&nbsp;&nbsp;elapsed := now.Sub(b.last).Seconds()</div>
+            <div style="padding:0 14px; background:rgba(111,216,166,0.14); color:#E5E7EF; white-space:nowrap;"><span style="color:#6FD8A6; margin-right:6px;">31 +</span>&nbsp;&nbsp;&nbsp;&nbsp;b.tokens = min(l.burst, b.tokens+elapsed*l</div>
           </div>
 
-          <!-- Bottom Review Bar -->
-          <div style="margin-top:auto; padding:10px 16px 22px 16px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
-            <button data-testid="checkbox-viewed" data-viewed="false" style="min-height:44px; display:inline-flex; align-items:center; gap:9px; cursor:pointer;">
-              <span id="viewed-box" style="width:20px; height:20px; border-radius:5px; background:#FFFFFF; display:inline-flex; align-items:center; justify-content:center; color:#0A0E17;"></span>
-              <span style="font-size:14.5px; color:#C5C9D6;">Viewed</span>
-            </button>
-            <div style="display:flex; gap:10px;">
-              <button data-testid="btn-revert-file" style="height:46px; padding:0 20px; border-radius:23px; background:#1D1F27; color:#F5F7FA; font-size:14.5px; font-weight:700; cursor:pointer;">Revert file</button>
-              <button data-testid="btn-accept-file" class="cta-periwinkle" style="min-height:46px; padding:0 22px; border-radius:23px;">
-                <span id="accept-file-label">Accept file</span>
-              </button>
-            </div>
+          <!-- Subtle Tap-a-Line Footer Hint -->
+          <div data-testid="diff-tap-line-hint" style="padding:20px 16px; text-align:center; font-size:12.5px; color:#636772;">
+            Tap any line to comment and send to agent
           </div>
         </div>
         """
         js = f"""
-        const checkSvg = `{ICONS['check']}`;
+        const composerCard = document.getElementById('line29-composer-card');
         document.querySelector("[data-testid='diff-line-29']").addEventListener('click', () => {{
-          document.getElementById('line29-comment-input').focus();
-          document.body.dataset.line29Selected = 'true';
+          const open = composerCard.style.display !== 'block';
+          composerCard.style.display = open ? 'block' : 'none';
+          if (open) {{
+            document.getElementById('line29-comment-input').focus();
+            document.body.dataset.line29Selected = 'true';
+          }}
+        }});
+        document.querySelector("[data-testid='btn-close-line-comment']").addEventListener('click', () => {{
+          composerCard.style.display = 'none';
         }});
         document.querySelector("[data-testid='btn-send-to-agent']").addEventListener('click', async () => {{
           const txt = document.getElementById('line29-comment-input').value.trim();
@@ -1772,19 +1777,12 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
             comments: [txt]
           }});
           document.body.dataset.lineCommentSent = 'true';
-          document.querySelector("[data-testid='btn-send-to-agent']").textContent = 'Sent ✓';
+          composerCard.style.display = 'none';
         }});
-        const viewedBtn = document.querySelector("[data-testid='checkbox-viewed']");
-        viewedBtn.addEventListener('click', () => {{
-          const next = viewedBtn.dataset.viewed !== 'true';
-          viewedBtn.dataset.viewed = String(next);
-          const box = document.getElementById('viewed-box');
-          box.style.background = next ? '#8EB4FF' : '#FFFFFF';
-          box.innerHTML = next ? checkSvg : '';
-        }});
-        document.querySelector("[data-testid='btn-accept-file']").addEventListener('click', () => {{
-          document.body.dataset.fileAccepted = 'true';
-          document.getElementById('accept-file-label').textContent = 'Accepted ✓';
+        document.querySelector("[data-testid='diff-file-chip-1']").addEventListener('click', () => {{
+          document.getElementById('active-file-path').textContent = 'router/transfers.go';
+          document.getElementById('active-file-counter').textContent = '2 / 4';
+          document.body.dataset.activeDiffFile = 'router/transfers.go';
         }});
         """
         return _wrap_mobile_page(state_id, body, js, selectors, rpc_port)

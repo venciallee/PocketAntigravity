@@ -70,8 +70,8 @@ PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
     ("ue09b-model-usage", "Model Usage & Quotas", "5-hour & weekly remaining limit bars"),
     ("ue10-structured-question", "/plan Interview Card", "Multi-step multi-select interview prompt"),
     ("ue11-plan-review", "Implementation Plan", "Inline selection comments & Proceed gate"),
-    ("ue12-turn-diff-review", "Turn Diff Review", "Line comments, revert hunk & accept file"),
-    ("ue12-turn-diff-review-light", "Turn Diff Review (Light)", "Light mode code diff & inline review"),
+    ("ue12-turn-diff-review", "Changed Files & Diff", "Clean file tabs, unified diff & tap-a-line comments"),
+    ("ue12-turn-diff-review-light", "Changed Files & Diff (Light)", "Light mode changed files & inline line comments"),
     ("ue13-live-activity-spec", "Live Activity / Live Updates", "7-state Dynamic Island / ProgressStyle showcase"),
     ("ue13b-dynamic-island-compact", "Dynamic Island (Live Compact)", "Real system Dynamic Island on Home Screen"),
     ("ue13c-dynamic-island-expanded", "Dynamic Island (Live Expanded)", "Real long-pressed Dynamic Island on Home Screen"),
@@ -96,7 +96,7 @@ IOS_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Host switcher, approval banner & composer"),
     ("ue07-chat-and-composer", "Cascade Chat & Face ID", "7-segment progress & command approval"),
     ("ue13c-dynamic-island-expanded", "Dynamic Island (Live)", "Real ActivityKit island on Home Screen"),
-    ("ue12-turn-diff-review", "Turn Diff Review", "Line comments, revert hunk & accept"),
+    ("ue12-turn-diff-review", "Changed Files & Diff", "Unified diff & tap-a-line agent comments"),
 ]
 
 ANDROID_HERO_SLUGS = [

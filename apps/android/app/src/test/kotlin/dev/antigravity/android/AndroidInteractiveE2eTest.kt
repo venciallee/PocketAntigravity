@@ -589,14 +589,32 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        composeRule.onNodeWithTag("btn-accept-all-diffs").assertIsDisplayed()
-        composeRule.onNodeWithTag("turn-pill-3-latest").assertIsDisplayed()
-        composeRule.onNodeWithTag("file-pager-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-summary-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-chip-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-active-file-bar").assertIsDisplayed()
         composeRule.onNodeWithTag("diff-line-29").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-tap-line-hint").assertIsDisplayed()
+
+        // Non-protocol clutter & default-open comment card must NOT exist
+        composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
+        composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
+        composeRule.onNodeWithTag("checkbox-viewed").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-accept-file").assertDoesNotExist()
+        composeRule.onNodeWithTag("line-comment-composer").assertDoesNotExist()
+
+        // Tap line 29 -> reveals inline comment card -> Send to agent
+        composeRule.onNodeWithTag("diff-line-29").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("line-comment-composer").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-send-to-agent").performClick()
-        composeRule.onNodeWithTag("checkbox-viewed").performClick()
-        assertTrue(coordinator.reviewStore.state.value.diffs.first().isReviewed)
+        composeRule.waitForIdle()
+        assertTrue(coordinator.reviewStore.state.value.diffLineComments.any { it.lineNumber == 29 && it.sentToAgent })
+
+        // Switch files via file chip strip
+        composeRule.onNodeWithTag("diff-file-chip-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, coordinator.reviewStore.state.value.selectedDiffFileIndex)
     }
 
     @Test
@@ -3701,6 +3719,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("middleware/ratelimit.go", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
         composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
+        composeRule.onNodeWithTag("checkbox-viewed").assertDoesNotExist()
         composeRule.onNodeWithTag("line-comment-composer").assertDoesNotExist()
     }
 

@@ -200,22 +200,17 @@
     },
     {
       "id": "UE12_TURN_DIFF_REVIEW",
-      "title": "Turn Diff Line-Level Review (Single-Column Gutter) & Comment Composer",
+      "title": "Changed Files & Unified Diff with On-Demand Line Comments",
       "androidReferencePng": "docs/ue/android/and-diff.png",
       "iosReferencePng": "docs/ue/ios/ios-diff.png",
       "composeScreen": "TurnDiffReviewScreen",
       "requiredTestTags": [
-        "btn-accept-all-diffs",
-        "turn-pill-3-latest",
-        "file-pager-card",
-        "btn-revert-hunk",
+        "diff-summary-pill",
+        "diff-file-switcher",
+        "diff-file-chip-0",
+        "diff-active-file-bar",
         "diff-line-29",
-        "line-comment-composer",
-        "btn-add-to-review",
-        "btn-send-to-agent",
-        "checkbox-viewed",
-        "btn-revert-file",
-        "btn-accept-file"
+        "diff-tap-line-hint"
       ]
     },
     {
