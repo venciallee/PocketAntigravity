@@ -848,14 +848,15 @@ public final class AntigravitySessionStore {
         return !isPendingOptimisticStep(step)
     }
 
+    /// Mirrors KMP `CascadeChatDomainStore.hasActiveOrPendingSteps`: only a trailing active step counts
+    /// as running, so a stale mid-history `IN_PROGRESS` step never extends the Steer keep window.
     nonisolated internal static func hasActiveOrPendingSteps(_ steps: [CascadeStep]) -> Bool {
-        steps.contains {
-            $0.status == .inProgress
-                || $0.status == .pending
-                || $0.status == .waiting
-                || $0.status == .blocked
-                || $0.isQueuedInOutbox
-        }
+        CascadeStep.hasActiveTrailingStep(in: steps)
+            || steps.contains {
+                $0.status == .waiting
+                    || $0.status == .blocked
+                    || $0.isQueuedInOutbox
+            }
     }
 
     /// Preserves locally sent optimistic `USER_INPUT` turns whenever a remote step fetch or initial
