@@ -1839,7 +1839,9 @@ private fun GlobalSearchModalSheet(
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
-        val nonArchived = summaries.filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
+        val nonArchived = summaries
+            .distinctBy { it.cascadeId }
+            .filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
         if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
@@ -1931,73 +1933,77 @@ private fun GlobalSearchModalSheet(
                         }
                     }
 
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                text = "$displayProject · ${item.statusSubtitle}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingContent = {
-                            Box(
-                                modifier = Modifier.size(24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when {
-                                    item.status == CortexStepStatus.WAITING -> {
-                                        StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
-                                    }
-                                    item.status == CortexStepStatus.IN_PROGRESS || item.status == CortexStepStatus.PENDING -> {
-                                        StatusDot(color = colors.statusRunning, size = 9.dp, glow = false)
-                                    }
-                                    item.isUnread -> {
-                                        StatusDot(color = colorScheme.primary, size = 9.dp, glow = false)
-                                    }
-                                    else -> {
-                                        Icon(
-                                            imageVector = if (item.isCloud) Icons.Outlined.Cloud else Icons.Rounded.ChatBubbleOutline,
-                                            contentDescription = null,
-                                            tint = colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = "$displayProject · ${item.statusSubtitle}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingContent = {
+                                Box(
+                                    modifier = Modifier.size(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        item.status == CortexStepStatus.WAITING -> {
+                                            StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
+                                        }
+                                        item.status == CortexStepStatus.IN_PROGRESS || item.status == CortexStepStatus.PENDING -> {
+                                            StatusDot(color = colors.statusRunning, size = 9.dp, glow = false)
+                                        }
+                                        item.isUnread -> {
+                                            StatusDot(color = colorScheme.primary, size = 9.dp, glow = false)
+                                        }
+                                        else -> {
+                                            Icon(
+                                                imageVector = if (item.isCloud) Icons.Outlined.Cloud else Icons.Rounded.ChatBubbleOutline,
+                                                contentDescription = null,
+                                                tint = colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        trailingContent = {
-                            Text(
-                                text = AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectConversation(item.cascadeId) }
-                            .testTag("search-result-${item.cascadeId}"),
-                    )
-
-                    if (index < filtered.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp, end = 16.dp),
-                            color = colors.subtleDivider,
+                            },
+                            trailingContent = {
+                                Text(
+                                    text = AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectConversation(item.cascadeId) }
+                                .testTag("search-result-${item.cascadeId}"),
                         )
+
+                        if (index < filtered.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier
+                                    .padding(start = 56.dp, end = 16.dp)
+                                    .testTag("search-result-divider-${item.cascadeId}"),
+                                color = colors.subtleDivider,
+                            )
+                        }
                     }
                 }
             }
