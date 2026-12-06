@@ -7219,8 +7219,15 @@ class AndroidInteractiveE2eTest {
 
             // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
             composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastDispatchedInteraction != null
+            }
             composeRule.waitForIdle()
             assertFalse("Live in-app approval must NOT trigger mandatory BiometricPrompt", biometricInvoked)
+            assertEquals(
+                "PERMISSION_SCOPE_CONVERSATION",
+                coordinator.chatState.value.lastDispatchedInteraction?.permission?.scope,
+            )
             assertEquals(
                 CortexStepStatus.DONE,
                 coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 10 }?.status,
