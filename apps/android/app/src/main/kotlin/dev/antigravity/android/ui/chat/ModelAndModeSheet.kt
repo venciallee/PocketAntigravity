@@ -4,24 +4,39 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -34,16 +49,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,11 +69,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,7 +87,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetGroupCard
+import dev.antigravity.android.core.ui.motion.AntigravityMotion
+import dev.antigravity.android.core.ui.motion.antigravityTactilePress
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.home.AgentsHomeScreen
@@ -84,12 +104,12 @@ import kotlinx.coroutines.launch
 
 /**
  * UE09_MODEL_AND_MODE (`and-model.png`): Official Antigravity 2.x Model & Thinking Effort
- * Material 3 bottom sheet — zero legacy Planning/Fast toggle, featuring Orchestrator,
- * grouped model families (one row per model; inline Thinking FilterChips expand ONLY for
- * the selected model using that model's actual `supportedEfforts`), expandable `More models`,
- * disabled/paid-plan models with third-party Google App guidance, and Five Hour / Weekly quota bars.
+ * Material 3 bottom sheet — zero legacy Planning/Fast toggle.
+ * Uses a focused floating-card layout aligned with iOS: standalone Orchestrator feature card,
+ * borderless model stack where only the selected model elevates into a floating tonal card with
+ * a flat single-layer Thinking Effort strip, expandable `More models`, unavailable/paid-plan
+ * section with third-party Google App guidance, and a compact 2-column quota strip (`5h Limit` / `Weekly`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelAndModeSheetScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -100,6 +120,7 @@ fun ModelAndModeSheetScreen(
 ) {
     val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
+    val designProfile = LocalAntigravityDesignProfile.current
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -288,384 +309,387 @@ fun ModelAndModeSheetScreen(
                 }
             }
 
+            val openUsageSubpage: () -> Unit = {
+                showUsagePage = true
+                if (isLivePairedMode) {
+                    coroutineScope.launch {
+                        try {
+                            coordinator.refreshModelCatalog()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort quota refresh.
+                        }
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(bodyScrollState)
                     .padding(bottom = 22.dp),
             ) {
-                if (showUsagePage) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .testTag("model-usage-page"),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        UsagePoolCard(
-                            title = tr("Gemini Models", "Gemini 模型"),
-                            weeklyPercent = quota.geminiWeeklyPercent,
-                            weeklyFraction = quota.geminiWeeklyRemaining.toFloat(),
-                            weeklyResetText = quota.resolvedGeminiWeeklyResetText(lang),
-                            fiveHourPercent = quota.geminiFiveHourPercent,
-                            fiveHourFraction = quota.geminiFiveHourRemaining.toFloat(),
-                            fiveHourResetText = quota.resolvedGeminiFiveHourResetText(lang),
-                            tagPrefix = "usage-gemini",
-                        )
-                        UsagePoolCard(
-                            title = tr("Claude and GPT models", "Claude 与 GPT 模型"),
-                            weeklyPercent = quota.partnerWeeklyPercent,
-                            weeklyFraction = quota.partnerWeeklyRemaining.toFloat(),
-                            weeklyResetText = quota.resolvedPartnerWeeklyResetText(lang),
-                            fiveHourPercent = quota.partnerFiveHourPercent,
-                            fiveHourFraction = quota.partnerFiveHourRemaining.toFloat(),
-                            fiveHourResetText = quota.resolvedPartnerFiveHourResetText(lang),
-                            tagPrefix = "usage-partner",
-                        )
-                        Text(
-                            text = tr(
-                                "Plan: $resolvedPlanName",
-                                "套餐：$resolvedPlanName",
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.inkMuted,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                } else {
-
-                // Live sync status banner when paired but account model list has not synced yet
-                if (isLivePairedMode && !settingsState.hasLiveModelCatalog) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .testTag("model-sync-status-banner"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedContent(
+                    targetState = showUsagePage,
+                    transitionSpec = { AntigravityMotion.routeTransition(designProfile) },
+                    label = "modelSheetSubpageTransition",
+                    modifier = Modifier.fillMaxWidth(),
+                ) { showingUsage ->
+                    if (showingUsage) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                                .testTag("model-usage-page"),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            if (settingsState.isRefreshingModels || connectionState.isConnecting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accentPeriwinkle,
-                                )
-                                Text(
-                                    text = tr(
-                                        "Syncing your account's model list...",
-                                        "正在同步当前账号的模型列表…",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                    color = colors.inkSecondary,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = tr(
-                                        "Showing default catalog · Connect a host and tap Refresh to sync account models",
-                                        "当前为默认列表 · 连接在线主机后点击刷新以同步账号模型",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                    color = colors.inkSecondary,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Orchestrator row (with inline planner selector when selected and multiple presets exist)
-                if (activeOrchestrator != null) {
-                    val orchestratorSelected = settingsState.isEffortLockedForOrchestrator
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (orchestratorSelected) colorScheme.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
-                            .clickable { coordinator.settingsStore.selectModel(activeOrchestrator.modelId) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .testTag("model-row-orchestrator"),
-                        verticalArrangement = Arrangement.spacedBy(if (orchestratorSelected && orchestratorModels.size > 1) 10.dp else 2.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = tr("Orchestrator", "编排器"),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp),
-                                    color = colors.inkReading,
-                                )
-                                if (orchestratorSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = tr("Selected", "已选"),
-                                        tint = colors.accentPeriwinkle,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
+                            UsagePoolCard(
+                                title = tr("Gemini Models", "Gemini 模型"),
+                                weeklyPercent = quota.geminiWeeklyPercent,
+                                weeklyFraction = quota.geminiWeeklyRemaining.toFloat(),
+                                weeklyResetText = quota.resolvedGeminiWeeklyResetText(lang),
+                                fiveHourPercent = quota.geminiFiveHourPercent,
+                                fiveHourFraction = quota.geminiFiveHourRemaining.toFloat(),
+                                fiveHourResetText = quota.resolvedGeminiFiveHourResetText(lang),
+                                tagPrefix = "usage-gemini",
+                            )
+                            UsagePoolCard(
+                                title = tr("Claude and GPT models", "Claude 与 GPT 模型"),
+                                weeklyPercent = quota.partnerWeeklyPercent,
+                                weeklyFraction = quota.partnerWeeklyRemaining.toFloat(),
+                                weeklyResetText = quota.resolvedPartnerWeeklyResetText(lang),
+                                fiveHourPercent = quota.partnerFiveHourPercent,
+                                fiveHourFraction = quota.partnerFiveHourRemaining.toFloat(),
+                                fiveHourResetText = quota.resolvedPartnerFiveHourResetText(lang),
+                                tagPrefix = "usage-partner",
+                            )
                             Text(
-                                text = activeOrchestrator.orchestratorSubtitle,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                                color = colors.inkSecondary,
+                                text = tr(
+                                    "Plan: $resolvedPlanName",
+                                    "套餐：$resolvedPlanName",
+                                ),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkMuted,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
-
-                        if (orchestratorSelected && orchestratorModels.size > 1) {
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                orchestratorModels.forEachIndexed { index, preset ->
-                                    val presetSelected = preset.containsModelId(selectedModelId)
-                                    val roleLabel = preset.shortOrchestratorRoleLabel
-                                    SegmentedButton(
-                                        selected = presetSelected,
-                                        onClick = { coordinator.settingsStore.selectModel(preset.modelId) },
-                                        shape = SegmentedButtonDefaults.itemShape(
-                                            index = index,
-                                            count = orchestratorModels.size,
-                                        ),
-                                        colors = SegmentedButtonDefaults.colors(
-                                            activeContainerColor = colorScheme.secondaryContainer,
-                                            activeContentColor = colorScheme.onSecondaryContainer,
-                                            inactiveContainerColor = Color.Transparent,
-                                            inactiveContentColor = colorScheme.onSurfaceVariant,
-                                            activeBorderColor = colorScheme.outlineVariant,
-                                            inactiveBorderColor = colorScheme.outlineVariant,
-                                        ),
-                                        modifier = Modifier.testTag("orchestrator-chip-${roleLabel.lowercase()}"),
-                                    ) {
-                                        Text(
-                                            text = roleLabel,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Step 1: Primary Models List (one row per model family; Step 2 effort chips expand when selected)
-                primaryModels.forEach { model ->
-                    ModelPickerRow(
-                        model = model,
-                        isSelected = model.containsModelId(selectedModelId),
-                        selectedEffort = selectedEffort,
-                        onSelectModel = { coordinator.settingsStore.selectModel(model.modelId) },
-                        onSelectEffort = { level -> coordinator.settingsStore.selectThinkingEffort(level) },
-                    )
-                }
-
-                // Expandable `More models ⌄`
-                if (extraModels.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showMoreModels = !showMoreModels }
-                            .padding(horizontal = 24.dp, vertical = 14.dp)
-                            .testTag("btn-more-models"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = if (showMoreModels) tr("Fewer models", "收起更多模型") else tr("More models", "更多模型"),
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                            color = colors.accentPeriwinkle,
-                        )
-                        Icon(
-                            imageVector = if (showMoreModels) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = colors.accentPeriwinkle,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    if (showMoreModels) {
-                        extraModels.forEach { extra ->
-                            ModelPickerRow(
-                                model = extra,
-                                isSelected = extra.containsModelId(selectedModelId),
-                                selectedEffort = selectedEffort,
-                                onSelectModel = { coordinator.settingsStore.selectModel(extra.modelId) },
-                                onSelectEffort = { level -> coordinator.settingsStore.selectThinkingEffort(level) },
-                            )
-                        }
-                    }
-                }
-
-                // Disabled / Paid-Plan Models + Third-Party Google App Guidance
-                if (disabledModels.isNotEmpty()) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                        color = colors.subtleDivider,
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("disabled-models-section"),
-                    ) {
-                        Text(
-                            text = OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(language = lang),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.inkSecondary,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                        )
-
-                        disabledModels.forEach { lockedModel ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedLockedModelForNotice = lockedModel }
-                                    .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
-                                    .testTag("model-row-disabled-${lockedModel.modelId}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = tr("Unavailable", "不可用"),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = lockedModel.canonicalDisplayName,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            // Live sync status banner when paired but account model list has not synced yet
+                            if (isLivePairedMode && !settingsState.hasLiveModelCatalog) {
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = colors.surfaceElevated,
-                                ) {
-                                    Text(
-                                        text = lockedModel.resolvedDisabledBadge(lang),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = colors.inkSecondary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { selectedLockedModelForNotice = lockedModel },
                                     modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("btn-disabled-model-info-${lockedModel.modelId}"),
+                                        .fillMaxWidth()
+                                        .testTag("model-sync-status-banner"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (colors.isDark) colorScheme.surfaceContainer else colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Info,
-                                        contentDescription = tr("Why unavailable", "查看不可用说明"),
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                    color = colors.subtleDivider,
-                )
-
-                // Quota Bars: Five Hour Limit Remaining & Weekly Limit Remaining
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    QuotaProgressBarRow(
-                        label = tr("Five Hour Limit Remaining", "5 小时剩余额度"),
-                        trailing = "${quota.geminiFiveHourPercent}% · ${quota.refreshCountdownLabel}",
-                        fraction = quota.geminiFiveHourRemaining.toFloat(),
-                    )
-                    QuotaProgressBarRow(
-                        label = tr("Weekly Limit Remaining", "本周剩余额度"),
-                        trailing = tr(
-                            "${quota.geminiWeeklyPercent}% · resets Mon",
-                            "${quota.geminiWeeklyPercent}% · 周一重置",
-                        ),
-                        fraction = quota.geminiWeeklyRemaining.toFloat(),
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                showUsagePage = true
-                                if (isLivePairedMode) {
-                                    coroutineScope.launch {
-                                        try {
-                                            coordinator.refreshModelCatalog()
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Throwable) {
-                                            // Best-effort quota refresh.
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        if (settingsState.isRefreshingModels || connectionState.isConnecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(15.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colorScheme.primary,
+                                            )
+                                            Text(
+                                                text = tr(
+                                                    "Syncing your account's model list...",
+                                                    "正在同步当前账号的模型列表…",
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                color = colors.inkSecondary,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = tr(
+                                                    "Showing default catalog · Connect a host and tap Refresh to sync account models",
+                                                    "当前为默认列表 · 连接在线主机后点击刷新以同步账号模型",
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                                color = colors.inkSecondary,
+                                            )
                                         }
                                     }
                                 }
                             }
-                            .padding(top = 4.dp, bottom = 2.dp)
-                            .testTag("btn-view-usage"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = tr("View Usage", "查看用量"),
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.accentPeriwinkle,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.accentPeriwinkle,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
 
-                    if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
-                        Text(
-                            text = formatPlanQuotaLabel(
-                                plan = settingsState.accountPlanDisplayName.orEmpty(),
-                                lang = lang,
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                            color = colors.inkMuted,
-                        )
+                            // Section 1: Standalone Orchestrator feature card
+                            if (activeOrchestrator != null) {
+                                val orchestratorSelected = settingsState.isEffortLockedForOrchestrator
+                                OrchestratorFeatureCard(
+                                    orchestrator = activeOrchestrator,
+                                    orchestratorModels = orchestratorModels,
+                                    selectedModelId = selectedModelId,
+                                    isSelected = orchestratorSelected,
+                                    onSelectModel = { coordinator.settingsStore.selectModel(it) },
+                                )
+                            }
+
+                            // Section 2: Borderless model stack — only the selected model floats
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = tr("Models", "模型"),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 2.dp),
+                                )
+
+                                primaryModels.forEach { model ->
+                                    ModelPickerRow(
+                                        model = model,
+                                        isSelected = model.containsModelId(selectedModelId),
+                                        selectedEffort = selectedEffort,
+                                        onSelectModel = { coordinator.settingsStore.selectModel(model.modelId) },
+                                        onSelectEffort = { level -> coordinator.settingsStore.selectThinkingEffort(level) },
+                                    )
+                                }
+
+                                if (extraModels.isNotEmpty()) {
+                                    AnimatedVisibility(
+                                        visible = showMoreModels,
+                                        enter = fadeIn() + expandVertically(),
+                                        exit = fadeOut() + shrinkVertically(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            extraModels.forEach { extra ->
+                                                ModelPickerRow(
+                                                    model = extra,
+                                                    isSelected = extra.containsModelId(selectedModelId),
+                                                    selectedEffort = selectedEffort,
+                                                    onSelectModel = { coordinator.settingsStore.selectModel(extra.modelId) },
+                                                    onSelectEffort = { level -> coordinator.settingsStore.selectThinkingEffort(level) },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { showMoreModels = !showMoreModels }
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            .testTag("btn-more-models"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (showMoreModels) tr("Fewer models", "收起更多模型") else tr("More models", "更多模型"),
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.inkSecondary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = if (showMoreModels) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Disabled / Paid-Plan Models + Third-Party Google App Guidance
+                            if (disabledModels.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("disabled-models-section"),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(language = lang),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.inkMuted,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                    )
+
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (colors.isDark) colorScheme.surfaceContainer else colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            disabledModels.forEachIndexed { idx, lockedModel ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { selectedLockedModelForNotice = lockedModel }
+                                                        .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                                                        .testTag("model-row-disabled-${lockedModel.modelId}"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Lock,
+                                                        contentDescription = tr("Unavailable", "不可用"),
+                                                        tint = colors.inkMuted,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                    Text(
+                                                        text = lockedModel.canonicalDisplayName,
+                                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                                        color = colors.inkSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color.Transparent,
+                                                        border = BorderStroke(0.75.dp, colorScheme.outlineVariant),
+                                                    ) {
+                                                        Text(
+                                                            text = lockedModel.resolvedDisabledBadge(lang),
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                            ),
+                                                            color = colors.inkMuted,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { selectedLockedModelForNotice = lockedModel },
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .testTag("btn-disabled-model-info-${lockedModel.modelId}"),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Info,
+                                                            contentDescription = tr("Why unavailable", "查看不可用说明"),
+                                                            tint = colors.inkSecondary,
+                                                            modifier = Modifier.size(17.dp),
+                                                        )
+                                                    }
+                                                }
+                                                if (idx < disabledModels.lastIndex) {
+                                                    HorizontalDivider(
+                                                        modifier = Modifier.padding(start = 38.dp),
+                                                        color = colors.subtleDivider,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Section 3: Compact 2-column Quota strip (`5h Limit` / `Weekly`)
+                            val quotaHeaderLabel = if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
+                                formatPlanQuotaLabel(
+                                    plan = settingsState.accountPlanDisplayName.orEmpty(),
+                                    lang = lang,
+                                )
+                            } else {
+                                tr("Usage Quota", "用量额度")
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = quotaHeaderLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = openUsageSubpage)
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                            .testTag("btn-view-usage"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = tr("View Usage", "查看用量"),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = colorScheme.primary,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    QuotaCompactTile(
+                                        label = tr("5h Limit", "5 小时额度"),
+                                        percent = quota.geminiFiveHourPercent,
+                                        fraction = quota.geminiFiveHourRemaining.toFloat(),
+                                        onClick = openUsageSubpage,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    QuotaCompactTile(
+                                        label = tr("Weekly", "每周额度"),
+                                        percent = quota.geminiWeeklyPercent,
+                                        fraction = quota.geminiWeeklyRemaining.toFloat(),
+                                        onClick = openUsageSubpage,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
                 }
             }
         }
@@ -769,7 +793,128 @@ private fun openPlayStoreApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OrchestratorFeatureCard(
+    orchestrator: CascadeModelConfig,
+    orchestratorModels: List<CascadeModelConfig>,
+    selectedModelId: String,
+    isSelected: Boolean,
+    onSelectModel: (String) -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
+    val designProfile = LocalAntigravityDesignProfile.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+
+    val leadingWash = colorScheme.primary.copy(
+        alpha = when {
+            isSelected && colors.isDark -> 0.17f
+            isSelected -> 0.13f
+            colors.isDark -> 0.11f
+            else -> 0.08f
+        },
+    )
+    val trailingWash = if (colors.isDark) {
+        Color.White.copy(alpha = 0.035f)
+    } else {
+        colorScheme.surfaceContainerLowest.copy(alpha = 0.90f)
+    }
+    val borderColor = colorScheme.primary.copy(
+        alpha = if (isSelected) (if (colors.isDark) 0.42f else 0.36f) else 0.20f,
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .antigravityTactilePress(interactionSource = interactionSource, pressedScale = 0.985f)
+            .clip(shape)
+            .background(Brush.horizontalGradient(listOf(leadingWash, trailingWash)))
+            .border(BorderStroke(1.dp, borderColor), shape)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = if (designProfile.usesExpressiveMotion) 0.82f else 0.92f,
+                    stiffness = 420f,
+                ),
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = { onSelectModel(orchestrator.modelId) },
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("model-row-orchestrator"),
+        verticalArrangement = Arrangement.spacedBy(if (isSelected && orchestratorModels.size > 1) 12.dp else 0.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 36.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colorScheme.primary.copy(alpha = if (isSelected) 0.24f else 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = tr("Orchestrator", "编排器"),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = orchestrator.orchestratorSubtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.Check else Icons.Rounded.ChevronRight,
+                contentDescription = if (isSelected) tr("Selected", "已选") else null,
+                tint = if (isSelected) colorScheme.primary else colorScheme.primary.copy(alpha = 0.75f),
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        if (isSelected && orchestratorModels.size > 1) {
+            FlatSegmentedPillStrip(
+                items = orchestratorModels.map { preset ->
+                    FlatSegmentItem(
+                        label = preset.shortOrchestratorRoleLabel,
+                        accessibilityLabel = preset.shortOrchestratorRoleLabel,
+                        selected = preset.containsModelId(selectedModelId),
+                        testTag = "orchestrator-chip-${preset.shortOrchestratorRoleLabel.lowercase()}",
+                        onClick = { onSelectModel(preset.modelId) },
+                    )
+                },
+            )
+        }
+    }
+}
+
 @Composable
 private fun ModelPickerRow(
     model: CascadeModelConfig,
@@ -780,109 +925,274 @@ private fun ModelPickerRow(
 ) {
     val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
+    val designProfile = LocalAntigravityDesignProfile.current
     val lang = LocalAppLanguage.current
     val cleanName = model.canonicalDisplayName
     val supportsEffort = model.supportsEffortAdjustment
+    val useCompactEffortLabels = model.supportedEfforts.size >= 4
     val nonNewTag = model.badgeTag?.takeIf { it.isNotBlank() && !it.equals("New", ignoreCase = true) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(18.dp)
 
-    Column(
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            !isSelected -> Color.Transparent
+            colors.isDark -> colorScheme.surfaceContainerHigh
+            else -> colorScheme.surfaceContainerLowest
+        },
+        label = "modelRowSurfaceColor",
+    )
+    val borderStroke = if (isSelected) {
+        BorderStroke(
+            width = 1.dp,
+            color = if (colors.isDark) Color.White.copy(alpha = 0.11f) else colorScheme.outlineVariant,
+        )
+    } else {
+        null
+    }
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isSelected) colorScheme.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
-            .clickable(onClick = onSelectModel)
-            .padding(horizontal = 14.dp, vertical = 13.dp)
-            .testTag("model-row-${model.modelId}"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = cleanName,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 16.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = colorScheme.onSurface,
+            .antigravityTactilePress(
+                interactionSource = interactionSource,
+                pressedScale = if (isSelected) 1.0f else 0.985f,
             )
-            if (model.isNewBadge && !model.isDisabled) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colorScheme.primaryContainer,
-                ) {
-                    Text(
-                        text = tr("New", "新"),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
-                    )
-                }
-            } else if (nonNewTag != null) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colorScheme.surfaceContainerHighest,
-                ) {
-                    Text(
-                        text = nonNewTag,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
-                    )
-                }
-            }
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = tr("Selected", "已选"),
-                    tint = colorScheme.primary,
-                    modifier = Modifier.size(19.dp),
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = if (designProfile.usesExpressiveMotion) 0.82f else 0.92f,
+                    stiffness = 420f,
+                ),
+            ),
+        shape = cardShape,
+        color = containerColor,
+        border = borderStroke,
+        tonalElevation = if (isSelected) 2.dp else 0.dp,
+        shadowElevation = if (isSelected) (if (colors.isDark) 4.dp else 3.dp) else 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onSelectModel,
                 )
-            }
-        }
-
-        if (isSelected && supportsEffort) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                model.supportedEfforts.forEachIndexed { index, level ->
-                    val label = effortDisplayLabel(level, lang)
-                    val chipSelected = selectedEffort == level
-                    SegmentedButton(
-                        selected = chipSelected,
-                        onClick = { onSelectEffort(level) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = model.supportedEfforts.size,
-                        ),
-                        icon = {},
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = colorScheme.primaryContainer,
-                            activeContentColor = colorScheme.onPrimaryContainer,
-                            inactiveContainerColor = Color.Transparent,
-                            inactiveContentColor = colorScheme.onSurfaceVariant,
-                            activeBorderColor = colorScheme.outlineVariant,
-                            inactiveBorderColor = colorScheme.outlineVariant,
-                        ),
-                        modifier = Modifier.testTag("effort-chip-${level.name.lowercase()}"),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 14.dp, vertical = if (isSelected) 13.dp else 11.dp)
+                .testTag("model-row-${model.modelId}"),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSelected) colorScheme.primary else colors.inkMuted.copy(alpha = 0.35f),
                             ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    )
+
+                    Text(
+                        text = cleanName,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isSelected) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+
+                    if (model.isNewBadge && !model.isDisabled) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            border = BorderStroke(0.75.dp, colorScheme.outlineVariant),
+                        ) {
+                            Text(
+                                text = tr("New", "新"),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (nonNewTag != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colorScheme.surfaceContainerHighest,
+                        ) {
+                            Text(
+                                text = nonNewTag,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
+
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = tr("Selected", "已选"),
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+
+            if (isSelected && supportsEffort) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tr("Thinking effort", "思考深度"),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = effortDisplayLabel(selectedEffort, lang),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colorScheme.primary,
+                        )
+                    }
+
+                    FlatSegmentedPillStrip(
+                        items = model.supportedEfforts.map { level ->
+                            FlatSegmentItem(
+                                label = effortSegmentLabel(level, lang, compact = useCompactEffortLabels),
+                                accessibilityLabel = effortDisplayLabel(level, lang),
+                                selected = selectedEffort == level,
+                                testTag = "effort-chip-${level.name.lowercase()}",
+                                onClick = { onSelectEffort(level) },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class FlatSegmentItem(
+    val label: String,
+    val accessibilityLabel: String,
+    val selected: Boolean,
+    val testTag: String,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun FlatSegmentedPillStrip(
+    items: List<FlatSegmentItem>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
+    val trackColor = if (colors.isDark) {
+        Color.White.copy(alpha = 0.055f)
+    } else {
+        Color.Black.copy(alpha = 0.05f)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(trackColor)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEach { item ->
+            val pillColor by animateColorAsState(
+                targetValue = if (item.selected) {
+                    colorScheme.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                } else {
+                    Color.Transparent
+                },
+                label = "flatSegmentPillColor",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (item.selected) {
+                    colorScheme.onPrimaryContainer
+                } else {
+                    colorScheme.onSurfaceVariant
+                },
+                label = "flatSegmentTextColor",
+            )
+            val pillShape = RoundedCornerShape(9.dp)
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(pillShape)
+                    .background(pillColor)
+                    .then(
+                        if (item.selected) {
+                            Modifier.border(
+                                BorderStroke(
+                                    width = 1.dp,
+                                    color = colorScheme.primary.copy(alpha = if (colors.isDark) 0.36f else 0.28f),
+                                ),
+                                pillShape,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .semantics {
+                        selected = item.selected
+                        role = Role.RadioButton
+                        contentDescription = item.accessibilityLabel
+                    }
+                    .clickable(onClick = item.onClick)
+                    .testTag(item.testTag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -893,6 +1203,20 @@ private fun effortDisplayLabel(level: ThinkingEffortLevel, lang: AppLanguage): S
     ThinkingEffortLevel.MEDIUM -> lang.t("Medium", "中")
     ThinkingEffortLevel.HIGH -> lang.t("High", "高")
     ThinkingEffortLevel.EXTRA -> lang.t("Extra High", "极高")
+}
+
+private fun effortSegmentLabel(
+    level: ThinkingEffortLevel,
+    lang: AppLanguage,
+    compact: Boolean,
+): String {
+    if (!compact) return effortDisplayLabel(level, lang)
+    return when (level) {
+        ThinkingEffortLevel.LOW -> lang.t("Low", "低")
+        ThinkingEffortLevel.MEDIUM -> lang.t("Med", "中")
+        ThinkingEffortLevel.HIGH -> lang.t("High", "高")
+        ThinkingEffortLevel.EXTRA -> lang.t("Max", "极高")
+    }
 }
 
 internal fun formatPlanQuotaLabel(plan: String, lang: AppLanguage): String {
@@ -910,37 +1234,80 @@ internal fun formatPlanQuotaLabel(plan: String, lang: AppLanguage): String {
 }
 
 @Composable
-private fun QuotaProgressBarRow(
+private fun QuotaCompactTile(
     label: String,
-    trailing: String,
+    percent: Int,
     fraction: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
     val clamped = fraction.coerceIn(0f, 1f)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                color = colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = trailing,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = colorScheme.onSurfaceVariant,
-            )
-        }
-        LinearProgressIndicator(
-            progress = { clamped },
+    val clampedPct = percent.coerceIn(0, 100)
+    val barColor = when {
+        clamped < 0.15f -> colors.statusError
+        clamped < 0.30f -> colors.statusWaiting
+        else -> colorScheme.primary
+    }
+    val tileColor = if (colors.isDark) {
+        colorScheme.surfaceContainer
+    } else {
+        colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+    }
+    val tileShape = RoundedCornerShape(14.dp)
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = tileShape,
+        color = tileColor,
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(100.dp)),
-            color = colorScheme.primary,
-            trackColor = colorScheme.surfaceContainerHighest,
-            strokeCap = StrokeCap.Round,
-        )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "$clampedPct%",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { clamped },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape),
+                color = barColor,
+                trackColor = colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
+        }
     }
 }
 

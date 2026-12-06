@@ -130,6 +130,102 @@ extension AntigravitySessionStore {
         return created
     }
 
+    // MARK: - Remote Directory Browser Helpers (`UE05` Folder Picker)
+
+    private static let verificationSeedDirectories: Set<String> = [
+        "/",
+        "/Users",
+        "/Users/dev",
+        "/Users/dev/workspace",
+        "/Users/dev/workspace/ledger-svc",
+        "/Users/dev/workspace/web-console",
+        "/Users/dev/workspace/design-tokens",
+        "/Users/dev/Documents",
+        "/Users/dev/Desktop",
+        "/Users/dev/.config"
+    ]
+
+    private var allVerificationDirectories: Set<String> {
+        Self.verificationSeedDirectories.union(verificationCreatedDirectories)
+    }
+
+    /// Resolves the initial directory to open in the remote folder picker for the selected desktop host.
+    public func fetchRemoteHomeDirectory(targetHostId: String? = nil) async throws -> String {
+        if isVerificationMode || rpcClient == nil {
+            return "/Users/dev"
+        }
+        guard let client = rpcClient else { return "/" }
+        if let home = try await client.fetchRemoteHomeDirectory(instanceUuidOverride: targetHostId),
+           !home.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return home
+        }
+        return "/"
+    }
+
+    /// Lists subdirectories of `path` on the selected desktop host (`ReadDir`).
+    public func readRemoteDirectory(
+        path: String,
+        targetHostId: String? = nil
+    ) async throws -> [RemoteDirectoryEntry] {
+        let normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        if isVerificationMode || rpcClient == nil {
+            let dirs = allVerificationDirectories
+            let children = dirs.compactMap { candidate -> RemoteDirectoryEntry? in
+                guard candidate != normalized else { return nil }
+                guard RemoteFolderPathUtils.parentPath(of: candidate) == normalized else { return nil }
+                return RemoteDirectoryEntry(
+                    uri: RemoteFolderPathUtils.pathToFileUri(candidate),
+                    path: candidate,
+                    name: RemoteFolderPathUtils.basename(of: candidate),
+                    isDirectory: true
+                )
+            }
+            return children.sorted { lhs, rhs in
+                if lhs.isHidden != rhs.isHidden { return !lhs.isHidden }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+        guard let client = rpcClient else { return [] }
+        return try await client.readRemoteDirectory(pathOrUri: normalized, instanceUuidOverride: targetHostId)
+    }
+
+    /// Validates whether `path` exists and is a directory on the selected desktop host (`StatUri`).
+    public func resolveRemotePathStat(
+        path: String,
+        targetHostId: String? = nil
+    ) async throws -> RemotePathStat {
+        let normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        let uri = RemoteFolderPathUtils.pathToFileUri(normalized)
+        if isVerificationMode || rpcClient == nil {
+            let exists = allVerificationDirectories.contains(normalized)
+            return RemotePathStat(exists: exists, isDirectory: exists, normalizedUri: uri, path: normalized)
+        }
+        guard let client = rpcClient else {
+            return RemotePathStat(exists: false, isDirectory: false, normalizedUri: uri, path: normalized)
+        }
+        return try await client.resolveRemotePathStat(pathOrUri: normalized, instanceUuidOverride: targetHostId)
+    }
+
+    /// Creates a new folder on the selected desktop host (`CreateDirectory`).
+    /// Never swallows live RPC errors — propagates them to the folder picker for explicit user feedback.
+    @discardableResult
+    public func createRemoteDirectory(
+        path: String,
+        targetHostId: String? = nil
+    ) async throws -> String {
+        let normalized = RemoteFolderPathUtils.normalizeDisplayPath(path)
+        if isVerificationMode || rpcClient == nil {
+            var cursor: String? = normalized
+            while let current = cursor {
+                verificationCreatedDirectories.insert(current)
+                cursor = RemoteFolderPathUtils.parentPath(of: current)
+            }
+            return normalized
+        }
+        guard let client = rpcClient else { return normalized }
+        return try await client.createRemoteDirectory(pathOrUri: normalized, instanceUuidOverride: targetHostId)
+    }
+
     internal var activeLocalOriginInstanceUuid: String? {
         let trimmed = activeHost.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "unpaired", trimmed != "auto" else { return nil }
@@ -408,7 +504,9 @@ extension AntigravitySessionStore {
         // appears immediately (never flashing an empty `Ready for Prompt` / `Host Offline` card with
         // a Stop button) and `StartCascade` + `SendUserCascadeMessage` execute exactly once.
         if hasInitialPayload {
-            composerDraftText = initialPrompt ?? ""
+            withSuppressedDraftPersistence {
+                composerDraftText = initialPrompt ?? ""
+            }
             composerAttachments = initialAttachments
             sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
             return optimisticId
@@ -731,8 +829,13 @@ extension AntigravitySessionStore {
             }
 
             consecutiveSyncFailures = 0
-            lastBackendActivityAt = Date()
-            lastFullSyncAt = Date()
+            let syncCompletedAt = Date()
+            lastBackendActivityAt = syncCompletedAt
+            if effectiveScope == .antigravityCloud {
+                lastCloudActiveSyncAt = syncCompletedAt
+            } else {
+                lastFullSyncAt = syncCompletedAt
+            }
             cloudAgentWarmingUp = federated.cloudWarmingUp
             if isRelay && federated.cloudSucceeded {
                 isCloudOnline = !isCloudReauthRequired

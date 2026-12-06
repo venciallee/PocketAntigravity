@@ -52,7 +52,7 @@ public enum ConnectionLifecyclePhase: Sendable, Equatable {
 /// offline detection debounce, and exponential reconnect backoff.
 public enum ConnectionPowerPolicy: Sendable {
     /// Exponential backoff sequence (in seconds) when the paired host is offline while the app is foregrounded.
-    public static let offlineBackoffScheduleSeconds: [TimeInterval] = [3.0, 6.0, 12.0, 24.0, 45.0, 60.0]
+    public static let offlineBackoffScheduleSeconds: [TimeInterval] = [2.0, 4.0, 8.0, 16.0, 32.0, 60.0]
 
     /// Maximum offline backoff delay (in seconds) under normal power conditions.
     public static let maxOfflineBackoffSeconds: TimeInterval = 60.0

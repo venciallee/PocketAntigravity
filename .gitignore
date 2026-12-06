@@ -33,4 +33,6 @@ apps/ios/WatchWidgets/Info.plist
 .gemini/settings.json
 gha-creds-*.json
 .tmp-builtin-skills/
+verification/output/perf/
+
 

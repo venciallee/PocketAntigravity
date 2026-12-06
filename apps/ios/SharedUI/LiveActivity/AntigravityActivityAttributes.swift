@@ -57,6 +57,7 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         public var focusCascadeId: String?
         public var actionFeedback: String?
         public var actionFeedbackIsError: Bool?
+        public var preferredLanguageCode: String?
 
         public init(
             statusRaw: String,
@@ -74,7 +75,8 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             focusTitle: String? = nil,
             focusCascadeId: String? = nil,
             actionFeedback: String? = nil,
-            actionFeedbackIsError: Bool? = nil
+            actionFeedbackIsError: Bool? = nil,
+            preferredLanguageCode: String? = nil
         ) {
             self.statusRaw = statusRaw
             self.currentStepIndex = currentStepIndex
@@ -92,6 +94,7 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             self.focusCascadeId = focusCascadeId
             self.actionFeedback = actionFeedback
             self.actionFeedbackIsError = actionFeedbackIsError
+            self.preferredLanguageCode = preferredLanguageCode
         }
 
         public var phase: Phase {
@@ -120,6 +123,12 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
 
         public var effectiveCompletedCount: Int {
             max(0, completedTaskCount ?? (phase == .completed ? 1 : 0))
+        }
+
+        /// Number of non-completed tasks carried into the calm stale Dynamic Island pill
+        /// (`1 任务` / `1 task`, `2 任务` / `2 tasks`) once iOS background live sync ends.
+        public var effectiveStaleTaskCount: Int {
+            max(1, effectiveWaitingCount + effectiveRunningCount)
         }
 
         /// True when we have a mixed batch of completed + active tasks (e.g. 1 done, 2 running)
@@ -333,9 +342,15 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         }
 
         /// Compact Dynamic Island trailing text taking staleness into account.
+        /// Uses a calm task count (`1 任务` / `1 task`) instead of `Paused` so users never
+        /// mistake ended iOS background sync for a paused remote agent.
         public func effectiveCompactTrailingText(isChinese: Bool, isStale: Bool) -> String? {
             if isStale && phase != .completed {
-                return isChinese ? "未同步" : "Paused"
+                let count = effectiveStaleTaskCount
+                if isChinese {
+                    return "\(count) 任务"
+                }
+                return count == 1 ? "1 task" : "\(count) tasks"
             }
             return compactTrailingText(isChinese: isChinese)
         }
@@ -348,7 +363,7 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             isStale: Bool = false
         ) -> String {
             if isStale && phase != .completed {
-                return isChinese ? "后台同步已暂停 · 点击刷新" : "Sync paused · Tap to refresh"
+                return isChinese ? "后台未实时同步 · 点击查看最新进度" : "Not live in background · Tap to check"
             }
             if let feedback = actionFeedback?.trimmingCharacters(in: .whitespacesAndNewlines), !feedback.isEmpty {
                 return feedback

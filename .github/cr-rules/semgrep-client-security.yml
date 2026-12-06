@@ -17,7 +17,7 @@ rules:
   - id: SEC-DATA-002-android-sharedprefs-secret
     languages: [kotlin]
     severity: ERROR
-    message: "[SEC-DATA-002] Sensitive credential/token must not be stored in plaintext SharedPreferences; use EncryptedSharedPreferences or AndroidKeyStore."
+    message: "[SEC-DATA-002] Sensitive credential/token must not be stored in plaintext SharedPreferences; use AndroidKeyStore + Tink AEAD (AndroidSecretStore)."
     metadata:
       rule_id: SEC-DATA-002
       category: security
