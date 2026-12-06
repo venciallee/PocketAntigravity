@@ -9,6 +9,7 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -7034,6 +7035,72 @@ class CoreDomainStoreTest {
                 coordinator.syncState.value.summaries.any { it.cascadeId == sentDraftId },
                 "Draft with sent user step must NOT be discarded",
             )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testSupersededHistoricalInProgressStepDoesNotLockIdleRunIntoWorkingState() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-superseded-bg-step"
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val steps = listOf(
+                CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Watch CI"),
+                CascadeStep(
+                    cid,
+                    1,
+                    CortexStepType.RUN_COMMAND,
+                    CortexStepStatus.IN_PROGRESS,
+                    runCommand = RunCommandPayload("cmd-bg", "gh run watch 101", cwd = "~", durationMs = 27_000),
+                ),
+                CascadeStep(
+                    cid,
+                    2,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "First CI update."),
+                ),
+                CascadeStep(
+                    cid,
+                    3,
+                    CortexStepType.PLANNER_RESPONSE,
+                    CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "Second CI update."),
+                ),
+            )
+            coordinator.chatStore.applyLiveSteps(cid, steps)
+
+            // 1. When server explicitly reports CASCADE_RUN_STATUS_IDLE, superseded historical IN_PROGRESS
+            //    must NOT override IDLE into IN_PROGRESS or lock isCascadeActivelyStreaming=true.
+            val runningWhenIdle = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_IDLE",
+            )
+            assertFalse(runningWhenIdle)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 2. When server explicitly reports CASCADE_RUN_STATUS_RUNNING (background task genuinely active),
+            //    reconcileLiveRunStatus preserves IN_PROGRESS and isCascadeActivelyStreaming=true.
+            val runningWhenActive = coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = steps,
+                runStatus = "CASCADE_RUN_STATUS_RUNNING",
+            )
+            assertTrue(runningWhenActive)
+            assertEquals(
+                CortexStepStatus.IN_PROGRESS,
+                coordinator.syncState.value.summaries.first { it.cascadeId == cid }.status,
+            )
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid))
 
             coordinator.close()
         }
