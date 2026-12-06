@@ -202,6 +202,18 @@ internal struct MarkdownAgentEmbedCardView: View {
                 #else
                 unavailableEmbedFooter(reason: lang.t("Video preview is available on iOS.", "视频预览仅在 iOS 上可用。"))
                 #endif
+            } else if let res = resolved, res.isAudio, (res.binaryData != nil || res.source == .directNetwork) {
+                #if canImport(AVKit) && canImport(UIKit)
+                SandboxedVideoPlayerView(
+                    binaryData: res.binaryData,
+                    remoteURL: res.source == .directNetwork ? URL(string: res.uri) : nil,
+                    fileNameHint: shortFilename.isEmpty ? "audio.m4a" : shortFilename
+                )
+                .frame(height: 120)
+                .background(Color.black)
+                #else
+                unavailableEmbedFooter(reason: lang.t("Audio preview is available on iOS.", "音频预览仅在 iOS 上可用。"))
+                #endif
             } else if let res = resolved, res.isPDF, let data = res.binaryData {
                 #if canImport(PDFKit) && canImport(UIKit)
                 SandboxedPDFPreviewView(data: data)
@@ -659,7 +671,7 @@ internal struct SandboxedVideoPlayerView: View {
             } else {
                 VStack(spacing: 8) {
                     ProgressView().tint(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Preparing video…", "正在准备视频…"))
+                    Text(lang.t("Preparing media…", "正在准备媒体…"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                 }
@@ -687,7 +699,7 @@ internal struct SandboxedVideoPlayerView: View {
         }
         guard let binaryData, !binaryData.isEmpty else { return }
         let ext = (fileNameHint as NSString).pathExtension.lowercased()
-        let safeExt = ["mp4", "mov", "m4v", "webm"].contains(ext) ? ext : "mp4"
+        let safeExt = ["mp4", "mov", "m4v", "webm", "mp3", "wav", "m4a", "aac", "ogg"].contains(ext) ? ext : "mp4"
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agy-video-\(UUID().uuidString).\(safeExt)")
         if (try? binaryData.write(to: tempURL, options: .atomic)) != nil {

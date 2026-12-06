@@ -518,4 +518,30 @@ class CoreModelParityTest {
         assertNotNull(binaryDataUri)
         assertNull(binaryDataUri.textContent)
     }
+
+    @Test
+    fun testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("file:///Users/dev/demo-agent/main.py"))
+        assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("/Users/dev/sample-svc/build.log?line=4#L4"))
+        assertEquals(EmbedFileCategory.AUDIO, ResolvedEmbedResource.fileCategory("/Users/dev/voice-note.M4A"))
+        assertEquals(EmbedFileCategory.MERMAID, ResolvedEmbedResource.fileCategory("/Users/dev/flow.mmd"))
+        assertNull(ResolvedEmbedResource.fileCategory("data:text/plain;base64,aGk="))
+        assertNull(ResolvedEmbedResource.fileCategory("/Users/dev/Makefile"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        assertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for (secret in listOf("/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12")) {
+            assertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        assertEquals("text/csv", ResolvedEmbedResource.inferredMimeType("/Users/dev/report.csv"))
+        assertEquals("audio/mpeg", ResolvedEmbedResource.inferredMimeType("/Users/dev/voice-note.mp3"))
+        assertEquals("text/plain", ResolvedEmbedResource.inferredMimeType("/Users/dev/unknown.bin"))
+        assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/voice-note.mp3"))
+        assertEquals(4 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        val audio = ResolvedEmbedResource(uri = "file:///Users/dev/voice-note.wav", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(audio.isAudio)
+        assertFalse(audio.isVideo)
+        val icon = ResolvedEmbedResource(uri = "/Users/dev/favicon.ico", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
+        assertTrue(icon.isImage)
+    }
 }

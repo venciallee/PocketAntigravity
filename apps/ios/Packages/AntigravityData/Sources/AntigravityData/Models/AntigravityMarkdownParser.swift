@@ -47,6 +47,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     case image
     case svg
     case video
+    case audio
     case pdf
     case markdown
     case webURL
@@ -54,47 +55,23 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     case generic
 
     public static func detect(from rawSrc: String) -> MarkdownEmbedKind {
-        let trimmed = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("sidecar://") {
-            return .sidecar
+        let lower = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("sidecar://") { return .sidecar }
+        if lower.hasPrefix("data:image/") { return .image }
+        if lower.hasPrefix("data:video/") { return .video }
+        if lower.hasPrefix("data:audio/") { return .audio }
+        if lower.hasPrefix("data:application/pdf") { return .pdf }
+        switch ResolvedEmbedResource.fileCategory(for: rawSrc) {
+        case .html: return .htmlWidget
+        case .svg: return .svg
+        case .image: return .image
+        case .video: return .video
+        case .audio: return .audio
+        case .pdf: return .pdf
+        case .markdown: return .markdown
+        case .mermaid, .text, nil:
+            return lower.hasPrefix("https://") || lower.hasPrefix("http://") ? .webURL : .generic
         }
-        let pathNoFragment = lower.split(separator: "#", maxSplits: 1).first.map(String.init) ?? lower
-        let pathNoQuery = pathNoFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathNoFragment
-        if pathNoQuery.hasSuffix(".html") || pathNoQuery.hasSuffix(".htm") {
-            return .htmlWidget
-        }
-        if pathNoQuery.hasSuffix(".svg") {
-            return .svg
-        }
-        if pathNoQuery.hasSuffix(".png")
-            || pathNoQuery.hasSuffix(".jpg")
-            || pathNoQuery.hasSuffix(".jpeg")
-            || pathNoQuery.hasSuffix(".webp")
-            || pathNoQuery.hasSuffix(".gif")
-            || pathNoQuery.hasSuffix(".heic")
-            || pathNoQuery.hasSuffix(".bmp")
-            || pathNoQuery.hasSuffix(".ico")
-            || lower.hasPrefix("data:image/") {
-            return .image
-        }
-        if pathNoQuery.hasSuffix(".mp4")
-            || pathNoQuery.hasSuffix(".mov")
-            || pathNoQuery.hasSuffix(".webm")
-            || pathNoQuery.hasSuffix(".m4v")
-            || lower.hasPrefix("data:video/") {
-            return .video
-        }
-        if pathNoQuery.hasSuffix(".pdf") || lower.hasPrefix("data:application/pdf") {
-            return .pdf
-        }
-        if pathNoQuery.hasSuffix(".md") || pathNoQuery.hasSuffix(".markdown") {
-            return .markdown
-        }
-        if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
-            return .webURL
-        }
-        return .generic
     }
 
     public var displayBadge: String {
@@ -103,6 +80,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .image: return "Image"
         case .svg: return "SVG Graphic"
         case .video: return "Video"
+        case .audio: return "Audio"
         case .pdf: return "PDF Document"
         case .markdown: return "Document"
         case .webURL: return "Web Preview"
@@ -117,6 +95,7 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .image: return .embedImage
         case .svg: return .embedSvg
         case .video: return .embedVideo
+        case .audio: return .embedAudio
         case .pdf: return .embedPdf
         case .markdown: return .embedMarkdown
         case .webURL: return .embedWebLink

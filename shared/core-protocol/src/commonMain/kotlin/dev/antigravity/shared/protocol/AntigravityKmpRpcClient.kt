@@ -10491,15 +10491,6 @@ public class AntigravityKmpRpcClient(
             lower.contains("xml")
     }
 
-    private fun maxEmbedFileBytes(mime: String): Int {
-        val lower = mime.lowercase()
-        return if (lower.startsWith("video/") || lower.contains("pdf") || lower.startsWith("image/")) {
-            16 * 1024 * 1024
-        } else {
-            4 * 1024 * 1024
-        }
-    }
-
     private fun buildResolvedEmbedResource(
         uri: String,
         normalizedTarget: String,
@@ -10641,7 +10632,7 @@ public class AntigravityKmpRpcClient(
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
         val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
         val mime = ResolvedEmbedResource.inferredMimeType(uri)
-        val maxBytes = maxEmbedFileBytes(mime)
+        val maxBytes = ResolvedEmbedResource.maxPreviewBytes(uri)
         val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
             cascadeId.isNotEmpty() &&
             isKnownCloudCascade(cascadeId, isCloud = false)

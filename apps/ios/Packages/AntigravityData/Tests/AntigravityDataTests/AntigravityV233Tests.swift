@@ -2050,4 +2050,39 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNotNil(binaryDataURI)
         XCTAssertNil(binaryDataURI?.textContent)
     }
+
+    func testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "file:///Users/dev/demo-agent/main.py"), .text)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/sample-svc/build.log?line=4#L4"), .text)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/voice-note.M4A"), .audio)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/flow.mmd"), .mermaid)
+        XCTAssertNil(ResolvedEmbedResource.fileCategory(for: "data:text/plain;base64,aGk="))
+        XCTAssertNil(ResolvedEmbedResource.fileCategory(for: "/Users/dev/Makefile"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for secret in ["/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12"] {
+            XCTAssertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/report.csv"), "text/csv")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/voice-note.mp3"), "audio/mpeg")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/unknown.bin"), "text/plain")
+        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/voice-note.mp3"), 16 * 1024 * 1024)
+        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/main.py"), 4 * 1024 * 1024)
+        let audio = ResolvedEmbedResource(uri: "file:///Users/dev/voice-note.wav", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(audio.isAudio)
+        XCTAssertFalse(audio.isVideo)
+        let icon = ResolvedEmbedResource(uri: "/Users/dev/favicon.ico", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(icon.isImage)
+
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/voice-note.mp3"), .audio)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:audio/mpeg;base64,AAAA"), .audio)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:image/svg+xml;base64,AAAA"), .image)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "/Users/dev/widget.html?v=2#top"), .htmlWidget)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/walkthrough.md"), .markdown)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/demo-agent/main.py"), .generic)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/demo-agent/main.py"), .webURL)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com"), .webURL)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "sidecar://panel.png"), .sidecar)
+    }
 }

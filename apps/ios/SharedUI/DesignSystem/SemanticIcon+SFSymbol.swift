@@ -16,6 +16,7 @@ public extension SemanticIcon {
         case .embedImage: return "photo"
         case .embedSvg: return "point.3.connected.trianglepath.dotted"
         case .embedVideo: return "play.rectangle.fill"
+        case .embedAudio: return "waveform"
         case .embedPdf: return "doc.text.fill"
         case .embedMarkdown: return "doc.richtext"
         case .embedWebLink: return "globe"

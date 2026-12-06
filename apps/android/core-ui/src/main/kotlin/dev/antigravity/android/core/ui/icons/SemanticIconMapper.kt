@@ -62,6 +62,7 @@ fun SemanticIcon.toMaterialIcon(): ImageVector = when (this) {
     SemanticIcon.EMBED_IMAGE -> Icons.Rounded.Image
     SemanticIcon.EMBED_SVG -> Icons.Rounded.Brush
     SemanticIcon.EMBED_VIDEO -> Icons.Rounded.SmartDisplay
+    SemanticIcon.EMBED_AUDIO -> Icons.Rounded.GraphicEq
     SemanticIcon.EMBED_PDF -> Icons.Rounded.PictureAsPdf
     SemanticIcon.EMBED_MARKDOWN -> Icons.Rounded.Description
     SemanticIcon.EMBED_WEB_LINK -> Icons.Rounded.Public

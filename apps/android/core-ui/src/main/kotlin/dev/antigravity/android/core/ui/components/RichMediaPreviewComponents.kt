@@ -303,7 +303,7 @@ fun SandboxedVideoPreviewPlayer(
         }
         val file = withContext(Dispatchers.IO) {
             val ext = fileNameHint.substringAfterLast('.', "mp4").lowercase()
-            val safeExt = if (ext in setOf("mp4", "mov", "m4v", "webm")) ext else "mp4"
+            val safeExt = if (ext in setOf("mp4", "mov", "m4v", "webm", "mp3", "wav", "m4a", "aac", "ogg")) ext else "mp4"
             val f = File(context.cacheDir, "agy-video-${UUID.randomUUID()}.$safeExt")
             f.writeBytes(bytes)
             f
@@ -727,7 +727,7 @@ fun MarkdownAgentEmbedCard(
                     )
                 }
 
-                res != null && res.source == EmbedResourceSource.DIRECT_NETWORK && !res.isVideo -> {
+                res != null && res.source == EmbedResourceSource.DIRECT_NETWORK && !res.isVideo && !res.isAudio -> {
                     SandboxedHtmlWidgetWebView(
                         htmlContent = null,
                         remoteUrl = res.uri,
@@ -779,6 +779,17 @@ fun MarkdownAgentEmbedCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(if (expandedHeightMode) 420.dp else 240.dp),
+                    )
+                }
+
+                res != null && res.isAudio && (res.binaryData != null || res.source == EmbedResourceSource.DIRECT_NETWORK) -> {
+                    SandboxedVideoPreviewPlayer(
+                        binaryData = res.binaryData,
+                        remoteUrl = if (res.source == EmbedResourceSource.DIRECT_NETWORK) res.uri else null,
+                        fileNameHint = shortName.ifEmpty { "audio.m4a" },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
                     )
                 }
 

@@ -18,6 +18,7 @@ public enum SemanticIcon: String, ResilientStringEnum, Equatable, Hashable, Case
     case embedImage
     case embedSvg
     case embedVideo
+    case embedAudio
     case embedPdf
     case embedMarkdown
     case embedWebLink
