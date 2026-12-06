@@ -338,6 +338,16 @@ public object AntigravityCloudDetector {
             lower == "未选项目"
     }
 
+    /**
+     * Returns `true` when [rawSlug] represents an explicit standalone / "No Project" selection
+     * (e.g. `"Recents"`, `"No Project"`, `"outside-of-project"`, `"cloud:Recents"`), distinguishing
+     * it from an empty/unset selection (`""`) that should still auto-default to a scoped repository.
+     */
+    public fun isExplicitNoProjectSelection(rawSlug: String): Boolean {
+        val trimmed = rawSlug.trim()
+        return trimmed.isNotEmpty() && isNoProjectSlug(trimmed)
+    }
+
     public fun nonSentinelCloudProjectId(rawProjectId: String?): String? {
         val trimmed = rawProjectId?.trim().orEmpty()
         if (trimmed.isEmpty() || isNoProjectSlug(trimmed)) return null

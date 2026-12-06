@@ -22,7 +22,7 @@ You are reviewing Swift 6 / iOS 18 client changes. Report ONLY concrete, reachab
 
 ### `CLI-IOS-005` — App Extension Memory & Sandbox Limits (`P0`)
 - Under `apps/ios/Extensions/` (`LiveActivity`, `Share`) and `apps/ios/SharedUI/LiveActivity/`:
-  - Flag un-downsampled image decoding, unbounded cache/history loading, or heavy allocations risking the 24–64 MB iOS extension memory ceiling.
+  - Flag un-downsampled image decoding, unbounded cache/history loading, or heavy allocations risking the 30 MB iOS extension memory ceiling.
   - Flag APIs unavailable in extensions (`UIApplication.shared`, background network assumptions without background session).
 
 ### `CLI-IOS-006` — Bidirectional Protocol & Storage Compatibility (`P1`)
