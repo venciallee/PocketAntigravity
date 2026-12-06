@@ -326,13 +326,14 @@ extension AntigravitySessionStore {
             recordedModelId: selectedModelConfig.modelId
         )
         if (hasPairedBackend || isLiveBackendConnected) && !activeCascadeId.isEmpty {
+            let expiryInterval: TimeInterval = resolvedDeliveryStrategy.isSteer ? 300 : 90
             let pendingTurn = PendingOptimisticUserTurn(
                 id: UUID().uuidString,
                 baselineMaxStepIndex: baselineMaxStepIndex,
                 normalizedPrompt: Self.normalizeOptimisticPrompt(messageBody),
                 isBrandNewSession: isBrandNewOptimisticSession,
                 step: userStep,
-                expiresAt: now.addingTimeInterval(90)
+                expiresAt: now.addingTimeInterval(expiryInterval)
             )
             pendingOptimisticTurnsByCascadeId[activeCascadeId, default: []].append(pendingTurn)
         }
@@ -484,9 +485,14 @@ extension AntigravitySessionStore {
         )
         retryingOutboxByCascadeId.removeValue(forKey: cid)
 
+        let hasMissingHistoricalPrefix = !isBrandNewOptimisticSession
+            && knownStepCountBeforeSend > 0
+            && (currentSteps.first?.stepIndex ?? 0) > 0
         Task { [weak self] in
             // Every branch below persists `currentSteps` for `cid` (concurrently with dispatch on the
             // live path), so record the checkpoint up front without waiting on disk I/O.
+            // When history is still loading (`hasMissingHistoricalPrefix`), the optimistic-only list is
+            // deliberately not written so it cannot overwrite the disk-cached historical prefix.
             if let self {
                 self.markStepsPersistedToDisk(currentSteps, for: cid)
                 if !isOptimisticCid, let sum = self.summaries.first(where: { $0.cascadeId == cid }) {
@@ -496,7 +502,9 @@ extension AntigravitySessionStore {
 
             guard shouldSendLive, (engineRef != nil || clientRef != nil) else {
                 await storeRef.removeFailedSend(cascadeId: cid)
-                await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                if !hasMissingHistoricalPrefix {
+                    await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                }
                 return
             }
 
@@ -538,12 +546,15 @@ extension AntigravitySessionStore {
             let preSendPersistTask = Task {
                 await storeRef.removeFailedSend(cascadeId: cid)
                 await storeRef.enqueueOutbox(outboxEntry)
-                await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                if !hasMissingHistoricalPrefix {
+                    await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                }
             }
 
             var targetCascadeId = cid
             if !skipUpgradeWait && targetCascadeId.hasPrefix("cas-"),
-               let upgraded = self?.activeCascadeId, !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
+               let upgraded = self?.migratedCascadeIdByDraftId[targetCascadeId],
+               !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
                 targetCascadeId = upgraded
             }
 
@@ -738,7 +749,12 @@ extension AntigravitySessionStore {
                             ? Task { @MainActor [weak self] in
                                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                                 guard !Task.isCancelled, let self else { return }
-                                self.syncStepsForCascade(readyCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                self.syncStepsForCascade(
+                                    readyCascadeId,
+                                    pollUntilIdle: true,
+                                    forceRefresh: true,
+                                    cancelInFlight: false
+                                )
                             }
                             : nil
                         defer {
@@ -851,11 +867,14 @@ extension AntigravitySessionStore {
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
                         // When KMP engine is active, prefer incremental binary delta + native live stream
-                        // (`forceRefresh: false`) instead of discarding 0..N cached history.
+                        // (`forceRefresh: false`) instead of discarding 0..N cached history. Never force a
+                        // full refresh for a mid-turn Steer, which would drop the optimistic steered message.
+                        // Never cancel an in-flight history load (sending while the conversation is loading).
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: engineRef == nil
+                            forceRefresh: engineRef == nil && !resolvedDeliveryStrategy.isSteer,
+                            cancelInFlight: false
                         )
                     }
                     if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
@@ -885,7 +904,12 @@ extension AntigravitySessionStore {
                         self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         // Turn already started streaming on backend despite unary HTTP timeout; keep polling steps
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: !resolvedDeliveryStrategy.isSteer,
+                            cancelInFlight: false
+                        )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
                         && Self.shouldQueueSendFailureInOutbox(
                             error,
@@ -1140,6 +1164,9 @@ extension AntigravitySessionStore {
 
     internal func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
+        if oldId.hasPrefix("cas-") && !newId.hasPrefix("cas-") {
+            migratedCascadeIdByDraftId[oldId] = newId
+        }
         migratePendingPinOverride(from: oldId, to: newId)
         if let migratedPreset = conversationPermissionPresets.removeValue(forKey: oldId) {
             conversationPermissionPresets[newId] = migratedPreset
@@ -1898,6 +1925,7 @@ extension AntigravitySessionStore {
         optimisticActiveUntilByCascadeId.removeValue(forKey: cascadeId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: cascadeId)
         manuallyCancelledCascadeIds.insert(cascadeId)
+        lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: cascadeId)
         if var currentSteps = stepsByCascadeId[cascadeId] {
             for i in currentSteps.indices where currentSteps[i].status == .inProgress || currentSteps[i].status == .pending || currentSteps[i].status == .waiting {
                 currentSteps[i].status = .cancelled
@@ -1979,10 +2007,85 @@ extension AntigravitySessionStore {
         resolveWaitingStep(stepIndex: resolvedStepIndex, decision: .reject)
     }
 
+    /// Resolves a notification quick action (`Allow` / `Deny`) even when steps for `cascadeId`
+    /// have not yet been loaded into memory, falling back to opening the conversation if still unavailable.
+    public func resolveNotificationApprovalAction(
+        cascadeId: String,
+        stepIndex: Int?,
+        allow: Bool
+    ) async {
+        let targetCid = cascadeId.isEmpty ? activeCascadeId : cascadeId
+        guard !targetCid.isEmpty else { return }
+        if activeCascadeId != targetCid {
+            selectCascade(targetCid)
+        }
+        let findTargetStepIndex: () -> Int? = { [weak self] in
+            guard let self else { return nil }
+            let loaded = self.stepsByCascadeId[targetCid] ?? []
+            if let stepIndex, loaded.contains(where: { $0.stepIndex == stepIndex && ($0.status == .waiting || $0.status == .blocked) }) {
+                return stepIndex
+            }
+            if let waiting = loaded.last(where: { ($0.status == .waiting || $0.status == .blocked) && $0.effectiveRequestedInteraction != nil }) {
+                return waiting.stepIndex
+            }
+            if let stepIndex, loaded.contains(where: { $0.stepIndex == stepIndex }) {
+                return stepIndex
+            }
+            return self.pendingWaitingStep?.stepIndex
+        }
+        if let resolved = findTargetStepIndex() {
+            if allow {
+                approveWaitingCommandWithFaceID(stepIndex: resolved)
+            } else {
+                denyWaitingCommand(stepIndex: resolved)
+            }
+            return
+        }
+        // Steps were not loaded yet (background conversation) — fetch once and retry.
+        if let engine = kmpEngine {
+            let summary = summaries.first(where: { $0.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, targetCid) })
+            let isCloud = resolveEffectiveCloudRuntime(for: targetCid, summary: summary)
+            if let fetched = try? await engine.forceSyncSteps(
+                cascadeId: targetCid,
+                knownStepCount: summary?.stepCount ?? 0,
+                isCloud: isCloud,
+                instanceUuidOverride: summary?.originInstanceUuid
+            ), !fetched.isEmpty {
+                stepsByCascadeId[targetCid] = fetched
+                if activeCascadeId == targetCid {
+                    activeSteps = fetched
+                }
+            }
+        } else if let client = rpcClient {
+            let summary = summaries.first(where: { $0.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, targetCid) })
+            let isCloud = resolveEffectiveCloudRuntime(for: targetCid, summary: summary)
+            if let fetched = try? await client.fetchAllTrajectorySteps(
+                cascadeId: targetCid,
+                isCloud: isCloud,
+                instanceUuidOverride: summary?.originInstanceUuid
+            ), !fetched.isEmpty {
+                stepsByCascadeId[targetCid] = fetched
+                if activeCascadeId == targetCid {
+                    activeSteps = fetched
+                }
+            }
+        }
+        if let resolved = findTargetStepIndex() {
+            if allow {
+                approveWaitingCommandWithFaceID(stepIndex: resolved)
+            } else {
+                denyWaitingCommand(stepIndex: resolved)
+            }
+        } else {
+            activeRoute = .cascadeChat(targetCid)
+        }
+    }
+
     public func resolveWaitingStep(
         stepIndex: Int,
         decision: InteractionDecision
     ) {
+        lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
         guard var steps = stepsByCascadeId[activeCascadeId],
               let idx = steps.firstIndex(where: { $0.stepIndex == stepIndex }) else {
             return
@@ -2502,6 +2605,8 @@ extension AntigravitySessionStore {
     public func steerOrSendQueuedMessage(id: String) {
         guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         let next = queuedMessages.remove(at: idx)
+        let targetCid = next.cascadeId.isEmpty ? activeCascadeId : next.cascadeId
+        let stepsCountBefore = (stepsByCascadeId[targetCid] ?? []).count
         let preservedDraft = composerDraftText
         let preservedAttachments = composerAttachments
         let preservedWorkflow = composerWorkflowCommand
@@ -2518,6 +2623,10 @@ extension AntigravitySessionStore {
             composerDraftText = preservedDraft
             composerAttachments = preservedAttachments
             composerWorkflowCommand = preservedWorkflow
+        }
+        let stepsCountAfter = (stepsByCascadeId[targetCid] ?? []).count
+        if stepsCountAfter <= stepsCountBefore && !queuedMessages.contains(where: { $0.id == next.id }) {
+            queuedMessages.insert(next, at: min(idx, queuedMessages.count))
         }
     }
 

@@ -1220,6 +1220,78 @@ class CoreProtocolParityTest {
     }
 
     @Test
+    fun testSummaryWaitingFlagsOverrideRunningStatusAndExtractPendingInteractionTitle() {
+        val runningButWaitingJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-wait-override-1",
+              "summary": "Merge release branch",
+              "status": "CASCADE_RUN_STATUS_RUNNING",
+              "waitingForUser": true,
+              "stepCount": 9,
+              "requestedInteraction": {
+                "runCommand": {
+                  "proposedCommandLine": "git push origin feature-branch",
+                  "cwd": "/Users/dev/sample-svc"
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val waitingSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-wait-override-1",
+                value = runningButWaitingJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingSummary.status)
+        assertEquals("git push origin feature-branch", waitingSummary.pendingInteractionTitle)
+
+        // waitingForUserInput flag also promotes RUNNING -> WAITING
+        val waitingInputJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-wait-override-2",
+              "summary": "Confirm schema migration",
+              "status": "CASCADE_RUN_STATUS_RUNNING",
+              "waitingForUserInput": true,
+              "pendingCommand": "sqlx migrate run",
+              "stepCount": 4
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val waitingInputSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-wait-override-2",
+                value = waitingInputJson,
+            )
+        )
+        assertEquals(CortexStepStatus.WAITING, waitingInputSummary.status)
+        assertEquals("sqlx migrate run", waitingInputSummary.pendingInteractionTitle)
+
+        // Terminal ERROR or CANCELLED must NOT be downgraded back to WAITING by stale flags
+        val errorWithStaleFlagJson = Json.parseToJsonElement(
+            """
+            {
+              "cascadeId": "cas-err-stale-3",
+              "summary": "Failed run",
+              "status": "CORTEX_STEP_STATUS_ERROR",
+              "waitingForUser": true,
+              "stepCount": 3
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val errSummary = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "cas-err-stale-3",
+                value = errorWithStaleFlagJson,
+            )
+        )
+        assertEquals(CortexStepStatus.ERROR, errSummary.status)
+    }
+
+    @Test
     fun testArtifactKindInferenceUsesSharedFileTypeTable() {
         val snapJson = kotlinx.serialization.json.buildJsonObject {
             put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {

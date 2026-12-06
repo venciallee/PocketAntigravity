@@ -92,6 +92,7 @@ public object AntigravitySharedFacade {
         },
         autoPreloadConversations = false,
         enableForegroundHeartbeatLoop = false,
+        enablePostConnectHydration = false,
         liveCookieProvider = liveCookieProvider?.let(::SyncLiveCookieProviderAdapter),
     )
 

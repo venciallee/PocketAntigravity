@@ -2201,7 +2201,10 @@ public class AntigravityKmpRpcClient(
     // MARK: - Handshake & Reachability Probe
 
     @Throws(Throwable::class)
-    public suspend fun verifyConnection(allowCrossHostFallback: Boolean = true): BackendHandshakeResult {
+    public suspend fun verifyConnection(
+        allowCrossHostFallback: Boolean = true,
+        onRelayResolved: (suspend (RelayResolutionResult) -> Unit)? = null,
+    ): BackendHandshakeResult {
         resetHandshakeTrace()
         recordHandshakeTrace("verify:start")
         val startMs = currentTimeMillis()
@@ -2225,21 +2228,28 @@ public class AntigravityKmpRpcClient(
                 }
                 var prewarmProjectsDeferred = if (canPrewarmDirectCloud) {
                     async {
-                        withSafeTimeoutOrNull(8_000L) {
-                            fetchCloudProjectsInternal(emptyList(), allowApiKeyRefresh = false)
-                        }.orEmpty()
+                        withSafeTimeoutOrNull(4_500L) {
+                            fetchCloudProjectsInternalWithStatus(
+                                candidateInstances = emptyList(),
+                                allowApiKeyRefresh = false,
+                                perCallTimeoutMs = 4_000L,
+                                maxRetries = 0,
+                            )
+                        }
                     }
                 } else {
                     null
                 }
                 var prewarmSummariesDeferred = if (canPrewarmDirectCloud) {
                     async {
-                        withSafeTimeoutOrNull(16_000L) {
+                        withSafeTimeoutOrNull(5_500L) {
                             fetchCloudSummariesAcrossInstancesWithStatus(
                                 candidates = emptyList(),
                                 includeJetboxSnapshot = false,
                                 lightweightPoll = false,
                                 allowApiKeyRefresh = false,
+                                perCallTimeoutMs = 5_000L,
+                                maxRetries = 0,
                             )
                         }
                     }
@@ -2257,11 +2267,11 @@ public class AntigravityKmpRpcClient(
                     } catch (e: AntigravityRpcError.HttpError) {
                         if (e.statusCode == 404 && e.body.contains("no online Antigravity Desktop instances", ignoreCase = true)) {
                             val prewarmCloudOk = prewarmSummariesDeferred?.let { def ->
-                                runCatching { withSafeTimeoutOrNull(4_000L) { def.await() } }.getOrNull()?.second == true
+                                runCatching { withSafeTimeoutOrNull(3_000L) { def.await() } }.getOrNull()?.second == true
                             } == true || prewarmProjectsDeferred?.let { def ->
-                                runCatching { withSafeTimeoutOrNull(2_000L) { def.await() } }.getOrNull()?.isNotEmpty() == true
+                                runCatching { withSafeTimeoutOrNull(2_000L) { def.await() } }.getOrNull()?.second == true
                             } == true
-                            val directCloudLive = prewarmCloudOk || probeDirectOnePlatformCloudLiveness(timeoutMs = 6_000L)
+                            val directCloudLive = prewarmCloudOk || probeDirectOnePlatformCloudLiveness(timeoutMs = 5_000L)
                             if (directCloudLive) {
                                 recordHandshakeTrace("resolve:cloudOnly")
                                 RelayResolutionResult(
@@ -2300,15 +2310,24 @@ public class AntigravityKmpRpcClient(
                     isSelectedOnline = resolution.selected.status.isReachable
                     serverVersion = resolution.selected.version
                     allRelayInstances = resolution.allInstances
+                    if (onRelayResolved != null) {
+                        try {
+                            onRelayResolved(resolution)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // Never fail handshake on progress notification listener.
+                        }
+                    }
 
                     val resolveElapsedMs = max(0L, currentTimeMillis() - startMs)
-                    val initialSyncBudgetMs = (17_000L - resolveElapsedMs).coerceIn(3_500L, 8_500L)
+                    val initialSyncBudgetMs = (9_000L - resolveElapsedMs).coerceIn(2_500L, 4_500L)
                     recordHandshakeTrace("sync:start(${initialSyncBudgetMs}ms)")
                     var syncUnregisteredError = false
                     val targetUuidForSync = if (!allowCrossHostFallback && isSelectedOnline) selectedUuid else null
                     val includeLocalForSync = isSelectedOnline || allowCrossHostFallback
                     val synced = try {
-                        withSafeTimeoutOrNull(initialSyncBudgetMs) {
+                        withSafeTimeoutOrNull(initialSyncBudgetMs + 750L) {
                             fetchFederatedWorkspacesAndSummariesInternal(
                                 skipRelayListRefresh = allRelayInstances.isNotEmpty(),
                                 targetInstanceUuid = targetUuidForSync,
@@ -2319,6 +2338,7 @@ public class AntigravityKmpRpcClient(
                                 lightweightPoll = false,
                                 prewarmProjectsDeferred = prewarmProjectsDeferred,
                                 prewarmSummariesDeferred = prewarmSummariesDeferred,
+                                isInitialHandshake = true,
                             )
                         }
                     } catch (e: CancellationException) {
@@ -2376,7 +2396,7 @@ public class AntigravityKmpRpcClient(
                             recordHandshakeTrace("sync:unregistered")
                         } else {
                             prewarmProjects = prewarmProjectsDeferred?.let { def ->
-                                runCatching { withSafeTimeoutOrNull(150L) { def.await() } }.getOrNull()
+                                runCatching { withSafeTimeoutOrNull(150L) { def.await() } }.getOrNull()?.first
                             }.orEmpty()
                             val prewarmSumRes = prewarmSummariesDeferred?.let { def ->
                                 runCatching { withSafeTimeoutOrNull(150L) { def.await() } }.getOrNull()
@@ -3412,8 +3432,9 @@ public class AntigravityKmpRpcClient(
         includeJetboxSnapshot: Boolean,
         perCallTimeoutMs: Long?,
         lightweightPoll: Boolean,
-        prewarmProjectsDeferred: kotlinx.coroutines.Deferred<List<ProjectWorkspace>>? = null,
+        prewarmProjectsDeferred: kotlinx.coroutines.Deferred<Pair<List<ProjectWorkspace>, Boolean>?>? = null,
         prewarmSummariesDeferred: kotlinx.coroutines.Deferred<Pair<List<CascadeSummary>, Boolean>?>? = null,
+        isInitialHandshake: Boolean = false,
     ): FederatedWorkspaceSyncResult {
         val startMs = currentTimeMillis()
         if (channel == RemoteConnectionChannel.DIRECT_HOST) {
@@ -3534,16 +3555,22 @@ public class AntigravityKmpRpcClient(
         )
 
         val boundedRelayCallTimeoutMs = minOf(perCallTimeoutMs ?: 8_000L, 8_000L)
-        val cloudProjectsBudgetMs = if (perCallTimeoutMs != null) {
+        val secondaryPeerHandshakeBudgetMs = minOf(boundedRelayCallTimeoutMs, 2_500L)
+        val cloudProjectsBudgetMs = if (isInitialHandshake) {
+            minOf(boundedRelayCallTimeoutMs, 3_500L)
+        } else if (perCallTimeoutMs != null) {
             minOf(28_000L, maxOf(perCallTimeoutMs, 12_000L))
         } else {
             28_000L
         }
-        val cloudSummariesBudgetMs = if (perCallTimeoutMs != null) {
+        val cloudSummariesBudgetMs = if (isInitialHandshake) {
+            minOf(boundedRelayCallTimeoutMs, 4_000L)
+        } else if (perCallTimeoutMs != null) {
             minOf(45_000L, maxOf(perCallTimeoutMs, 18_000L))
         } else {
             45_000L
         }
+        val cloudMaxRetries = if (isInitialHandshake) 0 else 3
         val primaryLocalUuid = preferredUuid ?: targets.firstOrNull()?.uuid
         val cachedCloudProjects = stateMutex.withLock { cachedCloudProjectsById.values.toList() }
         val canDirectCloud = !stateMutex.withLock { directOnePlatformCloudUnsupported }
@@ -3552,14 +3579,25 @@ public class AntigravityKmpRpcClient(
                 if (!includeCloud) return@async emptyList()
                 if (lightweightPoll && cachedCloudProjects.isNotEmpty()) return@async cachedCloudProjects
                 if (prewarmProjectsDeferred != null) {
-                    val prewarmed = prewarmProjectsDeferred.await()
-                    if (prewarmed.isNotEmpty() || reachableInstances.isEmpty()) {
-                        return@async prewarmed
+                    val prewarmed = withSafeTimeoutOrNull(cloudProjectsBudgetMs) {
+                        prewarmProjectsDeferred.await()
+                    }
+                    if (prewarmed != null) {
+                        if (prewarmed.second || prewarmed.first.isNotEmpty() || reachableInstances.isEmpty() || !shouldFallbackCloudToDesktopRelay()) {
+                            return@async prewarmed.first
+                        }
+                    } else if (isInitialHandshake) {
+                        return@async emptyList()
                     }
                 }
                 if (reachableInstances.isNotEmpty() || canDirectCloud) {
                     withSafeTimeoutOrNull(cloudProjectsBudgetMs) {
-                        fetchCloudProjects(reachableInstances)
+                        fetchCloudProjectsInternalWithStatus(
+                            candidateInstances = reachableInstances,
+                            allowApiKeyRefresh = true,
+                            perCallTimeoutMs = cloudProjectsBudgetMs,
+                            maxRetries = cloudMaxRetries,
+                        ).first
                     }.orEmpty()
                 } else {
                     emptyList()
@@ -3568,9 +3606,15 @@ public class AntigravityKmpRpcClient(
             val cloudSummariesDeferred = async {
                 if (!includeCloud) return@async emptyList<CascadeSummary>() to false
                 if (prewarmSummariesDeferred != null) {
-                    val prewarmed = prewarmSummariesDeferred.await()
-                    if (prewarmed != null && (prewarmed.second || reachableInstances.isEmpty())) {
-                        return@async prewarmed
+                    val prewarmed = withSafeTimeoutOrNull(cloudSummariesBudgetMs) {
+                        prewarmSummariesDeferred.await()
+                    }
+                    if (prewarmed != null) {
+                        if (prewarmed.second || reachableInstances.isEmpty() || !shouldFallbackCloudToDesktopRelay()) {
+                            return@async prewarmed
+                        }
+                    } else if (isInitialHandshake) {
+                        return@async emptyList<CascadeSummary>() to false
                     }
                 }
                 if (reachableInstances.isNotEmpty() || canDirectCloud) {
@@ -3579,6 +3623,8 @@ public class AntigravityKmpRpcClient(
                             candidates = reachableInstances,
                             includeJetboxSnapshot = includeJetboxSnapshot,
                             lightweightPoll = lightweightPoll,
+                            perCallTimeoutMs = cloudSummariesBudgetMs,
+                            maxRetries = cloudMaxRetries,
                         )
                     } ?: (emptyList<CascadeSummary>() to false)
                 } else {
@@ -3586,67 +3632,87 @@ public class AntigravityKmpRpcClient(
                 }
             }
             val localDeferreds = targets.map { inst ->
+                val isPrimaryTarget = (inst.uuid == primaryLocalUuid) || targets.size <= 1
+                val instCallTimeoutMs = if (isInitialHandshake && !isPrimaryTarget) {
+                    secondaryPeerHandshakeBudgetMs
+                } else {
+                    boundedRelayCallTimeoutMs
+                }
                 val shouldFetchLocalJetbox = includeJetboxSnapshot &&
                     (targets.size <= 1 || inst.uuid == primaryLocalUuid)
                 async {
-                    val wsDeferred = async {
-                        try {
-                            Triple(
-                                true,
-                                getWorkspaceInfos(
-                                    instanceUuidOverride = inst.uuid,
-                                    originHostName = inst.name,
-                                    perCallTimeoutMs = boundedRelayCallTimeoutMs,
-                                ),
-                                null as Throwable?,
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: AntigravityRpcError.Unauthorized) {
-                            Triple(false, emptyList(), e as Throwable)
-                        } catch (e: AntigravityRpcError.HttpError) {
-                            val methodUnsupportedButLive = e.statusCode in setOf(404, 405, 415, 501) &&
-                                !ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-                            Triple(
-                                methodUnsupportedButLive,
-                                emptyList(),
-                                if (methodUnsupportedButLive) null else e as Throwable,
-                            )
-                        } catch (e: Throwable) {
-                            Triple(false, emptyList(), e)
+                    val fetchedOutcome = withSafeTimeoutOrNull(instCallTimeoutMs + 250L) {
+                        coroutineScope {
+                            val wsDeferred = async {
+                                try {
+                                    Triple(
+                                        true,
+                                        getWorkspaceInfos(
+                                            instanceUuidOverride = inst.uuid,
+                                            originHostName = inst.name,
+                                            perCallTimeoutMs = instCallTimeoutMs,
+                                        ),
+                                        null as Throwable?,
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: AntigravityRpcError.Unauthorized) {
+                                    Triple(false, emptyList(), e as Throwable)
+                                } catch (e: AntigravityRpcError.HttpError) {
+                                    val methodUnsupportedButLive = e.statusCode in setOf(404, 405, 415, 501) &&
+                                        !ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+                                    Triple(
+                                        methodUnsupportedButLive,
+                                        emptyList(),
+                                        if (methodUnsupportedButLive) null else e as Throwable,
+                                    )
+                                } catch (e: Throwable) {
+                                    Triple(false, emptyList(), e)
+                                }
+                            }
+                            val trajDeferred = async {
+                                try {
+                                    Result.success(
+                                        getAllCascadeTrajectories(
+                                            instanceUuidOverride = inst.uuid,
+                                            originHostName = inst.name,
+                                            perCallTimeoutMs = instCallTimeoutMs,
+                                        )
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    Result.failure(e)
+                                }
+                            }
+                            val jbDeferred = async {
+                                if (shouldFetchLocalJetbox) {
+                                    fetchJetboxSummariesSnapshot(
+                                        cloud = false,
+                                        instanceUuidOverride = inst.uuid,
+                                        originHostName = inst.name,
+                                        timeoutMs = 2_000L,
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            val (wsOk, wsList, wsErr) = wsDeferred.await()
+                            val trajRes = trajDeferred.await()
+                            val jbList = jbDeferred.await()
+                            LocalInstanceFetchOutcome(inst, wsOk, wsList, trajRes, jbList, wsErr)
                         }
                     }
-                    val trajDeferred = async {
-                        try {
-                            Result.success(
-                                getAllCascadeTrajectories(
-                                    instanceUuidOverride = inst.uuid,
-                                    originHostName = inst.name,
-                                    perCallTimeoutMs = boundedRelayCallTimeoutMs,
-                                )
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            Result.failure(e)
-                        }
-                    }
-                    val jbDeferred = async {
-                        if (shouldFetchLocalJetbox) {
-                            fetchJetboxSummariesSnapshot(
-                                cloud = false,
-                                instanceUuidOverride = inst.uuid,
-                                originHostName = inst.name,
-                                timeoutMs = 2_000L,
-                            )
-                        } else {
-                            emptyList()
-                        }
-                    }
-                    val (wsOk, wsList, wsErr) = wsDeferred.await()
-                    val trajRes = trajDeferred.await()
-                    val jbList = jbDeferred.await()
-                    LocalInstanceFetchOutcome(inst, wsOk, wsList, trajRes, jbList, wsErr)
+                    fetchedOutcome ?: LocalInstanceFetchOutcome(
+                        inst = inst,
+                        wsOk = false,
+                        workspaces = emptyList(),
+                        trajResult = Result.failure(
+                            AntigravityRpcError.HttpError(504, "ProxyCommand timed out for ${inst.name}")
+                        ),
+                        jbSummaries = emptyList(),
+                        wsError = AntigravityRpcError.HttpError(504, "ProxyCommand timed out for ${inst.name}"),
+                    )
                 }
             }
             Triple(localDeferreds.awaitAll(), cloudProjectsDeferred.await(), cloudSummariesDeferred.await())
@@ -4076,6 +4142,8 @@ public class AntigravityKmpRpcClient(
         includeJetboxSnapshot: Boolean = true,
         lightweightPoll: Boolean = false,
         allowApiKeyRefresh: Boolean = true,
+        perCallTimeoutMs: Long = 20_000L,
+        maxRetries: Int = 3,
     ): Pair<List<CascadeSummary>, Boolean> {
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
             val startMs = currentTimeMillis()
@@ -4095,7 +4163,8 @@ public class AntigravityKmpRpcClient(
                     val res = callDirectOnePlatformUnary(
                         rpcMethod = "ListConversations",
                         requestBody = reqBody,
-                        perCallTimeoutMs = 20_000L,
+                        perCallTimeoutMs = perCallTimeoutMs,
+                        maxRetries = maxRetries,
                         allowApiKeyRefresh = allowApiKeyRefresh,
                     )
                 ) {
@@ -9135,20 +9204,27 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        val effectiveLocalProjectId: String? = if (!isCloudRequest &&
-            workspaceUri.isNotEmpty() &&
-            !AntigravityCloudDetector.isGenericContainerUri(workspaceUri) &&
-            !AntigravityCloudDetector.isPlaygroundScratchUri(workspaceUri)
-        ) {
-            val explicitLocal = localProjectId?.trim()?.takeIf {
-                it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+        val explicitLocal = if (!isCloudRequest) {
+            localProjectId?.trim()?.takeIf {
+                it.isNotEmpty() &&
+                    !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true) &&
+                    !AntigravityCloudDetector.isNoProjectSlug(it)
             }
-            explicitLocal ?: resolveLocalProjectIdForWorkspace(
+        } else {
+            null
+        }
+        val isScratchOrContainerWorkspace = workspaceUri.isNotEmpty() && (
+            AntigravityCloudDetector.isGenericContainerUri(workspaceUri) ||
+                AntigravityCloudDetector.isPlaygroundScratchUri(workspaceUri)
+            )
+        val effectiveLocalProjectId: String? = when {
+            isCloudRequest || isScratchOrContainerWorkspace -> null
+            explicitLocal != null -> explicitLocal
+            workspaceUri.isNotEmpty() -> resolveLocalProjectIdForWorkspace(
                 workspaceUri = workspaceUri,
                 instanceUuidOverride = instanceUuidOverride,
             )
-        } else {
-            null
+            else -> null
         }
         val localProjEnvUnsupported = if (!isCloudRequest && effectiveLocalProjectId != null) {
             stateMutex.withLock {
@@ -11167,11 +11243,7 @@ public class AntigravityKmpRpcClient(
             throw c
         } catch (e: Throwable) {
             val localFallback = deriveLocalRevertFilePreviews(cachedSteps, stepIndex)
-            val errMsg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                null
-            } else {
-                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
-            }
+            val errMsg = formatRevertPreviewFallbackError(e, hasLocalFiles = localFallback.isNotEmpty())
             RevertPreviewResult(
                 files = localFallback,
                 errorMessage = errMsg,
@@ -11179,6 +11251,24 @@ public class AntigravityKmpRpcClient(
                 isDerivedLocally = true,
             )
         }
+    }
+
+    private fun formatRevertPreviewFallbackError(
+        error: Throwable,
+        hasLocalFiles: Boolean,
+    ): String? {
+        if (ProtocolCompatibilityEngine.isMethodUnimplementedError(error)) return null
+        val raw = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        val lower = raw.lowercase()
+        if (lower.contains("step_index out of bounds") || lower.contains("out of bounds")) {
+            return if (hasLocalFiles) null else "Preview unavailable while this turn is syncing."
+        }
+        val cleaned = raw
+            .replace(Regex("""\s*\(error ID:[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^HTTP\s+\d+:\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^failed to get revert preview:\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return cleaned.ifEmpty { "Preview unavailable." }
     }
 
     /**
@@ -11746,15 +11836,17 @@ public class AntigravityKmpRpcClient(
 
     public suspend fun fetchCloudProjects(
         candidateInstances: List<RelayInstanceInfo> = emptyList(),
-    ): List<ProjectWorkspace> = fetchCloudProjectsInternal(
+    ): List<ProjectWorkspace> = fetchCloudProjectsInternalWithStatus(
         candidateInstances = candidateInstances,
         allowApiKeyRefresh = true,
-    )
+    ).first
 
-    private suspend fun fetchCloudProjectsInternal(
+    private suspend fun fetchCloudProjectsInternalWithStatus(
         candidateInstances: List<RelayInstanceInfo> = emptyList(),
         allowApiKeyRefresh: Boolean = true,
-    ): List<ProjectWorkspace> {
+        perCallTimeoutMs: Long = 8_000L,
+        maxRetries: Int = 3,
+    ): Pair<List<ProjectWorkspace>, Boolean> {
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
             val startMs = currentTimeMillis()
             try {
@@ -11762,7 +11854,8 @@ public class AntigravityKmpRpcClient(
                     val res = callDirectOnePlatformUnary(
                         rpcMethod = "ListProjects",
                         requestBody = ByteArray(0),
-                        perCallTimeoutMs = 8_000L,
+                        perCallTimeoutMs = perCallTimeoutMs,
+                        maxRetries = maxRetries,
                         allowApiKeyRefresh = allowApiKeyRefresh,
                     )
                 ) {
@@ -11772,7 +11865,7 @@ public class AntigravityKmpRpcClient(
                             for (proj in projects) cachedCloudProjectsById[proj.id] = proj
                         }
                         logStepSyncDiag("CloudProjects(directCloud) OK count=${projects.size} t=${currentTimeMillis() - startMs}ms")
-                        return projects
+                        return projects to true
                     }
                     is DirectOnePlatformUnaryResult.NotFound -> {
                         logStepSyncDiag("CloudProjects(directCloud) failed reason=${res.detail} t=${currentTimeMillis() - startMs}ms")
@@ -11789,12 +11882,12 @@ public class AntigravityKmpRpcClient(
         }
 
         if (!shouldFallbackCloudToDesktopRelay()) {
-            return stateMutex.withLock { cachedCloudProjectsById.values.toList() }
+            return stateMutex.withLock { cachedCloudProjectsById.values.toList() } to false
         }
 
         val (pref, resolvedUuid) = stateMutex.withLock { preferredCloudInstanceUuid to resolvedInstanceUuidState }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && candidateInstances.isEmpty() && resolvedUuid.isNullOrEmpty()) {
-            return emptyList()
+            return emptyList<ProjectWorkspace>() to false
         }
         val targetUuids: List<String?> = if (channel == RemoteConnectionChannel.CLOUD_RELAY && candidateInstances.isNotEmpty()) {
             if (pref != null && candidateInstances.any { it.uuid == pref }) {
@@ -11849,10 +11942,10 @@ public class AntigravityKmpRpcClient(
                     val effectiveUuid = targetUuid ?: resolvedInstanceUuidState
                     if (!effectiveUuid.isNullOrEmpty()) preferredCloudInstanceUuid = effectiveUuid
                 }
-                return loaded
+                return loaded to true
             }
         }
-        return emptyList()
+        return emptyList<ProjectWorkspace>() to false
     }
 
     public suspend fun fetchCloudGitHubRepos(instanceUuidOverride: String? = null): List<GitHubRepoItem> =
@@ -12456,16 +12549,17 @@ public class AntigravityKmpRpcClient(
         val base = extractLocalWorkspaceBasename(normUri)
         val nameKey = if (base.isNotEmpty()) "$hostKey|$base" else null
 
-        val cached = stateMutex.withLock {
-            cachedLocalProjectIdByHostAndUri[uriKey]
-                ?: nameKey?.let { cachedLocalProjectIdByHostAndName[it] }
+        val (cachedExact, hasAuthoritativeIndex) = stateMutex.withLock {
+            val lastFetch = lastLocalProjectFetchMsByHost[hostKey] ?: 0L
+            val fresh = lastFetch > 0L && (currentTimeMillis() - lastFetch) < 30_000L
+            cachedLocalProjectIdByHostAndUri[uriKey] to fresh
         }
-        if (!cached.isNullOrBlank()) return cached
+        if (!cachedExact.isNullOrBlank() && hasAuthoritativeIndex) return cachedExact
 
         ensureLocalProjectIndex(
             instanceUuidOverride = instanceUuidOverride,
             forceRefresh = false,
-            perCallTimeoutMs = 3_500L,
+            perCallTimeoutMs = 6_000L,
         )
         return stateMutex.withLock {
             cachedLocalProjectIdByHostAndUri[uriKey]
@@ -12476,7 +12570,7 @@ public class AntigravityKmpRpcClient(
     private suspend fun ensureLocalProjectIndex(
         instanceUuidOverride: String? = null,
         forceRefresh: Boolean = false,
-        perCallTimeoutMs: Long = 5_000L,
+        perCallTimeoutMs: Long = 6_000L,
     ) {
         val hostKey = hostCapabilityKey(instanceUuidOverride)
         val nowMs = currentTimeMillis()
@@ -12503,7 +12597,8 @@ public class AntigravityKmpRpcClient(
         }.getOrNull()
         val fetchedAtMs = currentTimeMillis()
         if (listResp == null) {
-            stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
+            // Do not negative-cache transient timeouts or network errors for 30s;
+            // unsupported 501 hosts are already cached in `capabilityProfilesByHost`.
             return
         }
         val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
@@ -12512,7 +12607,7 @@ public class AntigravityKmpRpcClient(
                     s.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(s)
                 }
             }
-            ?.take(32)
+            ?.take(64)
             .orEmpty()
         if (ids.isEmpty()) {
             stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
@@ -12559,14 +12654,15 @@ public class AntigravityKmpRpcClient(
             }
             resolvedEntries.addAll(batchResults)
         }
-        val liveIdSet = ids.toSet()
         stateMutex.withLock {
             val bestReadByUri = linkedMapOf<String, ResolvedLocalProject>()
+            val idsByNormUri = linkedMapOf<String, MutableSet<String>>()
             for (entry in resolvedEntries) {
                 cachedLocalProjectNameById[entry.id] = entry.name
                 cachedLocalProjectIdByName[entry.name.lowercase()] = entry.id
                 val normUri = entry.normalizedFolderUri
                 if (!normUri.isNullOrEmpty()) {
+                    idsByNormUri.getOrPut(normUri) { linkedSetOf() }.add(entry.id)
                     val existingBest = bestReadByUri[normUri]
                     if (existingBest == null || entry.updatedAtMs >= existingBest.updatedAtMs) {
                         bestReadByUri[normUri] = entry
@@ -12576,8 +12672,9 @@ public class AntigravityKmpRpcClient(
             for ((normUri, entry) in bestReadByUri) {
                 val uriKey = "$hostKey|$normUri"
                 val existingObservedId = cachedLocalProjectIdByHostAndUri[uriKey]
+                val matchingIdsForUri = idsByNormUri[normUri].orEmpty()
                 val hasActiveObserved = existingObservedId != null &&
-                    existingObservedId in liveIdSet &&
+                    existingObservedId in matchingIdsForUri &&
                     observedLocalProjectUpdatedMsByHostAndUri.containsKey(uriKey)
                 val chosenId = if (hasActiveObserved) existingObservedId!! else entry.id
                 cachedLocalProjectIdByHostAndUri[uriKey] = chosenId
@@ -12586,13 +12683,14 @@ public class AntigravityKmpRpcClient(
                     cachedLocalProjectIdByHostAndName["$hostKey|$base"] = chosenId
                 }
                 val lowerName = entry.name.trim().lowercase()
-                if (lowerName.isNotEmpty() && !cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$lowerName")) {
+                if (lowerName.isNotEmpty() && (!cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$lowerName") || !hasActiveObserved)) {
                     cachedLocalProjectIdByHostAndName["$hostKey|$lowerName"] = chosenId
                 }
             }
-            lastLocalProjectFetchMsByHost[hostKey] = currentTimeMillis()
             if (resolvedEntries.isNotEmpty()) {
-                lastLocalProjectFetchMs = currentTimeMillis()
+                val finishedAtMs = currentTimeMillis()
+                lastLocalProjectFetchMsByHost[hostKey] = finishedAtMs
+                lastLocalProjectFetchMs = finishedAtMs
             }
         }
     }

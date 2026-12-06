@@ -739,6 +739,50 @@ public data class AppAppearancePreferences(
     public val queuedMessageDeliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.WHEN_IDLE,
 )
 
+/**
+ * Emitted by KMP whenever a live conversation transitions into a user-notifiable status
+ * (waiting approval, blocked gate, natural completion, or error).
+ */
+@Serializable
+public data class ConversationNotificationEvent(
+    public val id: String,
+    public val cascadeId: String,
+    public val title: String,
+    public val previousStatus: CortexStepStatus,
+    public val newStatus: CortexStepStatus,
+    public val stepIndex: Int = 1,
+    public val totalSteps: Int = 1,
+    public val pendingActionPreview: String? = null,
+    public val isApproval: Boolean = (newStatus == CortexStepStatus.WAITING || newStatus == CortexStepStatus.BLOCKED),
+)
+
+/**
+ * Single cross-platform policy determining whether a conversation status transition
+ * should trigger a local approval / completion / error notification.
+ */
+public object NotificationTransitionPolicy {
+    public fun shouldNotify(
+        previousStatus: CortexStepStatus,
+        newStatus: CortexStepStatus,
+        wasManuallyCancelled: Boolean,
+        notificationsEnabled: Boolean = true,
+        suppressManualStopNotification: Boolean = true,
+    ): Boolean {
+        if (!notificationsEnabled) return false
+        if (wasManuallyCancelled && suppressManualStopNotification) return false
+        if (previousStatus == newStatus) return false
+        val settledFromActiveRun = (
+            previousStatus == CortexStepStatus.IN_PROGRESS ||
+                previousStatus == CortexStepStatus.PENDING
+            ) && newStatus == CortexStepStatus.UNSPECIFIED
+        return newStatus == CortexStepStatus.WAITING ||
+            newStatus == CortexStepStatus.BLOCKED ||
+            newStatus == CortexStepStatus.DONE ||
+            newStatus == CortexStepStatus.ERROR ||
+            settledFromActiveRun
+    }
+}
+
 @Serializable
 public data class QueuedMessageItem(
     public val id: String,

@@ -90,13 +90,15 @@ public enum CloudRelayCookieExtractor {
 
     public static func readGoogleCookieHeader(
         forHost targetHost: String = "antigravity.google.com",
-        allowColdWebKitWakeup: Bool = true
+        allowColdWebKitWakeup: Bool = true,
+        allowEmptyCookieWarmup: Bool = false
     ) async -> String? {
         if !allowColdWebKitWakeup && !hasActiveWebKitSession,
            let cached = CloudRelayLiveCookieCache.shared.currentHeader(),
            SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(cached) {
             return cached
         }
+        let wasColdWebKit = !hasActiveWebKitSession
         hasActiveWebKitSession = true
         #if canImport(WebKit) && canImport(UIKit)
         let dataStore = WKWebsiteDataStore.default()
@@ -127,11 +129,10 @@ public enum CloudRelayCookieExtractor {
 
         var allCookies = await store.allCookies()
         var snapshot = buildSnapshot(from: allCookies)
-        if snapshot == nil {
-            // Cold-launch WebKit XPC warmup: `httpCookieStore.allCookies()` can return `[]` before
-            // `com.apple.WebKit.Networking` mounts its persistent SQLite cookie store on disk.
-            // Because browser Cookie Jar is the single persisted source of truth (no Keychain duplicate),
-            // allow up to 3 short warmup polls (~600ms max) when cold-starting.
+        if snapshot == nil && allowEmptyCookieWarmup && wasColdWebKit {
+            // Cold-launch WebKit XPC warmup ONLY for returning paired sessions whose WebKit networking
+            // process has not yet mounted its persistent SQLite cookie store. Unpaired first-time QR
+            // scans and interactive Sign-In `cookiesDidChange` observers skip this 600ms sleep loop.
             let warmupDelaysNs: [UInt64] = [120_000_000, 200_000_000, 280_000_000]
             for delayNs in warmupDelaysNs {
                 _ = await dataStore.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
@@ -592,6 +593,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         case none
         case loadingCeiling
         case postLoadGrace
+        case domKeyVerifyGrace
         case apiKeyVerifyGrace
     }
     fileprivate static let apiKeyMessageHandlerName = "antigravityRelayApiKey"
@@ -882,6 +884,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     private var didObserveApiServiceSuccess = false
     private var lastLoadErrorText: String?
     private var pendingCompletionFallbackTask: Task<Void, Never>?
+    private var pendingCookieEvaluationTask: Task<Void, Never>?
     private var pendingFallbackMode: FallbackTimerMode = .none
 
     private var bestCapturedRelayApiKey: String? {
@@ -952,6 +955,8 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         cancelPendingFallbackTimer()
+        pendingCookieEvaluationTask?.cancel()
+        pendingCookieEvaluationTask = nil
         if isObservingCookieStore {
             webView.configuration.websiteDataStore.httpCookieStore.remove(self)
             isObservingCookieStore = false
@@ -1003,7 +1008,19 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
 
     nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
         Task { @MainActor [weak self] in
-            await self?.evaluateSessionReadiness(autoFinishIfOnRelayHost: true)
+            self?.scheduleCoalescedCookieReadinessEvaluation()
+        }
+    }
+
+    private func scheduleCoalescedCookieReadinessEvaluation() {
+        guard !didCompleteCapture, isReadyForAutoCapture else { return }
+        pendingCookieEvaluationTask?.cancel()
+        pendingCookieEvaluationTask = Task { @MainActor [weak self] in
+            // Coalesce rapid bursts of Google SSO Set-Cookie writes into a single check.
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            guard let self, !Task.isCancelled, !self.didCompleteCapture else { return }
+            self.pendingCookieEvaluationTask = nil
+            await self.evaluateSessionReadiness(autoFinishIfOnRelayHost: true)
         }
     }
 
@@ -1090,12 +1107,12 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
             cancelPendingFallbackTimer()
             Task { @MainActor [weak self] in
                 // Allow WKHTTPCookieStore a brief tick to flush Set-Cookie from the verified response
-                try? await Task.sleep(nanoseconds: 150_000_000)
+                try? await Task.sleep(nanoseconds: 50_000_000)
                 await self?.evaluateSessionReadiness(autoFinishIfOnRelayHost: true)
             }
         } else if kind == "apiServiceKey" {
-            // Wait up to 1.2s for the companion `apiServiceVerified` 2xx response before finishing
-            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 1_200_000_000)
+            // Wait up to 800ms for the companion `apiServiceVerified` 2xx response before finishing
+            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 800_000_000)
         }
     }
 
@@ -1205,21 +1222,35 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         }
 
         if verifiedApiServiceKey != nil {
-            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 1_200_000_000)
+            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 800_000_000)
+            return
+        }
+
+        if fallbackRelayApiKey == nil {
+            _ = await extractWebApiKeyFromWebView()
+            guard !didCompleteCapture else { return }
+        }
+        if fallbackRelayApiKey != nil {
+            // We already have both valid Google auth cookies and a DOM-extracted Relay API key
+            // (`WIZ_global_data` / `ConfigService.API_KEY`); allow a short 1.2s window for the SPA
+            // to fire an `apiServiceVerified` RPC before completing immediately.
+            if pendingFallbackMode != .domKeyVerifyGrace && pendingFallbackMode != .apiKeyVerifyGrace {
+                scheduleFallbackTimer(mode: .domKeyVerifyGrace, delayNanoseconds: 1_200_000_000)
+            }
             return
         }
 
         if webView.isLoading {
-            // While the relay page / boq-jetski JS bundle is actively loading over VPN, do NOT
-            // dismiss prematurely — keep a 14s safety ceiling in case a subresource hangs.
+            // While the relay page / boq-jetski JS bundle is actively loading over VPN, keep an
+            // 8s safety ceiling so slow non-critical subresources never stall sign-in capture.
             if pendingFallbackMode == .none {
-                scheduleFallbackTimer(mode: .loadingCeiling, delayNanoseconds: 14_000_000_000)
+                scheduleFallbackTimer(mode: .loadingCeiling, delayNanoseconds: 8_000_000_000)
             }
         } else {
-            // Page finished loading on the relay host: allow 5.5s for the SPA to fire ApiService/ListInstances
-            // (and run DOM WIZ_global_data extraction before falling back).
+            // Page finished loading on the relay host without an API key yet: allow 2.5s for the
+            // SPA bootstrap to fire ApiService/ListInstances before falling back.
             if pendingFallbackMode != .postLoadGrace {
-                scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 5_500_000_000)
+                scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 2_500_000_000)
             }
         }
     }

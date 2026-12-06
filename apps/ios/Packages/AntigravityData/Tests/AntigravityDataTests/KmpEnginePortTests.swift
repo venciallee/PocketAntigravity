@@ -3883,6 +3883,69 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertNotNil(store2.stepLoadErrorText)
     }
 
+    @MainActor
+    func testKmpSummaryStreamEmitsApprovalNotificationsForAllWaitingTransitions() async throws {
+        let engine = ConnectionRecoveryKmpEngineDouble(stepsToReturn: [])
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isAppInForeground = false
+
+        let run1 = CascadeSummary(
+            cascadeId: "cas-kmp-notif-1",
+            title: "Build Release",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 2,
+            updatedAt: Date()
+        )
+        let run2 = CascadeSummary(
+            cascadeId: "cas-kmp-notif-2",
+            title: "Merge PR",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 4,
+            updatedAt: Date()
+        )
+        store.summaries = [run1, run2]
+
+        var delivered: [LocalNotificationEvent] = []
+        store.onLocalNotificationEvent = { event in
+            delivered.append(event)
+        }
+
+        store.startKmpSummarySubscriptionIfNeeded()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        var wait1 = run1
+        wait1.status = .waiting
+        wait1.stepCount = 3
+        wait1.pendingInteractionTitle = "xcodebuild archive"
+        var wait2 = run2
+        wait2.status = .waiting
+        wait2.stepCount = 5
+        wait2.pendingInteractionTitle = "gh pr merge 42"
+
+        engine.yieldSummary([wait1, wait2])
+        for _ in 0..<20 where delivered.count < 2 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertEqual(delivered.count, 2, "KMP summary stream must emit local approval notifications for every waiting transition")
+        XCTAssertEqual(Set(delivered.map(\.cascadeId)), Set(["cas-kmp-notif-1", "cas-kmp-notif-2"]))
+        XCTAssertTrue(delivered.allSatisfy(\.isApproval))
+        XCTAssertEqual(delivered.first(where: { $0.cascadeId == "cas-kmp-notif-2" })?.pendingActionPreview, "gh pr merge 42")
+
+        // Re-emitting the identical waiting snapshot must be deduplicated
+        engine.yieldSummary([wait1, wait2])
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(delivered.count, 2)
+
+        store.suspendNetworkingForBackground()
+    }
+
     /// Regression: Tapping Dynamic Island (`selectCascade(..., prioritizeLatestRefresh: true)`) or
     /// resuming from background suspension onto a cached `.inProgress` ("Working") conversation must:
     /// 1. Immediately expose `isSyncingLatestSteps = true` even when cached steps exist & `isCascadeStreaming == true`.
@@ -4001,6 +4064,245 @@ final class KmpEnginePortTests: XCTestCase {
         }
         XCTAssertFalse(store.isSyncingLatestSteps)
     }
+
+    @MainActor
+    func testOptimisticDraftAsyncSendNotHijackedBySwitchingActiveCascadeWhileMigratedDraftUpgrades() async throws {
+        let engine = DraftSendCaptureKmpEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore(
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        let host = RemoteHostInstance(
+            instanceId: "inst-draft-race-1",
+            hostname: "MacBook-A",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-draft-race-1")!,
+            isOnline: true
+        )
+        let alphaProj = ProjectWorkspace(
+            id: "alpha-repo",
+            name: "alpha-repo",
+            pathDisplay: "~/code/alpha-repo",
+            workspaceUri: "file:///Users/dev/code/alpha-repo",
+            runtime: .macBookPro,
+            hostName: host.hostname,
+            activeBranch: "main",
+            localProjectId: "lp-alpha",
+            originInstanceUuid: host.instanceId
+        )
+        let betaProj = ProjectWorkspace(
+            id: "beta-repo",
+            name: "beta-repo",
+            pathDisplay: "~/code/beta-repo",
+            workspaceUri: "file:///Users/dev/code/beta-repo",
+            runtime: .macBookPro,
+            hostName: host.hostname,
+            activeBranch: "main",
+            localProjectId: "lp-beta",
+            originInstanceUuid: host.instanceId
+        )
+        let existingAlphaConv = CascadeSummary(
+            cascadeId: "srv-alpha-existing-99",
+            title: "Existing Alpha Thread",
+            projectSlug: alphaProj.id,
+            workspaceUri: alphaProj.workspaceUri,
+            branchName: "main",
+            status: .done,
+            stepCount: 2,
+            updatedAt: Date(),
+            isCloud: false,
+            localProjectId: "lp-alpha",
+            originInstanceUuid: host.instanceId,
+            originHostName: host.hostname
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.hosts = [host]
+        store.activeHost = host
+        store.projects = [alphaProj, betaProj]
+        store.summaries = [existingAlphaConv]
+
+        // 1. Create a lazy local draft in beta-repo, start sending, then IMMEDIATELY switch activeCascadeId
+        //    to an existing real conversation in alpha-repo BEFORE the async Task executes.
+        let draftId = store.createConversationInProject(betaProj.id)
+        XCTAssertTrue(draftId.hasPrefix("cas-"))
+        store.composerDraftText = "Fix routing inside beta-repo"
+        await engine.setNextResolvedCascadeId("srv-beta-created-42")
+        XCTAssertTrue(store.sendCurrentDraft())
+
+        // Simulate user switching away to an existing conversation in alpha-repo on the very same tick
+        store.selectCascade(existingAlphaConv.cascadeId)
+        XCTAssertEqual(store.activeCascadeId, existingAlphaConv.cascadeId)
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while await engine.recordedCount() < 1 && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        let firstCall = await engine.recordedCalls().first
+        XCTAssertNotNil(firstCall)
+        XCTAssertEqual(
+            firstCall?.cascadeId,
+            draftId,
+            "Switching activeCascadeId to another real conversation must never hijack an in-flight cas-* draft send"
+        )
+        XCTAssertEqual(firstCall?.isOptimisticDraft, true)
+        XCTAssertEqual(firstCall?.workspaceUri, betaProj.workspaceUri)
+        XCTAssertEqual(firstCall?.localProjectId, "lp-beta")
+    }
+}
+
+private actor DraftSendCaptureKmpEngineDouble: AntigravityKmpEnginePort {
+    struct RecordedSend: Sendable {
+        let cascadeId: String
+        let workspaceUri: String
+        let localProjectId: String?
+        let isOptimisticDraft: Bool
+    }
+
+    nonisolated var engineName: String { "DraftSendCaptureKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=DraftSendCaptureKmpEngineDouble" }
+
+    private var nextResolvedId: String = "srv-default"
+    private var calls: [RecordedSend] = []
+
+    func setNextResolvedCascadeId(_ id: String) {
+        nextResolvedId = id
+    }
+
+    func recordedCount() -> Int { calls.count }
+    func recordedCalls() -> [RecordedSend] { calls }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 5, workspaces: [], summaries: [], isSelectedHostOnline: true)
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 5, workspaces: [], summaries: [], isSelectedHostOnline: true)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 5, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [], latencyMs: 5)
+    }
+
+    func syncSteps(
+        cascadeId: String,
+        knownStepCount: Int,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> [CascadeStep] { [] }
+
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> String { nextResolvedId }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: .unspecified
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        calls.append(
+            RecordedSend(
+                cascadeId: cascadeId,
+                workspaceUri: workspaceUri,
+                localProjectId: localProjectId,
+                isOptimisticDraft: isOptimisticDraft
+            )
+        )
+        return KmpSendMessageResult(resolvedCascadeId: nextResolvedId, dispatchedLive: true, queuedInOutbox: false)
+    }
+
+    func resolveWaitingInteraction(
+        step: CascadeStep,
+        decision: InteractionDecision,
+        workspaceUri: String?,
+        instanceUuidOverride: String?
+    ) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
 }
 
 private actor AutomationAndOutboxMigrationKmpEngineDouble: AntigravityKmpEnginePort {

@@ -1495,7 +1495,7 @@ public struct CascadeStepCellView: View {
                     }
                     return nil
                 }()
-                let eligibleForRevert = matchedFailedSend == nil && RevertPreviewResult.canRevertUserStep(
+                let eligibleForRevert = matchedFailedSend == nil && store.isStepRevertible(
                     step,
                     isCloudConversation: isCloudConversation
                 )
