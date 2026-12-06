@@ -34,7 +34,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.Throws
-import kotlin.Throws
 
 public data class ConversationSyncState(
     public val workspaces: List<WorkspaceInfo> = emptyList(),

@@ -3696,7 +3696,16 @@ public class AntigravityCoreCoordinator(
             if (updatedSummary != existingSummary) {
                 conversationSyncStore.upsertSummary(updatedSummary)
                 if (!isVerificationMode && (outcome.queuedInOutbox || (!outcome.dispatchedLive && !outcome.errorMessage.isNullOrBlank()))) {
-                    conversationSyncStore.persistSummaryShard(connectionStore.state.value.activeHost, updatedSummary)
+                    val hostSnapshot = connectionStore.state.value.activeHost
+                    scope.launch {
+                        try {
+                            conversationSyncStore.persistSummaryShard(hostSnapshot, updatedSummary)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort offline shard persistence.
+                        }
+                    }
                 }
             }
         }
