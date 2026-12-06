@@ -6034,7 +6034,7 @@ class AndroidInteractiveE2eTest {
         val stepGate = java.util.concurrent.CountDownLatch(1)
         val fetchStarted = java.util.concurrent.CountDownLatch(1)
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
-        val server = java.net.ServerSocket(0)
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val port = server.localPort
 
         val serverThread = Thread {
@@ -6046,48 +6046,75 @@ class AndroidInteractiveE2eTest {
                 }
                 Thread {
                     socket.use { s ->
-                        val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
-                        val reqLine = reader.readLine() ?: return@use
-                        val path = reqLine.split(" ").getOrNull(1).orEmpty()
-                        var contentLength = 0
-                        while (true) {
-                            val header = reader.readLine() ?: break
-                            if (header.isEmpty()) break
-                            if (header.startsWith("Content-Length:", ignoreCase = true)) {
-                                contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
+                        try {
+                            s.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(s.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var p3 = 0
+                            var p2 = 0
+                            var p1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
+                                p3 = p2
+                                p2 = p1
+                                p1 = b
                             }
-                        }
-                        if (contentLength > 0) {
-                            val buf = CharArray(contentLength)
-                            var offset = 0
-                            while (offset < contentLength) {
-                                val read = reader.read(buf, offset, contentLength - offset)
-                                if (read <= 0) break
-                                offset += read
+                            val headerText = headerBytes.toString("UTF-8")
+                            val path = headerText.lineSequence().firstOrNull().orEmpty()
+                                .split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            var contentType = ""
+                            for (line in headerText.lineSequence().drop(1)) {
+                                val lower = line.lowercase()
+                                if (lower.startsWith("content-length:")) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                } else if (lower.startsWith("content-type:")) {
+                                    contentType = line.substringAfter(':').trim().lowercase()
+                                }
                             }
-                        }
-                        val responseJson = when {
-                            path.endsWith("/GetWorkspaceInfos") ->
-                                """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}"""
-                            path.endsWith("/GetAllCascadeTrajectories") ->
-                                """{"trajectorySummaries":{"$cid":{"summary":"Fix Step Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
-                            path.endsWith("/GetCascadeTrajectorySteps") -> {
-                                fetchStarted.countDown()
-                                stepGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix divider"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Divider restored cleanly."}}]}"""
+                            if (contentLength > 0) {
+                                var rem = contentLength
+                                val buf = ByteArray(minOf(rem, 4096))
+                                while (rem > 0) {
+                                    val r = input.read(buf, 0, minOf(rem, buf.size))
+                                    if (r <= 0) break
+                                    rem -= r
+                                }
                             }
-                            else -> "{}"
+                            var statusLine = "HTTP/1.1 200 OK"
+                            val responseJson = when {
+                                path.endsWith("/GetWorkspaceInfos") ->
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") ->
+                                    """{"trajectorySummaries":{"$cid":{"summary":"Fix Step Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+                                path.endsWith("/GetCascadeTrajectorySteps") -> {
+                                    if (contentType.contains("application/proto")) {
+                                        statusLine = "HTTP/1.1 415 Unsupported Media Type"
+                                        """{"code":"invalid_argument","message":"unsupported media type application/proto"}"""
+                                    } else {
+                                        fetchStarted.countDown()
+                                        stepGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                        """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix divider"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Divider restored cleanly."}}]}"""
+                                    }
+                                }
+                                else -> "{}"
+                            }
+                            val bytes = responseJson.toByteArray(Charsets.UTF_8)
+                            val out = s.getOutputStream()
+                            out.write(
+                                ("$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                    .toByteArray(Charsets.UTF_8)
+                            )
+                            out.write(bytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore transient close during teardown
                         }
-                        val bytes = responseJson.toByteArray(Charsets.UTF_8)
-                        val out = s.getOutputStream()
-                        out.write(
-                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
-                                .toByteArray(Charsets.UTF_8)
-                        )
-                        out.write(bytes)
-                        out.flush()
                     }
-                }.start()
+                }.apply { isDaemon = true; start() }
             }
         }.apply { isDaemon = true; start() }
 
@@ -6099,8 +6126,14 @@ class AndroidInteractiveE2eTest {
         val deepLinkNonceState = androidx.compose.runtime.mutableIntStateOf(0)
 
         try {
+            coordinator.isVerificationMode = false
             kotlinx.coroutines.runBlocking {
-                coordinator.connectDirectLan("http://127.0.0.1:$port", "csrf-tok", hostName = "Dev Mac")
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:$port",
+                    csrfToken = "csrf-tok",
+                    hostName = "Dev Mac",
+                    startSummaryStream = false,
+                )
             }
             coordinator.chatStore.seedCachedSteps(
                 cid,
