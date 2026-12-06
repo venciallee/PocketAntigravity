@@ -1814,11 +1814,18 @@ extension AntigravitySessionStore {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: true)
         }
 
-        if let cid = foregroundChatCascadeId {
+        // Only resume step sync here when a live client is already active. When a full session restore
+        // is needed, wait for restore to finish (below) so we don't fire a doomed sync only to cancel and
+        // restart it immediately.
+        let needsSessionRestore = hasPairedBackend
+            && !isConnectingToBackend
+            && (rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false))
+        if let cid = foregroundChatCascadeId, !needsSessionRestore {
+            let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
             syncStepsForCascade(
                 cid,
                 pollUntilIdle: true,
-                forceRefresh: true,
+                forceRefresh: isEmpty,
                 showLatestSyncIndicator: isSyncingLatestSteps
             )
         }
@@ -1838,11 +1845,12 @@ extension AntigravitySessionStore {
 
         if rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false) {
             _ = await restoreSavedBackendSession()
-            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty, !isUnsentLocalNewConversation(cid) {
+                let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
                 syncStepsForCascade(
                     cid,
                     pollUntilIdle: true,
-                    forceRefresh: true,
+                    forceRefresh: isEmpty,
                     showLatestSyncIndicator: isSyncingLatestSteps
                 )
             } else {

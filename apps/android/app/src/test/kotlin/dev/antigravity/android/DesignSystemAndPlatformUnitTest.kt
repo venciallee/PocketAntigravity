@@ -199,7 +199,7 @@ class DesignSystemAndPlatformUnitTest {
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
-        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        // Stale snapshot stops timer/actions and shows calm task count + non-live hint (EN + ZH)
         val staleRunning = running.copy(
             startedAtEpochMs = 1_700_000_000_000L,
             lastUpdatedAtEpochMs = 1_700_000_000_000L,
@@ -210,18 +210,34 @@ class DesignSystemAndPlatformUnitTest {
             nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
         )
         assertTrue(staleSpecEn.isStale)
-        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertEquals("1 task", staleSpecEn.shortCriticalText)
+        assertEquals("Not live in background · Tap to check", staleSpecEn.subtitle)
         assertFalse(staleSpecEn.hasStopAction)
         assertFalse(staleSpecEn.requestPromotedOngoing)
 
+        val staleMultiEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true, runningTaskCount = 2, waitingTaskCount = 1),
+            isChinese = false,
+        )
+        assertEquals("3 tasks", staleMultiEn.shortCriticalText)
+
         val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
-            staleRunning.copy(isStale = true),
+            staleRunning.copy(isStale = true, runningTaskCount = 2),
             isChinese = true,
         )
         assertTrue(staleSpecZh.isStale)
-        assertEquals("未同步", staleSpecZh.shortCriticalText)
-        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
-        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+        assertEquals("2 任务", staleSpecZh.shortCriticalText)
+        assertEquals("后台未实时同步 · 点击查看最新进度", staleSpecZh.subtitle)
+        val staleNotificationZh = AndroidLiveUpdateBuilder.buildNotification(
+            context,
+            staleRunning.copy(isStale = true),
+            isChineseOverride = true,
+        )
+        assertNotNull(staleNotificationZh)
+        assertEquals(
+            "后台未实时同步 · 点击查看最新进度",
+            staleNotificationZh.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString(),
+        )
 
         // Active live sync interval stays strictly faster than idle full sync on both channels
         assertEquals(

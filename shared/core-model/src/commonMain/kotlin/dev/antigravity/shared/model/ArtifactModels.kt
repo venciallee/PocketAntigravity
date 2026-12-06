@@ -60,6 +60,79 @@ public object EmbedResourceSourceSerializer : ResilientEnumSerializer<EmbedResou
     fallbackProvider = { EmbedResourceSource.REMOTE_HOST },
 )
 
+/**
+ * Preview category of a host file. [ResolvedEmbedResource.fileCategory] resolves it from one extension
+ * table that also drives MIME inference, fetch size limits and embed kinds, so they cannot drift apart
+ * (1:1 parity with Swift `EmbedFileCategory`).
+ */
+public enum class EmbedFileCategory {
+    HTML,
+    SVG,
+    IMAGE,
+    VIDEO,
+    AUDIO,
+    PDF,
+    MARKDOWN,
+    MERMAID,
+    TEXT,
+    DOCUMENT,
+}
+
+private val EMBED_FILE_TYPES: Map<String, Pair<String, EmbedFileCategory>> = buildMap {
+    fun add(mimeType: String, category: EmbedFileCategory, vararg extensions: String) {
+        for (ext in extensions) put(ext, mimeType to category)
+    }
+    add("text/html", EmbedFileCategory.HTML, "html", "htm")
+    add("image/svg+xml", EmbedFileCategory.SVG, "svg")
+    add("image/png", EmbedFileCategory.IMAGE, "png")
+    add("image/jpeg", EmbedFileCategory.IMAGE, "jpg", "jpeg")
+    add("image/webp", EmbedFileCategory.IMAGE, "webp")
+    add("image/gif", EmbedFileCategory.IMAGE, "gif")
+    add("image/heic", EmbedFileCategory.IMAGE, "heic")
+    add("image/bmp", EmbedFileCategory.IMAGE, "bmp")
+    add("image/x-icon", EmbedFileCategory.IMAGE, "ico")
+    add("video/mp4", EmbedFileCategory.VIDEO, "mp4", "m4v")
+    add("video/quicktime", EmbedFileCategory.VIDEO, "mov")
+    add("video/webm", EmbedFileCategory.VIDEO, "webm")
+    add("audio/mpeg", EmbedFileCategory.AUDIO, "mp3")
+    add("audio/wav", EmbedFileCategory.AUDIO, "wav")
+    add("audio/mp4", EmbedFileCategory.AUDIO, "m4a")
+    add("audio/aac", EmbedFileCategory.AUDIO, "aac")
+    add("audio/ogg", EmbedFileCategory.AUDIO, "ogg")
+    add("application/pdf", EmbedFileCategory.PDF, "pdf")
+    // Office / iWork documents: previewed natively (iOS QuickLook) or handed to another app (Android).
+    // Keynote `.key` is deliberately absent: the extension is shared with private-key files.
+    add("application/vnd.openxmlformats-officedocument.wordprocessingml.document", EmbedFileCategory.DOCUMENT, "docx")
+    add("application/msword", EmbedFileCategory.DOCUMENT, "doc")
+    add("application/rtf", EmbedFileCategory.DOCUMENT, "rtf")
+    add("application/vnd.oasis.opendocument.text", EmbedFileCategory.DOCUMENT, "odt")
+    add("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", EmbedFileCategory.DOCUMENT, "xlsx")
+    add("application/vnd.ms-excel", EmbedFileCategory.DOCUMENT, "xls")
+    add("application/vnd.oasis.opendocument.spreadsheet", EmbedFileCategory.DOCUMENT, "ods")
+    add("application/vnd.openxmlformats-officedocument.presentationml.presentation", EmbedFileCategory.DOCUMENT, "pptx")
+    add("application/vnd.ms-powerpoint", EmbedFileCategory.DOCUMENT, "ppt")
+    add("application/vnd.oasis.opendocument.presentation", EmbedFileCategory.DOCUMENT, "odp")
+    add("application/vnd.apple.pages", EmbedFileCategory.DOCUMENT, "pages")
+    add("application/vnd.apple.numbers", EmbedFileCategory.DOCUMENT, "numbers")
+    add("text/markdown", EmbedFileCategory.MARKDOWN, "md", "markdown")
+    add("text/plain", EmbedFileCategory.MERMAID, "mmd", "mermaid")
+    add("application/json", EmbedFileCategory.TEXT, "json")
+    add("application/xml", EmbedFileCategory.TEXT, "xml")
+    add("application/javascript", EmbedFileCategory.TEXT, "js", "mjs", "cjs")
+    add("text/css", EmbedFileCategory.TEXT, "css")
+    add("text/csv", EmbedFileCategory.TEXT, "csv")
+    add("text/tab-separated-values", EmbedFileCategory.TEXT, "tsv")
+    // Plain-text logs, configs and source code. Never add secret-bearing types (`env`, `pem`, `key`, `p12`).
+    add(
+        "text/plain",
+        EmbedFileCategory.TEXT,
+        "txt", "log", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "gradle", "kts",
+        "kt", "java", "swift", "m", "mm", "h", "hpp", "c", "cc", "cpp", "cs", "go", "rs", "py", "rb",
+        "php", "dart", "lua", "r", "scala", "ts", "tsx", "jsx", "vue", "svelte", "scss", "less",
+        "sh", "bash", "zsh", "fish", "ps1", "sql", "graphql", "proto", "diff", "patch",
+    )
+}
+
 @Serializable
 public data class ResolvedEmbedResource(
     public val uri: String,
@@ -78,22 +151,28 @@ public data class ResolvedEmbedResource(
         get() = mimeType.lowercase().contains("svg") ||
             normalizedPath.lowercase().endsWith(".svg")
 
+    private val pathCategory: EmbedFileCategory?
+        get() = fileCategory(normalizedPath)
+
     public val isImage: Boolean
-        get() = (mimeType.lowercase().startsWith("image/") && !isSvg) ||
-            normalizedPath.lowercase().let { p ->
-                p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") ||
-                    p.endsWith(".webp") || p.endsWith(".gif") || p.endsWith(".heic") ||
-                    p.endsWith(".bmp") || p.endsWith(".ico")
-            }
+        get() = (mimeType.lowercase().startsWith("image/") && !isSvg) || pathCategory == EmbedFileCategory.IMAGE
 
     public val isVideo: Boolean
-        get() = mimeType.lowercase().startsWith("video/") ||
-            normalizedPath.lowercase().let { p ->
-                p.endsWith(".mp4") || p.endsWith(".mov") || p.endsWith(".webm") || p.endsWith(".m4v")
-            }
+        get() = mimeType.lowercase().startsWith("video/") || pathCategory == EmbedFileCategory.VIDEO
+
+    public val isAudio: Boolean
+        get() = mimeType.lowercase().startsWith("audio/") || pathCategory == EmbedFileCategory.AUDIO
 
     public val isPdf: Boolean
-        get() = mimeType.lowercase().contains("pdf") || normalizedPath.lowercase().endsWith(".pdf")
+        get() = mimeType.lowercase().contains("pdf") || pathCategory == EmbedFileCategory.PDF
+
+    /** Office / iWork document (`.docx`, `.xlsx`, `.pptx`, `.pages`, ...). */
+    public val isDocument: Boolean
+        get() = pathCategory == EmbedFileCategory.DOCUMENT
+
+    /** `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer. */
+    public val isMermaid: Boolean
+        get() = pathCategory == EmbedFileCategory.MERMAID
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -140,32 +219,29 @@ public data class ResolvedEmbedResource(
             return if (cleaned.startsWith("/")) "file://$cleaned" else "file:///$cleaned"
         }
 
-        public fun inferredMimeType(rawPathOrUri: String): String {
-            val lower = normalizePath(rawPathOrUri).lowercase()
-            return when {
-                lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html"
-                lower.endsWith(".svg") -> "image/svg+xml"
-                lower.endsWith(".png") -> "image/png"
-                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-                lower.endsWith(".webp") -> "image/webp"
-                lower.endsWith(".gif") -> "image/gif"
-                lower.endsWith(".heic") -> "image/heic"
-                lower.endsWith(".bmp") -> "image/bmp"
-                lower.endsWith(".ico") -> "image/x-icon"
-                lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
-                lower.endsWith(".mov") -> "video/quicktime"
-                lower.endsWith(".webm") -> "video/webm"
-                lower.endsWith(".pdf") -> "application/pdf"
-                lower.endsWith(".mp3") -> "audio/mpeg"
-                lower.endsWith(".wav") -> "audio/wav"
-                lower.endsWith(".m4a") -> "audio/mp4"
-                lower.endsWith(".ogg") -> "audio/ogg"
-                lower.endsWith(".md") || lower.endsWith(".markdown") -> "text/markdown"
-                lower.endsWith(".json") -> "application/json"
-                lower.endsWith(".css") -> "text/css"
-                lower.endsWith(".js") -> "application/javascript"
-                else -> "text/plain"
-            }
+        /** Preview category by file extension; `null` for unknown types and `data:` URIs. */
+        public fun fileCategory(rawPathOrUri: String): EmbedFileCategory? = fileType(rawPathOrUri)?.second
+
+        private fun fileType(rawPathOrUri: String): Pair<String, EmbedFileCategory>? {
+            val trimmed = rawPathOrUri.trim()
+            if (trimmed.startsWith("data:", ignoreCase = true)) return null
+            val fileName = normalizePath(trimmed).trimEnd('/').substringAfterLast('/')
+            val ext = fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
+            return if (ext.isEmpty()) null else EMBED_FILE_TYPES[ext]
+        }
+
+        public fun inferredMimeType(rawPathOrUri: String): String = fileType(rawPathOrUri)?.first ?: "text/plain"
+
+        /** Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits). */
+        public fun maxPreviewBytes(rawPathOrUri: String): Int = when (fileCategory(rawPathOrUri)) {
+            EmbedFileCategory.SVG,
+            EmbedFileCategory.IMAGE,
+            EmbedFileCategory.VIDEO,
+            EmbedFileCategory.AUDIO,
+            EmbedFileCategory.PDF,
+            EmbedFileCategory.DOCUMENT,
+            -> 16 * 1024 * 1024
+            else -> 4 * 1024 * 1024
         }
 
         public fun isEmbeddableTextArtifactPath(rawPathOrUri: String): Boolean {
@@ -180,22 +256,19 @@ public data class ResolvedEmbedResource(
                 lower.endsWith(".json")
         }
 
-        public fun isPreviewableArtifactPath(rawPathOrUri: String): Boolean {
-            val lower = normalizePath(rawPathOrUri).lowercase()
-            return isEmbeddableTextArtifactPath(rawPathOrUri) ||
-                lower.endsWith(".png") ||
-                lower.endsWith(".jpg") ||
-                lower.endsWith(".jpeg") ||
-                lower.endsWith(".webp") ||
-                lower.endsWith(".gif") ||
-                lower.endsWith(".heic") ||
-                lower.endsWith(".bmp") ||
-                lower.endsWith(".ico") ||
-                lower.endsWith(".mp4") ||
-                lower.endsWith(".mov") ||
-                lower.endsWith(".webm") ||
-                lower.endsWith(".m4v") ||
-                lower.endsWith(".pdf")
+        public fun isPreviewableArtifactPath(rawPathOrUri: String): Boolean = fileCategory(rawPathOrUri) != null
+
+        /**
+         * Strict UTF-8 decode for text previews. Returns `null` for binary payloads (invalid UTF-8 or NUL bytes),
+         * so files like `.docx` or `.zip` are never rendered as garbled text (parity with Swift `decodePreviewText`).
+         */
+        public fun decodePreviewTextOrNull(bytes: ByteArray): String? {
+            if (0.toByte() in bytes) return null
+            return try {
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) {
+                null
+            }
         }
 
         public fun decodeDataUri(rawUri: String): ResolvedEmbedResource? {
@@ -212,7 +285,7 @@ public data class ResolvedEmbedResource(
             return if (isBase64) {
                 val bytes = decodeBase64FlexibleBytes(payload) ?: return null
                 val text = if (mime.lowercase().startsWith("text/") || mime.lowercase().contains("svg")) {
-                    bytes.decodeToString()
+                    decodePreviewTextOrNull(bytes)
                 } else {
                     null
                 }

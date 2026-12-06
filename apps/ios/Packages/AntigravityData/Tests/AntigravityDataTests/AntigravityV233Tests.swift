@@ -779,6 +779,37 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(consumed, share)
         let consumedAgain = await bridge.consumeSharePayload(id: "share-42")
         XCTAssertNil(consumedAgain)
+
+        // SharedAppGroupLanguageStore prioritizes explicit tag > App Group stored app language > system locale
+        let testSuite = "group.com.thousandtimes.pocketagy.lang.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: testSuite)?.removePersistentDomain(forName: testSuite) }
+        SharedAppGroupLanguageStore.save(.zhHans, suiteName: testSuite)
+        XCTAssertEqual(SharedAppGroupLanguageStore.loadLanguageTag(suiteName: testSuite), AppLanguage.zhHans.rawValue)
+        XCTAssertTrue(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: nil,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["en-US"]
+            ),
+            "Stored in-app Chinese preference must override English OS locale in Live Activity / Watch widgets"
+        )
+        XCTAssertFalse(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: AppLanguage.english.rawValue,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["zh-Hans-CN"]
+            ),
+            "Explicit ContentState/snapshot language tag must take highest priority"
+        )
+        SharedAppGroupLanguageStore.save(.english, suiteName: testSuite)
+        XCTAssertFalse(
+            SharedAppGroupLanguageStore.resolveIsChinese(
+                explicitLanguageTag: nil,
+                suiteName: testSuite,
+                systemPreferredLanguages: ["zh-Hans-CN"]
+            ),
+            "Stored in-app English preference must override Chinese OS locale"
+        )
     }
 
     // MARK: - TC-25: Notification Policy Suppresses Manual Stop & Honors Toggle
@@ -2035,6 +2066,71 @@ final class AntigravityV233Tests: XCTestCase {
             ConnectionPowerPolicy.activeLiveSyncInterval(channel: .directHost, isLowPowerMode: true),
             10.0
         )
+    }
+
+    // MARK: - Artifact Preview File Types
+
+    func testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
+        XCTAssertEqual(ResolvedEmbedResource.decodePreviewText(Data("héllo ✓".utf8)), "héllo ✓")
+        XCTAssertEqual(ResolvedEmbedResource.decodePreviewText(Data()), "")
+        // `.docx` / `.zip` local file header and invalid UTF-8 must never be shown as garbled text.
+        let zipHeader = Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00])
+        XCTAssertNil(ResolvedEmbedResource.decodePreviewText(zipHeader))
+        XCTAssertNil(ResolvedEmbedResource.decodePreviewText(Data([0xC3, 0x28])))
+        let binaryDataURI = ResolvedEmbedResource.decodeDataURI("data:text/plain;base64,UEsDBBQABgAIAA==")
+        XCTAssertNotNil(binaryDataURI)
+        XCTAssertNil(binaryDataURI?.textContent)
+    }
+
+    func testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "file:///Users/dev/demo-agent/main.py"), .text)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/sample-svc/build.log?line=4#L4"), .text)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/voice-note.M4A"), .audio)
+        XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/flow.mmd"), .mermaid)
+        XCTAssertNil(ResolvedEmbedResource.fileCategory(for: "data:text/plain;base64,aGk="))
+        XCTAssertNil(ResolvedEmbedResource.fileCategory(for: "/Users/dev/Makefile"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/sample-svc/config.yaml"))
+        XCTAssertTrue(ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/voice-note.mp3"))
+        // Secret-bearing files must never become previewable.
+        for secret in ["/Users/dev/.env", "/Users/dev/server.key", "/Users/dev/cert.pem", "/Users/dev/id.p12"] {
+            XCTAssertFalse(ResolvedEmbedResource.isPreviewableArtifactPath(secret), secret)
+        }
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/report.csv"), "text/csv")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/voice-note.mp3"), "audio/mpeg")
+        XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/unknown.bin"), "text/plain")
+        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/voice-note.mp3"), 16 * 1024 * 1024)
+        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/main.py"), 4 * 1024 * 1024)
+        let audio = ResolvedEmbedResource(uri: "file:///Users/dev/voice-note.wav", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(audio.isAudio)
+        XCTAssertFalse(audio.isVideo)
+        let icon = ResolvedEmbedResource(uri: "/Users/dev/favicon.ico", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(icon.isImage)
+        let diagram = ResolvedEmbedResource(uri: "file:///Users/dev/flow.mermaid", mimeType: "text/plain", source: .remoteHost)
+        XCTAssertTrue(diagram.isMermaid)
+        XCTAssertFalse(icon.isMermaid)
+        for doc in ["report.docx", "budget.xlsx", "deck.pptx", "notes.rtf", "plan.pages", "sheet.numbers"] {
+            XCTAssertEqual(ResolvedEmbedResource.fileCategory(for: "/Users/dev/\(doc)"), .document, doc)
+            XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/\(doc)"), 16 * 1024 * 1024, doc)
+        }
+        XCTAssertEqual(
+            ResolvedEmbedResource.inferredMimeType(for: "file:///Users/dev/report.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        let doc = ResolvedEmbedResource(uri: "/Users/dev/report.docx", mimeType: "application/msword", source: .remoteHost)
+        XCTAssertTrue(doc.isDocument)
+        XCTAssertFalse(doc.isImage)
+
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/voice-note.mp3"), .audio)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:audio/mpeg;base64,AAAA"), .audio)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "data:image/svg+xml;base64,AAAA"), .image)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "/Users/dev/widget.html?v=2#top"), .htmlWidget)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/walkthrough.md"), .markdown)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/demo-agent/main.py"), .generic)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/demo-agent/main.py"), .webURL)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com"), .webURL)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "sidecar://panel.png"), .sidecar)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "file:///Users/dev/report.docx"), .document)
+        XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/report.docx"), .webURL)
     }
 
     // MARK: - Persistent Composer Drafts (Home + Per-Conversation Across Restarts)

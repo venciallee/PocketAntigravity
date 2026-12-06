@@ -2932,6 +2932,91 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachScreenshot(named: "07f_Live_Mention_Host_Unsupported_Banner")
     }
 
+    /// Regression test: pairing via modal `.sheet` on `AntigravityWelcomeView` must defer the root
+    /// `Welcome -> pairedShellView` transition until UIKit finishes dismissing the modal sheet,
+    /// ensuring zero orphaned touch-blocking overlay on Agents Home after first-time onboarding.
+    func testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let sidebarButton = app.buttons["btn-sidebar"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 8), "Initial live launch must reach Agents Home")
+
+        // 1. Disconnect cleanly to enter the unpaired Welcome screen deterministically
+        let settingsNav = app.buttons["drawer-nav-settings"]
+        for _ in 0..<2 {
+            sidebarButton.tap()
+            if settingsNav.waitForExistence(timeout: 4) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5), "Sidebar must expose Settings nav")
+        settingsNav.tap()
+
+        let disconnectButton = app.buttons["btn-disconnect-host"]
+        scrollUntilHittable(disconnectButton, in: app, maxSwipes: 8)
+        XCTAssertTrue(disconnectButton.waitForExistence(timeout: 6), "Settings must expose Sign Out & Disconnect Host")
+        disconnectButton.tap()
+
+        let getStartedButton = app.buttons["btn-welcome-get-started"]
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 8), "Disconnecting must present AntigravityWelcomeView")
+
+        // 2. Open and dismiss the QR scanner modal sheet on Welcome to verify single `.sheet(item:)` lifecycle
+        getStartedButton.tap()
+        let scanQRButton = app.buttons["btn-welcome-scan-qr"]
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5), "Get Started must reveal Pair via QR Code")
+        scanQRButton.tap()
+
+        let qrCloseButton = app.buttons["btn-qr-close"]
+        XCTAssertTrue(qrCloseButton.waitForExistence(timeout: 6), "Pair via QR Code must present QR scanner sheet")
+        qrCloseButton.tap()
+        XCTAssertTrue(waitForNonExistence(qrCloseButton, timeout: 5), "QR scanner sheet must dismiss cleanly")
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 5) && getStartedButton.isHittable)
+
+        // 3. Pair through the QR scanner modal sheet and verify `Welcome -> pairedShellView` leaves Home fully hittable
+        getStartedButton.tap()
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5))
+        scanQRButton.tap()
+
+        let manualInput = app.textFields["input-qr-manual-link"]
+        XCTAssertTrue(manualInput.waitForExistence(timeout: 8), "Simulator QR scanner must show manual pairing link input")
+        manualInput.tap()
+        manualInput.typeText("antigravity://pair?url=http://127.0.0.1:\(server.port)&csrf=uitest-csrf-token&name=WelcomeSheetHost")
+
+        let connectButton = app.buttons["btn-qr-manual-connect"]
+        XCTAssertTrue(connectButton.waitForExistence(timeout: 4) && connectButton.isEnabled)
+        connectButton.tap()
+
+        // 4. Verify Agents Home is completely interactive (no orphaned UIKit modal layer swallowing touches)
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 10), "Pairing via Welcome sheet must transition to Agents Home")
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 6) { sidebarButton.isHittable },
+            "Agents Home btn-sidebar must be hittable immediately after Welcome sheet dismissal"
+        )
+        sidebarButton.tap()
+        let drawerPanel = app.descendants(matching: .any)["sidebar-drawer-panel"].firstMatch
+        XCTAssertTrue(
+            drawerPanel.waitForExistence(timeout: 5),
+            "Tapping btn-sidebar after Welcome modal transition must open Sidebar Drawer (no touch freeze)"
+        )
+        let drawerScrim = app.descendants(matching: .any)["sidebar-drawer-scrim"].firstMatch
+        if drawerScrim.waitForExistence(timeout: 3) && drawerScrim.isHittable {
+            drawerScrim.tap()
+        } else {
+            performSwipeCloseDrawer(in: app)
+        }
+        XCTAssertTrue(waitForNonExistence(drawerPanel, timeout: 5))
+
+        let searchButton = app.buttons["btn-global-search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 5) && searchButton.isHittable)
+        searchButton.tap()
+        let searchInput = app.descendants(matching: .any)["global-search-input"].firstMatch
+        XCTAssertTrue(
+            searchInput.waitForExistence(timeout: 5),
+            "Tapping btn-global-search after Welcome modal transition must open Global Search cleanly"
+        )
+    }
+
     private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
