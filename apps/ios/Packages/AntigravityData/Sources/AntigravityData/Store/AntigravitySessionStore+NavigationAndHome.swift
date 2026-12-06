@@ -2200,6 +2200,7 @@ extension AntigravitySessionStore {
             planComments = []
             conversationOverview = ConversationOverviewSnapshot()
             activeTurnDiffs = []
+            turnDiffLoadFailure = nil
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil

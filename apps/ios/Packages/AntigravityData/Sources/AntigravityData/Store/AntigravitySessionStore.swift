@@ -379,6 +379,8 @@ public final class AntigravitySessionStore {
     // MARK: - Multi-Turn Line-Level Diff Review State (`UE12`)
     public var activeTurnDiffs: [FilePatchDiff]
     public var isLoadingTurnDiffs: Bool = false
+    /// Why the last live turn-diff load failed (cleared on the next attempt); `activeTurnDiffs` may still hold a fallback.
+    public var turnDiffLoadFailure: DiffLoadFailure? = nil
     public var pendingSelectedDiffFilePath: String? = nil
     public var selectedDiffTurn: Int = 3
     public var selectedDiffFileIndex: Int = 0

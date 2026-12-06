@@ -1133,6 +1133,7 @@ extension AntigravitySessionStore {
         }
 
         isLoadingTurnDiffs = true
+        turnDiffLoadFailure = nil
         defer { isLoadingTurnDiffs = false }
 
         let remoteSnapshots = (try? await client.getArtifactSnapshots(cascadeId: cid)) ?? []
@@ -1159,6 +1160,10 @@ extension AntigravitySessionStore {
             applyPendingSelectedDiffFileSelection()
             await refreshHostCapabilitiesFromClient()
         } catch {
+            turnDiffLoadFailure = DiffLoadFailure.from(
+                error,
+                unsupportedMessage: activeHostCapabilities.userFacingUnsupportedMessage(for: .turnDiff)
+            )
             if activeTurnDiffs.isEmpty {
                 let synthesized = FilePatchDiff.synthesizeFromSteps(fallbackSteps)
                 if !synthesized.isEmpty {

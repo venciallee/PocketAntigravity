@@ -742,6 +742,48 @@ public data class FilePatchDiff(
             }
         }
 
+        /**
+         * Unchanged lines hidden before the hunk `header` ("N unchanged lines"), derived only from the
+         * `@@ -a,b +c,d @@` ranges. `previousHeader` is the hunk right above it in the same file (`null`
+         * for the first hunk). Returns `null` when a header cannot be parsed or the hunks are out of
+         * order, so callers fall back to the raw header text.
+         */
+        public fun hiddenLineCountBeforeHunk(header: String, previousHeader: String?): Int? {
+            val current = parseHunkRange(header) ?: return null
+            val gap = if (previousHeader == null) {
+                current.newFirstLine - 1
+            } else {
+                val previous = parseHunkRange(previousHeader) ?: return null
+                current.newFirstLine - (previous.newFirstLine + previous.newCount)
+            }
+            return gap.takeIf { it >= 0 }
+        }
+
+        /** [hiddenLineCountBeforeHunk] for every hunk header in `lines`, keyed by [DiffLine.id]. */
+        public fun hiddenLineCountsByHunkLineId(lines: List<DiffLine>): Map<Int, Int> {
+            val result = LinkedHashMap<Int, Int>()
+            var previousHeader: String? = null
+            for (line in lines) {
+                if (line.kind != DiffLine.Kind.HUNK_HEADER) continue
+                hiddenLineCountBeforeHunk(line.text, previousHeader)?.let { result[line.id] = it }
+                previousHeader = line.text
+            }
+            return result
+        }
+
+        private class HunkRange(val newFirstLine: Int, val newCount: Int)
+
+        /** Parses the new-file side of `@@ -a[,b] +c[,d] @@`; a zero-length side sits after line `c`. */
+        private fun parseHunkRange(header: String): HunkRange? {
+            val match = HUNK_RANGE_REGEX.find(header) ?: return null
+            val newStart = match.groupValues[3].toIntOrNull() ?: return null
+            val newCount = match.groupValues[4].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 1
+            val firstLine = if (newCount == 0) newStart + 1 else newStart
+            return HunkRange(newFirstLine = firstLine, newCount = newCount)
+        }
+
+        private val HUNK_RANGE_REGEX = Regex("""^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@""")
+
         private fun normalizeComparisonPath(raw: String): String =
             cleanDisplayFilePath(raw).trim().trimStart('/').lowercase()
 

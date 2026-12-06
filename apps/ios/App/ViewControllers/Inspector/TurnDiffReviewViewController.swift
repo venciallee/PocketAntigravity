@@ -50,6 +50,8 @@ public struct TurnDiffReviewViewController: View {
     @State private var selectedCommentLineNumber: Int? = nil
     @State private var commentDraft: String = ""
     @State private var showRevertConfirmation: Bool = false
+    /// `false` until the first load pass ends, so the first frame shows a skeleton, not "No changed files".
+    @State private var hasFinishedInitialLoad: Bool = false
 
     private static let verificationLine29DefaultDraft =
         "Use l.clock.Now() — inject the clock so tests stay deterministic."
@@ -188,6 +190,20 @@ public struct TurnDiffReviewViewController: View {
         !isVerify && activeLiveDiff != nil && store.isCapabilitySupportedOnActiveHost(.turnDiff)
     }
 
+    /// A live load is pending or in flight (shown as a skeleton, or as a sync strip over visible content).
+    private var isLoadingLiveDiffs: Bool {
+        !isVerify && (store.isLoadingTurnDiffs || !hasFinishedInitialLoad)
+    }
+
+    private var liveLoadFailure: DiffLoadFailure? {
+        guard !isVerify, !store.isLoadingTurnDiffs else { return nil }
+        return store.turnDiffLoadFailure
+    }
+
+    private func retryLiveLoad() {
+        Task { await store.loadLiveArtifactsAndDiffs() }
+    }
+
     private var interactionAnimation: Animation {
         AntigravityMotion.disclosure(reduceMotion: reduceMotion)
     }
@@ -197,6 +213,12 @@ public struct TurnDiffReviewViewController: View {
             topNavigationBar
 
             if !fileItems.isEmpty {
+                if isLoadingLiveDiffs {
+                    DiffSyncStrip(lang: lang)
+                } else if let failure = liveLoadFailure {
+                    DiffRefreshFailedBanner(failure: failure, lang: lang, onRetry: retryLiveLoad)
+                }
+
                 fileChipStrip
                     .padding(.top, 4)
                     .padding(.bottom, 8)
@@ -210,15 +232,16 @@ public struct TurnDiffReviewViewController: View {
                 verificationDiffBody(vFile)
             } else if let liveDiff = activeLiveDiff {
                 liveDiffBody(liveDiff)
-            } else if store.isLoadingTurnDiffs {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .tint(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Loading changed files…", "正在加载变更文件…"))
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isLoadingLiveDiffs {
+                DiffSkeletonRows(rowCount: 18)
+                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(lang.t("Loading changed files…", "正在加载变更文件…"))
+                    .accessibilityIdentifier("diff-loading-skeleton")
+            } else if let failure = liveLoadFailure {
+                DiffLoadFailureView(failure: failure, lang: lang, onRetry: retryLiveLoad)
             } else {
                 liveEmptyDiffState
             }
@@ -266,6 +289,7 @@ public struct TurnDiffReviewViewController: View {
                 await store.loadLiveArtifactsAndDiffs()
                 syncFileIndexFromStore()
             }
+            hasFinishedInitialLoad = true
         }
     }
 
@@ -492,7 +516,11 @@ public struct TurnDiffReviewViewController: View {
     private func verificationDiffBody(_ file: DiffFilePageSpec) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                hunkSeparatorRow(file.hunkHeader)
+                DiffHunkGapRow(
+                    header: file.hunkHeader,
+                    hiddenLineCount: FilePatchDiff.hiddenLineCountBeforeHunk(file.hunkHeader, previousHeader: nil),
+                    lang: lang
+                )
 
                 ForEach(file.rows) { row in
                     let isSelected = row.lineNumber != nil && row.lineNumber == selectedCommentLineNumber
@@ -529,13 +557,33 @@ public struct TurnDiffReviewViewController: View {
 
     private func liveDiffBody(_ liveDiff: FilePatchDiff) -> some View {
         let displayPath = FilePatchDiff.cleanDisplayFilePath(liveDiff.filePath)
+        let hiddenLineCounts = FilePatchDiff.hiddenLineCountsByHunkLineId(liveDiff.lines)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if !liveDiff.hunkHeader.isEmpty && liveDiff.lines.first?.kind != .hunkHeader {
-                    hunkSeparatorRow(liveDiff.hunkHeader)
+                    DiffHunkGapRow(
+                        header: liveDiff.hunkHeader,
+                        hiddenLineCount: FilePatchDiff.hiddenLineCountBeforeHunk(liveDiff.hunkHeader, previousHeader: nil),
+                        lang: lang
+                    )
                 }
 
-                if liveDiff.lines.isEmpty {
+                if liveDiff.lines.isEmpty && store.isLoadingTurnDiffs {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(AntigravityTheme.inkMuted)
+                        Text(lang.t("Fetching line changes…", "正在获取逐行变更…"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+                    .padding(.bottom, 6)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("diff-file-lines-loading")
+                    DiffSkeletonRows(rowCount: 8, seed: 2)
+                } else if liveDiff.lines.isEmpty {
                     VStack(spacing: 10) {
                         AntigravityFileIconView(path: displayPath, size: 32)
                         Text(
@@ -554,7 +602,7 @@ public struct TurnDiffReviewViewController: View {
                 } else {
                     ForEach(liveDiff.lines) { line in
                         if line.kind == .hunkHeader {
-                            hunkSeparatorRow(line.text)
+                            DiffHunkGapRow(header: line.text, hiddenLineCount: hiddenLineCounts[line.id], lang: lang)
                         } else {
                             let lineNum = line.displayLineNumber
                             let isSelected = lineNum != nil && lineNum == selectedCommentLineNumber
@@ -590,20 +638,6 @@ public struct TurnDiffReviewViewController: View {
             .padding(.bottom, 24)
         }
         .antigravitySoftTopScrollEdge()
-    }
-
-    private func hunkSeparatorRow(_ text: String) -> some View {
-        HStack {
-            Text(text)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(AntigravityTheme.surfaceObsidian)
     }
 
     private func diffCodeRow(
@@ -643,35 +677,36 @@ public struct TurnDiffReviewViewController: View {
         }()
 
         return Button(action: action) {
-            HStack(spacing: 0) {
-                Rectangle()
-                    .fill(isSelected ? AntigravityTheme.accentPeriwinkle : Color.clear)
-                    .frame(width: 3)
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(lineNumLabel)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(lineNumTint)
+                    .frame(width: 24, alignment: .trailing)
 
-                HStack(spacing: 7) {
-                    Text(lineNumLabel)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(lineNumTint)
-                        .frame(width: 24, alignment: .trailing)
+                Text(prefixSymbol)
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(signTint)
+                    .frame(width: 11)
 
-                    Text(prefixSymbol)
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(signTint)
-                        .frame(width: 11)
-
-                    Text(highlightedCode(text, kind: kind, emphasizedSpan: emphasizedSpan))
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, 9)
-                .padding(.trailing, 12)
-                .padding(.vertical, isSelected ? 7 : 4.5)
+                // Long lines wrap instead of being cut off with an ellipsis.
+                Text(highlightedCode(text, kind: kind, emphasizedSpan: emphasizedSpan))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 12)
+            .padding(.vertical, isSelected ? 7 : 4.5)
             .frame(minHeight: isSelected ? 34 : 26)
             .background(rowBg)
+            // Selection bar spans the full row height, including wrapped lines.
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Rectangle()
+                        .fill(AntigravityTheme.accentPeriwinkle)
+                        .frame(width: 3)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
