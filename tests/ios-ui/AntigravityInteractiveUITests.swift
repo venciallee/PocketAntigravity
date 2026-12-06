@@ -1494,6 +1494,63 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
     }
 
+    /// Domain: Sidebar Drawer (`UE01B`) — Pinned section defaults expanded and collapses/expands via both chevron and header tap.
+    func testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-verify", "UE01B_SIDEBAR_DRAWER"]
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        app.launch()
+
+        let pinnedHeader = app.buttons["sidebar-section-pinned"]
+        let pinnedToggle = app.buttons["btn-toggle-pinned"]
+        let pinnedConvRow = app.buttons["drawer-conv-cas-release-checklist"]
+        let pinnedCollapsedBadge = app.descendants(matching: .any)["sidebar-pinned-collapsed-count"].firstMatch
+
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 8), "Pinned section header must exist in sidebar drawer")
+        XCTAssertTrue(pinnedToggle.waitForExistence(timeout: 4), "Pinned section must expose collapse/expand chevron toggle")
+        XCTAssertTrue(pinnedConvRow.waitForExistence(timeout: 4), "Pinned section must default to expanded")
+        XCTAssertFalse(pinnedCollapsedBadge.exists, "Collapsed count badge must be hidden while Pinned is expanded")
+
+        // Tap chevron toggle -> collapses Pinned section and shows count badge
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned collapse toggle must hide pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must display entry count badge"
+        )
+
+        // Tap chevron toggle again -> expands Pinned section back
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned collapse toggle a second time must expand pinned conversation rows back"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(pinnedCollapsedBadge, timeout: 4),
+            "Expanding Pinned section must hide the collapsed count badge"
+        )
+
+        // Tap Pinned section header directly -> also collapses and expands cleanly
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned section header directly must collapse pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must show count badge after tapping header"
+        )
+
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned section header a second time must expand pinned conversation rows back"
+        )
+    }
+
     /// Domain: Host Reachability / Offline Recovery + Settings (`UE15`) Copyright & Language.
     func testOfflineHostRecoveryAndSettingsAttribution() throws {
         let server = try EmbeddedDesktopMockServer()

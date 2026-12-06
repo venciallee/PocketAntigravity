@@ -28,6 +28,7 @@ from typing import Any
 ALL_XCUITESTS: list[str] = [
     "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
     "testSidebarProjectCollapseAndConversationNavigationBack",
+    "testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse",
     "testOfflineHostRecoveryAndSettingsAttribution",
     "testAutomationsCreateWithPromptDraftFlow",
     "testComposeFABStartCascadeAndStreamedReply",
@@ -503,6 +504,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
             "testSidebarProjectCollapseAndConversationNavigationBack",
+            "testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse",
         ]
         res["simulator_screens"] = ["UE01_AGENTS_HOME"]
         res["esdd_stages"] = [1, 3, 4]

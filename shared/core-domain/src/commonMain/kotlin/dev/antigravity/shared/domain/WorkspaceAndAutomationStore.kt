@@ -123,6 +123,13 @@ public class WorkspaceAndAutomationStore(
     public fun isProjectCollapsed(projectId: String): Boolean =
         projectId in _state.value.collapsedProjectIds
 
+    public fun isPinnedSectionCollapsed(): Boolean =
+        isProjectCollapsed(PINNED_SECTION_COLLAPSE_ID)
+
+    public fun togglePinnedSectionCollapsed(persist: Boolean = true) {
+        toggleProjectExpanded(PINNED_SECTION_COLLAPSE_ID, persist = persist)
+    }
+
     public fun toggleProjectExpanded(projectId: String, persist: Boolean = true) {
         var nextCollapsedSnapshot: Set<String> = emptySet()
         _state.update { prev ->
@@ -185,6 +192,7 @@ public class WorkspaceAndAutomationStore(
     }
 
     public companion object {
+        public const val PINNED_SECTION_COLLAPSE_ID: String = "__pinned__"
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
         internal const val KEY_PINNED_PROJECT_IDS: String = "antigravity.kmp.pinnedProjectIds.v1"
         internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"

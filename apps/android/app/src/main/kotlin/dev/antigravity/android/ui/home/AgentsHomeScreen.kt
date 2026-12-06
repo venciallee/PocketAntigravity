@@ -133,6 +133,7 @@ import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.WorkspaceAndAutomationStore
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AntigravityCloudDetector
@@ -2201,54 +2202,114 @@ fun AgentsSidebarDrawerContent(
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
             if (pinnedItems.isNotEmpty() || pinnedProjectGroups.isNotEmpty()) {
+                val isPinnedCollapsed =
+                    WorkspaceAndAutomationStore.PINNED_SECTION_COLLAPSE_ID in workspaceState.collapsedProjectIds
+                val pinnedEntryCount = pinnedItems.size + pinnedProjectGroups.size
                 item(key = "section-pinned") {
-                    Text(
-                        text = tr("Pinned", "已置顶"),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.inkSecondary,
+                    val view = LocalView.current
+                    val pinnedLabel = tr("Pinned", "已置顶")
+                    val togglePinned = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        coordinator.workspaceStore.togglePinnedSectionCollapsed(
+                            persist = !coordinator.isVerificationMode,
+                        )
+                    }
+                    Row(
                         modifier = Modifier
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .testTag("sidebar-section-pinned"),
-                    )
-                }
-                items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
-                    DrawerConversationRow(
-                        summary = summary,
-                        isSelected = summary.cascadeId == activeHighlightCascadeId,
-                        indentLevel = 0,
-                        displayTitle = coordinator.displayTitleForSummary(summary),
-                        onVisible = {
-                            if (!coordinator.isVerificationMode) {
-                                coordinator.prioritizeConversationPreload(summary.cascadeId)
+                            .fillMaxWidth()
+                            .clickable(onClick = togglePinned)
+                            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
+                            .semantics {
+                                stateDescription = if (isPinnedCollapsed) "collapsed" else "expanded"
                             }
-                        },
-                        onClick = { onOpenConversation(summary.cascadeId) },
-                        onLongClick = { onLongPressConversation(summary.cascadeId) },
-                    )
+                            .testTag("sidebar-section-pinned"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = pinnedLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isPinnedCollapsed) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceActiveTab,
+                                modifier = Modifier.testTag("sidebar-pinned-collapsed-count"),
+                            ) {
+                                Text(
+                                    text = "$pinnedEntryCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = togglePinned,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("btn-toggle-pinned"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPinnedCollapsed) Icons.Rounded.ChevronRight else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isPinnedCollapsed) {
+                                    tr("Expand $pinnedLabel", "展开 $pinnedLabel")
+                                } else {
+                                    tr("Collapse $pinnedLabel", "收起 $pinnedLabel")
+                                },
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
-                pinnedProjectGroups.forEach { (project, projectItems) ->
-                    drawerProjectGroupItems(
-                        project = project,
-                        projectItems = projectItems,
-                        isCollapsed = project.id in workspaceState.collapsedProjectIds,
-                        nestedUnderRuntime = false,
-                        isLastProjectInSection = false,
-                        isPinnedGroup = true,
-                        activeHighlightCascadeId = activeHighlightCascadeId,
-                        coordinator = coordinator,
-                        onSelectProject = onSelectProject,
-                        onNewConversation = onNewConversation,
-                        onOpenProjectCustomizations = onOpenProjectCustomizations,
-                        onRevealProjectInFinder = onRevealProjectInFinder,
-                        onOpenConversation = onOpenConversation,
-                        onLongPressConversation = onLongPressConversation,
-                        onCopyProjectName = { name ->
-                            clipboardManager.setText(AnnotatedString(name))
-                        },
-                    )
+                if (!isPinnedCollapsed) {
+                    items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
+                        DrawerConversationRow(
+                            summary = summary,
+                            isSelected = summary.cascadeId == activeHighlightCascadeId,
+                            indentLevel = 0,
+                            displayTitle = coordinator.displayTitleForSummary(summary),
+                            onVisible = {
+                                if (!coordinator.isVerificationMode) {
+                                    coordinator.prioritizeConversationPreload(summary.cascadeId)
+                                }
+                            },
+                            onClick = { onOpenConversation(summary.cascadeId) },
+                            onLongClick = { onLongPressConversation(summary.cascadeId) },
+                        )
+                    }
+                    pinnedProjectGroups.forEach { (project, projectItems) ->
+                        drawerProjectGroupItems(
+                            project = project,
+                            projectItems = projectItems,
+                            isCollapsed = project.id in workspaceState.collapsedProjectIds,
+                            nestedUnderRuntime = false,
+                            isLastProjectInSection = false,
+                            isPinnedGroup = true,
+                            activeHighlightCascadeId = activeHighlightCascadeId,
+                            coordinator = coordinator,
+                            onSelectProject = onSelectProject,
+                            onNewConversation = onNewConversation,
+                            onOpenProjectCustomizations = onOpenProjectCustomizations,
+                            onRevealProjectInFinder = onRevealProjectInFinder,
+                            onOpenConversation = onOpenConversation,
+                            onLongPressConversation = onLongPressConversation,
+                            onCopyProjectName = { name ->
+                                clipboardManager.setText(AnnotatedString(name))
+                            },
+                        )
+                    }
                 }
             }
 
