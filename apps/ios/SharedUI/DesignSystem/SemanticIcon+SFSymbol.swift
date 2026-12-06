@@ -15,6 +15,8 @@ public extension SemanticIcon {
         case .embedHtmlWidget: return "sparkles.rectangle.stack"
         case .embedImage: return "photo"
         case .embedSvg: return "point.3.connected.trianglepath.dotted"
+        case .embedVideo: return "play.rectangle.fill"
+        case .embedPdf: return "doc.text.fill"
         case .embedMarkdown: return "doc.richtext"
         case .embedWebLink: return "globe"
         case .embedSidecar: return "puzzlepiece.extension"

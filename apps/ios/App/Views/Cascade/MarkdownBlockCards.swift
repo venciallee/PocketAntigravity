@@ -245,6 +245,13 @@ internal struct MarkdownImageBlockView: View {
                             .scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 360)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .onTapGesture {
+                                AntigravityHaptics.selection()
+                                showFullScreen = true
+                            }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityLabel(lang.t("Preview image \(captionText)", "预览图片 \(captionText)"))
                     case .failure:
                         fallbackImageCard
                     case .empty:
@@ -315,9 +322,29 @@ internal struct MarkdownImageBlockView: View {
                 resolved = ResolvedEmbedResource.decodeDataURI(src)
             }
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showFullScreen) {
+            let isHttp = lower.hasPrefix("https://") || lower.hasPrefix("http://")
+            FullScreenImagePreviewSheet(
+                items: [
+                    ImagePreviewItem(
+                        id: "md-img-\(src)",
+                        title: captionText.isEmpty ? lang.t("Image", "图片") : captionText,
+                        mimeType: resolved?.mimeType ?? ResolvedEmbedResource.inferredMimeType(for: src),
+                        binaryData: resolved?.binaryData,
+                        remoteURL: isHttp ? URL(string: src) : nil,
+                        hostResourceURI: isHttp ? nil : src
+                    )
+                ],
+                initialIndex: 0,
+                store: store
+            )
+        }
+        #else
         .sheet(isPresented: $showFullScreen) {
             EmbedFullScreenModalView(title: captionText.isEmpty ? lang.t("Image", "图片") : captionText, src: src, resolved: resolved)
         }
+        #endif
     }
 
     private var fallbackImageCard: some View {

@@ -250,6 +250,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         "OpenWorkspaceInFinder",
         "ProjectUpdatesStream",
         "ReadArtifactFile",
+        "ReadFile",
         "ReadProject",
         "SendPlanReviewComments",
         "SendUserCascadeMessage",
