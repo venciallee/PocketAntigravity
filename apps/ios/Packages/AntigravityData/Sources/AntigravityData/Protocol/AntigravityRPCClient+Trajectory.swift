@@ -2657,6 +2657,7 @@ extension AntigravityRPCClient {
                     let shouldRefreshInstances: Bool = {
                         if isClientCloudStreamTimeout { return false }
                         if cachedRelayInstances.isEmpty { return true }
+                        if !isRemoteCloud && primaryError == nil { return true }
                         if let err = primaryError, case let AntigravityRPCError.httpError(code, _) = err {
                             return code == 502 || code == 503 || code == 504
                                 || ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err)
@@ -2680,7 +2681,10 @@ extension AntigravityRPCClient {
                     ?? resolvedInstanceUuid
                     ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : nil)
                 let familySeed = instancesToSearch.first(where: { $0.uuid == seedUuid })?.name
-                    ?? (instanceUuidOverride == nil && !Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : "")
+                    ?? (instanceUuidOverride == nil
+                        ? (resolvedInstanceUuid.flatMap { resId in instancesToSearch.first(where: { $0.uuid == resId })?.name }
+                            ?? (!Self.isWildcardRelayIdentifier(targetInstanceIdentifier) ? targetInstanceIdentifier : ""))
+                        : "")
                 let now = Date()
                 let peerCandidates = instancesToSearch
                     .filter { inst in
@@ -3320,7 +3324,7 @@ extension AntigravityRPCClient {
         //   with live un-checkpointed turns or SQLite-backed state, fall back to `StreamAgentStateUpdates`.
         // - For dormant Cloud chats: if `LoadTrajectory` succeeded in waking the conversation into daemon
         //   memory during Path 2 while legacy unary RPCs still returned empty/404, retry `StreamAgentStateUpdates`.
-        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0))
+        let shouldRetryStream = (!isRemoteCloud && !didAttemptAgentStream && (adaptiveError != nil || knownStepCount > 0 || !isBackgroundPreload))
             || (isRemoteCloud && wakeFlag.isWoken())
         if shouldRetryStream {
             do {
@@ -3778,9 +3782,8 @@ extension AntigravityRPCClient {
                         && !isMetadataProbe
                         && activeTailStartIndex == nil)
                 if sawMainTrajectory && isReportedEmpty {
-                    if !isRemoteCloud && knownStepCount == 0 {
-                        return .completeNow
-                    }
+                    // Wait through `emptyZeroGraceSeconds` instead of aborting on Frame 1, because
+                    // Antigravity 2.x may emit an initial empty stub while hydrating SQLite/disk steps on Frame 2.
                     // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently emits
                     // an initial `totalLength: 0` placeholder while hydrating remote steps (~1.5-4s).
                     // Never arm a short kill timer prematurely on an open stream.
@@ -4327,7 +4330,10 @@ extension AntigravityRPCClient {
         let skipCloudTrajectoryFallback = isRemoteCloud
             && loadTrajectoryFailedNotFound
             && (firstStepsFailedNotFound || cloudStreamSupported)
-        if !skipCloudTrajectoryFallback && rawSteps.isEmpty && (firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken) {
+        let shouldTryGetCascadeTrajectory = !skipCloudTrajectoryFallback
+            && rawSteps.isEmpty
+            && (!isRemoteCloud || firstResp == nil || lastError != nil || knownStepCount > 0 || !alreadyWoken)
+        if shouldTryGetCascadeTrajectory {
             let trajVariants: [CloudTrajectoryBackendField?] = isRemoteCloud
                 ? orderedCloudBackendFields(for: "GetCascadeTrajectory", targetUuid: targetUuid).map { Optional($0) }
                 : [nil]

@@ -46,6 +46,8 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     case htmlWidget
     case image
     case svg
+    case video
+    case pdf
     case markdown
     case webURL
     case sidecar
@@ -71,8 +73,20 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
             || pathNoQuery.hasSuffix(".webp")
             || pathNoQuery.hasSuffix(".gif")
             || pathNoQuery.hasSuffix(".heic")
+            || pathNoQuery.hasSuffix(".bmp")
+            || pathNoQuery.hasSuffix(".ico")
             || lower.hasPrefix("data:image/") {
             return .image
+        }
+        if pathNoQuery.hasSuffix(".mp4")
+            || pathNoQuery.hasSuffix(".mov")
+            || pathNoQuery.hasSuffix(".webm")
+            || pathNoQuery.hasSuffix(".m4v")
+            || lower.hasPrefix("data:video/") {
+            return .video
+        }
+        if pathNoQuery.hasSuffix(".pdf") || lower.hasPrefix("data:application/pdf") {
+            return .pdf
         }
         if pathNoQuery.hasSuffix(".md") || pathNoQuery.hasSuffix(".markdown") {
             return .markdown
@@ -88,6 +102,8 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .htmlWidget: return "Interactive Widget"
         case .image: return "Image"
         case .svg: return "SVG Graphic"
+        case .video: return "Video"
+        case .pdf: return "PDF Document"
         case .markdown: return "Document"
         case .webURL: return "Web Preview"
         case .sidecar: return "UI Extension"
@@ -100,6 +116,8 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
         case .htmlWidget: return .embedHtmlWidget
         case .image: return .embedImage
         case .svg: return .embedSvg
+        case .video: return .embedVideo
+        case .pdf: return .embedPdf
         case .markdown: return .embedMarkdown
         case .webURL: return .embedWebLink
         case .sidecar: return .embedSidecar

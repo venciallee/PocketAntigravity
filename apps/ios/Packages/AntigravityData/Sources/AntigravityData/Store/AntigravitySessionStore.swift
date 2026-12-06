@@ -472,6 +472,7 @@ public final class AntigravitySessionStore {
     }
 
     public var isLoadingSteps: Bool = false
+    public var isSyncingLatestSteps: Bool = false
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
@@ -672,6 +673,8 @@ public final class AntigravitySessionStore {
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var lastStepsPersistedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var lastPersistedStepCountByCascadeId: [String: Int] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
     internal var localSummaryStreamTasks: [String: Task<Void, Never>] = [:]
@@ -782,8 +785,12 @@ public final class AntigravitySessionStore {
         remoteSteps: [CascadeStep]
     ) -> [CascadeStep] {
         guard !remoteSteps.isEmpty, !cascadeId.isEmpty else { return remoteSteps }
+        let mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous: stepsByCascadeId[cascadeId] ?? [],
+            incoming: remoteSteps
+        )
         guard let pendingList = pendingOptimisticTurnsByCascadeId[cascadeId], !pendingList.isEmpty else {
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         let now = Date()
@@ -793,43 +800,53 @@ public final class AntigravitySessionStore {
         }
         guard !validPending.isEmpty else {
             pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         var consumedRemoteStepIndices = Set<Int>()
+        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
             let isConfirmedOnServer: Bool
             if turn.baselineMaxStepIndex >= 0 {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.stepIndex > turn.baselineMaxStepIndex
                         && remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    let remoteStartsAfterBaseline = (remoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
-                    let postSteps = remoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
+                    let remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
+                    let postSteps = mediaPreservedRemoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
                     isConfirmedOnServer = remoteStartsAfterBaseline
                         && postSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else if turn.isBrandNewSession {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    isConfirmedOnServer = remoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                    isConfirmedOnServer = mediaPreservedRemoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else {
-                if let matchingUser = remoteSteps.last(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.last(where: { remote in
                     remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                         && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
                     isConfirmedOnServer = false
@@ -841,6 +858,15 @@ public final class AntigravitySessionStore {
             }
         }
 
+        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+            ? mediaPreservedRemoteSteps
+            : mediaPreservedRemoteSteps.map { remote in
+                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
+                var copy = remote
+                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
+                return copy
+            }
+
         if remainingPending.count != pendingList.count {
             if remainingPending.isEmpty {
                 pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
@@ -849,11 +875,11 @@ public final class AntigravitySessionStore {
             }
         }
         guard !remainingPending.isEmpty else {
-            return remoteSteps
+            return enrichedRemoteSteps
         }
 
-        var nextIdx = (remoteSteps.map(\.stepIndex).max() ?? -1) + 1
-        var merged = remoteSteps
+        var nextIdx = (enrichedRemoteSteps.map(\.stepIndex).max() ?? -1) + 1
+        var merged = enrichedRemoteSteps
         merged.reserveCapacity(remoteSteps.count + remainingPending.count)
         for turn in remainingPending {
             var copy = turn.step
@@ -883,10 +909,7 @@ public final class AntigravitySessionStore {
         kmpLiveChatStreamTask?.cancel()
         kmpLiveChatStreamTask = nil
         kmpEngine?.stopLiveChatStream()
-        for task in liveStepPersistDebounceTasks.values {
-            task.cancel()
-        }
-        liveStepPersistDebounceTasks.removeAll()
+        flushPendingStepsPersistence()
         for task in localSummaryStreamTasks.values {
             task.cancel()
         }
@@ -898,6 +921,7 @@ public final class AntigravitySessionStore {
     }
 
     public func stopLiveChatStream() {
+        flushPendingStepsPersistence(for: activeCascadeId)
         kmpEngine?.stopLiveChatStream()
     }
 
@@ -1165,8 +1189,13 @@ public final class AntigravitySessionStore {
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
                 let isTailFirstPartialSlice = !update.isSnapshotComplete
                     && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice && self.isLoadingSteps {
-                    self.isLoadingSteps = false
+                if !isTailFirstPartialSlice {
+                    if self.isLoadingSteps {
+                        self.isLoadingSteps = false
+                    }
+                    if self.isSyncingLatestSteps {
+                        self.isSyncingLatestSteps = false
+                    }
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
                     || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))
@@ -1301,17 +1330,77 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func markStepsPersistedToDisk(_ steps: [CascadeStep], for cascadeId: String, at date: Date = Date()) {
+        guard !cascadeId.isEmpty else { return }
+        lastStepsPersistedAtByCascadeId[cascadeId] = date
+        lastPersistedStepCountByCascadeId[cascadeId] = steps.count
+    }
+
+    internal func flushPendingStepsPersistence(for cascadeId: String? = nil) {
+        guard !isVerificationMode else { return }
+        var targets = Set<String>()
+        if let cascadeId, !cascadeId.isEmpty {
+            if let pendingTask = liveStepPersistDebounceTasks.removeValue(forKey: cascadeId) {
+                pendingTask.cancel()
+                targets.insert(cascadeId)
+            } else if let steps = stepsByCascadeId[cascadeId], !steps.isEmpty,
+                      !cascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(cascadeId) {
+                let lastCount = lastPersistedStepCountByCascadeId[cascadeId]
+                if lastCount == nil || lastCount != steps.count {
+                    targets.insert(cascadeId)
+                }
+            }
+        } else {
+            for (cid, task) in liveStepPersistDebounceTasks {
+                task.cancel()
+                targets.insert(cid)
+            }
+            liveStepPersistDebounceTasks.removeAll()
+            if !activeCascadeId.isEmpty,
+               !activeCascadeId.hasPrefix("cas-") || Self.esddFixtureCascadeIds.contains(activeCascadeId),
+               let active = stepsByCascadeId[activeCascadeId], !active.isEmpty {
+                targets.insert(activeCascadeId)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        let storeRef = projectionStore
+        let now = Date()
+        for cid in targets {
+            guard let steps = stepsByCascadeId[cid], !steps.isEmpty else { continue }
+            markStepsPersistedToDisk(steps, for: cid, at: now)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cid)
+            }
+        }
+    }
+
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
+        let now = Date()
+        let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
+        let prevTime = lastStepsPersistedAtByCascadeId[cascadeId]
+        // Persist immediately on completion, first write for this conversation, step-count increase,
+        // or periodic 2s checkpoint so continuous streaming frames never starve disk persistence.
+        let shouldFlushNow = immediate
+            || prevCount == nil
+            || prevCount != steps.count
+            || (prevTime.map { now.timeIntervalSince($0) >= 2.0 } ?? true)
         let storeRef = projectionStore
-        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
-            if !immediate {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if shouldFlushNow {
+            markStepsPersistedToDisk(steps, for: cascadeId, at: now)
+            liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+            Task {
+                await storeRef.saveProjectedSteps(steps, for: cascadeId)
             }
+            return
+        }
+        liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
             await storeRef.saveProjectedSteps(steps, for: cascadeId)
             await MainActor.run {
+                self?.markStepsPersistedToDisk(steps, for: cascadeId)
                 self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
             }
         }
