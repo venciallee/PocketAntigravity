@@ -657,6 +657,22 @@ class AndroidInteractiveE2eTest {
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
+                    stepIndex = 97,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = """steps · [{"status":"done","title":"Unify timeline"}]""",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 98,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 OK",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 99,
                     type = CortexStepType.UNSPECIFIED,
                     status = CortexStepStatus.DONE,
@@ -686,16 +702,26 @@ class AndroidInteractiveE2eTest {
                 onBiometricPrompt = { _, onSuccess -> onSuccess() },
             )
         }
+        composeRule.waitForIdle()
+
+        // Non-waiting unknown steps and UI-control tools (`update_steps`, `update_focus`) must NEVER
+        // render standalone Step Type fallback cards; step 99 collapses cleanly into the Worked for row.
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-99").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Step Type 132", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("CORTEX_STEP_TYPE_FUTURE_SANDBOX_AUDIT", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Unify timeline", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Committing branch", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertDoesNotExist()
 
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
-        if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-forward-step-99"))
-        }
-        composeRule.onNodeWithTag("card-forward-step-99").assertIsDisplayed()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-generic-gate-100"))
         }
         composeRule.onNodeWithTag("card-generic-gate-100").assertIsDisplayed()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-99-99").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertIsDisplayed()
+
         composeRule.onNodeWithTag("btn-generic-gate-allow-100").performClick()
         assertEquals(
             CortexStepStatus.DONE,

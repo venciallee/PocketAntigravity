@@ -4312,6 +4312,188 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testWireType132UiControlToolsHideAndGenericOrUnknownToolsCollapseCleanly() throws {
+        func pbMapEntry(_ key: String, _ value: String) -> Data {
+            var out = Data()
+            out.append(encodeStringField(1, string: key))
+            out.append(encodeStringField(2, string: value))
+            return out
+        }
+
+        let cid = "cas-wire-132-ios"
+
+        // 1. Binary Protobuf wire type 132: update_steps -> hidden housekeeping
+        var updateStepsPayload = Data()
+        updateStepsPayload.append(encodeLengthField(1, payload: pbMapEntry(
+            "steps",
+            #"[{"status":"done","title":"Add shared helpers"},{"status":"in_progress","title":"Run tests"}]"#
+        )))
+        updateStepsPayload.append(encodeStringField(2, string: "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK"))
+        var step0Bytes = Data()
+        step0Bytes.append(encodeVarintField(1, value: 132))
+        step0Bytes.append(encodeVarintField(4, value: 3))
+        step0Bytes.append(encodeLengthField(145, payload: updateStepsPayload))
+
+        // 2. Binary Protobuf wire type 132: update_focus -> hidden housekeeping
+        var updateFocusPayload = Data()
+        updateFocusPayload.append(encodeLengthField(1, payload: pbMapEntry(
+            "focus",
+            "Committing branch and opening PR for CI verification"
+        )))
+        updateFocusPayload.append(encodeStringField(2, string: "Created At: 2026-12-06T11:45:13+08:00\nCompleted At: 2026-12-06T11:45:16+08:00\nOK"))
+        var step1Bytes = Data()
+        step1Bytes.append(encodeVarintField(1, value: 132))
+        step1Bytes.append(encodeVarintField(4, value: 3))
+        step1Bytes.append(encodeLengthField(145, payload: updateFocusPayload))
+
+        // 3. Binary Protobuf wire type 132: run_command with WaitMsBeforeAsync + toolSummary + CommandLine
+        var runCmdPayload = Data()
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("WaitMsBeforeAsync", "10000")))
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("toolSummary", "Run Swift tests")))
+        runCmdPayload.append(encodeLengthField(1, payload: pbMapEntry("CommandLine", "swift test")))
+        var step2Bytes = Data()
+        step2Bytes.append(encodeVarintField(1, value: 132))
+        step2Bytes.append(encodeVarintField(4, value: 3))
+        step2Bytes.append(encodeLengthField(145, payload: runCmdPayload))
+
+        // 4. Binary Protobuf wire type 132: summary-only generic tool with WaitMsBeforeAsync + toolSummary
+        var summaryOnlyPayload = Data()
+        summaryOnlyPayload.append(encodeLengthField(1, payload: pbMapEntry("WaitMsBeforeAsync", "10000")))
+        summaryOnlyPayload.append(encodeLengthField(1, payload: pbMapEntry("toolSummary", "Sync Xcode project")))
+        var step3Bytes = Data()
+        step3Bytes.append(encodeVarintField(1, value: 132))
+        step3Bytes.append(encodeVarintField(4, value: 3))
+        step3Bytes.append(encodeLengthField(145, payload: summaryOnlyPayload))
+
+        var respBytes = Data()
+        respBytes.append(encodeLengthField(1, payload: step0Bytes))
+        respBytes.append(encodeLengthField(1, payload: step1Bytes))
+        respBytes.append(encodeLengthField(1, payload: step2Bytes))
+        respBytes.append(encodeLengthField(1, payload: step3Bytes))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(respBytes, cascadeId: cid)
+        XCTAssertEqual(decoded.count, 4)
+
+        XCTAssertEqual(decoded[0].type, .ephemeralMessage)
+        XCTAssertTrue(decoded[0].isInternalHousekeepingStep)
+        XCTAssertFalse(decoded[0].hasRenderableChatContent)
+
+        XCTAssertEqual(decoded[1].type, .ephemeralMessage)
+        XCTAssertTrue(decoded[1].isInternalHousekeepingStep)
+        XCTAssertFalse(decoded[1].hasRenderableChatContent)
+
+        XCTAssertEqual(decoded[2].type, .runCommand)
+        XCTAssertNil(decoded[2].rawTypeName)
+        XCTAssertEqual(decoded[2].runCommand?.commandLine, "swift test")
+
+        XCTAssertEqual(decoded[3].type, .generic)
+        XCTAssertNil(decoded[3].rawTypeName)
+        XCTAssertEqual(decoded[3].displayToolSummary, "Sync Xcode project")
+        XCTAssertFalse(decoded[3].displayToolSummary?.contains("WaitMsBeforeAsync") == true)
+
+        // 5. JSON parity for update_focus, update_steps, and generic run_command
+        let jsonFocus: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("update_focus"),
+                "args": .object(["focus": .string("Verifying build")])
+            ])
+        ])
+        let decodedJsonFocus = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonFocus, cascadeId: cid, fallbackIndex: 10))
+        XCTAssertEqual(decodedJsonFocus.type, .ephemeralMessage)
+        XCTAssertFalse(decodedJsonFocus.hasRenderableChatContent)
+
+        let jsonSteps: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolName": .string("update_steps"),
+                "args": .object(["steps": .string(#"[{"status":"done","title":"Build"}]"#)])
+            ])
+        ])
+        let decodedJsonSteps = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonSteps, cascadeId: cid, fallbackIndex: 11))
+        XCTAssertEqual(decodedJsonSteps.type, .ephemeralMessage)
+        XCTAssertFalse(decodedJsonSteps.hasRenderableChatContent)
+
+        let jsonCmd: JSONValue = .object([
+            "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "generic": .object([
+                "toolCallId": .string("call_internal_999"),
+                "args": .object([
+                    "WaitMsBeforeAsync": .string("10000"),
+                    "toolSummary": .string("Check git status"),
+                    "CommandLine": .string("git status --short")
+                ])
+            ])
+        ])
+        let decodedJsonCmd = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(jsonCmd, cascadeId: cid, fallbackIndex: 12))
+        XCTAssertEqual(decodedJsonCmd.type, .runCommand)
+        XCTAssertEqual(decodedJsonCmd.runCommand?.commandLine, "git status --short")
+
+        // 6. Legacy disk-cached STEP_TYPE_132 steps self-heal and collapse cleanly without standalone cards
+        let legacyCachedSteps = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 20,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: #"steps · [{"status":"done","title":"Unify iOS"}]"#
+        )
+        let legacyCachedFocus = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 21,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 Completed At: 2026-12-06T11:45:16+08:00 OK"
+        )
+        let legacyCachedParamNoise = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 22,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_132",
+            fallbackSummary: "WaitMsBeforeAsync · 10000 · toolSummary"
+        )
+        let unknownFutureTool = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 23,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_FUTURE_AUDIT",
+            fallbackSummary: "Completed static audit"
+        )
+        let emptyOpaqueStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 24,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_199",
+            fallbackSummary: nil
+        )
+
+        XCTAssertTrue(legacyCachedSteps.isInternalHousekeepingStep)
+        XCTAssertFalse(legacyCachedSteps.hasRenderableChatContent)
+        XCTAssertTrue(legacyCachedFocus.isInternalHousekeepingStep)
+        XCTAssertFalse(legacyCachedFocus.hasRenderableChatContent)
+        XCTAssertEqual(legacyCachedParamNoise.displayToolSummary, "Ran command")
+        XCTAssertFalse(emptyOpaqueStep.hasRenderableChatContent)
+
+        let items = CascadeDisplayItem.buildDisplayItems(from: [
+            decoded[0], decoded[1], decoded[2], decoded[3],
+            legacyCachedSteps, legacyCachedFocus, legacyCachedParamNoise, unknownFutureTool, emptyOpaqueStep
+        ])
+        XCTAssertEqual(items.count, 1)
+        if case .evidenceGroup(_, let grouped) = items[0] {
+            XCTAssertEqual(grouped.count, 4)
+        } else {
+            XCTFail("All non-waiting tool & unrecognized steps must collapse into ONE evidenceGroup")
+        }
+    }
+
+    @MainActor
     func testDirectOnePlatformExtendedCloudOpsAndReconnectRaceGuard() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()
