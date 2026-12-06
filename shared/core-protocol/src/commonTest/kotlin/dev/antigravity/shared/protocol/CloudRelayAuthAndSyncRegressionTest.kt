@@ -2191,4 +2191,89 @@ class CloudRelayAuthAndSyncRegressionTest {
             forbiddenClient.close()
         }
     }
+
+    @Test
+    fun testTransientWebChannelReconnectAbsorbedForRecentlyVerifiedHostWithoutOfflineFlap() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyTRANSIENTTUNNEL00000000000000000"
+            val hostUuid = "dev-workstation-v2"
+            val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
+            var failNextProxyOnce = false
+            var proxyCallCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$hostUuid",["dev-workstation","2.38.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        proxyCallCount += 1
+                        if (failNextProxyOnce) {
+                            failNextProxyOnce = false
+                            respond(
+                                content = boqUnregistered,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            val payload = """{"workspaces":[{"workspaceUri":"file:///Users/dev/demo-repo","displayName":"demo-repo"}]}"""
+                            val b64 = ByteString.of(*payload.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "dev-workstation",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                resolvedInstanceUuid = hostUuid,
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Prime liveness verification so host is known recently online
+            val initialWorkspaces = client.getWorkspaceInfos()
+            assertEquals(1, initialWorkspaces.size)
+            assertEquals(1, proxyCallCount)
+
+            // 2. Simulate Desktop's ~1.2s WebChannel drain/reconnect returning a 1-shot INSTANCE_NOT_REGISTERED
+            failNextProxyOnce = true
+            val workspacesAfterBlip = client.getWorkspaceInfos()
+            assertEquals(1, workspacesAfterBlip.size)
+            assertEquals(3, proxyCallCount, "Recently-verified host must absorb 1-shot INSTANCE_NOT_REGISTERED via single grace retry")
+            assertEquals(
+                RelayInstanceStatus.CONNECTED,
+                client.currentCachedRelayInstances().firstOrNull { it.uuid == hostUuid }?.status,
+                "Recovered host must never be poisoned to DISCONNECTED",
+            )
+
+            // 3. Simulate 1-shot INSTANCE_NOT_REGISTERED during explicit probeHostReachability(verifyEndToEnd = true)
+            failNextProxyOnce = true
+            val probeAfterBlip = client.probeHostReachability(allowCrossHostFallback = false, verifyEndToEnd = true)
+            assertTrue(probeAfterBlip.isSelectedHostOnline, "End-to-end probe must absorb 1-shot WebChannel reconnect blip")
+            assertEquals(5, proxyCallCount)
+            assertEquals(
+                RelayInstanceStatus.CONNECTED,
+                probeAfterBlip.availableRelayInstances.first { it.uuid == hostUuid }.status,
+            )
+            client.close()
+        }
+    }
 }

@@ -2576,6 +2576,146 @@ final class KmpEnginePortTests: XCTestCase {
         store.suspendNetworkingForBackground()
     }
 
+    /// Regression:
+    /// 1. A 1-shot transient `INSTANCE_NOT_REGISTERED` (Desktop WebChannel ~1.2s reconnect) on a
+    ///    recently-verified Cloud Relay host must be absorbed by the same-host grace retry in both
+    ///    `getWorkspaceInfos()` and `probeHostReachability(verifyEndToEnd: true)` without marking the host dead.
+    /// 2. Healthy Cloud Relay summary streams (<= 2 reachable local hosts) must not trigger 10s local full
+    ///    `GetAllCascadeTrajectories` polling, while unhealthy streams, >2 hosts, and Direct LAN still do.
+    /// 3. Brief foreground resume (< 25s) while already online keeps the warm `URLSession` pool intact.
+    @MainActor
+    func testTransientWebChannelReconnectAbsorbedAndHealthyStreamAvoidsLocalFullSyncAndBriefResumeKeepsPool() async throws {
+        let hostUuid = "uuid-ios-transient-reconnect-v1"
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "dev-workstation",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TransientReconnectMockRelayURLProtocol.self]
+        TransientReconnectMockRelayURLProtocol.reset(hostUuid: hostUuid)
+        let mockSession = URLSession(configuration: config)
+
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_live; SID=sid_live",
+            authUser: "0",
+            resolvedInstanceUuid: hostUuid,
+            relayApiKey: "AI" + "zaSyIOSTRANSIENTRECONNECT00000000000",
+            urlSession: mockSession
+        )
+        await client.setAllowCloudDesktopRelayFallback(false)
+
+        // 1. Verify the host once so it is recorded as recently verified.
+        let resolved = try await client.resolveCloudRelayInstance(
+            preferredIdentifier: hostUuid,
+            allowCrossHostFallback: false
+        )
+        XCTAssertEqual(resolved.selected.status, .connected)
+        _ = try await client.getWorkspaceInfos()
+
+        // 2. Inject a 1-shot INSTANCE_NOT_REGISTERED on GetWorkspaceInfos -> absorbed via same-host grace retry.
+        TransientReconnectMockRelayURLProtocol.injectTransientUnregistered(count: 1)
+        let workspaces = try await client.getWorkspaceInfos()
+        XCTAssertEqual(workspaces.count, 1)
+        XCTAssertEqual(
+            TransientReconnectMockRelayURLProtocol.proxyCallCount(),
+            3,
+            "Initial warm call (1) + failed 1-shot (1) + absorbed grace retry (1)"
+        )
+        let cachedAfterProxyRetry = await client.currentCachedRelayInstances()
+        XCTAssertEqual(
+            cachedAfterProxyRetry.first?.status,
+            .connected,
+            "Absorbed 1-shot transient tunnel drop must not mark recently-verified host disconnected"
+        )
+
+        // 3. Inject a 1-shot INSTANCE_NOT_REGISTERED on probeHostReachability(verifyEndToEnd: true) -> absorbed.
+        TransientReconnectMockRelayURLProtocol.injectTransientUnregistered(count: 1)
+        let probe = try await client.probeHostReachability(allowCrossHostFallback: false, verifyEndToEnd: true)
+        XCTAssertTrue(
+            probe.isSelectedHostOnline,
+            "probeHostReachability(verifyEndToEnd: true) must retry once for recently-verified host before reporting offline"
+        )
+
+        // 4. Healthy Cloud Relay push stream (<= 2 local hosts) skips 10s local full-sync polling.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-transient-resilience-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        defer { store.suspendNetworkingForBackground() }
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = true
+        store.activeHost = host
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: hostUuid, name: "dev-workstation", version: "2.36.0", status: .connected)
+        ]
+        store.rpcClient = client
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: "cid-active-local",
+                title: "Running local task",
+                projectSlug: "demo-repo",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 4,
+                updatedAt: Date(),
+                isCloud: false,
+                originInstanceUuid: hostUuid,
+                originHostName: "dev-workstation"
+            )
+        ]
+        XCTAssertFalse(
+            store.needsActiveLocalFullSyncPolling(isRelay: true, streamHealthy: true, reachableLocalCount: 1),
+            "Healthy Cloud Relay push stream with 1 local host must not fire 10s full local GetAllCascadeTrajectories"
+        )
+        XCTAssertTrue(
+            store.needsActiveLocalFullSyncPolling(isRelay: true, streamHealthy: false, reachableLocalCount: 1),
+            "Unhealthy Cloud Relay stream must fall back to 10s active local polling"
+        )
+        XCTAssertTrue(
+            store.needsActiveLocalFullSyncPolling(isRelay: true, streamHealthy: true, reachableLocalCount: 3),
+            "Multi-host Cloud Relay exceeding the 2-stream cap must keep 10s active local polling"
+        )
+        XCTAssertTrue(
+            store.needsActiveLocalFullSyncPolling(isRelay: false, streamHealthy: true, reachableLocalCount: 1),
+            "Direct LAN active tasks keep 10s local polling"
+        )
+
+        // 5. Brief foreground resume (< 25s) while already online keeps the warm URLSession pool intact.
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            ScopedWorkspaceSyncResult(
+                workspaces: [],
+                summaries: [],
+                cloudProjects: [],
+                cloudWarmingUp: false,
+                relayInstances: store.availableRelayInstances,
+                refreshedLocalHostUuids: [hostUuid],
+                refreshedLocalHostNames: ["dev-workstation"],
+                refreshedCloud: false,
+                targetReachable: true,
+                latencyMs: 12
+            )
+        }
+        let resetsBeforeBriefBg = await client.transportPoolResetCount
+        store.suspendNetworkingForBackground()
+        await store.resumeNetworkingFromForeground()
+        let resetsAfterBriefBg = await client.transportPoolResetCount
+        XCTAssertEqual(
+            resetsAfterBriefBg,
+            resetsBeforeBriefBg,
+            "Brief (< 25s) foreground resume while already online must preserve warm URLSession pool"
+        )
+    }
+
     /// Regression: Automations "Create with Prompt" (`openAutomationPromptDraft` -> `sendCurrentDraft`)
     /// and `createConversationInProject("Recents")` must stay bound to the active online host even when
     /// an offline peer host owns the first `Recents` (or same-name) project in `store.projects`.
@@ -3056,6 +3196,113 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertNil(store.stepLoadErrorText)
         let recordedOverrides = await engine.syncStepsInstanceOverrides
         XCTAssertEqual(recordedOverrides.first ?? nil, "inst-peer-live", "Must resolve stale rotated UUID to live same-family UUID")
+    }
+
+    @MainActor
+    func testUnansweredCachedUserTurnBypassesZeroRttShowsLoadingAndSurvivesPartialSlice() async throws {
+        let cid = "kmp-unanswered-cache-ios"
+        let userOnly: [CascadeStep] = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Investigate layout adaptation"
+            )
+        ]
+        let userWithCheckpoint = userOnly + [
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .checkpoint, status: .done)
+        ]
+        let answeredSteps = userOnly + [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Here is the adaptation plan.")
+            )
+        ]
+
+        XCTAssertTrue(CascadeStep.hasUnansweredLatestUserTurn(in: userOnly))
+        XCTAssertTrue(CascadeStep.hasUnansweredLatestUserTurn(in: userWithCheckpoint))
+        XCTAssertFalse(CascadeStep.hasUnansweredLatestUserTurn(in: answeredSteps))
+        XCTAssertFalse(
+            CascadeStep.hasUnansweredLatestUserTurn(
+                in: [CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .pending, userInput: "Offline queued", isQueuedInOutbox: true)]
+            )
+        )
+
+        let engine = SlowStepKmpEngineDouble()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-unanswered-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        await projection.saveProjectedSteps(userOnly, for: cid)
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18794",
+            csrfToken: "csrf-unanswered-test",
+            hostName: "demo-mac"
+        )
+        XCTAssertTrue(connected)
+
+        let staleIdleSummary = CascadeSummary(
+            cascadeId: cid,
+            title: "Investigate layout adaptation",
+            projectSlug: "demo-svc",
+            workspaceUri: "file:///Users/dev/demo-svc",
+            status: .unspecified,
+            stepCount: 1,
+            hasResolvedTitle: true
+        )
+        store.summaries.append(staleIdleSummary)
+
+        // 1. 0-RTT freshness check must reject unanswered cached user turn even when stepCount == 1
+        XCTAssertFalse(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: userOnly, summary: staleIdleSummary),
+            "Cached trajectory ending on unanswered userInput must never hit 0-RTT skip"
+        )
+
+        // 2. Entering the conversation with only 1-step disk cache must show loading immediately and fetch remote steps
+        store.selectCascade(cid)
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Entering unanswered 1-step cached conversation must show loading indicator while fetching reply"
+        )
+        // Even right after disk cache hydrates step 0, isLoadingSteps must remain true while RPC is in flight
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Disk hydration of unanswered userInput must not prematurely clear isLoadingSteps"
+        )
+
+        // 3. Partial live update with isSnapshotComplete == false and only userInput must not clear isLoadingSteps
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: userOnly,
+                totalLength: 2,
+                runStatus: nil,
+                isSnapshotComplete: false
+            )
+        )
+        XCTAssertTrue(
+            store.isLoadingSteps,
+            "Incomplete partial slice containing only userInput must keep isLoadingSteps alive"
+        )
+
+        // 4. Wait for SlowStepKmpEngineDouble (~90ms) to finish returning remote steps
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        let calls = await engine.syncStepsCalls.filter { $0 == cid }.count
+        XCTAssertGreaterThanOrEqual(calls, 1, "Unanswered 1-step cache must invoke remote syncSteps instead of skipping")
+        XCTAssertFalse(store.isLoadingSteps, "isLoadingSteps must clear once remote sync finishes")
+        XCTAssertGreaterThanOrEqual(store.stepsByCascadeId[cid]?.count ?? 0, 2)
     }
 
     @MainActor
@@ -3698,6 +3945,122 @@ private final class MetadataTimeoutMockRelayURLProtocol: URLProtocol {
             let inner = query.contains("GetAllCascadeTrajectories")
                 ? #"{"trajectorySummaries":{}}"#
                 : #"{"workspaceInfos":[]}"#
+            let b64 = Data(inner.utf8).base64EncodedString()
+            let body = "[\"\(b64)\",[[\"content-type\",\"application/json\"]]]"
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class TransientReconnectMockState: @unchecked Sendable {
+    private let lock = NSLock()
+    var hostUuid: String = "uuid-ios-transient-reconnect-v1"
+    var remainingUnregisteredFailures: Int = 0
+    var proxyCalls: Int = 0
+
+    func reset(hostUuid: String) {
+        lock.lock()
+        self.hostUuid = hostUuid
+        self.remainingUnregisteredFailures = 0
+        self.proxyCalls = 0
+        lock.unlock()
+    }
+
+    func injectUnregistered(count: Int) {
+        lock.lock()
+        self.remainingUnregisteredFailures = count
+        lock.unlock()
+    }
+
+    func nextProxyAction() -> (hostUuid: String, shouldFailUnregistered: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        proxyCalls += 1
+        if remainingUnregisteredFailures > 0 {
+            remainingUnregisteredFailures -= 1
+            return (hostUuid, true)
+        }
+        return (hostUuid, false)
+    }
+
+    func snapshot() -> (hostUuid: String, proxyCalls: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (hostUuid, proxyCalls)
+    }
+}
+
+private final class TransientReconnectMockRelayURLProtocol: URLProtocol {
+    static let state = TransientReconnectMockState()
+
+    static func reset(hostUuid: String) {
+        state.reset(hostUuid: hostUuid)
+    }
+
+    static func injectTransientUnregistered(count: Int) {
+        state.injectUnregistered(count: count)
+    }
+
+    static func proxyCallCount() -> Int {
+        state.snapshot().proxyCalls
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let path = url.path
+        let hostUuid = Self.state.snapshot().hostUuid
+
+        if path.hasSuffix("/ListInstances") {
+            let body = "[[[\"\(hostUuid)\",[\"dev-workstation\",\"2.36.0\",true],1,[1740000000,0]]],5]"
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        if path.hasSuffix("/ProxyCommand") {
+            let action = Self.state.nextProxyAction()
+            if action.shouldFailUnregistered {
+                let errBody = #"{"error":{"code":400,"message":"INSTANCE_NOT_REGISTERED"}}"#
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 400,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(errBody.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            let inner = #"{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/demo-repo","gitRootUri":"file:///Users/dev/demo-repo"}]}"#
             let b64 = Data(inner.utf8).base64EncodedString()
             let body = "[\"\(b64)\",[[\"content-type\",\"application/json\"]]]"
             let response = HTTPURLResponse(

@@ -647,7 +647,31 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        composeRule.onNodeWithTag("btn-chat-overview").performClick()
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-more-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-overview").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-rename").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-pin").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-archive").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-menu-copy-id").assertIsDisplayed()
+
+        // Removed redundant legacy items must never reappear in the simplified chat header menu
+        listOf(
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ).forEach { removedLabel ->
+            assertEquals(
+                "Legacy menu item '$removedLabel' must not appear in simplified chat header menu",
+                0,
+                composeRule.onAllNodesWithText(removedLabel).fetchSemanticsNodes().size,
+            )
+        }
+
+        composeRule.onNodeWithTag("chat-menu-overview").performClick()
         composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
     }
 
@@ -5067,15 +5091,30 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        // Defaults to first online host ("Windows-Workstation") with clear Desktop/Cloud radio cards
+        composeRule.onNodeWithTag("runtime-local").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("btn-switch-desktop-host").assertIsDisplayed()
         composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
 
-        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        // Tapping Cloud card selects Cloud and reveals Cloud resource options; tapping Desktop returns cleanly
+        composeRule.onNodeWithTag("runtime-cloud").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-local").assertIsNotSelected()
+        composeRule.onNodeWithTag("source-github").assertIsDisplayed()
+
         composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("runtime-local").assertIsSelected()
+        composeRule.onNodeWithTag("runtime-cloud").assertIsNotSelected()
+
+        // Tap inline Device switcher row -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("btn-switch-desktop-host").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
@@ -7167,7 +7206,75 @@ class AndroidInteractiveE2eTest {
             kotlinx.coroutines.runBlocking { restartedSession.close() }
         }
     }
+
+    @Test
+    fun atc68_chatHeaderMoreMenuSupportsRenamePinArchiveCopyAndHidesMutationsOnDraft() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val targetId = coordinator.chatState.value.activeCascadeId.ifBlank { "cas-rate-limiter" }
+        val initialPinned = coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isPinned
+        val initialArchived = coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isArchived
+
+        // 1. Rename via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-rename").performClick()
+        composeRule.onNodeWithTag("dialog-rename-conversation").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-rename-dialog-input").performTextReplacement("Simplified Menu Title")
+        composeRule.onNodeWithTag("chat-rename-dialog-save").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Simplified Menu Title",
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.title,
+        )
+
+        // 2. Pin / Unpin toggle via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-pin").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            !initialPinned,
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isPinned,
+        )
+
+        // 3. Archive / Unarchive toggle via top-right `...` menu
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-archive").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            !initialArchived,
+            coordinator.syncState.value.summaries.first { it.cascadeId == targetId }.isArchived,
+        )
+
+        // 4. Copy Conversation ID dismisses cleanly
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-copy-id").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-more-menu").fetchSemanticsNodes().size)
+
+        // 5. Pending draft conversation keeps Overview but hides persisted-session mutations
+        coordinator.chatStore.setPendingDraftConversation(
+            draft = dev.antigravity.shared.model.PendingDraftConversation(
+                projectId = "ledger-svc",
+                projectName = "ledger-svc",
+                workspaceUri = "file:///Users/dev/code/ledger-svc",
+                isCloud = false,
+                title = "Draft Chat",
+            ),
+            workflowCommand = null,
+            draftText = "",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-more").performClick()
+        composeRule.onNodeWithTag("chat-menu-overview").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-rename").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-pin").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-archive").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-copy-id").fetchSemanticsNodes().size)
+    }
 }
-
-
-

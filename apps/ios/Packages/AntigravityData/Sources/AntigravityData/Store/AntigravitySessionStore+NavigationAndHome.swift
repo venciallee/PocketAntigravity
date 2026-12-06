@@ -445,6 +445,32 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal var hasActiveCloudLiveTasks: Bool {
+        summaries.contains { summary in
+            !summary.isArchived
+                && summary.isCloud
+                && (isVerificationMode || isHostOnline(for: summary))
+                && (summary.status == .waiting
+                    || summary.status == .blocked
+                    || summary.status == .inProgress
+                    || summary.status == .pending)
+        }
+    }
+
+    /// Returns true when active live tasks require full local+cloud polling at `activeLiveSyncInterval`
+    /// (Direct LAN, unhealthy summary push stream, or multi-host Cloud Relay exceeding the 2-stream cap).
+    /// When Cloud Relay has a healthy `JetboxSubscribeToSummaries` push stream covering all reachable local hosts,
+    /// active local runs receive real-time push deltas without firing heavy 10s `GetAllCascadeTrajectories` snapshots.
+    internal func needsActiveLocalFullSyncPolling(
+        isRelay: Bool,
+        streamHealthy: Bool,
+        reachableLocalCount: Int
+    ) -> Bool {
+        guard hasActiveLiveTasks else { return false }
+        guard isRelay else { return true }
+        return !streamHealthy || reachableLocalCount > 2
+    }
+
     public func runningCount(for scope: AgentsHostFilterScope) -> Int {
         summaries.filter {
             !$0.isArchived && summaryMatchesHostScope($0, scope: scope) && ($0.status == .inProgress || $0.status == .pending)
