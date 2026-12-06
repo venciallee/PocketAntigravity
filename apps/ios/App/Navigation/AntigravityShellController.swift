@@ -202,6 +202,7 @@ public struct AntigravityRootContainerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
     @State private var activeModalSheet: ModalSheetDestination?
+    @State private var isOnboardingModalPresented: Bool = false
     @State private var navigationPath: [ShellPushDestination] = []
     @State private var settingsScannerTriggered: Bool = false
     @State private var drawerMounted: Bool = false
@@ -276,9 +277,16 @@ public struct AntigravityRootContainerView: View {
 
     // MARK: - Interactive Navigation Shell
 
+    private var shouldShowWelcomeShell: Bool {
+        if isOnboardingModalPresented {
+            return true
+        }
+        return !store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected
+    }
+
     @ViewBuilder
     private var interactiveNavigationView: some View {
-        if !store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected {
+        if shouldShowWelcomeShell {
             AntigravityWelcomeView(
                 store: store,
                 onConnected: {
@@ -288,6 +296,9 @@ public struct AntigravityRootContainerView: View {
                         store.activeRoute = .tabRoot
                         selectedTab = .agents
                     }
+                },
+                onModalPresentationChanged: { isPresented in
+                    isOnboardingModalPresented = isPresented
                 }
             )
         } else {

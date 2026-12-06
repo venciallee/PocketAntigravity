@@ -56,6 +56,7 @@ public struct RemoteControlQRScannerSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(lang.t("Cancel", "取消"))
+                .accessibilityIdentifier("btn-qr-close")
 
                 Spacer()
 
@@ -264,6 +265,7 @@ public struct RemoteControlQRScannerSheet: View {
                             Capsule()
                                 .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
                         )
+                        .accessibilityIdentifier("input-qr-manual-link")
 
                     Button {
                         _ = handleScannedCandidate(manualLinkDraft)
@@ -280,6 +282,7 @@ public struct RemoteControlQRScannerSheet: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(manualLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("btn-qr-manual-connect")
                 }
                 .padding(.horizontal, 16)
             }
