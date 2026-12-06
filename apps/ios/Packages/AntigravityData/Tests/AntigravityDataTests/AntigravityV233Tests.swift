@@ -2036,4 +2036,156 @@ final class AntigravityV233Tests: XCTestCase {
             10.0
         )
     }
+
+    // MARK: - Persistent Composer Drafts (Home + Per-Conversation Across Restarts)
+
+    @MainActor
+    func testComposerDraftsPersistAcrossColdRestartAndConversationSwitches() async {
+        func makeProjectionDir(_ label: String) -> URL {
+            FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)")
+        }
+
+        let sharedPrefs = InMemoryPreferencesStore()
+        let store1 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-1")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        store1.hasPairedBackend = true
+        store1.isLiveBackendConnected = false
+
+        // 1. Save Home draft and per-conversation drafts independently
+        store1.homeDraftText = "Investigate checkout latency "
+        store1.selectCascade("cas-alpha")
+        store1.composerDraftText = "Add retry backoff for alpha"
+        store1.selectCascade("v1/6b2f9e0a-1234-5678")
+        XCTAssertEqual(store1.composerDraftText, "", "Switching to another conversation must not bleed prior draft")
+        store1.composerDraftText = "Audit cloud run"
+        store1.selectCascade("cas-alpha")
+        XCTAssertEqual(store1.composerDraftText, "Add retry backoff for alpha")
+
+        // 2. Cold restart with a fresh live store sharing preferencesStore restores Home & per-conversation drafts
+        let store2 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-2")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store2.homeDraftText, "Investigate checkout latency ")
+        store2.selectCascade("cas-alpha")
+        XCTAssertEqual(store2.composerDraftText, "Add retry backoff for alpha")
+        // Bare UUID resolves saved `v1/<uuid>` Cloud draft
+        store2.selectCascade("6b2f9e0a-1234-5678")
+        XCTAssertEqual(store2.composerDraftText, "Audit cloud run")
+
+        // 3. Reconnect / handshake on cold start must NOT wipe persisted drafts
+        let liveHost = RemoteHostInstance(
+            instanceId: "host-draft-test",
+            hostname: "Dev MacBook",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:8787")!,
+            isOnline: true
+        )
+        store2.hasPairedBackend = true
+        store2.selectCascade("cas-alpha")
+        let summaryAlpha = CascadeSummary(
+            cascadeId: "cas-alpha",
+            title: "Alpha",
+            projectSlug: "demo-svc",
+            workspaceUri: "file:///Users/dev/demo-svc",
+            status: .done,
+            stepCount: 1,
+            statusSubtitle: "Done"
+        )
+        let summaryCloud = CascadeSummary(
+            cascadeId: "v1/6b2f9e0a-1234-5678",
+            title: "Cloud Run",
+            projectSlug: "demo-svc",
+            workspaceUri: "cloud://demo-svc",
+            status: .done,
+            stepCount: 1,
+            statusSubtitle: "Done",
+            isCloud: true
+        )
+        store2.summaries = [summaryAlpha, summaryCloud]
+        let handshake = BackendHandshakeResult(
+            latencyMs: 12,
+            workspaces: [],
+            summaries: [summaryAlpha, summaryCloud]
+        )
+        store2.applyVerifiedLiveConnection(
+            host: liveHost,
+            client: AntigravityRPCClient(host: liveHost, csrfToken: "csrf-test"),
+            handshake: handshake
+        )
+        XCTAssertEqual(store2.homeDraftText, "Investigate checkout latency ")
+        XCTAssertEqual(store2.composerDraftText, "Add retry backoff for alpha")
+
+        // 4. Sending clears only that conversation's persisted draft
+        store2.sendCurrentDraft()
+        XCTAssertEqual(store2.composerDraftText, "")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "cas-alpha"), "")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "6b2f9e0a-1234-5678"), "Audit cloud run")
+
+        // 5. Optimistic ID migration carries saved draft to canonical server ID
+        store2.selectCascade("cas-11223344")
+        store2.composerDraftText = "Carry me to canonical id"
+        store2.migrateDraft(from: "cas-11223344", to: "srv-canonical-99")
+        store2.activeCascadeId = "srv-canonical-99"
+        XCTAssertEqual(store2.activeCascadeId, "srv-canonical-99")
+        XCTAssertEqual(store2.composerDraftText, "Carry me to canonical id")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "srv-canonical-99"), "Carry me to canonical id")
+
+        // 6. Deleting a conversation removes its persisted draft
+        store2.deleteCascade("v1/6b2f9e0a-1234-5678")
+        XCTAssertEqual(store2.savedDraft(forCascadeId: "6b2f9e0a-1234-5678"), "")
+
+        // 7. Entering Demo Mode never overwrites persisted user drafts
+        store2.enterInteractiveDemoMode()
+        store2.homeDraftText = "Demo draft"
+        store2.composerDraftText = "Demo chat draft"
+
+        let store3 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-3")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store3.homeDraftText, "Investigate checkout latency ")
+        store3.selectCascade("srv-canonical-99")
+        XCTAssertEqual(store3.composerDraftText, "Carry me to canonical id")
+
+        // 8. LRU cap bounds conversation drafts to 50 without evicting Home draft
+        for i in 1...60 {
+            store3.selectCascade("cas-lru-\(i)")
+            store3.composerDraftText = "Draft #\(i)"
+        }
+        XCTAssertEqual(store3.draftsByCascadeId.count, AntigravitySessionStore.maxPersistedDraftConversations)
+        XCTAssertEqual(store3.savedDraft(forCascadeId: "cas-lru-1"), "")
+        XCTAssertEqual(store3.savedDraft(forCascadeId: "cas-lru-60"), "Draft #60")
+        XCTAssertEqual(store3.homeDraftText, "Investigate checkout latency ")
+
+        // 9. Disconnect / sign-out clears all persisted drafts
+        await store3.disconnectBackendAndClearKeychain()
+        XCTAssertEqual(store3.homeDraftText, "")
+        XCTAssertEqual(store3.composerDraftText, "")
+        XCTAssertTrue(store3.draftsByCascadeId.isEmpty)
+        XCTAssertNil(sharedPrefs.string(forKey: AntigravitySessionStore.composerDraftsDefaultsKey))
+
+        // 10. Corrupt JSON degrades safely to empty
+        sharedPrefs.set("{invalid-json", forKey: AntigravitySessionStore.composerDraftsDefaultsKey)
+        let store4 = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: makeProjectionDir("drafts-persist-4")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: sharedPrefs
+        )
+        XCTAssertEqual(store4.homeDraftText, "")
+        XCTAssertTrue(store4.draftsByCascadeId.isEmpty)
+    }
 }

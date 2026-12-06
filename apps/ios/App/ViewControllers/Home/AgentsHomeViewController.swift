@@ -30,7 +30,7 @@ public struct AgentsHomeViewController: View {
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
-    @State private var homeDraftText: String = ""
+    @State private var homeDraftText: String
     @State private var homeCanvasHeight: CGFloat = 480
     @State private var isHomeMentionPopupDismissed: Bool = false
 
@@ -64,6 +64,7 @@ public struct AgentsHomeViewController: View {
         self.onOpenContextMenuPreview = onOpenContextMenuPreview
         self.onOpenConversation = onOpenConversation
         self.onOpenSettings = onOpenSettings
+        self._homeDraftText = State(initialValue: store.homeDraftText)
     }
 
     private var lang: AppLanguage {
@@ -630,6 +631,9 @@ public struct AgentsHomeViewController: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
+            if homeDraftText != store.homeDraftText {
+                homeDraftText = store.homeDraftText
+            }
             syncSelectedProjectWithLiveStore()
             if initialShowGlobalSearch && !hasTriggeredInitialGlobalSearch {
                 hasTriggeredInitialGlobalSearch = true
@@ -638,9 +642,17 @@ public struct AgentsHomeViewController: View {
                 }
             }
         }
-        .onChange(of: homeDraftText) { _, _ in
+        .onChange(of: homeDraftText) { _, newValue in
+            if store.homeDraftText != newValue {
+                store.homeDraftText = newValue
+            }
             store.isSlashPopupDismissedManually = false
             isHomeMentionPopupDismissed = false
+        }
+        .onChange(of: store.homeDraftText) { _, newValue in
+            if homeDraftText != newValue {
+                homeDraftText = newValue
+            }
         }
         .onChange(of: store.selectedHostScope) { _, _ in
             syncSelectedProjectWithLiveStore()
@@ -1143,6 +1155,8 @@ public struct AgentsHomeViewController: View {
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
                 onSubmitDraft: { promptText in
+                    homeDraftText = ""
+                    store.homeDraftText = ""
                     let slug: String = {
                         if isExplicitNoProjectSelected {
                             return AntigravityCloudDetector.noProjectDisplayName
