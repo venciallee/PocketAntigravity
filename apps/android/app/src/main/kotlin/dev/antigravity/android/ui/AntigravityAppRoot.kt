@@ -716,6 +716,7 @@ fun AntigravityAppRoot(
                 is AppRoute.AutomationDetail,
                 is AppRoute.CascadeChat,
                 AppRoute.StructuredQuestion,
+                AppRoute.Settings,
                 -> currentRoute
 
                 else -> AppRoute.NewConversationHome

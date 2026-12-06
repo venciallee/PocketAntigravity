@@ -89,6 +89,7 @@ public enum InteractionBuilder: Sendable {
             return nil
         }
 
+        let targetCascadeId = step.effectiveApprovalTargetCascadeId
         let resolvedTrajectoryId: String = {
             if let s = step.sourceTrajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
                 return s
@@ -96,7 +97,7 @@ public enum InteractionBuilder: Sendable {
             if let s = summaryTrajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
                 return s
             }
-            return step.cascadeId
+            return targetCascadeId
         }()
         let resolvedStepIndex = step.sourceStepIndex ?? step.stepIndex
 
@@ -104,7 +105,7 @@ public enum InteractionBuilder: Sendable {
             switch requested.kind {
             case .permission:
                 return CascadeUserInteractionPayload(
-                    cascadeId: step.cascadeId,
+                    cascadeId: targetCascadeId,
                     stepIndex: resolvedStepIndex,
                     kind: .permission,
                     workspaceUri: workspaceUri,
@@ -114,7 +115,7 @@ public enum InteractionBuilder: Sendable {
                 )
             case .filePermission:
                 return CascadeUserInteractionPayload(
-                    cascadeId: step.cascadeId,
+                    cascadeId: targetCascadeId,
                     stepIndex: resolvedStepIndex,
                     kind: .filePermission,
                     workspaceUri: workspaceUri,
@@ -125,7 +126,7 @@ public enum InteractionBuilder: Sendable {
             case .runCommand:
                 let proposed = resolveProposedCommandLine(step: step, requested: requested)
                 return CascadeUserInteractionPayload(
-                    cascadeId: step.cascadeId,
+                    cascadeId: targetCascadeId,
                     stepIndex: resolvedStepIndex,
                     kind: .runCommand,
                     workspaceUri: workspaceUri,
@@ -140,7 +141,7 @@ public enum InteractionBuilder: Sendable {
                 )
             default:
                 return CascadeUserInteractionPayload(
-                    cascadeId: step.cascadeId,
+                    cascadeId: targetCascadeId,
                     stepIndex: resolvedStepIndex,
                     kind: requested.kind,
                     workspaceUri: workspaceUri,
@@ -181,7 +182,7 @@ public enum InteractionBuilder: Sendable {
                 }
             }
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: .permission,
                 workspaceUri: workspaceUri,
@@ -194,7 +195,7 @@ public enum InteractionBuilder: Sendable {
         case .filePermission:
             let uri = requested.filePermission?.absolutePathUri
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: .filePermission,
                 workspaceUri: workspaceUri,
@@ -214,7 +215,7 @@ public enum InteractionBuilder: Sendable {
             }
             let faceId = (decision == .allowWithFaceID)
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: .runCommand,
                 workspaceUri: workspaceUri,
@@ -234,7 +235,7 @@ public enum InteractionBuilder: Sendable {
                 return nil
             }
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
@@ -248,7 +249,7 @@ public enum InteractionBuilder: Sendable {
 
         case .executeUrl, .downloadUrl, .mcp:
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
@@ -261,7 +262,7 @@ public enum InteractionBuilder: Sendable {
         case .browserUpload, .workflowScript:
             // One-time browser upload and dynamic workflow script approvals are strictly single-use
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
@@ -273,7 +274,7 @@ public enum InteractionBuilder: Sendable {
 
         default:
             return CascadeUserInteractionPayload(
-                cascadeId: step.cascadeId,
+                cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,

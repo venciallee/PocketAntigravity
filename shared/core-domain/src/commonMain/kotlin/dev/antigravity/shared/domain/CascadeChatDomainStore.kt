@@ -7,6 +7,7 @@ import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationTurnSummary
@@ -117,11 +118,34 @@ public data class CascadeChatState(
     public val inFlightForegroundSyncCascadeIds: Set<String> = emptySet(),
     public val stepFeedbackByStepId: Map<String, MessageFeedbackKind> = emptyMap(),
     public val pendingOptimisticStepIndicesByCascadeId: Map<String, Set<Int>> = emptyMap(),
+    public val pendingSubagentWaitingStepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
 ) {
     public fun isPendingOptimisticStep(cascadeId: String, stepIndex: Int): Boolean =
         pendingOptimisticStepIndicesByCascadeId[cascadeId]?.contains(stepIndex) == true
     public val activeSteps: List<CascadeStep>
         get() = stepsByCascadeId[activeCascadeId].orEmpty()
+
+    public val activeSubagentWaitingSteps: List<CascadeStep>
+        get() = pendingSubagentWaitingStepsByCascadeId[activeCascadeId]
+            .orEmpty()
+            .filter { it.isWaitingForUser }
+
+    public fun pendingWaitingStepsFor(cascadeId: String): List<CascadeStep> {
+        val merged = linkedMapOf<String, CascadeStep>()
+        for (step in stepsByCascadeId[cascadeId].orEmpty()) {
+            if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
+        }
+        for (step in pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()) {
+            if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
+        }
+        return merged.values.toList()
+    }
+
+    public val activePendingWaitingSteps: List<CascadeStep>
+        get() = pendingWaitingStepsFor(activeCascadeId)
+
+    public val activePendingWaitingStep: CascadeStep?
+        get() = activePendingWaitingSteps.lastOrNull()
 
     public val steps: List<CascadeStep>
         get() = activeSteps
@@ -763,12 +787,79 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun applySubagentWaitingSteps(
+        cascadeId: String,
+        waitingSteps: List<CascadeStep>,
+    ) {
+        if (cascadeId.isBlank()) return
+        val filtered = waitingSteps
+            .filter { it.isWaitingForUser }
+            .distinctBy { it.waitingInteractionKey }
+        _state.update { prev ->
+            val current = prev.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
+            if (current == filtered) {
+                prev
+            } else {
+                val nextMap = if (filtered.isEmpty()) {
+                    prev.pendingSubagentWaitingStepsByCascadeId - cascadeId
+                } else {
+                    prev.pendingSubagentWaitingStepsByCascadeId + (cascadeId to filtered)
+                }
+                prev.copy(pendingSubagentWaitingStepsByCascadeId = nextMap)
+            }
+        }
+    }
+
+    public fun syncSubagentWaitingStepsFromSummaries(summaries: List<CascadeSummary>) {
+        if (summaries.isEmpty()) return
+        _state.update { prev ->
+            var changed = false
+            val nextMap = prev.pendingSubagentWaitingStepsByCascadeId.toMutableMap()
+            for (summary in summaries) {
+                val cid = summary.cascadeId
+                if (cid.isBlank()) continue
+                val mainKeys = prev.stepsByCascadeId[cid]
+                    .orEmpty()
+                    .filter { it.isWaitingForUser }
+                    .mapTo(HashSet()) { it.waitingInteractionKey }
+                val summaryExtra = summary.pendingWaitingSteps
+                    .filter { it.isWaitingForUser && (it.isSubagentWaitingStep || it.waitingInteractionKey !in mainKeys) }
+                    .distinctBy { it.waitingInteractionKey }
+                val existing = nextMap[cid].orEmpty()
+                if (summaryExtra.isNotEmpty()) {
+                    if (existing != summaryExtra) {
+                        nextMap[cid] = summaryExtra
+                        changed = true
+                    }
+                } else if (existing.isNotEmpty() &&
+                    summary.status != CortexStepStatus.WAITING &&
+                    summary.status != CortexStepStatus.BLOCKED
+                ) {
+                    nextMap.remove(cid)
+                    changed = true
+                }
+            }
+            if (changed) prev.copy(pendingSubagentWaitingStepsByCascadeId = nextMap) else prev
+        }
+    }
+
     public fun resolveWaitingInteractionLocally(
         cascadeId: String,
         stepIndex: Int,
         approved: Boolean,
+        waitingInteractionKey: String? = null,
     ) {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
+        val currentSubagentWaitings = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+        val matchedSubagent = currentSubagentWaitings.firstOrNull { ws ->
+            (!waitingInteractionKey.isNullOrBlank() && ws.waitingInteractionKey == waitingInteractionKey) ||
+                (waitingInteractionKey.isNullOrBlank() && ws.stepIndex == stepIndex)
+        }
+        if (matchedSubagent != null) {
+            val remaining = currentSubagentWaitings.filterNot { it.waitingInteractionKey == matchedSubagent.waitingInteractionKey }
+            applySubagentWaitingSteps(targetCascadeId, remaining)
+            return
+        }
         val currentSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
         if (currentSteps.isEmpty()) return
         val nextStatus = if (approved) CortexStepStatus.DONE else CortexStepStatus.CANCELLED
@@ -2345,11 +2436,23 @@ public class CascadeChatDomainStore(
         instanceUuidOverride: String? = null,
         stepOverride: CascadeStep? = null,
         summaryTrajectoryId: String? = null,
+        isCloud: Boolean = false,
     ): CascadeUserInteractionPayload {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val currentSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-        val originalStep = currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        val currentSubagentWaitings = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+        val matchedSubagentStep = stepOverride?.takeIf { it.isSubagentWaitingStep }
+            ?: currentSubagentWaitings.firstOrNull { ws ->
+                (stepOverride != null && ws.waitingInteractionKey == stepOverride.waitingInteractionKey) ||
+                    (stepOverride == null && ws.stepIndex == stepIndex)
+            }
+        val isSubagentTarget = matchedSubagentStep != null
+        val originalStep = if (isSubagentTarget) {
+            matchedSubagentStep
+        } else {
+            currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        }
         val targetStep = stepOverride ?: originalStep
             ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex not found in $targetCascadeId")
 
@@ -2357,7 +2460,7 @@ public class CascadeChatDomainStore(
             step = targetStep,
             decision = decision,
             workspaceUri = workspaceUri,
-            summaryTrajectoryId = summaryTrajectoryId,
+            summaryTrajectoryId = if (isSubagentTarget) null else summaryTrajectoryId,
         ) ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex has no requestedInteraction")
 
         _state.update {
@@ -2382,14 +2485,23 @@ public class CascadeChatDomainStore(
 
         try {
             if (client != null) {
-                client.handleCascadeUserInteraction(payload, instanceUuidOverride = instanceUuidOverride)
+                client.handleCascadeUserInteraction(
+                    payload = payload,
+                    instanceUuidOverride = instanceUuidOverride,
+                    isCloud = isCloud,
+                )
             }
             val nextStatus = if (decision is InteractionDecision.Reject) {
                 CortexStepStatus.CANCELLED
             } else {
                 CortexStepStatus.DONE
             }
-            if (currentSteps.isNotEmpty()) {
+            if (isSubagentTarget) {
+                val remaining = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId]
+                    .orEmpty()
+                    .filterNot { it.waitingInteractionKey == targetStep.waitingInteractionKey }
+                applySubagentWaitingSteps(targetCascadeId, remaining)
+            } else if (currentSteps.isNotEmpty()) {
                 val updated = currentSteps.map { step ->
                     if (step.stepIndex == stepIndex) step.copy(status = nextStatus) else step
                 }
@@ -2401,14 +2513,21 @@ public class CascadeChatDomainStore(
             throw e
         } catch (e: Throwable) {
             // Explicit rollback: restore waiting status and surface transparent error banner
-            val rollbackStep = originalStep ?: targetStep
-            val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-            if (latestSteps.isNotEmpty()) {
-                val rolledBack = latestSteps.map { step ->
-                    if (step.stepIndex == stepIndex) rollbackStep.copy(status = CortexStepStatus.WAITING) else step
+            val rollbackStep = (originalStep ?: targetStep).copy(status = CortexStepStatus.WAITING)
+            if (isSubagentTarget) {
+                val existingSub = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+                if (existingSub.none { it.waitingInteractionKey == rollbackStep.waitingInteractionKey }) {
+                    applySubagentWaitingSteps(targetCascadeId, existingSub + rollbackStep)
                 }
-                putSteps(targetCascadeId, rolledBack)
-                projectionStorage.saveSteps(targetCascadeId, rolledBack)
+            } else {
+                val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+                if (latestSteps.isNotEmpty()) {
+                    val rolledBack = latestSteps.map { step ->
+                        if (step.stepIndex == stepIndex) rollbackStep else step
+                    }
+                    putSteps(targetCascadeId, rolledBack)
+                    projectionStorage.saveSteps(targetCascadeId, rolledBack)
+                }
             }
             val detail = (e.message ?: e::class.simpleName ?: "Unknown error").trim()
             _state.update { prev ->

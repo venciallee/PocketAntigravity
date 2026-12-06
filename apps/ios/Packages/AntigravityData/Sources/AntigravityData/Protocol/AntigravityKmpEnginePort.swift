@@ -182,19 +182,25 @@ public struct KmpLiveChatUpdate: Sendable, Equatable {
     public let totalLength: Int?
     public let runStatus: String?
     public let isSnapshotComplete: Bool
+    public let pendingWaitingSteps: [CascadeStep]
+    public let hasWaitingStepsUpdate: Bool
 
     public init(
         cascadeId: String,
         steps: [CascadeStep],
         totalLength: Int? = nil,
         runStatus: String? = nil,
-        isSnapshotComplete: Bool = false
+        isSnapshotComplete: Bool = false,
+        pendingWaitingSteps: [CascadeStep] = [],
+        hasWaitingStepsUpdate: Bool = false
     ) {
         self.cascadeId = cascadeId
         self.steps = steps
         self.totalLength = totalLength
         self.runStatus = runStatus
         self.isSnapshotComplete = isSnapshotComplete
+        self.pendingWaitingSteps = pendingWaitingSteps
+        self.hasWaitingStepsUpdate = hasWaitingStepsUpdate
     }
 }
 

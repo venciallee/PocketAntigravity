@@ -228,13 +228,16 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 for await update in self.coordinator.liveChatUpdates {
                     if Task.isCancelled { break }
                     let mappedSteps = update.steps.map(KmpModelConverters.toSwiftStep)
+                    let mappedWaiting = update.pendingWaitingSteps.map(KmpModelConverters.toSwiftStep)
                     continuation.yield(
                         AntigravityData.KmpLiveChatUpdate(
                             cascadeId: update.cascadeId,
                             steps: mappedSteps,
                             totalLength: update.totalLength.map { Int($0.int32Value) },
                             runStatus: update.runStatus,
-                            isSnapshotComplete: update.isSnapshotComplete
+                            isSnapshotComplete: update.isSnapshotComplete,
+                            pendingWaitingSteps: mappedWaiting,
+                            hasWaitingStepsUpdate: update.hasWaitingStepsUpdate
                         )
                     )
                 }

@@ -239,18 +239,11 @@ public final class LiveActivityCoordinator {
             if store.activeCascadeId == cascadeId, let pending = store.pendingWaitingStep {
                 return pending
             }
-            return store.stepsByCascadeId[cascadeId]?.last(where: { $0.status == .waiting || $0.status == .blocked })
+            return store.pendingWaitingSteps(for: cascadeId).last
+                ?? summary.pendingWaitingSteps.last(where: \.isWaitingForUser)
         }()
-        let pendingReq = pendingWaiting?.effectiveRequestedInteraction
-        let permLabel: String? = pendingReq?.permission.map { "\($0.action)(\($0.target))" }
         let pendingCmdCandidates: [String?] = [
-            pendingWaiting?.runCommand?.proposedCommandLine,
-            pendingWaiting?.runCommand?.commandLine,
-            permLabel,
-            pendingReq?.filePermission?.absolutePathUri,
-            pendingReq?.mcpToolName,
-            pendingReq?.askQuestion?.question,
-            pendingReq?.rawSummary,
+            pendingWaiting.flatMap { WaitingInteractionPreviewFormatter.formatPreview(step: $0) },
             summary.pendingInteractionTitle
         ]
         let pendingCmd: String? = pendingCmdCandidates.compactMap { $0 }.first(where: { !$0.isEmpty })

@@ -140,6 +140,7 @@ public final class AntigravitySessionStore {
     public var summaries: [CascadeSummary] {
         didSet {
             recordKnownCloudIds(from: summaries)
+            syncSubagentWaitingStepsFromSummaries(summaries)
         }
     }
     public var automations: [AutomationItem]
@@ -181,6 +182,7 @@ public final class AntigravitySessionStore {
             displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
         }
     }
+    public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]
     public var expandedThinkingStepIds: Set<String> = []
     public var expandedEvidenceGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
@@ -1614,7 +1616,17 @@ public final class AntigravitySessionStore {
             }
         }
 
+        if update.hasWaitingStepsUpdate {
+            let filtered = update.pendingWaitingSteps.filter(\.isWaitingForUser)
+            if filtered.isEmpty {
+                self.pendingSubagentWaitingStepsByCascadeId.removeValue(forKey: cid)
+            } else {
+                self.pendingSubagentWaitingStepsByCascadeId[cid] = filtered
+            }
+        }
+
         let currentSteps = self.stepsByCascadeId[cid] ?? incomingSteps
+        let activeExtraWaitings = self.pendingSubagentWaitingStepsByCascadeId[cid]?.filter(\.isWaitingForUser) ?? []
         let turnTail: ArraySlice<CascadeStep> = {
             if let lastUserIdx = currentSteps.lastIndex(where: { $0.type == .userInput }) {
                 return currentSteps[(lastUserIdx + 1)...]
@@ -1622,7 +1634,8 @@ public final class AntigravitySessionStore {
             return currentSteps[...]
         }()
         if CascadeStep.hasTerminalTurnOutcome(in: currentSteps)
-            || turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+            || turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked })
+            || !activeExtraWaitings.isEmpty {
             self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
         }
         let parsedRunStatus: CortexStepStatus? = {
@@ -1662,8 +1675,33 @@ public final class AntigravitySessionStore {
                 withinOptimisticSendWindow: withinOptimistic,
                 explicitServerRunStatus: parsedRunStatus
             )
-            if self.summaries[sumIdx].status != reconciled.status {
-                self.summaries[sumIdx].status = reconciled.status
+            let effectiveNextStatus: CortexStepStatus = {
+                if !activeExtraWaitings.isEmpty,
+                   reconciled.status != .error,
+                   reconciled.status != .cancelled,
+                   reconciled.status != .blocked {
+                    return .waiting
+                }
+                return reconciled.status
+            }()
+            if self.summaries[sumIdx].status != effectiveNextStatus {
+                self.summaries[sumIdx].status = effectiveNextStatus
+                summaryDidMutate = true
+            }
+            if !activeExtraWaitings.isEmpty {
+                let preview = activeExtraWaitings.last.flatMap { WaitingInteractionPreviewFormatter.formatPreview(step: $0) }
+                if let preview, self.summaries[sumIdx].pendingInteractionTitle != preview {
+                    self.summaries[sumIdx].pendingInteractionTitle = preview
+                    summaryDidMutate = true
+                }
+                if self.summaries[sumIdx].pendingWaitingSteps != activeExtraWaitings {
+                    self.summaries[sumIdx].pendingWaitingSteps = activeExtraWaitings
+                    self.summaries[sumIdx].blockedSubagentCount = activeExtraWaitings.filter(\.isSubagentWaitingStep).count
+                    summaryDidMutate = true
+                }
+            } else if update.hasWaitingStepsUpdate && !self.summaries[sumIdx].pendingWaitingSteps.isEmpty {
+                self.summaries[sumIdx].pendingWaitingSteps = []
+                self.summaries[sumIdx].blockedSubagentCount = 0
                 summaryDidMutate = true
             }
             if !reconciled.stillActive {
