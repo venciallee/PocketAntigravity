@@ -1420,7 +1420,7 @@ class HostCapabilityRegistryAndCompatTest {
             hostname = "demo-mac",
             version = "2.38.0",
             channel = RemoteConnectionChannel.DIRECT_HOST,
-            endpointUrlString = "http://127.0.0.1:42108",
+            endpointUrl = "http://127.0.0.1:42108",
             isOnline = true,
         )
         val desktopClient = AntigravityKmpRpcClient(
@@ -1510,7 +1510,7 @@ class HostCapabilityRegistryAndCompatTest {
             hostname = "Antigravity Cloud",
             version = "2.38.0",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
-            endpointUrlString = "https://antigravity.google.com",
+            endpointUrl = "https://antigravity.google.com",
             isOnline = true,
         )
         val cloudClient = AntigravityKmpRpcClient(
