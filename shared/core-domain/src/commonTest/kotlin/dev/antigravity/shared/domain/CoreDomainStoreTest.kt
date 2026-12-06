@@ -9,6 +9,7 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -40,12 +41,14 @@ import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -6776,6 +6779,137 @@ class CoreDomainStoreTest {
             )
             assertTrue(unsupported.isHostUnsupported)
             assertNotNull(unsupported.unsupportedMessage)
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testRefreshLatestStepsAndForegroundResumeShowSyncingLatestIndicatorEvenWhileCachedWorking() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "live-activity-resume-1"
+            val staleSteps = listOf(
+                CascadeStep(
+                    stepIndex = 0,
+                    cascadeId = cid,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Fix divider styling",
+                ),
+                CascadeStep(
+                    stepIndex = 1,
+                    cascadeId = cid,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    plannerResponse = PlannerResponsePayload(
+                        thinking = "Inspecting divider...",
+                        response = "",
+                    ),
+                ),
+            )
+            val freshStepsJson = """
+                {
+                  "steps": [
+                    {
+                      "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                      "status": "CORTEX_STEP_STATUS_DONE",
+                      "userInput": { "items": [{ "text": "Fix divider styling" }] }
+                    },
+                    {
+                      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                      "status": "CORTEX_STEP_STATUS_DONE",
+                      "plannerResponse": { "response": "Fixed the missing divider line." }
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val gate = CompletableDeferred<Unit>()
+            val fetchStarted = CompletableDeferred<Unit>()
+            var fetchCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"Fix Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        fetchCalls += 1
+                        if (!fetchStarted.isCompleted) fetchStarted.complete(Unit)
+                        gate.await()
+                        respond(
+                            content = freshStepsJson,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                rpcClientFactory = { cfg ->
+                    AntigravityKmpRpcClient(
+                        endpointUrl = cfg.endpointUrl,
+                        csrfToken = cfg.csrfToken,
+                        channel = cfg.channel,
+                        httpClient = HttpClient(engine),
+                    )
+                },
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            coordinator.connectDirectLan("http://127.0.0.1:42100", "csrf-tok", hostName = "Dev Mac")
+            coordinator.chatStore.seedCachedSteps(cid, staleSteps)
+            coordinator.chatStore.setActiveCascade(cid)
+
+            // 1. Deep-link / notification tap refresh sets isSyncingLatestSteps=true even while cached steps are IN_PROGRESS
+            val refreshJob = launch {
+                coordinator.refreshLatestSteps(cascadeId = cid, knownStepCount = 2)
+            }
+            fetchStarted.await()
+            assertTrue(
+                coordinator.chatState.value.isSyncingLatestSteps,
+                "Expected isSyncingLatestSteps=true while refreshing latest messages on a cached IN_PROGRESS chat",
+            )
+            assertFalse(
+                coordinator.chatState.value.isLoadingSteps,
+                "Cached IN_PROGRESS chat must keep isLoadingSteps=false so only the syncing-latest pill displays",
+            )
+
+            gate.complete(Unit)
+            refreshJob.join()
+            assertFalse(
+                coordinator.chatState.value.isSyncingLatestSteps,
+                "isSyncingLatestSteps must clear promptly once fresh steps land",
+            )
+            assertEquals(
+                "Fixed the missing divider line.",
+                coordinator.chatState.value.stepsByCascadeId[cid]?.lastOrNull()?.plannerResponse?.response,
+            )
+            assertTrue(fetchCalls >= 1)
+
+            // 2. Backgrounding clears any syncing indicator and returning to foreground refreshes cleanly
+            coordinator.chatStore.setSyncingLatestSteps(cid, true)
+            coordinator.onBackground()
+            assertFalse(coordinator.chatState.value.isSyncingLatestSteps)
+
+            coordinator.onForeground()
+            assertFalse(
+                coordinator.chatState.value.isSyncingLatestSteps,
+                "onForeground must leave isSyncingLatestSteps=false after recovery finishes",
+            )
 
             coordinator.close()
         }

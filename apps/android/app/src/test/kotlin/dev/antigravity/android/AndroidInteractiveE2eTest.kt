@@ -51,6 +51,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PlannerResponsePayload
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -6020,6 +6021,143 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("mention-host-unsupported-banner").assertIsDisplayed()
             composeRule.onNodeWithTag("mention-row-rule:AGENTS.md").assertIsDisplayed()
         } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc73_liveUpdateDeepLinkToCachedWorkingChatNavigatesAndShowsSyncingLatestPill() {
+        val cid = "live-update-resume-1"
+        val stepGate = java.util.concurrent.CountDownLatch(1)
+        val fetchStarted = java.util.concurrent.CountDownLatch(1)
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { s ->
+                        val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                        val reqLine = reader.readLine() ?: return@use
+                        val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                        var contentLength = 0
+                        while (true) {
+                            val header = reader.readLine() ?: break
+                            if (header.isEmpty()) break
+                            if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLength > 0) {
+                            val buf = CharArray(contentLength)
+                            var offset = 0
+                            while (offset < contentLength) {
+                                val read = reader.read(buf, offset, contentLength - offset)
+                                if (read <= 0) break
+                                offset += read
+                            }
+                        }
+                        val responseJson = when {
+                            path.endsWith("/GetWorkspaceInfos") ->
+                                """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","gitRootUri":"file:///Users/dev/sample-svc","branchName":"main"}]}"""
+                            path.endsWith("/GetAllCascadeTrajectories") ->
+                                """{"trajectorySummaries":{"$cid":{"summary":"Fix Step Divider","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+                            path.endsWith("/GetCascadeTrajectorySteps") -> {
+                                fetchStarted.countDown()
+                                stepGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix divider"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Divider restored cleanly."}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val bytes = responseJson.toByteArray(Charsets.UTF_8)
+                        val out = s.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }.start()
+            }
+        }.apply { isDaemon = true; start() }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val deepLinkIdState = androidx.compose.runtime.mutableStateOf<String?>(null)
+        val deepLinkNonceState = androidx.compose.runtime.mutableIntStateOf(0)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan("http://127.0.0.1:$port", "csrf-tok", hostName = "Dev Mac")
+            }
+            coordinator.chatStore.seedCachedSteps(
+                cid,
+                listOf(
+                    CascadeStep(
+                        stepIndex = 0,
+                        cascadeId = cid,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix divider",
+                    ),
+                    CascadeStep(
+                        stepIndex = 1,
+                        cascadeId = cid,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.IN_PROGRESS,
+                        plannerResponse = PlannerResponsePayload(thinking = "Inspecting...", response = ""),
+                    ),
+                ),
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    deepLinkCascadeId = deepLinkIdState.value,
+                    deepLinkNavigationNonce = deepLinkNonceState.intValue,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Simulate tapping the Android Live Update notification while currently on Home
+            composeRule.runOnIdle {
+                deepLinkIdState.value = cid
+                deepLinkNonceState.intValue += 1
+            }
+
+            assertTrue(
+                "Live Update deep link must trigger immediate step fetch",
+                fetchStarted.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("chat-syncing-latest-pill").assertIsDisplayed()
+            composeRule.onNodeWithText("Syncing latest messages...", useUnmergedTree = true).assertIsDisplayed()
+
+            // Release fresh server response -> pill clears and latest message appears
+            stepGate.countDown()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithText("Divider restored cleanly.", useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+            }
+            composeRule.onNodeWithText("Divider restored cleanly.", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            stepGate.countDown()
             kotlinx.coroutines.runBlocking { coordinator.close() }
             serverRunning.set(false)
             runCatching { server.close() }

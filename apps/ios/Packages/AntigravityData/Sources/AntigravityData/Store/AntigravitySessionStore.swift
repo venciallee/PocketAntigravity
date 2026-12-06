@@ -472,6 +472,7 @@ public final class AntigravitySessionStore {
     }
 
     public var isLoadingSteps: Bool = false
+    public var isSyncingLatestSteps: Bool = false
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
     public var activeFailedSend: FailedSendSnapshot? {
@@ -1165,8 +1166,13 @@ public final class AntigravitySessionStore {
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
                 let isTailFirstPartialSlice = !update.isSnapshotComplete
                     && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice && self.isLoadingSteps {
-                    self.isLoadingSteps = false
+                if !isTailFirstPartialSlice {
+                    if self.isLoadingSteps {
+                        self.isLoadingSteps = false
+                    }
+                    if self.isSyncingLatestSteps {
+                        self.isSyncingLatestSteps = false
+                    }
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
                     || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))

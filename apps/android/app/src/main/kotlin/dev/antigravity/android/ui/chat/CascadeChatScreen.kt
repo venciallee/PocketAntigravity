@@ -1181,12 +1181,29 @@ fun CascadeChatScreen(
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
+        val isActivelyConnectingForChat = activePendingDraft == null &&
+            !coordinator.isVerificationMode &&
+            !isUnsentLocalDraft &&
+            (connectionState.hasPairedBackend || connectionState.isConnected) &&
+            !connectionState.isConnected &&
+            connectionState.isConnecting
+        val isShowingSyncingLatestPill = activePendingDraft == null &&
+            !coordinator.isVerificationMode &&
+            !isUnsentLocalDraft &&
+            (connectionState.hasPairedBackend || connectionState.isConnected) &&
+            chatState.isSyncingLatestSteps
         val isShowingHistoryLoadPill = activePendingDraft == null && !coordinator.isVerificationMode && (
-            (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
+            isActivelyConnectingForChat ||
+                isShowingSyncingLatestPill ||
+                (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
                 (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
             )
         val activeFloatingPillTitle: String? = when {
             isLoadingOlderMessages -> tr("Loading older messages...", "正在加载更早消息...")
+            isActivelyConnectingForChat ->
+                tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
+            isShowingSyncingLatestPill ->
+                tr("Syncing latest messages...", "正在同步最新消息...")
             isShowingHistoryLoadPill && !connectionState.isConnected && connectionState.isConnecting ->
                 tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
             isShowingHistoryLoadPill && displayItems.isEmpty() ->
@@ -1194,10 +1211,10 @@ fun CascadeChatScreen(
             isShowingHistoryLoadPill -> tr("Loading older messages...", "正在加载历史消息...")
             else -> null
         }
-        val activeFloatingPillTag = if (isLoadingOlderMessages) {
-            "chat-loading-older-pill"
-        } else {
-            "chat-loading-steps"
+        val activeFloatingPillTag = when {
+            isLoadingOlderMessages -> "chat-loading-older-pill"
+            isShowingSyncingLatestPill && !isActivelyConnectingForChat -> "chat-syncing-latest-pill"
+            else -> "chat-loading-steps"
         }
         var lastFloatingPillTitle by remember(activeCascadeId) { mutableStateOf("") }
         var lastFloatingPillTag by remember(activeCascadeId) { mutableStateOf("chat-loading-steps") }

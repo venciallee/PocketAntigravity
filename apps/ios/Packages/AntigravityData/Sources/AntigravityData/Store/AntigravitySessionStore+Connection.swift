@@ -838,6 +838,7 @@ extension AntigravitySessionStore {
             isConnectingToBackend = false
             if !isLiveBackendConnected && stepPollingTask == nil {
                 isLoadingSteps = false
+                isSyncingLatestSteps = false
             }
         }
 
@@ -1118,6 +1119,7 @@ extension AntigravitySessionStore {
                 self.isSwitchingHost = false
                 if !self.isLiveBackendConnected && self.stepPollingTask == nil {
                     self.isLoadingSteps = false
+                    self.isSyncingLatestSteps = false
                 }
                 if !self.isLiveBackendConnected && self.connectionLifecyclePhase == .connecting {
                     self.connectionLifecyclePhase = self.hasPairedBackend
@@ -1493,6 +1495,7 @@ extension AntigravitySessionStore {
         isSwitchingHost = false
         if stepPollingTask == nil {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
         }
         if isOptimisticInitialPairing && !isLiveBackendConnected {
             isOptimisticInitialPairing = false
@@ -1599,6 +1602,7 @@ extension AntigravitySessionStore {
         isSleepingBetweenStepPolls = false
         pendingStreamResyncCascadeId = nil
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         for task in inFlightPreloadTasksByCascadeId.values {
             task.cancel()
         }
@@ -1732,6 +1736,8 @@ extension AntigravitySessionStore {
         summaryPollingTask = nil
         stepPollingTask?.cancel()
         stepPollingTask = nil
+        isLoadingSteps = false
+        isSyncingLatestSteps = false
         networkMonitor.stop()
         kmpEngine?.onBackground()
         if hasPairedBackend || isLiveBackendConnected {
@@ -1748,20 +1754,42 @@ extension AntigravitySessionStore {
         startNetworkPathMonitoringIfNeeded()
 
         if isPresentingCloudReauthSheet {
+            isSyncingLatestSteps = false
             return
         }
 
-        // If user was actively viewing a conversation, resume step sync immediately in parallel
-        // so loading or live updates resume on Frame 0 without blocking behind full workspace sync.
+        // If user was actively viewing a conversation (or arrived via Dynamic Island / notification),
+        // show an immediate syncing indicator on Frame 0, reset any stale post-background HTTP/2
+        // transport pool first so the first RPC does not stall on a zombie socket, and kick off step
+        // sync in parallel without waiting behind full workspace/summary reconciliation.
+        var foregroundChatCascadeId: String? = nil
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
             if isUnsentLocalNewConversation(cid) {
                 isLoadingSteps = false
+                isSyncingLatestSteps = false
             } else {
+                foregroundChatCascadeId = cid
                 if (stepsByCascadeId[cid] ?? []).isEmpty {
                     isLoadingSteps = true
                 }
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                if hasPairedBackend && isDeviceNetworkReachable {
+                    isSyncingLatestSteps = true
+                }
             }
+        }
+
+        if wasSuspended && hasPairedBackend && isDeviceNetworkReachable {
+            await kmpEngine?.resetTransportConnectionPool(reason: "foreground", force: true)
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: true)
+        }
+
+        if let cid = foregroundChatCascadeId {
+            syncStepsForCascade(
+                cid,
+                pollUntilIdle: true,
+                forceRefresh: true,
+                showLatestSyncIndicator: isSyncingLatestSteps
+            )
         }
 
         await kmpEngine?.onForeground()
@@ -1771,13 +1799,23 @@ extension AntigravitySessionStore {
             startKmpSummarySubscriptionIfNeeded()
         }
 
-        guard hasPairedBackend else { return }
+        guard hasPairedBackend else {
+            isSyncingLatestSteps = false
+            return
+        }
         guard !isConnectingToBackend else { return }
 
         if rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false) {
             _ = await restoreSavedBackendSession()
             if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                syncStepsForCascade(
+                    cid,
+                    pollUntilIdle: true,
+                    forceRefresh: true,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                isSyncingLatestSteps = false
             }
             return
         }
@@ -1785,6 +1823,7 @@ extension AntigravitySessionStore {
         guard isDeviceNetworkReachable else {
             connectionLifecyclePhase = .noNetwork
             connectionStatusText = "No Internet Connection"
+            isSyncingLatestSteps = false
             return
         }
 
@@ -1793,8 +1832,8 @@ extension AntigravitySessionStore {
         if wasSuspended {
             connectionLifecyclePhase = .connecting
         }
-        if wasSuspended || !isLiveBackendConnected {
-            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
+        if !wasSuspended && !isLiveBackendConnected {
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: false)
         }
         if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
             Task { [weak self] in
@@ -1822,7 +1861,13 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+            syncStepsForCascade(
+                cid,
+                pollUntilIdle: true,
+                forceRefresh: true,
+                cancelInFlight: false,
+                showLatestSyncIndicator: isSyncingLatestSteps
+            )
         }
     }
 
@@ -1948,6 +1993,7 @@ extension AntigravitySessionStore {
         let wasInESDDDemoState = !hasPairedBackend
         isOptimisticInitialPairing = false
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         hasPairedBackend = true
         isLiveBackendConnected = false
         isCloudOnline = false
@@ -3354,10 +3400,12 @@ extension AntigravitySessionStore {
             syncStepsForCascade(
                 activeCascadeId,
                 pollUntilIdle: true,
-                forceRefresh: true
+                forceRefresh: true,
+                showLatestSyncIndicator: isSyncingLatestSteps
             )
         } else {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
         }
         if hostOnline {
             scheduleConversationPreload()

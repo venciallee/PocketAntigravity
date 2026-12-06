@@ -165,6 +165,8 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
+    deepLinkCascadeId: String? = null,
+    deepLinkNavigationNonce: Int = 0,
     noticeAutoDismissMs: Long = DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
@@ -330,6 +332,48 @@ fun AntigravityAppRoot(
     fun isCloudConversation(cascadeId: String, summary: CascadeSummary?): Boolean =
         coordinator.isSummaryCloudRuntime(cascadeId, summary)
 
+    LaunchedEffect(deepLinkCascadeId, deepLinkNavigationNonce) {
+        val targetCid = deepLinkCascadeId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (deepLinkNavigationNonce <= 0 || coordinator.isVerificationMode) return@LaunchedEffect
+        dismissKeyboard()
+        isDrawerOpen = false
+        dragDrawerProgress = null
+        activeChatOverlay = ChatOverlaySheet.NONE
+        previewFileDiffTarget = null
+        val summary = coordinator.syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCid ||
+                dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCid = summary?.cascadeId ?: targetCid
+        val targetIsCloud = isCloudConversation(resolvedCid, summary)
+        val conn = coordinator.connectionState.value
+        val hasReachableRelay = conn.availableRelayInstances.any { it.status.isReachable }
+        val canSyncTargetCloud = targetIsCloud &&
+            conn.hasPairedBackend &&
+            conn.isDeviceNetworkReachable &&
+            conn.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+        val canRefreshNow = conn.isConnected || hasReachableRelay || canSyncTargetCloud
+        val shouldMarkRefreshing = (conn.hasPairedBackend || conn.isConnected) &&
+            conn.isDeviceNetworkReachable &&
+            (canRefreshNow || conn.isConnecting)
+        coordinator.chatStore.setActiveCascade(
+            cascadeId = resolvedCid,
+            markLoadingIfEmpty = shouldMarkRefreshing,
+            markSyncingLatest = shouldMarkRefreshing,
+        )
+        currentRoute = AppRoute.CascadeChat(resolvedCid)
+        if (!coordinator.isUnsentLocalNewConversation(resolvedCid) && canRefreshNow) {
+            runCatching {
+                coordinator.refreshLatestSteps(
+                    cascadeId = resolvedCid,
+                    knownStepCount = summary?.stepCount ?: 0,
+                    isCloud = targetIsCloud,
+                    instanceUuidOverride = summary?.originInstanceUuid,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(chatState.activeCascadeId, currentRoute) {
         val route = currentRoute
         val activeCid = chatState.activeCascadeId
@@ -409,7 +453,7 @@ fun AntigravityAppRoot(
                         runCatching { coordinator.reconnectNow() }
                     }
                 }
-                coordinator.forceSyncSteps(
+                coordinator.refreshLatestSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
                     isCloud = resolvedIsCloud,
@@ -417,7 +461,7 @@ fun AntigravityAppRoot(
                 )
             } else if (recoveredHostOnline) {
                 coordinator.chatStore.clearStepLoadError()
-                coordinator.forceSyncSteps(
+                coordinator.refreshLatestSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
                     isCloud = resolvedIsCloud,
