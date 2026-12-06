@@ -5208,6 +5208,15 @@ class AndroidInteractiveE2eTest {
                     rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
                     fallbackSummary = "Cached generic tool query",
                 ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 203,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Tool summary ready.",
+                    ),
+                ),
             )
         )
 
@@ -5227,15 +5236,18 @@ class AndroidInteractiveE2eTest {
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
-        // Scroll to bottom and tap the single collapsed Working evidence row to expand tool summaries
+        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
         }
         composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+        }
 
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
