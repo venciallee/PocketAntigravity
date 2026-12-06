@@ -2192,12 +2192,12 @@ public struct AgentsSidebarDrawerPanelView: View {
             Text(lang.t("Pinned", "已置顶"))
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(AntigravityTheme.textSecondary)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-pinned" : "sidebar-section-pinned")
             Spacer()
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-pinned" : "sidebar-section-pinned")
     }
 
     private func drawerProjectsSectionHeader(groupBy: DisplayGroupBy, isSticky: Bool) -> some View {
@@ -2205,6 +2205,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(AntigravityTheme.textSecondary)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
 
             Spacer()
 
@@ -2245,7 +2246,6 @@ public struct AgentsSidebarDrawerPanelView: View {
         .padding(.leading, 18)
         .padding(.trailing, 10)
         .padding(.vertical, 4)
-        .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
     }
 
     private func drawerRecentsSectionHeader(
