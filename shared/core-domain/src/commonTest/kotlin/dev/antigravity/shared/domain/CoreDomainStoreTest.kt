@@ -8129,8 +8129,24 @@ class CoreDomainStoreTest {
                 "User bubble for failed local draft must hydrate from disk instead of rendering blank screen",
             )
 
-            // Calling syncSteps for a local cas-* draft must return cached steps rather than emptyList()
-            val syncedDraftSteps = coordinator2.chatStore.syncSteps(client = null, cascadeId = draftId)
+            // Calling syncSteps for a local cas-* draft must return cached steps rather than emptyList() without network calls
+            val failingClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "inst-offline-draft",
+                    hostname = "dev-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:18992",
+                    isOnline = false,
+                ),
+                csrfToken = "csrf-unused",
+                httpClientOverride = HttpClient(
+                    MockEngine {
+                        respond("{}", HttpStatusCode.InternalServerError)
+                    },
+                ),
+            )
+            val syncedDraftSteps = coordinator2.chatStore.syncSteps(client = failingClient, cascadeId = draftId)
+            failingClient.close()
             assertTrue(
                 syncedDraftSteps.any { it.userInput == "Audit offline retry flow" },
                 "syncSteps on cas-* draft must load persisted steps from disk",

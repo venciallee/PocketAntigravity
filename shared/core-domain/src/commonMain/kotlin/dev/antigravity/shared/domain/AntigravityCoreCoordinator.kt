@@ -502,8 +502,11 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun hydratePersistedDeliveryState(): Boolean {
-        val hasFreshOutbox = chatStore.hydratePersistedDeliveryState()
+    public suspend fun hydratePersistedDeliveryState(): Boolean =
+        hydratePersistedDeliveryState(nowMs = currentTimeMillis())
+
+    internal suspend fun hydratePersistedDeliveryState(nowMs: Long): Boolean {
+        val hasFreshOutbox = chatStore.hydratePersistedDeliveryState(nowMs = nowMs)
         val failedMap = chatStore.state.value.lastFailedSendByCascadeId
         if (failedMap.isNotEmpty()) {
             for ((cid, failed) in failedMap) {
