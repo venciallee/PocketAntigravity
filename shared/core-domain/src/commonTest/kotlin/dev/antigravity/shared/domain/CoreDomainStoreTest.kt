@@ -7951,7 +7951,11 @@ class CoreDomainStoreTest {
     fun testSendDuringHistoryLoadingPreservesCachedPrefixAndLoadingIndicator() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "server-conv-loading-send-1"
-            val storage = InMemoryProjectionStorage()
+            // Cold launch: history is on disk but not yet in the synchronous peek cache, so
+            // setActiveCascade cannot hydrate it before the user sends.
+            val storage = object : ProjectionStoragePort by InMemoryProjectionStorage() {
+                override fun peekCachedSteps(cascadeId: String): List<CascadeStep>? = null
+            }
             val historicalSteps = listOf(
                 CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Initial question"),
                 CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload(response = "First answer")),
