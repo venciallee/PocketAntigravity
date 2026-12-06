@@ -1645,13 +1645,14 @@ public struct ChatComposerView: View {
                 return existing
             }
             let cleanFile = label.replacingOccurrences(of: "@", with: "")
+            let mentionWorkspaceUri = activeMentionWorkspaceUri
             let targetUri: String
-            if store.selectedWorkspaceUri.hasPrefix("cloud://") || store.selectedWorkspaceUri.isEmpty {
+            if mentionWorkspaceUri.hasPrefix("cloud://") || mentionWorkspaceUri.isEmpty {
                 targetUri = store.isVerificationMode
                     ? "file:///Users/wl/code/ledger-svc/\(cleanFile)"
                     : "antigravity://file/\(cleanFile)"
             } else {
-                let rawPath = store.selectedWorkspaceUri
+                let rawPath = mentionWorkspaceUri
                     .replacingOccurrences(of: "file://", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 targetUri = "file:///\(rawPath)/\(cleanFile)"

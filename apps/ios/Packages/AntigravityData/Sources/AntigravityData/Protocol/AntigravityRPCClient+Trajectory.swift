@@ -5279,20 +5279,29 @@ extension AntigravityRPCClient {
             }
         }
 
-        let effectiveLocalProjectId: String?
-        if !isCloudRequest,
-           !workspaceUri.isEmpty,
-           !AntigravityCloudDetector.isGenericContainerURI(workspaceUri),
-           !AntigravityCloudDetector.isPlaygroundScratchURI(workspaceUri) {
-            if let explicitLocal = Self.nonEmptyString(localProjectId),
-               explicitLocal.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame {
-                effectiveLocalProjectId = explicitLocal
-            } else {
-                effectiveLocalProjectId = await resolveLocalProjectIdForWorkspace(
-                    workspaceUri,
-                    instanceUuidOverride: instanceUuidOverride
-                )
+        let explicitLocal: String? = {
+            guard !isCloudRequest,
+                  let candidate = Self.nonEmptyString(localProjectId),
+                  candidate.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame,
+                  !AntigravityCloudDetector.isNoProjectSlug(candidate) else {
+                return nil
             }
+            return candidate
+        }()
+        let isScratchOrContainerWorkspace = !workspaceUri.isEmpty && (
+            AntigravityCloudDetector.isGenericContainerURI(workspaceUri)
+                || AntigravityCloudDetector.isPlaygroundScratchURI(workspaceUri)
+        )
+        let effectiveLocalProjectId: String?
+        if isCloudRequest || isScratchOrContainerWorkspace {
+            effectiveLocalProjectId = nil
+        } else if let explicitLocal {
+            effectiveLocalProjectId = explicitLocal
+        } else if !workspaceUri.isEmpty {
+            effectiveLocalProjectId = await resolveLocalProjectIdForWorkspace(
+                workspaceUri,
+                instanceUuidOverride: instanceUuidOverride
+            )
         } else {
             effectiveLocalProjectId = nil
         }

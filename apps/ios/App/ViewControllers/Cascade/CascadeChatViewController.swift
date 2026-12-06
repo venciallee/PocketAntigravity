@@ -1809,14 +1809,14 @@ public struct CascadeChatViewController: View {
                     if let activeSummary = store.activeSummary,
                        !AntigravityCloudDetector.isNoProjectSlug(activeSummary.projectSlug) {
                         store.customizationsPresentationScope = .project(
-                            projectId: store.selectedProjectId,
-                            projectName: activeSummary.projectSlug,
+                            projectId: activeProjectWorkspace?.id ?? activeSummary.projectSlug,
+                            projectName: activeProjectWorkspace?.name ?? activeSummary.projectSlug,
                             workspaceUri: activeSummary.workspaceUri,
                             originInstanceUuid: activeSummary.originInstanceUuid,
                             isCloud: activeSummary.isCloud
                         )
                         store.activeRoute = .rulesAndSkills
-                    } else if let proj = store.selectedProject {
+                    } else if let proj = activeProjectWorkspace ?? store.selectedProject {
                         store.openProjectCustomizations(projectId: proj.id)
                     } else {
                         store.openGlobalCustomizations()

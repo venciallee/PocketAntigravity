@@ -1,6 +1,7 @@
 package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentDisplayOptions
+import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.ComposerAttachmentChip
@@ -50,12 +51,18 @@ public class WorkspaceAndAutomationStore(
     private val onCapabilityError: (String) -> Unit = {},
 ) {
     private var isFixtureSeeded: Boolean = false
+    private var persistedSelectedProjectByScope: Map<String, String> =
+        loadPersistedSelectedProjectByScope(preferencesStore)
+    private var selectedProjectIsFallback: Boolean = persistedSelectedProjectByScope.isEmpty()
 
     private val _state = MutableStateFlow(
         WorkspaceAndAutomationState(
             displayOptions = loadPersistedDisplayOptions(preferencesStore),
             collapsedProjectIds = loadPersistedCollapsedProjectIds(preferencesStore),
             pinnedProjectIds = loadPersistedPinnedProjectIds(preferencesStore),
+            selectedProjectId = persistedSelectedProjectByScope[SCOPE_KEY_ALL]
+                ?: persistedSelectedProjectByScope[SCOPE_KEY_LAST]
+                ?: "ledger-svc",
         ),
     )
     public val state: StateFlow<WorkspaceAndAutomationState> = _state.asStateFlow()
@@ -69,6 +76,7 @@ public class WorkspaceAndAutomationStore(
         selectedProjectId: String = "ledger-svc",
     ) {
         isFixtureSeeded = true
+        selectedProjectIsFallback = false
         _state.update {
             it.copy(
                 projects = projects,
@@ -188,7 +196,74 @@ public class WorkspaceAndAutomationStore(
     }
 
     public fun selectProject(projectId: String) {
+        selectProject(
+            projectId = projectId,
+            hostScope = null,
+            persist = false,
+            isFallback = false,
+        )
+    }
+
+    public fun selectProject(
+        projectId: String,
+        hostScope: AgentsHostFilterScope? = null,
+        persist: Boolean = false,
+        isFallback: Boolean = false,
+    ) {
+        selectedProjectIsFallback = isFallback
         _state.update { it.copy(selectedProjectId = projectId) }
+        if (persist && !isFixtureSeeded) {
+            val scopeKey = hostScope?.let(::scopePersistenceKey)
+            val normalized = projectId.trim()
+            val updated = persistedSelectedProjectByScope.toMutableMap()
+            if (normalized.isEmpty()) {
+                if (scopeKey != null) updated.remove(scopeKey)
+            } else {
+                if (scopeKey != null) updated[scopeKey] = normalized
+                updated[SCOPE_KEY_LAST] = normalized
+            }
+            persistedSelectedProjectByScope = updated
+            persistSelectedProjectByScope(updated)
+        }
+    }
+
+    public fun persistedProjectIdForScope(hostScope: AgentsHostFilterScope): String? {
+        if (isFixtureSeeded) return null
+        val key = scopePersistenceKey(hostScope)
+        return persistedSelectedProjectByScope[key]
+            ?: if (hostScope is AgentsHostFilterScope.AllHosts) {
+                persistedSelectedProjectByScope[SCOPE_KEY_LAST]
+            } else {
+                null
+            }
+    }
+
+    public fun isUsingFallbackProjectSelection(): Boolean = selectedProjectIsFallback
+
+    public fun clearPersistedSelectedProjects() {
+        persistedSelectedProjectByScope = emptyMap()
+        selectedProjectIsFallback = false
+        preferencesStore.putString(KEY_SELECTED_PROJECT_BY_SCOPE, null)
+        _state.update { it.copy(selectedProjectId = "") }
+    }
+
+    public fun exitFixtureMode() {
+        isFixtureSeeded = false
+        persistedSelectedProjectByScope = loadPersistedSelectedProjectByScope(preferencesStore)
+        selectedProjectIsFallback = true
+        _state.update {
+            it.copy(
+                projects = emptyList(),
+                selectedProjectId = "",
+            )
+        }
+    }
+
+    private fun persistSelectedProjectByScope(map: Map<String, String>) {
+        runCatching {
+            val encoded = Json.encodeToString(map)
+            preferencesStore.putString(KEY_SELECTED_PROJECT_BY_SCOPE, encoded)
+        }
     }
 
     public companion object {
@@ -196,9 +271,31 @@ public class WorkspaceAndAutomationStore(
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
         internal const val KEY_PINNED_PROJECT_IDS: String = "antigravity.kmp.pinnedProjectIds.v1"
         internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"
+        internal const val KEY_SELECTED_PROJECT_BY_SCOPE: String = "antigravity.kmp.selectedProjectByScope.v1"
+        internal const val SCOPE_KEY_ALL: String = "all"
+        internal const val SCOPE_KEY_CLOUD: String = "cloud"
+        internal const val SCOPE_KEY_LAST: String = "__last__"
         private val displayOptionsJson = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
+        }
+
+        public fun scopePersistenceKey(scope: AgentsHostFilterScope): String = when (scope) {
+            AgentsHostFilterScope.AllHosts -> SCOPE_KEY_ALL
+            AgentsHostFilterScope.AntigravityCloud -> SCOPE_KEY_CLOUD
+            is AgentsHostFilterScope.LocalHost -> {
+                val normName = scope.name.trim().lowercase()
+                val normId = scope.id.trim().lowercase()
+                "local:${normName.ifEmpty { normId }}"
+            }
+        }
+
+        private fun loadPersistedSelectedProjectByScope(preferencesStore: KeyValuePreferencesStore): Map<String, String> {
+            val raw = preferencesStore.getString(KEY_SELECTED_PROJECT_BY_SCOPE) ?: return emptyMap()
+            return runCatching {
+                Json.decodeFromString<Map<String, String>>(raw)
+                    .filterValues { it.isNotBlank() }
+            }.getOrDefault(emptyMap())
         }
 
         private fun loadPersistedCollapsedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
@@ -307,6 +404,8 @@ public class WorkspaceAndAutomationStore(
 
         val previousProjects = _state.value.projects
         val previousSelectedId = _state.value.selectedProjectId
+        val previousIsFallback = selectedProjectIsFallback
+        selectedProjectIsFallback = false
         _state.update { prev ->
             val updated = if (prev.projects.any { it.id == optimistic.id }) {
                 prev.projects.map { if (it.id == optimistic.id) optimistic else it }
@@ -325,6 +424,7 @@ public class WorkspaceAndAutomationStore(
             capability = HostCapability.CONVERSATION_ANNOTATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = {
+                selectedProjectIsFallback = previousIsFallback
                 _state.update {
                     it.copy(
                         projects = previousProjects,
@@ -337,6 +437,7 @@ public class WorkspaceAndAutomationStore(
         }
 
         if (remote != null) {
+            selectedProjectIsFallback = false
             _state.update { prev ->
                 val updated = prev.projects.map { proj ->
                     if (proj.id == optimistic.id) remote else proj
