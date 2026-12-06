@@ -1,0 +1,36 @@
+name: History Integrity Guard (block purged pre-rewrite history)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: history-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  history-roots:
+    name: PR history shares main's root (no unrelated-history merges)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository (full history, no persisted credentials)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reject PR commits rooted outside origin/main (same check as .githooks/pre-push)
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null || { echo "::error::origin/main not fetched; cannot verify history roots"; exit 1; }
+          printf 'refs/heads/%s %s refs/heads/%s %s\n' "$HEAD_REF" "$HEAD_SHA" "$HEAD_REF" 0000000000000000000000000000000000000000 \
+            | bash .githooks/pre-push origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
