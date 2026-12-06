@@ -204,6 +204,7 @@ class DesignSystemAndPlatformUnitTest {
                 channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
                 isLowPowerMode = false,
             ),
+            0.001,
         )
         assertEquals(
             5.0,
@@ -211,6 +212,7 @@ class DesignSystemAndPlatformUnitTest {
                 channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
                 isLowPowerMode = false,
             ),
+            0.001,
         )
 
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts

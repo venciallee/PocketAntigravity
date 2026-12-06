@@ -624,29 +624,31 @@ class ExtendedDomainStoresTest {
             endpointUrl = "https://antigravity.google.com/r/mac-offline-2",
             isOnline = false,
         )
-        coordinator.connectionStore.applyHandshakeSuccess(
-            host = onlineHost,
-            handshake = dev.antigravity.shared.protocol.BackendHandshakeResult(
-                latencyMs = 20,
-                workspaces = emptyList(),
-                summaries = emptyList(),
-                resolvedHostname = onlineHost.hostname,
-                resolvedInstanceUuid = onlineHost.instanceId,
-                availableRelayInstances = listOf(
-                    dev.antigravity.shared.model.RelayInstanceInfo(
-                        uuid = onlineHost.instanceId,
-                        name = onlineHost.hostname,
-                        status = dev.antigravity.shared.model.RelayInstanceStatus.CONNECTED,
-                    ),
-                    dev.antigravity.shared.model.RelayInstanceInfo(
-                        uuid = offlineHost.instanceId,
-                        name = offlineHost.hostname,
-                        status = dev.antigravity.shared.model.RelayInstanceStatus.DISCONNECTED,
-                    ),
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · Dev-MacBook",
+            isCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+        coordinator.connectionStore.syncRelayInstances(
+            instances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = onlineHost.instanceId,
+                    name = onlineHost.hostname,
+                    version = "2.36.0",
+                    supportsChunking = true,
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
                 ),
-                isSelectedHostOnline = true,
-                isCloudReachable = false,
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = offlineHost.instanceId,
+                    name = offlineHost.hostname,
+                    version = "2.36.0",
+                    supportsChunking = true,
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
             ),
+            latencyMs = 20,
         )
 
         val onlineRunning = dev.antigravity.shared.model.CascadeSummary(
