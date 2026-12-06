@@ -1181,10 +1181,18 @@ public struct AddContextSheetView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: row.iconName)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .frame(width: 22)
+                if row.category == .files || row.category == .folder {
+                    AntigravityFileIconView(
+                        path: row.subtitle.isEmpty ? row.title : row.subtitle,
+                        isDirectory: row.category == .folder,
+                        size: 22
+                    )
+                } else {
+                    Image(systemName: row.iconName)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .frame(width: 22)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title)

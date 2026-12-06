@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -1143,12 +1144,20 @@ private fun MentionCandidateRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.accentPeriwinkle,
-            modifier = Modifier.size(16.dp),
-        )
+        if (!item.isRecent && (item.category == ContextCandidateCategory.FILES || item.category == ContextCandidateCategory.FOLDER)) {
+            AntigravityFileIcon(
+                path = item.subtitle.ifBlank { item.title },
+                isDirectory = item.category == ContextCandidateCategory.FOLDER,
+                size = 20.dp,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accentPeriwinkle,
+                modifier = Modifier.size(16.dp),
+            )
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = item.title,

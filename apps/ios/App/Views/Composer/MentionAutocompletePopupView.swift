@@ -367,10 +367,18 @@ public struct MentionAutocompletePopupView: View {
             onSelectCandidate(item)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: iconName)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: 20)
+                if !item.isRecent && (item.category == .files || item.category == .folder) {
+                    AntigravityFileIconView(
+                        path: item.subtitle.isEmpty ? item.title : item.subtitle,
+                        isDirectory: item.category == .folder,
+                        size: 20
+                    )
+                } else {
+                    Image(systemName: iconName)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        .frame(width: 20)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
