@@ -235,7 +235,7 @@ class CoreProtocolParityTest {
         assertNull(ConnectionPowerPolicy.idleChatFallbackStepPollIntervalSeconds(isStreamHealthy = true, isLowPowerMode = false))
         assertEquals(15.0, ConnectionPowerPolicy.idleChatFallbackStepPollIntervalSeconds(isStreamHealthy = false, isLowPowerMode = false))
         assertEquals(
-            listOf(3.0, 6.0, 12.0, 24.0, 45.0, 60.0),
+            listOf(2.0, 4.0, 8.0, 16.0, 32.0, 60.0),
             (0..5).map { ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = false) },
         )
         assertEquals(

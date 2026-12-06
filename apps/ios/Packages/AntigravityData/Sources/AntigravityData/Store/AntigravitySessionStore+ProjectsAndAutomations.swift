@@ -829,8 +829,13 @@ extension AntigravitySessionStore {
             }
 
             consecutiveSyncFailures = 0
-            lastBackendActivityAt = Date()
-            lastFullSyncAt = Date()
+            let syncCompletedAt = Date()
+            lastBackendActivityAt = syncCompletedAt
+            if effectiveScope == .antigravityCloud {
+                lastCloudActiveSyncAt = syncCompletedAt
+            } else {
+                lastFullSyncAt = syncCompletedAt
+            }
             cloudAgentWarmingUp = federated.cloudWarmingUp
             if isRelay && federated.cloudSucceeded {
                 isCloudOnline = !isCloudReauthRequired

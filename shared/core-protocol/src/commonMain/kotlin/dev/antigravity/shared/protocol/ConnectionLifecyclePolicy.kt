@@ -29,7 +29,7 @@ public sealed interface ConnectionLifecyclePhase {
  * offline detection debounce, and exponential reconnect backoff.
  */
 public object ConnectionPowerPolicy {
-    public val offlineBackoffScheduleSeconds: List<Double> = listOf(3.0, 6.0, 12.0, 24.0, 45.0, 60.0)
+    public val offlineBackoffScheduleSeconds: List<Double> = listOf(2.0, 4.0, 8.0, 16.0, 32.0, 60.0)
     public const val MAX_OFFLINE_BACKOFF_SECONDS: Double = 60.0
     public const val MAX_LOW_POWER_OFFLINE_BACKOFF_SECONDS: Double = 120.0
     public const val MIN_STREAM_REOPEN_SPACING_SECONDS: Double = 3.0

@@ -1616,8 +1616,9 @@ fun AgentsHomeScreen(
                                 ComposerMorphingToolbar(
                                     isVoiceActive = voiceController.isVoiceSessionUiActive,
                                     isVoiceStarting = voiceController.isStarting,
+                                    isVoiceRecording = voiceController.isRecording,
                                     isFinishingForSend = voiceController.isFinishingForSend,
-                                    waveformSamples = voiceController.waveformSamples,
+                                    waveformFeed = voiceController.waveformFeed,
                                     canSend = canSendHome,
                                     showStreamingStop = false,
                                     showSteerIcon = false,
