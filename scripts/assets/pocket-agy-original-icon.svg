@@ -1,50 +1,180 @@
 <!--
-  Pocket AGY — Original Independent App Icon Vector Master
+  Pocket AGY — Original Independent App Icon Vector Master (Refined Orbital Single-Core)
   Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
-  100% original geometric artwork designed for Pocket AGY (independent companion client).
+  100% original geometric artwork aligned with "Make Things Simple and Safe" —
+  continuous cobalt-to-ice-white luminous orbital arc framing a minimal terminal core (`>_`).
   Contains zero third-party or Google LLC trademarked shapes/assets.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="periwinkleArc" x1="180" y1="760" x2="800" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5B89F7"/>
-      <stop offset="55%" stop-color="#8EB4FF"/>
-      <stop offset="100%" stop-color="#C2DAFF"/>
+    <filter id="arcWideGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="24" />
+    </filter>
+    <filter id="arcTightGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" />
+    </filter>
+    <filter id="glyphGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" />
+    </filter>
+    <linearGradient id="promptBarGrad" x1="496" y1="588" x2="656" y2="588" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#95BCFF" />
+      <stop offset="100%" stop-color="#BCD8FF" />
     </linearGradient>
-    <linearGradient id="coreGlass" x1="512" y1="292" x2="512" y2="732" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#232838"/>
-      <stop offset="100%" stop-color="#12151E"/>
+    <linearGradient id="arcSeg00" x1="795.53" y1="703.24" x2="718.77" y2="784.41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E46D8" />
+      <stop offset="100%" stop-color="#224DDF" />
     </linearGradient>
-    <radialGradient id="amberGlow" cx="0.42" cy="0.38" r="0.62">
-      <stop offset="0%" stop-color="#FFE6B3"/>
-      <stop offset="55%" stop-color="#EBB365"/>
-      <stop offset="100%" stop-color="#CE8935"/>
-    </radialGradient>
+    <linearGradient id="arcSeg01" x1="726.30" y1="778.53" x2="624.47" y2="834.98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#224DDE" />
+      <stop offset="100%" stop-color="#2754E5" />
+    </linearGradient>
+    <linearGradient id="arcSeg02" x1="633.45" y1="831.71" x2="519.16" y2="853.92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2654E5" />
+      <stop offset="100%" stop-color="#2B5CEC" />
+    </linearGradient>
+    <linearGradient id="arcSeg03" x1="528.71" y1="853.59" x2="413.15" y2="839.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B5BEB" />
+      <stop offset="100%" stop-color="#3063F2" />
+    </linearGradient>
+    <linearGradient id="arcSeg04" x1="422.33" y1="842.04" x2="316.82" y2="792.83" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F62F2" />
+      <stop offset="100%" stop-color="#3B6DF5" />
+    </linearGradient>
+    <linearGradient id="arcSeg05" x1="324.73" y1="798.17" x2="239.59" y2="718.77" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A6CF5" />
+      <stop offset="100%" stop-color="#4577F8" />
+    </linearGradient>
+    <linearGradient id="arcSeg06" x1="245.47" y1="726.30" x2="189.02" y2="624.47" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4476F8" />
+      <stop offset="100%" stop-color="#5081FB" />
+    </linearGradient>
+    <linearGradient id="arcSeg07" x1="192.29" y1="633.45" x2="170.08" y2="519.16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F81FB" />
+      <stop offset="100%" stop-color="#5A8CFE" />
+    </linearGradient>
+    <linearGradient id="arcSeg08" x1="170.41" y1="528.71" x2="184.60" y2="413.15" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5A8BFE" />
+      <stop offset="100%" stop-color="#6897FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg09" x1="181.96" y1="422.33" x2="231.17" y2="316.82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6796FF" />
+      <stop offset="100%" stop-color="#76A3FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg10" x1="225.83" y1="324.73" x2="305.23" y2="239.59" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#75A2FF" />
+      <stop offset="100%" stop-color="#85AFFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg11" x1="297.70" y1="245.47" x2="399.53" y2="189.02" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#83AEFF" />
+      <stop offset="100%" stop-color="#93BBFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg12" x1="390.55" y1="192.29" x2="504.84" y2="170.08" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#92BAFF" />
+      <stop offset="100%" stop-color="#A4C8FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg13" x1="495.29" y1="170.41" x2="610.85" y2="184.60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A2C7FF" />
+      <stop offset="100%" stop-color="#B7D4FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg14" x1="601.67" y1="181.96" x2="707.18" y2="231.17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B6D3FF" />
+      <stop offset="100%" stop-color="#CBE1FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg15" x1="699.27" y1="225.83" x2="784.41" y2="305.23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C9E0FF" />
+      <stop offset="100%" stop-color="#DCECFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg16" x1="778.53" y1="297.70" x2="834.98" y2="399.53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DBEBFF" />
+      <stop offset="100%" stop-color="#EBF4FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg17" x1="831.71" y1="390.55" x2="853.79" y2="500.06" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E9F4FF" />
+      <stop offset="100%" stop-color="#F8FCFF" />
+    </linearGradient>
   </defs>
 
-  <!-- 2 Future Orbital Segments (slots 6 & 7 starting at 337.14 deg, r=324, slot=290.822px: 224 dash + 66.822 gap) -->
-  <circle cx="512" cy="512" r="324"
-    stroke="#8EB4FF" stroke-opacity="0.20" stroke-width="48" stroke-linecap="round"
-    stroke-dasharray="224 66.822 224 1600"
-    transform="rotate(337.143 512 512)" />
+  <!-- Soft Wide Optical Bloom behind Continuous Orbital Arc -->
+  <g filter="url(#arcWideGlow)" opacity="0.52">
+    <path d="M795.53 703.24 A342 342 0 0 1 718.77 784.41" stroke="url(#arcSeg00)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M726.30 778.53 A342 342 0 0 1 624.47 834.98" stroke="url(#arcSeg01)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M633.45 831.71 A342 342 0 0 1 519.16 853.92" stroke="url(#arcSeg02)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M528.71 853.59 A342 342 0 0 1 413.15 839.40" stroke="url(#arcSeg03)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M422.33 842.04 A342 342 0 0 1 316.82 792.83" stroke="url(#arcSeg04)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M324.73 798.17 A342 342 0 0 1 239.59 718.77" stroke="url(#arcSeg05)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M245.47 726.30 A342 342 0 0 1 189.02 624.47" stroke="url(#arcSeg06)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M192.29 633.45 A342 342 0 0 1 170.08 519.16" stroke="url(#arcSeg07)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M170.41 528.71 A342 342 0 0 1 184.60 413.15" stroke="url(#arcSeg08)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M181.96 422.33 A342 342 0 0 1 231.17 316.82" stroke="url(#arcSeg09)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M225.83 324.73 A342 342 0 0 1 305.23 239.59" stroke="url(#arcSeg10)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M297.70 245.47 A342 342 0 0 1 399.53 189.02" stroke="url(#arcSeg11)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M390.55 192.29 A342 342 0 0 1 504.84 170.08" stroke="url(#arcSeg12)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M495.29 170.41 A342 342 0 0 1 610.85 184.60" stroke="url(#arcSeg13)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M601.67 181.96 A342 342 0 0 1 707.18 231.17" stroke="url(#arcSeg14)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M699.27 225.83 A342 342 0 0 1 784.41 305.23" stroke="url(#arcSeg15)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M778.53 297.70 A342 342 0 0 1 834.98 399.53" stroke="url(#arcSeg16)" stroke-width="78" stroke-linecap="butt" />
+    <path d="M831.71 390.55 A342 342 0 0 1 853.79 500.06" stroke="url(#arcSeg17)" stroke-width="78" stroke-linecap="butt" />
+    <circle cx="795.53" cy="703.24" r="39.0" fill="#1E46D8" />
+    <circle cx="853.79" cy="500.06" r="39.0" fill="#F8FCFF" />
+  </g>
 
-  <!-- 5 Completed/Active Periwinkle Orbital Segments (slots 1..5 starting at 80 deg -> leading tip at -34.68 deg) -->
-  <circle cx="512" cy="512" r="324"
-    stroke="url(#periwinkleArc)" stroke-width="48" stroke-linecap="round"
-    stroke-dasharray="224 66.822 224 66.822 224 66.822 224 66.822 224 700"
-    transform="rotate(80 512 512)" />
+  <!-- Tight Specular Halo around Continuous Orbital Arc -->
+  <g filter="url(#arcTightGlow)" opacity="0.38">
+    <path d="M795.53 703.24 A342 342 0 0 1 718.77 784.41" stroke="url(#arcSeg00)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M726.30 778.53 A342 342 0 0 1 624.47 834.98" stroke="url(#arcSeg01)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M633.45 831.71 A342 342 0 0 1 519.16 853.92" stroke="url(#arcSeg02)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M528.71 853.59 A342 342 0 0 1 413.15 839.40" stroke="url(#arcSeg03)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M422.33 842.04 A342 342 0 0 1 316.82 792.83" stroke="url(#arcSeg04)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M324.73 798.17 A342 342 0 0 1 239.59 718.77" stroke="url(#arcSeg05)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M245.47 726.30 A342 342 0 0 1 189.02 624.47" stroke="url(#arcSeg06)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M192.29 633.45 A342 342 0 0 1 170.08 519.16" stroke="url(#arcSeg07)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M170.41 528.71 A342 342 0 0 1 184.60 413.15" stroke="url(#arcSeg08)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M181.96 422.33 A342 342 0 0 1 231.17 316.82" stroke="url(#arcSeg09)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M225.83 324.73 A342 342 0 0 1 305.23 239.59" stroke="url(#arcSeg10)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M297.70 245.47 A342 342 0 0 1 399.53 189.02" stroke="url(#arcSeg11)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M390.55 192.29 A342 342 0 0 1 504.84 170.08" stroke="url(#arcSeg12)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M495.29 170.41 A342 342 0 0 1 610.85 184.60" stroke="url(#arcSeg13)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M601.67 181.96 A342 342 0 0 1 707.18 231.17" stroke="url(#arcSeg14)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M699.27 225.83 A342 342 0 0 1 784.41 305.23" stroke="url(#arcSeg15)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M778.53 297.70 A342 342 0 0 1 834.98 399.53" stroke="url(#arcSeg16)" stroke-width="62" stroke-linecap="butt" />
+    <path d="M831.71 390.55 A342 342 0 0 1 853.79 500.06" stroke="url(#arcSeg17)" stroke-width="62" stroke-linecap="butt" />
+    <circle cx="795.53" cy="703.24" r="31.0" fill="#1E46D8" />
+    <circle cx="853.79" cy="500.06" r="31.0" fill="#F8FCFF" />
+  </g>
 
-  <!-- Inner Liquid Glass Medallion -->
-  <circle cx="512" cy="512" r="218" fill="url(#coreGlass)" />
-  <circle cx="512" cy="512" r="216" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="4" />
+  <!-- Core Continuous 324-Degree Luminous Orbital Arc (Trailing Cobalt -> Leading Ice-White) -->
+  <g>
+    <path d="M795.53 703.24 A342 342 0 0 1 718.77 784.41" stroke="url(#arcSeg00)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M726.30 778.53 A342 342 0 0 1 624.47 834.98" stroke="url(#arcSeg01)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M633.45 831.71 A342 342 0 0 1 519.16 853.92" stroke="url(#arcSeg02)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M528.71 853.59 A342 342 0 0 1 413.15 839.40" stroke="url(#arcSeg03)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M422.33 842.04 A342 342 0 0 1 316.82 792.83" stroke="url(#arcSeg04)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M324.73 798.17 A342 342 0 0 1 239.59 718.77" stroke="url(#arcSeg05)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M245.47 726.30 A342 342 0 0 1 189.02 624.47" stroke="url(#arcSeg06)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M192.29 633.45 A342 342 0 0 1 170.08 519.16" stroke="url(#arcSeg07)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M170.41 528.71 A342 342 0 0 1 184.60 413.15" stroke="url(#arcSeg08)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M181.96 422.33 A342 342 0 0 1 231.17 316.82" stroke="url(#arcSeg09)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M225.83 324.73 A342 342 0 0 1 305.23 239.59" stroke="url(#arcSeg10)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M297.70 245.47 A342 342 0 0 1 399.53 189.02" stroke="url(#arcSeg11)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M390.55 192.29 A342 342 0 0 1 504.84 170.08" stroke="url(#arcSeg12)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M495.29 170.41 A342 342 0 0 1 610.85 184.60" stroke="url(#arcSeg13)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M601.67 181.96 A342 342 0 0 1 707.18 231.17" stroke="url(#arcSeg14)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M699.27 225.83 A342 342 0 0 1 784.41 305.23" stroke="url(#arcSeg15)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M778.53 297.70 A342 342 0 0 1 834.98 399.53" stroke="url(#arcSeg16)" stroke-width="58" stroke-linecap="butt" />
+    <path d="M831.71 390.55 A342 342 0 0 1 853.79 500.06" stroke="url(#arcSeg17)" stroke-width="58" stroke-linecap="butt" />
+    <circle cx="795.53" cy="703.24" r="29.0" fill="#1E46D8" />
+    <circle cx="853.79" cy="500.06" r="29.0" fill="#F8FCFF" />
+  </g>
+
+  <!-- Subtle Glow behind Central Terminal Glyph -->
+  <g filter="url(#glyphGlow)" opacity="0.34">
+    <path d="M392 434L480 510L392 586" stroke="#A6C8FF" stroke-width="48" stroke-linecap="round" stroke-linejoin="round" />
+    <line x1="516" y1="588" x2="636" y2="588" stroke="#7DA8FF" stroke-width="42" stroke-linecap="round" />
+  </g>
 
   <!-- Central Terminal Chevron + Prompt Bar (`>_`) -->
-  <path d="M418 446L498 512L418 578"
-    stroke="#F5F7FA" stroke-width="40" stroke-linecap="round" stroke-linejoin="round" />
-  <line x1="534" y1="576" x2="618" y2="576"
-    stroke="#8EB4FF" stroke-width="40" stroke-linecap="round" />
-
-  <!-- Active Agent Amber Beacon Node right at the leading head of Segment 5 (778.4, 327.6) -->
-  <circle cx="778.4" cy="327.6" r="46" fill="#0E1118" />
-  <circle cx="778.4" cy="327.6" r="34" fill="url(#amberGlow)" />
+  <path d="M392 434L480 510L392 586"
+    stroke="#FAFCFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="516" y1="588" x2="636" y2="588"
+    stroke="url(#promptBarGrad)" stroke-width="38" stroke-linecap="round" />
 </svg>

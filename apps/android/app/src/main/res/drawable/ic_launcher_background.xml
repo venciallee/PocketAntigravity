@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Matte Obsidian vertical base gradient (#151823 -> #090A0D) -->
+    <!-- Deep Indigo-Obsidian vertical base gradient (#182542 -> #090D18) -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -16,28 +16,34 @@
                 android:startY="0"
                 android:type="linear">
                 <item
-                    android:color="#FF151823"
+                    android:color="#FF182542"
                     android:offset="0.0" />
                 <item
-                    android:color="#FF090A0D"
+                    android:color="#FF0F172D"
+                    android:offset="0.52" />
+                <item
+                    android:color="#FF090D18"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Periwinkle orbital glow behind the central medallion -->
+    <!-- Subtle centered periwinkle radial studio aura -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
-                android:centerY="46"
+                android:centerY="51.5"
                 android:gradientRadius="56"
                 android:type="radial">
                 <item
-                    android:color="#298EB4FF"
+                    android:color="#3D5288FF"
                     android:offset="0.0" />
                 <item
-                    android:color="#008EB4FF"
+                    android:color="#1C315BE0"
+                    android:offset="0.55" />
+                <item
+                    android:color="#00090D18"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>
