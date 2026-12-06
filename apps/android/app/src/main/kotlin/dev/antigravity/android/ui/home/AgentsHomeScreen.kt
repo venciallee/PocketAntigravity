@@ -11,7 +11,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -1417,59 +1415,45 @@ fun AgentsHomeScreen(
                                     )
                                 }
 
-                                Box(
+                                BasicTextField(
+                                    value = draftText,
+                                    onValueChange = { updated ->
+                                        voiceController.handleUserDraftChanged(updated)
+                                        draftText = updated
+                                        isSlashPopupDismissed = false
+                                        isMentionPopupDismissed = false
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 42.dp)
+                                        .defaultMinSize(minHeight = 42.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(homeEditHighlightBg)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) {
-                                            runCatching { homeInputFocusRequester.requestFocus() }
-                                            keyboardController?.show()
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                                        .focusRequester(homeInputFocusRequester)
+                                        .testTag("home-composer-input"),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 16.sp,
+                                        lineHeight = 22.sp,
+                                        color = colors.inkReading,
+                                    ),
+                                    cursorBrush = SolidColor(colors.accentPeriwinkle),
+                                    decorationBox = { inner ->
+                                        if (draftText.isEmpty()) {
+                                            Text(
+                                                text = when {
+                                                    voiceController.isStarting ->
+                                                        tr("Starting microphone…", "正在启动麦克风…")
+                                                    voiceController.isRecording || voiceController.isFinishingForSend ->
+                                                        tr("Listening…", "正在聆听…")
+                                                    else -> placeholderCopy
+                                                },
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                                                color = colors.inkMuted,
+                                            )
                                         }
-                                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                                    contentAlignment = Alignment.TopStart,
-                                ) {
-                                    BasicTextField(
-                                        value = draftText,
-                                        onValueChange = { updated ->
-                                            voiceController.handleUserDraftChanged(updated)
-                                            draftText = updated
-                                            isSlashPopupDismissed = false
-                                            isMentionPopupDismissed = false
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 38.dp)
-                                            .focusRequester(homeInputFocusRequester)
-                                            .testTag("home-composer-input"),
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            fontSize = 16.sp,
-                                            lineHeight = 22.sp,
-                                            color = colors.inkReading,
-                                        ),
-                                        cursorBrush = SolidColor(colors.accentPeriwinkle),
-                                        decorationBox = { inner ->
-                                            if (draftText.isEmpty()) {
-                                                Text(
-                                                    text = when {
-                                                        voiceController.isStarting ->
-                                                            tr("Starting microphone…", "正在启动麦克风…")
-                                                        voiceController.isRecording || voiceController.isFinishingForSend ->
-                                                            tr("Listening…", "正在聆听…")
-                                                        else -> placeholderCopy
-                                                    },
-                                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                                                    color = colors.inkMuted,
-                                                )
-                                            }
-                                            inner()
-                                        },
-                                    )
-                                }
+                                        inner()
+                                    },
+                                )
 
                                 val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
                                 val homeVoiceContextHint = remember(draftText, scopedSummaries) {

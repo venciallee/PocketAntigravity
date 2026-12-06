@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -5237,16 +5236,8 @@ private fun ChatComposerCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 42.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(editHighlightBg)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            runCatching { inputFocusRequester.requestFocus() }
-                            keyboardController?.show()
-                        }
                         .padding(horizontal = 2.dp, vertical = 2.dp),
                     contentAlignment = Alignment.TopStart,
                 ) {
@@ -5280,7 +5271,7 @@ private fun ChatComposerCard(
                         maxLines = 4,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 38.dp)
+                            .defaultMinSize(minHeight = 40.dp)
                             .focusRequester(inputFocusRequester)
                             .testTag("composer-text-input"),
                     )
