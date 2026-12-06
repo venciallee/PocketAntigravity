@@ -1820,17 +1820,9 @@ fun CascadeChatScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
-                val chatFocusManager = LocalFocusManager.current
-                val chatKeyboardController = LocalSoftwareKeyboardController.current
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
-                LaunchedEffect(isUserDragging) {
-                    if (isUserDragging) {
-                        chatFocusManager.clearFocus(force = false)
-                        chatKeyboardController?.hide()
-                    }
-                }
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
