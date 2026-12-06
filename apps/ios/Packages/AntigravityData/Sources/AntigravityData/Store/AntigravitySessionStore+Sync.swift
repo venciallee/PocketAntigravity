@@ -1434,7 +1434,7 @@ extension AntigravitySessionStore {
         if turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             return (.waiting, false)
         }
-        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+        if CascadeStep.hasTrailingActiveStep(in: remoteSteps) {
             return (.inProgress, true)
         }
         if let lastStep = remoteSteps.last, (lastStep.status == .error || lastStep.status == .cancelled) {

@@ -39,7 +39,8 @@ public struct AntigravityShareSheetView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
+            HStack(spacing: 8) {
+                AntigravityBrandVectorBadge(size: 24, cornerRadius: 6)
                 Text("Send to Pocket AGY")
                     .font(AntigravityTheme.TypographyTier.evidence.font)
                     .foregroundStyle(AntigravityTheme.inkReading)

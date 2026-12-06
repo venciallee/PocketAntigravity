@@ -2087,8 +2087,15 @@ public class AntigravityCoreCoordinator(
             existing.first().stepIndex == 0 &&
             existing.last().stepIndex == existing.size - 1
         if (hasContiguousExisting && !client.isBinaryProtobufStepsUnsupported(targetUuid)) {
-            // Anchor 2 steps back so an optimistic local USER_INPUT at the very end never breaks anchor matching.
-            val anchorIndex = maxOf(0, existing.size - 2)
+            // Anchor 2 steps back (or back to the earliest non-terminal step) so both an optimistic
+            // local USER_INPUT at the tail AND any earlier async/background IN_PROGRESS step are refreshed.
+            val defaultAnchor = maxOf(0, existing.size - 2)
+            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existing)
+            val anchorIndex = if (earliestNonTerminal in 0 until defaultAnchor) {
+                earliestNonTerminal
+            } else {
+                defaultAnchor
+            }
             val delta = try {
                 client.fetchTrajectoryStepsProtobuf(
                     cascadeId = cascadeId,
@@ -2106,7 +2113,8 @@ public class AntigravityCoreCoordinator(
             }
             if (delta.isNotEmpty()) {
                 val firstDelta = delta.first()
-                val looksLikeFullUnfiltered = delta.size >= existing.size &&
+                val looksLikeFullUnfiltered = anchorIndex > 0 &&
+                    delta.size >= existing.size &&
                     isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
                     !isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)
                 if (looksLikeFullUnfiltered) {
@@ -2232,13 +2240,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary?.status == CortexStepStatus.ERROR ||
@@ -3142,13 +3144,7 @@ public class AntigravityCoreCoordinator(
         if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             return false
         }
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasActiveStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
-        if (hasActiveStep) {
+        if (CascadeStep.hasTrailingActiveStep(steps)) {
             return true
         }
         if (summary != null) {
