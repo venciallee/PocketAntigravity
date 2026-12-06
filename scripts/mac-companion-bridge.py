@@ -2499,7 +2499,7 @@ def create_bridge_server(
                     return
 
             if method == "SearchWorkspaceFiles":
-                req_obj = parse_json_body(raw_body)
+                req_obj = self._parse_json(raw_body)
                 query = str(req_obj.get("query") or "").strip()
                 ws_uri = str(req_obj.get("workspaceUri") or "").strip()
                 limit = int(req_obj.get("limit") or 20)
@@ -2513,6 +2513,8 @@ def create_bridge_server(
                             ),
                             "",
                         )
+                    if not ws_uri and state.workspace_root:
+                        ws_uri = f"file://{state.workspace_root}"
                 recent_files, other_files = _scan_workspace_files(ws_uri, query=query, limit=limit)
                 self._write_json(
                     200,
@@ -3260,9 +3262,27 @@ def create_bridge_server(
                     if isinstance(item, dict):
                         if "text" in item and not user_text:
                             user_text = item["text"]
-                        file_info = item.get("item", {}).get("file", {})
+                        inner = item.get("item", {}) if isinstance(item.get("item"), dict) else {}
+                        file_info = inner.get("file", {}) if isinstance(inner.get("file"), dict) else {}
                         if file_info.get("label"):
-                            mentions.append(file_info["label"])
+                            if file_info["label"] not in mentions:
+                                mentions.append(file_info["label"])
+                        elif file_info.get("absoluteUri"):
+                            base = str(file_info["absoluteUri"]).rstrip("/").split("/")[-1]
+                            if base:
+                                chip = base if base.startswith("@") else f"@{base}"
+                                if chip not in mentions:
+                                    mentions.append(chip)
+                        mention_info = inner.get("mention", {}) if isinstance(inner.get("mention"), dict) else {}
+                        mention_label = mention_info.get("label") or mention_info.get("targetUri")
+                        if mention_label:
+                            chip = mention_label if str(mention_label).startswith("@") else f"@{mention_label}"
+                            if chip not in mentions:
+                                mentions.append(chip)
+                        quote_info = inner.get("codeQuote", {}) if isinstance(inner.get("codeQuote"), dict) else {}
+                        quote_label = quote_info.get("label") or quote_info.get("uri")
+                        if quote_label and quote_label not in mentions:
+                            mentions.append(quote_label)
                 model_cfg = req_obj.get("modelConfig", {})
                 mode_name = model_cfg.get("mode", "PLANNING")
                 model_id = (

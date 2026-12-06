@@ -33,6 +33,7 @@ ALL_XCUITESTS: list[str] = [
     "testComposeFABStartCascadeAndStreamedReply",
     "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
     "testDisplayOptionsPopoverDismissAndStoreSync",
+    "testComposerSlashAndMentionEndToEndOnHomeAndChat",
 ]
 
 ALL_UE_STATES: list[str] = [
@@ -306,6 +307,7 @@ def classify_file(path: str) -> dict[str, Any]:
                 "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
                 "testOfflineHostRecoveryAndSettingsAttribution",
                 "testComposeFABStartCascadeAndStreamedReply",
+                "testComposerSlashAndMentionEndToEndOnHomeAndChat",
             ]
             res["run_live_app_rpc"] = True
             res["esdd_stages"] = [1, 2, 3]
@@ -572,6 +574,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
             "testComposeFABStartCascadeAndStreamedReply",
+            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]
@@ -583,12 +586,14 @@ def classify_file(path: str) -> dict[str, Any]:
         "apps/ios/App/Views/Composer/ChatComposerView.swift",
         "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
         "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
+        "apps/ios/App/Views/Composer/MentionAutocompletePopupView.swift",
     }:
         res = _empty_impact("ui-composer", "Chat Composer or Permissions sheet (UE07) changed")
         res["gate3_ios_build"] = True
         res["xcuitests"] = [
             "testComposeFABStartCascadeAndStreamedReply",
             "testAutomationsCreateWithPromptDraftFlow",
+            "testComposerSlashAndMentionEndToEndOnHomeAndChat",
         ]
         res["simulator_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         res["esdd_stages"] = [1, 3, 4]

@@ -1192,11 +1192,32 @@ public object ProtobufStepCodec {
                     readLengthDelimited(data, cursor)?.let { itemData ->
                         nonEmpty(extractStringField(itemData, 1))?.let { itemTexts.add(it) }
                         val scopeData = extractMessageField(itemData, 2)
-                        val fileData = scopeData?.let { extractMessageField(it, 1) }
-                        val fileUri = fileData?.let { nonEmpty(extractStringField(it, 1)) }
-                        if (fileUri != null) {
-                            val name = ResolvedEmbedResource.normalizePath(fileUri).trimEnd('/').substringAfterLast('/')
-                            if (name.isNotEmpty()) mentions.add("@$name")
+                        if (scopeData != null) {
+                            val fileData = extractMessageField(scopeData, 1)
+                            val fileUri = fileData?.let { nonEmpty(extractStringField(it, 5)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (fileUri != null) {
+                                val name = ResolvedEmbedResource.normalizePath(fileUri).trimEnd('/').substringAfterLast('/')
+                                val chip = if (name.startsWith("@")) name else "@$name"
+                                if (name.isNotEmpty() && chip !in mentions) mentions.add(chip)
+                            }
+                            val dirData = extractMessageField(scopeData, 2)
+                            val dirUri = dirData?.let { nonEmpty(extractStringField(it, 5)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (dirUri != null) {
+                                val name = ResolvedEmbedResource.normalizePath(dirUri).trimEnd('/').substringAfterLast('/')
+                                val chip = if (name.isNotEmpty()) "@$name/" else ""
+                                if (chip.isNotEmpty() && chip !in mentions) mentions.add(chip)
+                            }
+                            val quoteData = extractMessageField(scopeData, 10)
+                            val quoteUri = quoteData?.let { nonEmpty(extractStringField(it, 1)) }
+                            if (quoteUri != null && quoteUri !in mentions) {
+                                mentions.add(quoteUri)
+                            }
+                            val convData = extractMessageField(scopeData, 23)
+                            val convLabel = convData?.let { nonEmpty(extractStringField(it, 2)) ?: nonEmpty(extractStringField(it, 1)) }
+                            if (convLabel != null) {
+                                val chip = if (convLabel.startsWith("@")) convLabel else "@$convLabel"
+                                if (chip !in mentions) mentions.add(chip)
+                            }
                         }
                     }
                 (fieldNumber == 12 || fieldNumber == 13) && wireType == 2 ->

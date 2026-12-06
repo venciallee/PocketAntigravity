@@ -17,6 +17,27 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var createdCounter = 0
     private var recordedFeedbackEvents: [[String: String]] = []
     private var automationsRefreshCount = 0
+    private var searchWorkspaceFilesRequests: [[String: String]] = []
+    private var searchWorkspaceFilesUnsupported = false
+    private var recordedSentMessageBodies: [String] = []
+
+    func searchWorkspaceFilesCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return searchWorkspaceFilesRequests.count
+    }
+
+    func setSearchWorkspaceFilesUnsupported(_ unsupported: Bool) {
+        lock.lock()
+        searchWorkspaceFilesUnsupported = unsupported
+        lock.unlock()
+    }
+
+    func sentMessageBodiesSnapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedSentMessageBodies
+    }
 
     func automationsRefreshRequestCount() -> Int {
         lock.lock()
@@ -501,6 +522,91 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let endIdx = min(allSteps.count, max(startIdx, (jsonBody["endIndex"] as? Int) ?? allSteps.count))
             let slice = startIdx < endIdx ? Array(allSteps[startIdx..<endIdx]) : []
             responseDict = ["steps": slice]
+        } else if path.hasSuffix("/GetAllPlugins") {
+            let errData = Data("{\"code\":\"unimplemented\",\"message\":\"GetAllPlugins not implemented\"}".utf8)
+            return (404, "application/json", errData)
+        } else if path.hasSuffix("/GetCustomizationsCatalog") {
+            responseDict = [
+                "skills": [
+                    [
+                        "name": "go-testing",
+                        "description": "Table-driven Go tests",
+                        "scope": "Workspace",
+                        "isEnabled": true
+                    ],
+                    [
+                        "name": "hidden-skill",
+                        "description": "Disabled skill",
+                        "scope": "Workspace",
+                        "isEnabled": false
+                    ]
+                ],
+                "rules": [
+                    [
+                        "name": "AGENTS.md",
+                        "scope": "Workspace",
+                        "preview": "Simple and safe rules",
+                        "isActive": true
+                    ]
+                ],
+                "plugins": [
+                    [
+                        "id": "plugin-github",
+                        "name": "GitHub",
+                        "provider": "GitHub",
+                        "description": "PRs & Issues",
+                        "isInstalled": true,
+                        "isEnabled": true
+                    ]
+                ]
+            ]
+        } else if path.hasSuffix("/SearchWorkspaceFiles") {
+            let query = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: .whitespacesAndNewlines)
+            searchWorkspaceFilesRequests.append(["query": query, "workspaceUri": wsUri])
+            if searchWorkspaceFilesUnsupported {
+                let errData = Data("{\"code\":\"unimplemented\",\"message\":\"SearchWorkspaceFiles not implemented\"}".utf8)
+                return (404, "application/json", errData)
+            }
+            if wsUri.hasPrefix("cloud://") {
+                responseDict = ["recentFiles": [], "files": []]
+            } else {
+                let baseWs = wsUri.isEmpty ? "file:///Users/dev/sample_app_ai" : wsUri.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let allFiles: [[String: Any]] = [
+                    [
+                        "path": "internal/tag/manager.go",
+                        "displayName": "manager.go",
+                        "uri": "\(baseWs)/internal/tag/manager.go",
+                        "isDirectory": false,
+                        "isRecent": true
+                    ],
+                    [
+                        "path": "README.md",
+                        "displayName": "README.md",
+                        "uri": "\(baseWs)/README.md",
+                        "isDirectory": false,
+                        "isRecent": false
+                    ],
+                    [
+                        "path": "internal/tag/",
+                        "displayName": "tag/",
+                        "uri": "\(baseWs)/internal/tag/",
+                        "isDirectory": true,
+                        "isRecent": false
+                    ]
+                ]
+                let qLower = query.lowercased()
+                let matched = allFiles.filter { entry in
+                    guard !qLower.isEmpty else { return true }
+                    let p = (entry["path"] as? String ?? "").lowercased()
+                    let d = (entry["displayName"] as? String ?? "").lowercased()
+                    return p.contains(qLower) || d.contains(qLower)
+                }
+                responseDict = [
+                    "recentFiles": matched.filter { ($0["isRecent"] as? Bool) == true },
+                    "files": matched.filter { ($0["isRecent"] as? Bool) != true }
+                ]
+            }
         } else if path.hasSuffix("/ListAutomations") {
             automationsRefreshCount += 1
             responseDict = ["automations": []]
@@ -530,12 +636,16 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             responseDict = ["cascadeId": newId]
         } else if path.hasSuffix("/SendUserCascadeMessage") {
             let cid = (jsonBody["cascadeId"] as? String) ?? ""
+            if let rawStr = String(data: bodyData, encoding: .utf8) {
+                recordedSentMessageBodies.append(rawStr)
+            }
+            let incomingItems = (jsonBody["items"] as? [[String: Any]]) ?? []
             var promptText = (jsonBody["userResponse"] as? String) ?? ""
             if promptText.isEmpty,
-               let items = jsonBody["items"] as? [[String: Any]],
-               let firstText = items.first?["text"] as? String {
+               let firstText = incomingItems.first?["text"] as? String {
                 promptText = firstText
             }
+            let storedItems: [[String: Any]] = incomingItems.isEmpty ? [["text": promptText]] : incomingItems
             var steps = trajectoriesByCascadeId[cid] ?? []
             let baseIdx = steps.count
             steps.append([
@@ -543,7 +653,8 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "type": "CORTEX_STEP_TYPE_USER_INPUT",
                 "status": "CORTEX_STEP_STATUS_DONE",
                 "userInput": [
-                    "items": [["text": promptText]]
+                    "userResponse": promptText,
+                    "items": storedItems
                 ]
             ])
             steps.append([
@@ -2199,6 +2310,315 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitUntilElementDisappears(sortRow, timeout: 5),
             "Tapping Done must dismiss Display Options sheet back to Sidebar"
         )
+    }
+
+    /// Domain: Composer `/` Slash Commands & Skills + `@` Mention Context (Home, Chat, Cloud guard, Unsupported Host).
+    func testComposerSlashAndMentionEndToEndOnHomeAndChat() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let hostPill = app.buttons["host-switcher-pill"]
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 8))
+        let onlinePredicate = NSPredicate(format: "value == %@", "Online")
+        let onlineExpectation = XCTNSPredicateExpectation(predicate: onlinePredicate, object: hostPill)
+        XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
+
+        func clearComposerText(_ input: XCUIElement) {
+            input.tap()
+            let current = (input.value as? String) ?? ""
+            let deleteCount = min(max(current.count + 4, 24), 96)
+            let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
+            input.typeText(deleteSeq)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+
+        let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        let branchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        let sendButton = app.buttons["composer-btn-send"].firstMatch
+        let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(composerInput.waitForExistence(timeout: 6))
+        XCTAssertTrue(branchSelector.waitForExistence(timeout: 6))
+
+        // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
+        composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let branchMinYBeforeSlash = branchSelector.frame.minY
+        composerInput.typeText("/")
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertLessThanOrEqual(
+            slashPopup.frame.maxY,
+            branchSelector.frame.minY + 4,
+            "Floating / slash popup must stay above home-branch-selector"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(branchSelector.frame.minY - branchMinYBeforeSlash),
+            12,
+            "Typing '/' must not shift home-branch-selector upward"
+        )
+        XCTAssertGreaterThanOrEqual(
+            slashPopup.frame.minY,
+            hostPill.frame.maxY - 4,
+            "Floating / slash popup must stay below top nav bar"
+        )
+        XCTAssertTrue(app.buttons["composer-slash-item-plan"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["composer-slash-item-compact"].exists, "/compact must be hidden on Home new conversation")
+        XCTAssertFalse(app.buttons["composer-slash-item-new"].exists, "/new must be hidden on Home new conversation")
+        attachScreenshot(named: "07a_Live_Home_Slash_Popup")
+
+        // Dismiss button closes slash popup cleanly
+        let slashDismiss = app.buttons["composer-slash-dismiss"].firstMatch
+        XCTAssertTrue(slashDismiss.waitForExistence(timeout: 4))
+        slashDismiss.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4), "Dismiss button must close slash popup")
+
+        // Enabled custom skill `/go-testing` is visible while disabled `/hidden-skill` is excluded
+        clearComposerText(composerInput)
+        composerInput.typeText("/go-t")
+        XCTAssertTrue(app.buttons["composer-slash-item-go-testing"].waitForExistence(timeout: 4), "Live enabled custom skill /go-testing must appear in / popup")
+        clearComposerText(composerInput)
+        composerInput.typeText("/hidden")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertFalse(slashPopup.exists, "Disabled custom skill /hidden-skill must not appear in / popup")
+
+        // Path prose (`fix apps/ios/App`) must NOT trigger slash popup
+        clearComposerText(composerInput)
+        composerInput.typeText("fix apps/ios/App")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertFalse(slashPopup.exists, "Mid-sentence file paths containing '/' must not trigger slash popup")
+
+        // 2. Home immediate client slash actions: `/model` click, `/mode` + Send, `/permissions` click, `/voice` click
+        clearComposerText(composerInput)
+        composerInput.typeText("/mod")
+        let modelSlashRow = app.buttons["composer-slash-item-model"].firstMatch
+        XCTAssertTrue(modelSlashRow.waitForExistence(timeout: 4))
+        modelSlashRow.tap()
+        let modelSheet = app.descendants(matching: .any)["model-picker-sheet"].firstMatch
+        XCTAssertTrue(modelSheet.waitForExistence(timeout: 5), "Selecting /model must open Model Picker sheet")
+        app.buttons["btn-model-done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(modelSheet, timeout: 4))
+
+        // Typing `/mode` + Send must ALSO open Model Picker (never silently toggle legacy Planning/Fast)
+        clearComposerText(composerInput)
+        composerInput.typeText("/mode")
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+        XCTAssertTrue(modelSheet.waitForExistence(timeout: 5), "Submitting /mode must open Model Picker sheet")
+        app.buttons["btn-model-done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(modelSheet, timeout: 4))
+
+        // `/permissions` from popup opens Permissions sheet
+        clearComposerText(composerInput)
+        composerInput.typeText("/perm")
+        let permSlashRow = app.buttons["composer-slash-item-permissions"].firstMatch
+        XCTAssertTrue(permSlashRow.waitForExistence(timeout: 4))
+        permSlashRow.tap()
+        let permDone = app.buttons["btn-permissions-done"].firstMatch
+        XCTAssertTrue(permDone.waitForExistence(timeout: 5), "Selecting /permissions must open Permissions sheet")
+        permDone.tap()
+        XCTAssertTrue(waitForNonExistence(permDone, timeout: 4))
+
+        // `/voice` from popup opens Voice Mode sheet
+        clearComposerText(composerInput)
+        composerInput.typeText("/voi")
+        let voiceSlashRow = app.buttons["composer-slash-item-voice"].firstMatch
+        XCTAssertTrue(voiceSlashRow.waitForExistence(timeout: 4))
+        voiceSlashRow.tap()
+        let voiceSheet = app.descendants(matching: .any)["sheet_voice_mode"].firstMatch
+        XCTAssertTrue(voiceSheet.waitForExistence(timeout: 5), "Selecting /voice must open Voice Mode sheet")
+        app.buttons["btn_end_voice_mode"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(voiceSheet, timeout: 4))
+
+        // 3. Composable `/` chaining + combined `@` mention selection (Rule, File, Conversation, Plugin) + chip removal + Send
+        clearComposerText(composerInput)
+        composerInput.typeText("/plan /gr")
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["composer-slash-item-plan"].exists, "Chained slash menu must hide already-selected /plan")
+        XCTAssertFalse(app.buttons["composer-slash-item-model"].exists, "Chained slash menu must hide client actions")
+        let grillRow = app.buttons["composer-slash-item-grill-me"].firstMatch
+        XCTAssertTrue(grillRow.waitForExistence(timeout: 4))
+        grillRow.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4), "Selecting /grill-me must append trailing space and close slash popup")
+
+        // Now type `@` right after `/plan /grill-me ` -> opens floating Mention Context above Home branch bar
+        composerInput.typeText("@")
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 5), "Typing '@' after '/plan /grill-me ' must open floating mention popup")
+        XCTAssertTrue(app.buttons["mention-filter-all"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-conversations"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-plugins"].waitForExistence(timeout: 4))
+        let fileRow = app.buttons["mention-row-file:internal/tag/manager.go"].firstMatch
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Bare '@' on Local Desktop must load Recently opened file via SearchWorkspaceFiles")
+        attachScreenshot(named: "07b_Live_Home_Mention_Browse_And_Files")
+
+        // Tap Rules filter pill -> select AGENTS.md -> attaches `@rule:AGENTS.md` chip
+        app.buttons["mention-filter-rules"].firstMatch.tap()
+        let ruleRow = app.buttons["mention-row-rule:AGENTS.md"].firstMatch
+        XCTAssertTrue(ruleRow.waitForExistence(timeout: 4), "Filtering by Rules must display workspace rule AGENTS.md")
+        ruleRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4), "Selecting rule must attach @rule:AGENTS.md chip")
+
+        // Attach File via `@man`
+        composerInput.typeText("@man")
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Typing '@man' must return manager.go via SearchWorkspaceFiles")
+        fileRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@manager.go"].waitForExistence(timeout: 4), "Selecting file must attach @manager.go chip")
+
+        // Attach Conversation via `@Sam`
+        composerInput.typeText("@Sam")
+        let convRow = app.buttons["mention-row-conv:cid-sample-review"].firstMatch
+        XCTAssertTrue(convRow.waitForExistence(timeout: 4))
+        convRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
+
+        // Attach Plugin via `@Git`, then tap chip to verify removal
+        composerInput.typeText("@Git")
+        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
+        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
+        pluginRow.tap()
+        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
+        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
+        pluginChip.tap()
+        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
+
+        // Complete prompt & send -> verify server received `/plan /grill-me audit auth` + all 3 typed mention items
+        composerInput.typeText("audit auth")
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+
+        XCTAssertTrue(
+            waitForTextContaining("收到来自 iOS 真模拟器的实时指令", in: app, timeout: 15),
+            "Sending combined / + @ prompt must start cascade and render streamed reply"
+        )
+        let sentComboVerified = waitUntilCondition(timeout: 6.0) {
+            server.sentMessageBodiesSnapshot().contains { body in
+                body.contains("/plan /grill-me audit auth")
+                    && body.contains("manager.go")
+                    && body.contains("rule_mention")
+                    && body.contains("conversation_mention")
+                    && !body.contains("plugin_mention")
+            }
+        }
+        XCTAssertTrue(
+            sentComboVerified,
+            "SendUserCascadeMessage must transmit exact chained slash prompt and all remaining typed @ mention items (sent: \(server.sentMessageBodiesSnapshot()))"
+        )
+        attachScreenshot(named: "07c_Live_Chat_Sent_Slash_And_Mentions")
+
+        // 4. Active Chat `/` & `@` E2E: `/compact`, `/clear` alias, email non-trigger, attachment-only send, and `/new`
+        let chatInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
+        XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
+        chatInput.tap()
+        chatInput.typeText("/co")
+        let compactRow = app.buttons["composer-slash-item-compact"].firstMatch
+        XCTAssertTrue(compactRow.waitForExistence(timeout: 4), "Active Chat must expose /compact in floating slash popup")
+        compactRow.tap()
+        XCTAssertTrue(waitForNonExistence(slashPopup, timeout: 4))
+
+        clearComposerText(chatInput)
+        chatInput.typeText("/cl")
+        XCTAssertTrue(app.buttons["composer-slash-item-new"].waitForExistence(timeout: 4), "Active Chat /clear alias must match /new")
+
+        // Email address must NOT trigger mention popup
+        clearComposerText(chatInput)
+        chatInput.typeText("contact dev@example.com")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertFalse(mentionPopup.exists, "Email addresses must never trigger @ mention popup")
+
+        // Attachment-only send (empty text + `@README.md` chip)
+        clearComposerText(chatInput)
+        chatInput.typeText("@READ")
+        let readmeRow = app.buttons["mention-row-file:README.md"].firstMatch
+        XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
+        readmeRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@README.md"].waitForExistence(timeout: 4))
+        let countBeforeAttachOnly = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+        let attachOnlySent = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeAttachOnly else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("Inspect attached context: @README.md") && latest.contains("README.md")
+        }
+        XCTAssertTrue(attachOnlySent, "Sending with only an attached @ mention chip must dispatch fallback context prompt + file item")
+
+        // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
+        chatInput.tap()
+        chatInput.typeText("@READ")
+        XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
+        readmeRow.tap()
+        let staleReadmeChip = app.buttons["composer-chip-@README.md"].firstMatch
+        XCTAssertTrue(staleReadmeChip.waitForExistence(timeout: 4))
+        chatInput.typeText("/new")
+        let newSlashRow = app.buttons["composer-slash-item-new"].firstMatch
+        XCTAssertTrue(newSlashRow.waitForExistence(timeout: 4))
+        newSlashRow.tap()
+        XCTAssertTrue(waitForNonExistence(staleReadmeChip, timeout: 4), "/new in Chat must clear stale @ mention chips")
+
+        // 5. Cloud Session `@` & `/` Strict Guard (open `cid-arch-research` Cloud conversation via Sidebar)
+        let backToHome = app.buttons["btn-back-sessions"].firstMatch
+        XCTAssertTrue(backToHome.waitForExistence(timeout: 5), "Chat screen must render btn-back-sessions")
+        backToHome.tap()
+        let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
+        XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 6))
+        sidebarBtn.tap()
+        let cloudConvRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
+        XCTAssertTrue(cloudConvRow.waitForExistence(timeout: 6))
+        cloudConvRow.tap()
+        XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
+
+        let searchCountBeforeCloud = server.searchWorkspaceFilesCount()
+        chatInput.tap()
+        chatInput.typeText("/")
+        XCTAssertTrue(slashPopup.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["composer-slash-item-plan"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["composer-slash-item-browser"].exists, "Cloud session must hide local-only /browser command")
+
+        clearComposerText(chatInput)
+        chatInput.typeText("@")
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-conversations"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["mention-filter-plugins"].exists, "Cloud session must hide Plugins filter pill")
+        XCTAssertFalse(app.buttons["mention-row-file:internal/tag/manager.go"].exists, "Cloud session must never display host files")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountBeforeCloud,
+            "Cloud session must make zero SearchWorkspaceFiles RPC calls"
+        )
+        attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
+
+        // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
+        server.setSearchWorkspaceFilesUnsupported(true)
+        if backToHome.waitForExistence(timeout: 4) {
+            backToHome.tap()
+        }
+        XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 6))
+        sidebarBtn.tap()
+        let localConvRow = app.buttons["drawer-conv-cid-sample-review"].firstMatch
+        XCTAssertTrue(localConvRow.waitForExistence(timeout: 6))
+        localConvRow.tap()
+        XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
+
+        chatInput.tap()
+        chatInput.typeText("@")
+        let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
+        XCTAssertTrue(
+            unsupportedBanner.waitForExistence(timeout: 6),
+            "Unsupported Desktop SearchWorkspaceFiles must display explicit mention-host-unsupported-banner"
+        )
+        XCTAssertTrue(
+            app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
+            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported"
+        )
+        attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
     }
 
     private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {

@@ -6574,6 +6574,212 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testComposerSlashAndMentionEndToEndWithLiveCustomizationsAndSearchWorkspaceFiles() = runTest {
+        withContext(Dispatchers.Default) {
+            val capturedSendPayloads = mutableListOf<String>()
+            val capturedMutex = Mutex()
+            var searchHits = 0
+            var returnSearchUnimplemented = false
+
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = request.body.toByteArray().decodeToString()
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/ledger-svc","gitBranch":"main"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"cas-prev":{"summary":"Auth Refactor","stepCount":2,"status":"CASCADE_RUN_STATUS_DONE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/ledger-svc","gitBranch":"main"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllPlugins") -> respond(
+                        content = """{"code":"unimplemented","message":"not implemented"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCustomizationsCatalog") -> respond(
+                        content = """{"skills":[{"name":"go-testing","description":"Table-driven Go tests","scope":"Workspace","isEnabled":true},{"name":"disabled-skill","description":"Should stay hidden","scope":"Workspace","isEnabled":false}],"rules":[{"name":"AGENTS.md","scope":"Workspace","preview":"Simple and safe rules","isActive":true}],"plugins":[{"id":"plugin-github","name":"GitHub","provider":"GitHub","description":"PRs & Issues","isInstalled":true,"isEnabled":true}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/SearchWorkspaceFiles") -> {
+                        searchHits += 1
+                        if (returnSearchUnimplemented) {
+                            respond(
+                                content = """{"code":"unimplemented","message":"SearchWorkspaceFiles not supported"}""",
+                                status = HttpStatusCode.NotFound,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond(
+                                content = """{"recentFiles":[{"path":"middleware/ratelimit.go","displayName":"ratelimit.go","uri":"file:///Users/dev/ledger-svc/middleware/ratelimit.go","isRecent":true}],"files":[{"path":"README.md","displayName":"README.md","uri":"file:///Users/dev/ledger-svc/README.md"}]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    path.endsWith("/StartCascade") -> respond(
+                        content = """{"cascadeId":"cas-live-combo"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        capturedMutex.withLock { capturedSendPayloads.add(bodyText) }
+                        respond(
+                            content = """{"ok":true}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    path.endsWith("/GetCascadeTrajectorySteps") -> respond(
+                        content = """{"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"/plan /grill-me /go-testing Audit auth","items":[{"text":"/plan /grill-me /go-testing Audit auth"},{"item":{"file":{"absoluteUri":"file:///Users/dev/ledger-svc/middleware/ratelimit.go","label":"@ratelimit.go"}}},{"item":{"mention":{"kind":"rule_mention","targetUri":"rule://workspace/AGENTS.md","label":"@rule:AGENTS.md"}}},{"item":{"mention":{"kind":"conversation_mention","targetUri":"cas-prev","label":"@Auth Refactor"}}},{"item":{"mention":{"kind":"plugin_mention","targetUri":"plugin://plugin-github","label":"@GitHub"}}}]}}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    else -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                secretStore = InMemorySecretStore(),
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:8787",
+                csrfToken = "csrf-e2e",
+                hostName = "MacBook-Pro",
+                startSummaryStream = false,
+            )
+            coordinator.refreshCustomizations()
+
+            // 1. Slash command filtering with live custom skills (enabled shown, disabled excluded, Home vs Chat, Local vs Cloud)
+            val homeSlash = coordinator.filteredSlashCommands("/", isRemoteAgent = false, isNewConversation = true)
+            assertTrue(homeSlash.any { it.command == "/go-testing" })
+            assertFalse(homeSlash.any { it.command == "/disabled-skill" })
+            assertFalse(homeSlash.any { it.command == "/compact" })
+            assertFalse(homeSlash.any { it.command == "/new" })
+
+            val chatSlash = coordinator.filteredSlashCommands("/", isRemoteAgent = false, isNewConversation = false)
+            assertTrue(chatSlash.any { it.command == "/compact" })
+            assertTrue(chatSlash.any { it.command == "/new" })
+
+            val cloudSlash = coordinator.filteredSlashCommands("/", isRemoteAgent = true, isNewConversation = false)
+            assertFalse(cloudSlash.any { it.command == "/browser" })
+            assertTrue(cloudSlash.any { it.command == "/plan" })
+            assertTrue(cloudSlash.any { it.command == "/compact" })
+
+            // 2. `@` Mention live host search + candidate building (Local Desktop vs Cloud)
+            val hostSearch = coordinator.searchWorkspaceFilesForMention(
+                query = "",
+                workspaceUri = "file:///Users/dev/ledger-svc",
+                isCloudSession = false,
+            )
+            assertFalse(hostSearch.isHostUnsupported)
+            assertEquals(2, hostSearch.files.size)
+
+            val localCandidates = coordinator.filteredMentionCandidates(
+                query = "",
+                isCloudSession = false,
+                workspaceUri = "file:///Users/dev/ledger-svc",
+                hostSearchFiles = hostSearch.files,
+                activeCascadeId = "",
+            )
+            val fileCand = localCandidates.first { it.title == "ratelimit.go" }
+            val ruleCand = localCandidates.first { it.category == dev.antigravity.shared.model.ContextCandidateCategory.RULES && it.title == "AGENTS.md" }
+            val convCand = localCandidates.first { it.category == dev.antigravity.shared.model.ContextCandidateCategory.MENTIONS && it.title == "Auth Refactor" }
+            val pluginCand = localCandidates.first { it.category == dev.antigravity.shared.model.ContextCandidateCategory.PLUGINS && it.title == "GitHub" }
+
+            // Cloud session skips SearchWorkspaceFiles and excludes files & plugins
+            val hitsBeforeCloud = searchHits
+            val cloudSearch = coordinator.searchWorkspaceFilesForMention(
+                query = "rate",
+                workspaceUri = "cloud://demo/repo",
+                isCloudSession = true,
+            )
+            assertTrue(cloudSearch.files.isEmpty())
+            assertEquals(hitsBeforeCloud, searchHits)
+            val cloudCandidates = coordinator.filteredMentionCandidates(
+                query = "",
+                isCloudSession = true,
+                workspaceUri = "cloud://demo/repo",
+                hostSearchFiles = hostSearch.files,
+            )
+            assertTrue(cloudCandidates.none { it.category == dev.antigravity.shared.model.ContextCandidateCategory.FILES })
+            assertTrue(cloudCandidates.none { it.category == dev.antigravity.shared.model.ContextCandidateCategory.PLUGINS })
+            assertTrue(cloudCandidates.any { it.category == dev.antigravity.shared.model.ContextCandidateCategory.RULES })
+            assertTrue(cloudCandidates.any { it.category == dev.antigravity.shared.model.ContextCandidateCategory.MENTIONS })
+
+            // 3. Full send + trajectory refresh round-trip with combined `/` chain + all 4 `@` mention chip kinds
+            val chips = listOf(fileCand, ruleCand, convCand, pluginCand).map {
+                dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(it, "file:///Users/dev/ledger-svc")
+            }
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "file:///Users/dev/ledger-svc",
+                projectSlug = "ledger-svc",
+                title = "Combo test",
+            )
+            coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "/plan /grill-me /go-testing Audit auth",
+                workspaceUri = "file:///Users/dev/ledger-svc",
+                attachments = chips,
+                isOptimisticDraft = true,
+            )
+            val sentPayload = capturedMutex.withLock { capturedSendPayloads.lastOrNull().orEmpty() }
+            assertTrue("/plan /grill-me /go-testing Audit auth" in sentPayload)
+            assertTrue("ratelimit.go" in sentPayload)
+            assertTrue("rule_mention" in sentPayload)
+            assertTrue("conversation_mention" in sentPayload)
+            assertTrue("plugin_mention" in sentPayload)
+
+            // Sync trajectory steps from backend and verify ALL 4 mention kinds survive JSON decoding
+            coordinator.forceSyncSteps("cas-live-combo")
+            val syncedSteps = coordinator.chatState.value.stepsByCascadeId["cas-live-combo"].orEmpty()
+            assertTrue(syncedSteps.isNotEmpty())
+            val syncedMentions = syncedSteps.first().attachedMentions
+            assertTrue("@ratelimit.go" in syncedMentions, "Expected @ratelimit.go in $syncedMentions")
+            assertTrue("@rule:AGENTS.md" in syncedMentions, "Expected @rule:AGENTS.md in $syncedMentions")
+            assertTrue("@Auth Refactor" in syncedMentions, "Expected @Auth Refactor in $syncedMentions")
+            assertTrue("@GitHub" in syncedMentions, "Expected @GitHub in $syncedMentions")
+
+            // 4. Unsupported SearchWorkspaceFiles surfaces explicit unsupportedMessage cleanly
+            returnSearchUnimplemented = true
+            val unsupported = coordinator.searchWorkspaceFilesForMention(
+                query = "auth",
+                workspaceUri = "file:///Users/dev/ledger-svc",
+                isCloudSession = false,
+            )
+            assertTrue(unsupported.isHostUnsupported)
+            assertNotNull(unsupported.unsupportedMessage)
+
+            coordinator.close()
+        }
+    }
 }
 
 

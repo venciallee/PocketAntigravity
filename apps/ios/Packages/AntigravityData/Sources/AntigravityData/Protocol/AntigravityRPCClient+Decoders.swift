@@ -521,7 +521,8 @@ extension AntigravityRPCClient {
                 ?? nonEmptyString(itemsJoined)
             if let itemArr = uiObj["items"]?.arrayValue {
                 for item in itemArr {
-                    if let fileObj = item.objectValue?["item"]?.objectValue?["file"]?.objectValue {
+                    guard let innerItem = item.objectValue?["item"]?.objectValue else { continue }
+                    if let fileObj = innerItem["file"]?.objectValue {
                         if let fileLabel = nonEmptyString(fileObj["label"]?.stringValue) {
                             if !mentions.contains(fileLabel) { mentions.append(fileLabel) }
                         } else if let uri = nonEmptyString(fileObj["absoluteUri"]?.stringValue)
@@ -529,6 +530,21 @@ extension AntigravityRPCClient {
                             let base = (uri.replacingOccurrences(of: "file://", with: "") as NSString).lastPathComponent
                             let chip = base.hasPrefix("@") ? base : "@\(base)"
                             if !base.isEmpty && !mentions.contains(chip) { mentions.append(chip) }
+                        }
+                    }
+                    if let mentionObj = innerItem["mention"]?.objectValue {
+                        if let label = nonEmptyString(mentionObj["label"]?.stringValue)
+                            ?? nonEmptyString(mentionObj["targetUri"]?.stringValue)
+                            ?? nonEmptyString(mentionObj["target_uri"]?.stringValue) {
+                            let chip = label.hasPrefix("@") ? label : "@\(label)"
+                            if !mentions.contains(chip) { mentions.append(chip) }
+                        }
+                    }
+                    if let quoteObj = (innerItem["codeQuote"] ?? innerItem["code_quote"])?.objectValue {
+                        if let label = nonEmptyString(quoteObj["label"]?.stringValue)
+                            ?? nonEmptyString(quoteObj["uri"]?.stringValue),
+                           !mentions.contains(label) {
+                            mentions.append(label)
                         }
                     }
                 }

@@ -302,6 +302,75 @@ def run_flow(base_url: str, csrf_token: str, live_external: bool = False, read_o
         assert len(proto_bytes) > 10000
         print(f"  [PASS] 6.  Binary Protobuf `GetCascadeTrajectorySteps` (>600 steps) -> {len(proto_bytes)} bytes", flush=True)
 
+        # 6b. Composer `@` Mention File Search (`SearchWorkspaceFiles`) + Multi-Kind `@` & `/` Send Round-Trip
+        search_status, search_all = call_rpc_json(
+            base_url,
+            "SearchWorkspaceFiles",
+            {"query": "", "workspaceUri": f"file://{ROOT}", "limit": 20},
+            csrf_token=csrf_token,
+        )
+        assert search_status == 200, f"SearchWorkspaceFiles bare query failed: {search_status} {search_all}"
+        all_found = (search_all.get("recentFiles") or []) + (search_all.get("files") or [])
+        assert len(all_found) >= 1, f"Expected local workspace files from bare SearchWorkspaceFiles, got {search_all}"
+
+        search_q_status, search_q = call_rpc_json(
+            base_url,
+            "SearchWorkspaceFiles",
+            {"query": "README", "workspaceUri": f"file://{ROOT}", "limit": 10},
+            csrf_token=csrf_token,
+        )
+        assert search_q_status == 200, f"SearchWorkspaceFiles keyword query failed: {search_q_status} {search_q}"
+        q_found = (search_q.get("recentFiles") or []) + (search_q.get("files") or [])
+        assert any("readme" in str(item.get("displayName", "")).lower() for item in q_found), (
+            f"Expected README match from SearchWorkspaceFiles, got {search_q}"
+        )
+
+        cloud_search_status, cloud_search = call_rpc_json(
+            base_url,
+            "SearchWorkspaceFiles",
+            {"query": "README", "workspaceUri": "cloud://demo/repo", "limit": 10},
+            csrf_token=csrf_token,
+        )
+        assert cloud_search_status == 200
+        assert not (cloud_search.get("recentFiles") or []) and not (cloud_search.get("files") or []), (
+            f"Cloud workspace URI must never expose host files: {cloud_search}"
+        )
+
+        combo_payload = {
+            "cascadeId": cascade_id,
+            "userResponse": "/plan /grill-me Review auth with typed @ mentions",
+            "items": [
+                {"text": "/plan /grill-me Review auth with typed @ mentions"},
+                {"item": {"file": {"absoluteUri": f"file://{ROOT}/README.md", "label": "@README.md"}}},
+                {"item": {"mention": {"kind": "rule_mention", "targetUri": "rule://workspace/AGENTS.md", "label": "@rule:AGENTS.md"}}},
+                {"item": {"mention": {"kind": "conversation_mention", "targetUri": "cas-live-welcome", "label": "@Live Welcome"}}},
+                {"item": {"mention": {"kind": "plugin_mention", "targetUri": "plugin://github", "label": "@GitHub"}}},
+            ],
+        }
+        combo_status, combo_res = call_rpc_json(base_url, "SendUserCascadeMessage", combo_payload, csrf_token=csrf_token)
+        assert combo_status == 200, f"Combo @ + / SendUserCascadeMessage failed: {combo_status} {combo_res}"
+        _, combo_steps_res = call_rpc_json(
+            base_url,
+            "GetCascadeTrajectorySteps",
+            {"cascadeId": cascade_id, "startIndex": 0, "endIndex": 50},
+            csrf_token=csrf_token,
+        )
+        combo_user_steps = [
+            s for s in combo_steps_res.get("steps", [])
+            if s.get("type") == "CORTEX_STEP_TYPE_USER_INPUT"
+            and "/plan /grill-me" in str((s.get("userInput") or {}).get("userResponse", ""))
+        ]
+        assert combo_user_steps, f"Expected combo slash+mention user step in {combo_steps_res}"
+        recorded_mentions = combo_user_steps[-1].get("attachedMentions") or []
+        for expected_chip in ("@README.md", "@rule:AGENTS.md", "@Live Welcome", "@GitHub"):
+            assert expected_chip in recorded_mentions, (
+                f"Expected {expected_chip} in attachedMentions, got {recorded_mentions}"
+            )
+        print(
+            f"  [PASS] 6b. Composer `@` & `/` E2E (`SearchWorkspaceFiles` + file/rule/conv/plugin mentions + `/plan /grill-me` round-trip)",
+            flush=True,
+        )
+
     print("\nALL LIVE CONNECT-RPC FLOW CHECKS PASSED.", flush=True)
 
 

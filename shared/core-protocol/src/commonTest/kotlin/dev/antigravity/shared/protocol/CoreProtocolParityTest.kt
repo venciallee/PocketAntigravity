@@ -15,6 +15,12 @@ import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.StaticPowerStateProvider
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okio.ByteString.Companion.encodeUtf8
@@ -749,5 +755,227 @@ class CoreProtocolParityTest {
         assertNotNull(decodedEmptyMcp)
         assertNull(decodedEmptyMcp.mcpToolCall)
         assertFalse(decodedEmptyMcp.hasRenderableChatContent)
+    }
+
+    @Test
+    fun testComposerMentionJsonAndProtobufRoundTripAndSearchWorkspaceFilesCompat() = runTest {
+        // 1. JSON step decoder extracts file, folder, rule/conversation/plugin mention, and codeQuote chips
+        val stepJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepIndex", kotlinx.serialization.json.JsonPrimitive(0))
+            put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_USER_INPUT"))
+            put("status", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_STATUS_DONE"))
+            put("userInput", kotlinx.serialization.json.buildJsonObject {
+                put("userResponse", kotlinx.serialization.json.JsonPrimitive("/plan /grill-me Audit auth"))
+                put("items", kotlinx.serialization.json.buildJsonArray {
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("text", kotlinx.serialization.json.JsonPrimitive("/plan /grill-me Audit auth"))
+                    })
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("item", kotlinx.serialization.json.buildJsonObject {
+                            put("file", kotlinx.serialization.json.buildJsonObject {
+                                put("absoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/app/README.md"))
+                                put("label", kotlinx.serialization.json.JsonPrimitive("@README.md"))
+                            })
+                        })
+                    })
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("item", kotlinx.serialization.json.buildJsonObject {
+                            put("mention", kotlinx.serialization.json.buildJsonObject {
+                                put("kind", kotlinx.serialization.json.JsonPrimitive("rule_mention"))
+                                put("targetUri", kotlinx.serialization.json.JsonPrimitive("rule://workspace/AGENTS.md"))
+                                put("label", kotlinx.serialization.json.JsonPrimitive("@rule:AGENTS.md"))
+                            })
+                        })
+                    })
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("item", kotlinx.serialization.json.buildJsonObject {
+                            put("mention", kotlinx.serialization.json.buildJsonObject {
+                                put("kind", kotlinx.serialization.json.JsonPrimitive("conversation_mention"))
+                                put("targetUri", kotlinx.serialization.json.JsonPrimitive("cas-prev-1"))
+                                put("label", kotlinx.serialization.json.JsonPrimitive("@Auth Refactor"))
+                            })
+                        })
+                    })
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("item", kotlinx.serialization.json.buildJsonObject {
+                            put("mention", kotlinx.serialization.json.buildJsonObject {
+                                put("kind", kotlinx.serialization.json.JsonPrimitive("plugin_mention"))
+                                put("targetUri", kotlinx.serialization.json.JsonPrimitive("plugin://github"))
+                                put("label", kotlinx.serialization.json.JsonPrimitive("@GitHub"))
+                            })
+                        })
+                    })
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("item", kotlinx.serialization.json.buildJsonObject {
+                            put("codeQuote", kotlinx.serialization.json.buildJsonObject {
+                                put("uri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/app/auth.go#L12"))
+                                put("label", kotlinx.serialization.json.JsonPrimitive("auth.go:12"))
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val decodedJson = JsonStepAndSummaryDecoder.decodeJsonStep(stepJson, "cas-mention-rt", 0)
+        assertNotNull(decodedJson)
+        assertEquals("/plan /grill-me Audit auth", decodedJson.userInput)
+        assertTrue("@README.md" in decodedJson.attachedMentions)
+        assertTrue("@rule:AGENTS.md" in decodedJson.attachedMentions)
+        assertTrue("@Auth Refactor" in decodedJson.attachedMentions)
+        assertTrue("@GitHub" in decodedJson.attachedMentions)
+        assertTrue("auth.go:12" in decodedJson.attachedMentions)
+
+        // 2. DirectOnePlatformCodec encodes file, folder, conversation, and typed rule/plugin mentions,
+        //    and ProtobufStepCodec decodes file (field 5), folder (field 2), diff quote (field 10), and conversation (field 23).
+        val chips = listOf(
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "m-file",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION,
+                label = "@README.md",
+                targetUri = "file:///Users/dev/app/README.md",
+            ),
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "m-dir",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER,
+                label = "@src/",
+                targetUri = "file:///Users/dev/app/src/",
+            ),
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "m-conv",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.CONVERSATION_MENTION,
+                label = "@Auth Refactor",
+                targetUri = "cas-prev-1",
+            ),
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "m-rule",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.RULE_MENTION,
+                label = "@rule:AGENTS.md",
+                targetUri = "rule://workspace/AGENTS.md",
+            ),
+            dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "m-quote",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.DIFF_QUOTE,
+                label = "auth.go:12",
+                targetUri = "auth.go:12",
+            ),
+        )
+        val cloudReqBytes = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+            cascadeId = "cas-cloud-1",
+            messageText = "/plan Review cloud context",
+            attachments = chips,
+        )
+        val cloudReqText = cloudReqBytes.decodeToString()
+        assertTrue("[Attached rule: @rule:AGENTS.md]" in cloudReqText)
+        assertFalse("rule://workspace/AGENTS.md" in cloudReqText, "Rule mention must not be encoded as a file URI on Cloud")
+
+        fun protoBytes(fieldNum: Int, payload: ByteArray): ByteArray {
+            val tag = (fieldNum shl 3) or 2
+            val lenBytes = mutableListOf<Byte>()
+            var n = payload.size
+            while (n >= 0x80) {
+                lenBytes.add(((n and 0x7F) or 0x80).toByte())
+                n = n ushr 7
+            }
+            lenBytes.add(n.toByte())
+            return byteArrayOf(tag.toByte()) + lenBytes.toByteArray() + payload
+        }
+        fun protoTagVarint(fieldNum: Int, v: Int): ByteArray =
+            byteArrayOf(((fieldNum shl 3) or 0).toByte(), v.toByte())
+        fun protoField(fieldNum: Int, payload: ByteArray): ByteArray {
+            val header = mutableListOf<Byte>()
+            var tag = (fieldNum shl 3) or 2
+            while (tag >= 0x80) {
+                header.add(((tag and 0x7F) or 0x80).toByte())
+                tag = tag ushr 7
+            }
+            header.add(tag.toByte())
+            var n = payload.size
+            while (n >= 0x80) {
+                header.add(((n and 0x7F) or 0x80).toByte())
+                n = n ushr 7
+            }
+            header.add(n.toByte())
+            return header.toByteArray() + payload
+        }
+        val fileScopeItem = protoField(2, protoField(1, protoField(5, "file:///Users/dev/app/README.md".encodeToByteArray())))
+        val dirScopeItem = protoField(2, protoField(2, protoField(5, "file:///Users/dev/app/src/".encodeToByteArray())))
+        val quoteScopeItem = protoField(2, protoField(10, protoField(1, "auth.go:12".encodeToByteArray())))
+        val convScopeItem = protoField(
+            2,
+            protoField(
+                23,
+                protoField(1, "cas-prev-1".encodeToByteArray()) + protoField(2, "@Auth Refactor".encodeToByteArray()),
+            ),
+        )
+        val userInputMsg = protoField(2, "/plan Review cloud context".encodeToByteArray()) +
+            protoField(3, fileScopeItem) +
+            protoField(3, dirScopeItem) +
+            protoField(3, quoteScopeItem) +
+            protoField(3, convScopeItem)
+        val stepMsg = protoTagVarint(1, 14) + protoTagVarint(4, 3) + protoField(19, userInputMsg)
+        val stepsResp = protoBytes(1, stepMsg)
+        val decodedProtoSteps = ProtobufStepCodec.decodeStepsResponse(stepsResp, cascadeId = "cas-cloud-1")
+        assertEquals(1, decodedProtoSteps.size)
+        val protoMentions = decodedProtoSteps.first().attachedMentions
+        assertTrue("@README.md" in protoMentions, "Expected @README.md in $protoMentions")
+        assertTrue("@src/" in protoMentions, "Expected @src/ in $protoMentions")
+        assertTrue("auth.go:12" in protoMentions, "Expected auth.go:12 in $protoMentions")
+        assertTrue("@Auth Refactor" in protoMentions, "Expected @Auth Refactor in $protoMentions")
+
+        // 3. AntigravityKmpRpcClient.searchWorkspaceFiles: live success + Cloud skip + 404/UNIMPLEMENTED negative cache
+        var searchHitCount = 0
+        var returnUnimplemented = false
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/SearchWorkspaceFiles")) {
+                searchHitCount += 1
+                if (returnUnimplemented) {
+                    return@MockEngine respond(
+                        content = """{"code":"unimplemented","message":"Method SearchWorkspaceFiles is not implemented"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                return@MockEngine respond(
+                    content = """{"recentFiles":[{"path":"README.md","displayName":"README.md","uri":"file:///Users/dev/app/README.md","isRecent":true}],"files":[{"path":"src/","displayName":"src/","uri":"file:///Users/dev/app/src/","isDirectory":true}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            respond("{}", HttpStatusCode.OK)
+        }
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "host-mention-e2e",
+            hostname = "Dev-Mac",
+            endpointUrl = "http://127.0.0.1:8787",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "csrf-test",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+        // Cloud workspace short-circuits with 0 RPC calls
+        val cloudRes = client.searchWorkspaceFiles(query = "read", workspaceUri = "cloud://demo/repo")
+        assertTrue(cloudRes.files.isEmpty())
+        assertEquals(0, searchHitCount)
+
+        // Local workspace fetches recentFiles + folders
+        val localRes = client.searchWorkspaceFiles(query = "", workspaceUri = "file:///Users/dev/app")
+        assertFalse(localRes.isHostUnsupported)
+        assertEquals(2, localRes.files.size)
+        assertTrue(localRes.files.any { it.displayName == "README.md" && it.isRecent })
+        assertTrue(localRes.files.any { it.displayName == "src/" && it.isDirectory })
+        assertEquals(1, searchHitCount)
+
+        // Legacy host returning 404/UNIMPLEMENTED returns explicit unsupported banner & negative-caches subsequent calls
+        returnUnimplemented = true
+        val unsupportedFirst = client.searchWorkspaceFiles(query = "auth", workspaceUri = "file:///Users/dev/app")
+        assertTrue(unsupportedFirst.isHostUnsupported)
+        assertNotNull(unsupportedFirst.unsupportedMessage)
+        val callsAfterUnsupported = searchHitCount
+        val unsupportedCached = client.searchWorkspaceFiles(query = "auth2", workspaceUri = "file:///Users/dev/app")
+        assertTrue(unsupportedCached.isHostUnsupported)
+        assertEquals(callsAfterUnsupported, searchHitCount, "Negative-cached SearchWorkspaceFiles must not re-hit unsupported host")
+        client.close()
     }
 }

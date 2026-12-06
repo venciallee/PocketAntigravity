@@ -971,6 +971,7 @@ public struct CascadeChatViewController: View {
         }
         .background(AntigravityTheme.canvasObsidian)
         .onChange(of: chatDraftText) { _, _ in
+            store.isSlashPopupDismissedManually = false
             isChatMentionPopupDismissed = false
         }
         .onChange(of: store.composerDraftText) { _, newValue in

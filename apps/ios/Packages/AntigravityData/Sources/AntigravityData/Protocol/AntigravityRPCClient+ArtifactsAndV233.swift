@@ -1491,4 +1491,146 @@ extension AntigravityRPCClient {
         }
     }
 
+    /// Searches files in the active Desktop workspace via `SearchWorkspaceFiles`.
+    /// Mirrors `AntigravityKmpRpcClient.searchWorkspaceFiles` 1:1 with capability negative caching.
+    public func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String? = nil,
+        limit: Int = 20,
+        instanceUuidOverride: String? = nil
+    ) async -> WorkspaceFileSearchResult {
+        let cleanedWorkspace = workspaceUri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanedWorkspace.hasPrefix("cloud://") {
+            return .empty
+        }
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        let currentProfile = capabilityProfile(forHostKey: hostKey)
+        if currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
+            return WorkspaceFileSearchResult(
+                files: [],
+                isHostUnsupported: true,
+                unsupportedMessage: currentProfile.userFacingUnsupportedMessage(for: .workspaceFileSearch)
+            )
+        }
+        var reqBody: [String: JSONValue] = [
+            "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "limit": .int(max(1, min(limit, 50)))
+        ]
+        if !cleanedWorkspace.isEmpty {
+            reqBody["workspaceUri"] = .string(cleanedWorkspace)
+        }
+        do {
+            let res = try await callUnaryJSON(
+                method: "SearchWorkspaceFiles",
+                body: reqBody,
+                instanceUuidOverride: instanceUuidOverride,
+                allowCrossHostFailover: false,
+                timeoutInterval: 4.0
+            )
+            let items = Self.parseSearchWorkspaceFilesResponse(res, workspaceUri: cleanedWorkspace)
+            return WorkspaceFileSearchResult(files: items)
+        } catch {
+            if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+                let updatedProfile = capabilityProfile(forHostKey: hostKey)
+                return WorkspaceFileSearchResult(
+                    files: [],
+                    isHostUnsupported: true,
+                    unsupportedMessage: updatedProfile.userFacingUnsupportedMessage(for: .workspaceFileSearch)
+                )
+            }
+            return WorkspaceFileSearchResult(
+                files: [],
+                isHostUnsupported: false,
+                unsupportedMessage: nil,
+                errorMessage: error.localizedDescription
+            )
+        }
+    }
+
+    public static func parseSearchWorkspaceFilesResponse(
+        _ resp: [String: JSONValue],
+        workspaceUri: String = ""
+    ) -> [WorkspaceFileSearchItem] {
+        var out: [WorkspaceFileSearchItem] = []
+        var seen = Set<String>()
+
+        func resolveUri(for rawPath: String) -> String {
+            if rawPath.hasPrefix("file://") || rawPath.hasPrefix("cloud://") || rawPath.hasPrefix("antigravity://") {
+                return rawPath
+            }
+            if rawPath.hasPrefix("/") {
+                return "file://\(rawPath)"
+            }
+            if !workspaceUri.isEmpty && !workspaceUri.hasPrefix("cloud://") {
+                let base = workspaceUri
+                    .replacingOccurrences(of: "file://", with: "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return "file:///\(base)/\(rawPath)"
+            }
+            return "antigravity://file/\(rawPath)"
+        }
+
+        func appendEntry(_ el: JSONValue, forceRecent: Bool) {
+            if let rawStr = el.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStr.isEmpty {
+                guard seen.insert(rawStr.lowercased()).inserted else { return }
+                let isDir = rawStr.hasSuffix("/")
+                let trimmed = rawStr.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let base = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+                let displayName = isDir ? "\(base)/" : base
+                out.append(
+                    WorkspaceFileSearchItem(
+                        path: rawStr,
+                        displayName: displayName.isEmpty ? rawStr : displayName,
+                        uri: resolveUri(for: rawStr),
+                        isDirectory: isDir,
+                        isRecent: forceRecent
+                    )
+                )
+                return
+            }
+            guard let obj = el.objectValue else { return }
+            guard let rawPath = nonEmptyString(obj["path"]?.stringValue)
+                ?? nonEmptyString(obj["relativePath"]?.stringValue)
+                ?? nonEmptyString(obj["filePath"]?.stringValue)
+                ?? nonEmptyString(obj["uri"]?.stringValue) else { return }
+            guard seen.insert(rawPath.lowercased()).inserted else { return }
+            let isDir = obj["isDirectory"]?.boolValue ?? obj["isDir"]?.boolValue ?? rawPath.hasSuffix("/")
+            let isRecent = forceRecent || (obj["isRecent"]?.boolValue == true) || (obj["recentlyOpened"]?.boolValue == true)
+            let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let fallbackBase = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+            let fallbackName = isDir ? "\(fallbackBase)/" : fallbackBase
+            let displayName = nonEmptyString(obj["displayName"]?.stringValue)
+                ?? nonEmptyString(obj["name"]?.stringValue)
+                ?? (fallbackName.isEmpty ? rawPath : fallbackName)
+            let uri = nonEmptyString(obj["uri"]?.stringValue)
+                ?? nonEmptyString(obj["absoluteUri"]?.stringValue)
+                ?? resolveUri(for: rawPath)
+            out.append(
+                WorkspaceFileSearchItem(
+                    path: rawPath,
+                    displayName: displayName,
+                    uri: uri,
+                    isDirectory: isDir,
+                    isRecent: isRecent
+                )
+            )
+        }
+
+        if let recentArr = resp["recentFiles"]?.arrayValue
+            ?? resp["recentlyOpened"]?.arrayValue
+            ?? resp["recent"]?.arrayValue {
+            for el in recentArr {
+                appendEntry(el, forceRecent: true)
+            }
+        }
+        if let filesArr = resp["files"]?.arrayValue
+            ?? resp["items"]?.arrayValue
+            ?? resp["matches"]?.arrayValue {
+            for el in filesArr {
+                appendEntry(el, forceRecent: false)
+            }
+        }
+        return out
+    }
+
 }

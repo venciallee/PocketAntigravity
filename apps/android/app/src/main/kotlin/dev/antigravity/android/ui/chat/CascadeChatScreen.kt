@@ -430,6 +430,31 @@ fun CascadeChatScreen(
         val hasWorkflow = !chatState.composerWorkflowCommand.isNullOrBlank()
         if (text.isEmpty() && attachments.isEmpty() && !hasWorkflow) return
 
+        if (!hasWorkflow) {
+            when (text.lowercase()) {
+                "/btw" -> {
+                    if (ENABLE_SIDE_QUESTION_BTW) {
+                        coordinator.chatStore.setDraftInputText("")
+                        onOpenSideQuestion()
+                    } else {
+                        coordinator.chatStore.setDraftInputText("")
+                    }
+                    return
+                }
+                "/swarm" -> {
+                    coordinator.chatStore.setDraftInputText("")
+                    onOpenSwarmBoard()
+                    return
+                }
+                else -> {
+                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                        return
+                    }
+                }
+            }
+        }
+
         if (activePendingDraft != null) {
             val materialized = coordinator.materializePendingDraftForSend(
                 rawText = chatState.draftInputText,
@@ -465,31 +490,6 @@ fun CascadeChatScreen(
             }
             userSendScrollNonce += 1
             return
-        }
-
-        if (!hasWorkflow) {
-            when (text.lowercase()) {
-                "/btw" -> {
-                    if (ENABLE_SIDE_QUESTION_BTW) {
-                        coordinator.chatStore.setDraftInputText("")
-                        onOpenSideQuestion()
-                    } else {
-                        coordinator.chatStore.setDraftInputText("")
-                    }
-                    return
-                }
-                "/swarm" -> {
-                    coordinator.chatStore.setDraftInputText("")
-                    onOpenSwarmBoard()
-                    return
-                }
-                else -> {
-                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
-                        return
-                    }
-                }
-            }
         }
 
         val isDraft = activeCascadeId.startsWith("cascade-new-")
@@ -2141,6 +2141,11 @@ fun CascadeChatScreen(
                 }
             }
 
+            val effectiveMentionWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: activePendingDraft?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: ""
+            val effectiveMentionOriginUuid = activeSummary?.originInstanceUuid
+                ?: activePendingDraft?.originInstanceUuid
             val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
                 if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
                     null
@@ -2148,7 +2153,7 @@ fun CascadeChatScreen(
                     dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
                 }
             }
-            LaunchedEffect(chatMentionContext?.query, activeSummary?.workspaceUri, resolvedIsCloud, activeSummary?.originInstanceUuid) {
+            LaunchedEffect(chatMentionContext?.query, effectiveMentionWorkspaceUri, resolvedIsCloud, effectiveMentionOriginUuid) {
                 val ctx = chatMentionContext
                 if (ctx == null || resolvedIsCloud) {
                     isSearchingMentionHostFiles = false
@@ -2165,9 +2170,9 @@ fun CascadeChatScreen(
                 mentionHostSearchResult = try {
                     coordinator.searchWorkspaceFilesForMention(
                         query = ctx.query,
-                        workspaceUri = activeSummary?.workspaceUri,
+                        workspaceUri = effectiveMentionWorkspaceUri.takeIf { it.isNotBlank() },
                         isCloudSession = resolvedIsCloud,
-                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        instanceUuidOverride = effectiveMentionOriginUuid,
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -2179,7 +2184,7 @@ fun CascadeChatScreen(
             val chatMentionCandidates = remember(
                 chatMentionContext,
                 resolvedIsCloud,
-                activeSummary?.workspaceUri,
+                effectiveMentionWorkspaceUri,
                 mentionHostSearchResult,
                 mentionBrowseFilter,
                 syncState.summaries,
@@ -2191,7 +2196,7 @@ fun CascadeChatScreen(
                 coordinator.filteredMentionCandidates(
                     query = ctx.query,
                     isCloudSession = resolvedIsCloud,
-                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    workspaceUri = effectiveMentionWorkspaceUri,
                     hostSearchFiles = mentionHostSearchResult.files,
                     activeCascadeId = activeCascadeId,
                     browseFilter = if (ctx.query.isEmpty()) mentionBrowseFilter else null,
@@ -2224,7 +2229,7 @@ fun CascadeChatScreen(
                     onSelectCandidate = { candidate ->
                         val chip = dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
                             candidate = candidate,
-                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            workspaceUri = effectiveMentionWorkspaceUri,
                         )
                         coordinator.workspaceStore.addComposerChip(chip)
                         val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)

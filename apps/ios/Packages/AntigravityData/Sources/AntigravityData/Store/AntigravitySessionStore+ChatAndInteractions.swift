@@ -56,6 +56,7 @@ extension AntigravitySessionStore {
             startVoiceMode()
             return true
         case "/new":
+            composerAttachments.removeAll()
             let targetProj = selectedProjectId.isEmpty
                 ? (projects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })?.id
                     ?? AntigravityCloudDetector.noProjectDisplayName)
@@ -115,14 +116,6 @@ extension AntigravitySessionStore {
         }()
 
         if workflowPrefix.isEmpty {
-            let lowerTrim = trimmed.lowercased()
-            if lowerTrim == "/mode" {
-                composerDraftText = ""
-                if !selectedModelConfig.isOrchestrator {
-                    selectedModelConfig.mode = (selectedModelConfig.mode == .planning) ? .fast : .planning
-                }
-                return
-            }
             if let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
                 composerDraftText = ""
                 _ = executeImmediateSlashClientAction(clientCmd)
