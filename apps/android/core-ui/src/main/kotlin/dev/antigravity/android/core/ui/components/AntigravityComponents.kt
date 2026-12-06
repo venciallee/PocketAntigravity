@@ -1982,17 +1982,17 @@ fun AntigravityFloatingLoadingPill(
 }
 
 /**
- * Minimal borderless shimmering `Working` indicator aligned with Antigravity Remote Control.
+ * Minimal borderless shimmering `Working…` indicator aligned with Antigravity Remote Control.
  */
 @Composable
 fun AntigravityWorkingIndicator(
-    text: String = "Working",
+    text: String = "Working…",
     modifier: Modifier = Modifier,
     animated: Boolean = true,
 ) {
     val colors = LocalAntigravityColors.current
-    val baseColor = if (colors.isDark) Color(0xFF858996) else Color(0xFF727887)
-    val highlightColor = if (colors.isDark) Color(0xFFE0E4F0) else Color(0xFF242836)
+    val baseColor = if (colors.isDark) Color(0xFF7E8392) else Color(0xFF7A808F)
+    val highlightColor = if (colors.isDark) Color(0xFFF2F4FA) else Color(0xFF141824)
 
     if (animated) {
         val infiniteTransition = rememberInfiniteTransition(label = "workingShimmer")
@@ -2000,7 +2000,7 @@ fun AntigravityWorkingIndicator(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "workingShimmerProgress",
