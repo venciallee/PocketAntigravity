@@ -104,7 +104,9 @@ import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface AppRoute {
     data object NewConversationHome : AppRoute
@@ -332,6 +334,7 @@ fun AntigravityAppRoot(
             currentRoute == AppRoute.Pairing &&
             (connectionState.isConnected || connectionState.hasPairedBackend || syncState.summaries.isNotEmpty())
         ) {
+            showRemoteLinkDialog = false
             currentRoute = AppRoute.NewConversationHome
         }
     }
@@ -1434,7 +1437,13 @@ fun AntigravityAppRoot(
                                     }
                                 }
                             },
-                            onCancel = { currentRoute = AppRoute.Pairing },
+                            onCancel = {
+                                if (isPairedOrVerifyMode) {
+                                    navigateTo(AppRoute.NewConversationHome)
+                                } else {
+                                    currentRoute = AppRoute.Pairing
+                                }
+                            },
                         )
                     }
                 }
@@ -1603,21 +1612,24 @@ fun AntigravityAppRoot(
                             val trimmed = rawLink.trim()
                             val relayTarget = RemoteHostInstance.parseRemoteControlTarget(trimmed)
                             if (relayTarget != null) {
-                                val existingCookie = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(
-                                    relayTarget.relayOrigin.removePrefix("https://").removePrefix("http://"),
-                                )
-                                if (existingCookie.isNullOrBlank()) {
-                                    navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
-                                } else {
-                                    coordinator.beginOptimisticConnectingSession(
-                                        hostName = relayTarget.instanceId,
-                                        channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
-                                        endpointUrlString = relayTarget.canonicalRelayUrlString,
-                                        instanceId = relayTarget.instanceId,
-                                    )
-                                    userExplicitlyOpenedPairing = false
-                                    navigateTo(AppRoute.NewConversationHome)
-                                    scope.launch {
+                                val relayHost = relayTarget.relayOrigin
+                                    .removePrefix("https://")
+                                    .removePrefix("http://")
+                                scope.launch {
+                                    val existingCookie = withContext(Dispatchers.IO) {
+                                        CloudRelayCookieBridge.extractSessionCookieHeaderForHost(relayHost)
+                                    }
+                                    if (existingCookie.isNullOrBlank()) {
+                                        navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
+                                    } else {
+                                        coordinator.beginOptimisticConnectingSession(
+                                            hostName = relayTarget.instanceId,
+                                            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                            endpointUrlString = relayTarget.canonicalRelayUrlString,
+                                            instanceId = relayTarget.instanceId,
+                                        )
+                                        userExplicitlyOpenedPairing = false
+                                        navigateTo(AppRoute.NewConversationHome)
                                         val result = runCatching {
                                             coordinator.connectCloudRelay(
                                                 relayUrlString = relayTarget.canonicalRelayUrlString,
