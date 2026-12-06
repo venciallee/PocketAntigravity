@@ -2337,6 +2337,8 @@ private final class ChatDraftUIState {
     var draftText: String
     var composerHeight: CGFloat = 116
     var isMentionPopupDismissed: Bool = false
+    /// Set by the composer "Actions" button when the draft cannot take a `/` trigger.
+    var isSlashPopupForced: Bool = false
 
     init(draftText: String) {
         self.draftText = draftText
@@ -2362,7 +2364,25 @@ private struct CascadeComposerDockSection<Header: View>: View {
                 externalDraftText: $draftState.draftText,
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
-                isSendBlocked: isSendBlocked
+                isSendBlocked: isSendBlocked,
+                onRequestOpenMentions: { token in
+                    draftState.isSlashPopupForced = false
+                    let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: draftState.draftText, token: token)
+                    draftState.draftText = updated
+                    store.composerDraftText = updated
+                    draftState.isMentionPopupDismissed = false
+                },
+                onRequestOpenActions: {
+                    draftState.isMentionPopupDismissed = true
+                    store.isSlashPopupDismissedManually = false
+                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: draftState.draftText) {
+                        draftState.draftText = prepared
+                        store.composerDraftText = prepared
+                        draftState.isSlashPopupForced = false
+                    } else {
+                        draftState.isSlashPopupForced = true
+                    }
+                }
             )
             .padding(.horizontal, 12)
             .padding(.top, 4)
@@ -2380,6 +2400,7 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
             store.isSlashPopupDismissedManually = false
             draftState.isMentionPopupDismissed = false
+            draftState.isSlashPopupForced = false
         }
         .onChange(of: store.composerDraftText) { _, newValue in
             if draftState.draftText != newValue {
@@ -2401,6 +2422,13 @@ private struct CascadeAutocompleteOverlay: View {
 
     private var activeChatSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if draftState.isSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isActiveSessionCloud,
+                isNewConversation: isNewConversation
+            )
+        }
         return store.filteredSlashCommands(
             for: draftState.draftText,
             isRemoteOverride: isActiveSessionCloud,
@@ -2409,6 +2437,7 @@ private struct CascadeAutocompleteOverlay: View {
     }
 
     private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
+        draftState.isSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             draftState.draftText = ""
             store.composerDraftText = ""
@@ -2459,6 +2488,7 @@ private struct CascadeAutocompleteOverlay: View {
                     },
                     onDismiss: {
                         store.isSlashPopupDismissedManually = true
+                        draftState.isSlashPopupForced = false
                     }
                 )
                 .padding(.horizontal, 14)
@@ -2475,6 +2505,19 @@ private struct CascadeAutocompleteOverlay: View {
                     maxHeight: popupMaxHeight,
                     onSelectCandidate: { candidate in
                         handleChatMentionSelection(candidate)
+                    },
+                    onSelectGoogleDrive: {
+                        if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                            let base = MentionAutocompleteEngine.applySelection(toDraft: draftState.draftText)
+                            let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                            draftState.draftText = updated
+                            store.composerDraftText = updated
+                            draftState.isMentionPopupDismissed = false
+                        } else {
+                            draftState.isMentionPopupDismissed = true
+                            dismissChatKeyboard()
+                            store.openGlobalCustomizations()
+                        }
                     },
                     onDismiss: {
                         draftState.isMentionPopupDismissed = true
