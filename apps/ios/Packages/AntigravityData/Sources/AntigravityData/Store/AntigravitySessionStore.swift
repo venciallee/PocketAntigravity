@@ -501,6 +501,12 @@ public final class AntigravitySessionStore {
         )
     }
 
+    public var homeHeroSubtitleText: String {
+        UserGreetingFormatter.homeHeroSubtitle(
+            language: appearancePreferences.language
+        )
+    }
+
     public var homeAddContextBackdropGreetingText: String {
         UserGreetingFormatter.addContextBackdropGreeting(
             displayName: homeGreetingDisplayName,

@@ -360,16 +360,22 @@ class ExtendedDomainStoresTest {
 
         // 3. Bilingual hero & backdrop greetings
         assertEquals(
-            "欢迎回来，Vencial。\n有什么可以帮你？",
+            "欢迎回来，Vencial。",
             dev.antigravity.shared.model.UserGreetingFormatter.homeHeroGreeting(
                 "Vencial Lee",
                 dev.antigravity.shared.model.AppLanguage.ZH_HANS,
             ),
         )
         assertEquals(
-            "欢迎回来。\n有什么可以帮你？",
+            "欢迎回来。",
             dev.antigravity.shared.model.UserGreetingFormatter.homeHeroGreeting(
                 null,
+                dev.antigravity.shared.model.AppLanguage.ZH_HANS,
+            ),
+        )
+        assertEquals(
+            "你的个人开发智能体",
+            dev.antigravity.shared.model.UserGreetingFormatter.homeHeroSubtitle(
                 dev.antigravity.shared.model.AppLanguage.ZH_HANS,
             ),
         )
