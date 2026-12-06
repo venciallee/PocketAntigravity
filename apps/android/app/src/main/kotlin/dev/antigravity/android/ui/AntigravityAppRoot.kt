@@ -102,7 +102,10 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+private class DrawerAnimationJobHolder(var job: Job? = null)
 
 private sealed interface AppRoute {
     data object NewConversationHome : AppRoute
@@ -236,6 +239,9 @@ fun AntigravityAppRoot(
     var isDrawerOpen by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(startsWithSidebarOpen) }
     val drawerProgress = remember(initialVerifyScene, initialShowcaseScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
     var dragDrawerProgress by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Float?>(null) }
+    val drawerAnimJobHolder = remember(initialVerifyScene, initialShowcaseScene) {
+        DrawerAnimationJobHolder()
+    }
     var showRemoteLinkDialog by remember { mutableStateOf(false) }
     var userExplicitlyOpenedPairing by remember { mutableStateOf(false) }
     var hasAutoOpenedCloudReauth by remember { mutableStateOf(false) }
@@ -277,7 +283,8 @@ fun AntigravityAppRoot(
         if (!coordinator.isVerificationMode) {
             coordinator.scheduleConversationPreload()
         }
-        scope.launch {
+        drawerAnimJobHolder.job?.cancel()
+        drawerAnimJobHolder.job = scope.launch {
             if (immediate) {
                 drawerProgress.snapTo(1f)
             } else {
@@ -299,7 +306,8 @@ fun AntigravityAppRoot(
         dismissKeyboard()
         isDrawerOpen = false
         dragDrawerProgress = null
-        scope.launch {
+        drawerAnimJobHolder.job?.cancel()
+        drawerAnimJobHolder.job = scope.launch {
             if (immediate) {
                 drawerProgress.snapTo(0f)
             } else {
@@ -806,22 +814,29 @@ fun AntigravityAppRoot(
                                         break
                                     }
                                     locked = true
-                                    startDragX = down.position.x
+                                    drawerAnimJobHolder.job?.cancel()
+                                    drawerAnimJobHolder.job = null
+                                    // Anchor at lock position so crossing touchSlop never jumps the drawer.
+                                    startDragX = change.position.x
                                     dismissKeyboard()
                                     val baseline = (dragDrawerProgress ?: drawerProgress.value).coerceIn(0f, 1f)
-                                    val initialProgress = (baseline + signedDx / drawerWidthPx).coerceIn(0f, 1f)
-                                    dragDrawerProgress = initialProgress
+                                    dragDrawerProgress = baseline
                                     change.consume()
 
                                     val velocityTracker = VelocityTracker()
                                     velocityTracker.addPointerInputChange(down)
                                     velocityTracker.addPointerInputChange(change)
+                                    var lastPositionX = change.position.x
 
                                     while (true) {
-                                        val dragEvent = awaitPointerEvent(detectPass)
+                                        // Once horizontal swipe is locked, intercept in Initial pass so nested
+                                        // LazyColumn scroll or row long-press handlers never compete mid-swipe.
+                                        val dragEvent = awaitPointerEvent(PointerEventPass.Initial)
                                         val dragChange = dragEvent.changes.firstOrNull { it.id == activePointerId } ?: break
                                         velocityTracker.addPointerInputChange(dragChange)
+                                        lastPositionX = dragChange.position.x
                                         if (!dragChange.pressed) {
+                                            dragChange.consume()
                                             break
                                         }
                                         val dragDelta = dragChange.position.x - startDragX
@@ -834,20 +849,28 @@ fun AntigravityAppRoot(
                                     val rawVx = velocityTracker.calculateVelocity().x
                                     val signedVx = if (isRtl) -rawVx else rawVx
                                     val finalProgress = (dragDrawerProgress ?: drawerProgress.value).coerceIn(0f, 1f)
+                                    val totalDragDx = lastPositionX - down.position.x
+                                    val signedTotalDx = if (isRtl) -totalDragDx else totalDragDx
                                     val shouldOpen = if (baseline < 0.5f) {
-                                        finalProgress >= 0.28f || (signedVx >= 600f && finalProgress > 0.04f)
+                                        finalProgress >= 0.28f ||
+                                            (signedVx >= 600f && (finalProgress > 0.04f || signedTotalDx >= touchSlop * 1.5f))
                                     } else {
-                                        !(finalProgress <= 0.72f || (signedVx <= -600f && finalProgress < 0.96f))
+                                        !(finalProgress <= 0.72f ||
+                                            (signedVx <= -600f && (finalProgress < 0.96f || signedTotalDx <= -touchSlop * 1.5f)))
                                     }
                                     isDrawerOpen = shouldOpen
                                     val normalizedVelocity = (signedVx / drawerWidthPx).coerceIn(-12f, 12f)
-                                    scope.launch {
+                                    drawerAnimJobHolder.job?.cancel()
+                                    drawerAnimJobHolder.job = scope.launch {
                                         drawerProgress.snapTo(finalProgress)
                                         dragDrawerProgress = null
                                         drawerProgress.animateTo(
                                             targetValue = if (shouldOpen) 1f else 0f,
                                             initialVelocity = normalizedVelocity,
-                                            animationSpec = AntigravityMotion.drawerSettleSpring(designProfile),
+                                            animationSpec = AntigravityMotion.drawerSettleSpring(
+                                                profile = designProfile,
+                                                isClosing = !shouldOpen,
+                                            ),
                                         )
                                     }
                                     break
