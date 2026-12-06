@@ -60,7 +60,7 @@ public struct AddContextSheetView: View {
         case files
         case folder
 
-        var candidateCategory: ContextCandidateCategory {
+        var candidateCategory: ContextCategory {
             switch self {
             case .files: return .files
             case .folder: return .folder
