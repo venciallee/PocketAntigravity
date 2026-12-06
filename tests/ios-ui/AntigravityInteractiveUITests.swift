@@ -1494,6 +1494,63 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
     }
 
+    /// Domain: Sidebar Drawer (`UE01B`) — Pinned section defaults expanded and collapses/expands via both chevron and header tap.
+    func testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-verify", "UE01B_SIDEBAR_DRAWER"]
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        app.launch()
+
+        let pinnedHeader = app.buttons["sidebar-section-pinned"]
+        let pinnedToggle = app.buttons["btn-toggle-pinned"]
+        let pinnedConvRow = app.buttons["drawer-conv-cas-release-checklist"]
+        let pinnedCollapsedBadge = app.descendants(matching: .any)["sidebar-pinned-collapsed-count"].firstMatch
+
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 8), "Pinned section header must exist in sidebar drawer")
+        XCTAssertTrue(pinnedToggle.waitForExistence(timeout: 4), "Pinned section must expose collapse/expand chevron toggle")
+        XCTAssertTrue(pinnedConvRow.waitForExistence(timeout: 4), "Pinned section must default to expanded")
+        XCTAssertFalse(pinnedCollapsedBadge.exists, "Collapsed count badge must be hidden while Pinned is expanded")
+
+        // Tap chevron toggle -> collapses Pinned section and shows count badge
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned collapse toggle must hide pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must display entry count badge"
+        )
+
+        // Tap chevron toggle again -> expands Pinned section back
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned collapse toggle a second time must expand pinned conversation rows back"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(pinnedCollapsedBadge, timeout: 4),
+            "Expanding Pinned section must hide the collapsed count badge"
+        )
+
+        // Tap Pinned section header directly -> also collapses and expands cleanly
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned section header directly must collapse pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must show count badge after tapping header"
+        )
+
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned section header a second time must expand pinned conversation rows back"
+        )
+    }
+
     /// Domain: Host Reachability / Offline Recovery + Settings (`UE15`) Copyright & Language.
     func testOfflineHostRecoveryAndSettingsAttribution() throws {
         let server = try EmbeddedDesktopMockServer()
@@ -1793,13 +1850,27 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
 
-        // Switching to local project `sample_app_ai` must switch Home composer to local runtime & expose Auto permission mode
+        // Switching to "No Project" must hide branch selector, then switching to local project `sample_app_ai` restores it & exposes Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let noProjectOption = app.buttons["No Project"].firstMatch
+        XCTAssertTrue(noProjectOption.waitForExistence(timeout: 5), "'No Project' must appear in Home project selector menu")
+        noProjectOption.tap()
+        let homeBranchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        XCTAssertTrue(
+            waitForNonExistence(homeBranchSelector, timeout: 4),
+            "Selecting 'No Project' must hide home-branch-selector"
+        )
+
         projectSelector.tap()
         let localProjectOption = app.buttons["sample_app_ai"].firstMatch
         XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
         localProjectOption.tap()
+        XCTAssertTrue(
+            homeBranchSelector.waitForExistence(timeout: 4),
+            "Selecting a named project must restore home-branch-selector"
+        )
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
         XCTAssertTrue(
@@ -2373,6 +2444,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let softwareKeyboard = app.keyboards.firstMatch
+        if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
+            XCTAssertLessThanOrEqual(
+                composerInput.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer text input must stay visible above the software keyboard"
+            )
+            XCTAssertLessThanOrEqual(
+                sendButton.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer toolbar must stay visible above the software keyboard"
+            )
+        }
         let branchMinYBeforeSlash = branchSelector.frame.minY
         composerInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")

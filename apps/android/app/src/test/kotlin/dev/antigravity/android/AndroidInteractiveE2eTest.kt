@@ -657,6 +657,22 @@ class AndroidInteractiveE2eTest {
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
+                    stepIndex = 97,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = """steps · [{"status":"done","title":"Unify timeline"}]""",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 98,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "STEP_TYPE_132",
+                    fallbackSummary = "focus · Committing branch · Created At: 2026-12-06T11:45:13+08:00 OK",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 99,
                     type = CortexStepType.UNSPECIFIED,
                     status = CortexStepStatus.DONE,
@@ -686,16 +702,26 @@ class AndroidInteractiveE2eTest {
                 onBiometricPrompt = { _, onSuccess -> onSuccess() },
             )
         }
+        composeRule.waitForIdle()
+
+        // Non-waiting unknown steps and UI-control tools (`update_steps`, `update_focus`) must NEVER
+        // render standalone Step Type fallback cards; step 99 collapses cleanly into the Worked for row.
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-99").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Step Type 132", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("CORTEX_STEP_TYPE_FUTURE_SANDBOX_AUDIT", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Unify timeline", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Committing branch", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertDoesNotExist()
 
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
-        if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-forward-step-99"))
-        }
-        composeRule.onNodeWithTag("card-forward-step-99").assertIsDisplayed()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-generic-gate-100"))
         }
         composeRule.onNodeWithTag("card-generic-gate-100").assertIsDisplayed()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-99-99").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertIsDisplayed()
+
         composeRule.onNodeWithTag("btn-generic-gate-allow-100").performClick()
         assertEquals(
             CortexStepStatus.DONE,
@@ -1256,6 +1282,58 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("project-header-ledger-svc").performClick()
         assertFalse(coordinator.workspaceStore.isProjectCollapsed("ledger-svc"))
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc27b_sidebarPinnedSectionDefaultsExpandedAndSupportsCollapseForConversationsAndPinnedProjects() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Default expanded: Pinned header, chevron, and pinned conversation are visible; collapsed badge hidden
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-toggle-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Pin an entire project so Pinned holds both a pinned conversation and a pinned project (2 entries)
+        coordinator.toggleProjectPinned("ledger-svc")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle -> collapses both pinned conversations and pinned projects, shows count badge ("2")
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle again -> restores both pinned conversation and pinned project
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping the Pinned section header directly also collapses & expands cleanly
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
     }
 
     @Test
@@ -5205,15 +5283,17 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("search-input").assertIsDisplayed()
 
-        // 2. Typing filters conversations and shows Clear button
+        // 2. Typing filters conversations and shows Clear button (single match hides trailing divider)
         composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
         composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertDoesNotExist()
 
-        // 3. Clearing query restores recent conversations
+        // 3. Clearing query restores recent conversations and re-materializes the row divider
         composeRule.onNodeWithTag("btn-clear-search").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertIsDisplayed()
 
         // 4. Leading Back arrow dismisses the M3 search sheet cleanly
         composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()
@@ -5405,6 +5485,15 @@ class AndroidInteractiveE2eTest {
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
+                    stepIndex = 199,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Starting tool verification.",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 200,
                     type = CortexStepType.GENERIC,
                     status = CortexStepStatus.IN_PROGRESS,
@@ -5425,15 +5514,6 @@ class AndroidInteractiveE2eTest {
                     rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
                     fallbackSummary = "Cached generic tool query",
                 ),
-                CascadeStep(
-                    cascadeId = "cas-rate-limiter",
-                    stepIndex = 203,
-                    type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
-                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Tool summary ready.",
-                    ),
-                ),
             )
         )
 
@@ -5453,22 +5533,130 @@ class AndroidInteractiveE2eTest {
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
-        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
+        // Scroll to the trailing Working evidence row and expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
         }
         composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Cached generic tool query", substring = true))
         }
 
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc68_supersededHistoricalInProgressGroupShowsWorkedForAndNeverDuplicatesWorkingFooter() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-no-double-working"
+        val nowMs = System.currentTimeMillis()
+        val initialSteps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_600_000L,
+                userInput = "Watch CI status",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.RUN_COMMAND,
+                status = CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = nowMs - 1_560_000L,
+                runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                    commandId = "cmd-bg-ci",
+                    commandLine = "gh run watch 404",
+                    cwd = "~",
+                    durationMs = 27_000,
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_500_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Triggered rerun, waiting for macOS E2E.",
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 3,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 5_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "KMP passed, now waiting for XCUITest.",
+                ),
+            ),
+        )
+        coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = initialSteps,
+            runStatus = "CASCADE_RUN_STATUS_RUNNING",
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, initialSteps)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenPermissionsPreset = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Historical IN_PROGRESS group BEFORE completed replies renders "Worked for 27s", NOT "Working · 27s…",
+        //    while the active background run shows ONLY the single bottom "Working" footer.
+        composeRule.onNodeWithText("Worked for 27s", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+
+        // 2. When a live tool group IS at the tail, it shows "Working ·" and suppresses the duplicate bottom footer.
+        val activeTailSteps = initialSteps + CascadeStep(
+            cascadeId = cid,
+            stepIndex = 4,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.IN_PROGRESS,
+            createdAtEpochMs = nowMs,
+            fallbackSummary = "Polling CI job status",
+        )
+        composeRule.runOnIdle {
+            coordinator.chatStore.applyLiveSteps(cid, activeTailSteps)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -6257,6 +6445,111 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc72_homeProjectPickerSupportsNoProjectSelectionAndHidesBranchPicker() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/code/demo-service",
+            workspaceUri = "file:///Users/dev/code/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            activeBranch = "main",
+        )
+        val cloudProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:sample-org/web-app",
+            name = "sample-org/web-app",
+            pathDisplay = "Cloud · sample-org/web-app",
+            workspaceUri = "cloud://sample-org/web-app",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            cloudProjectId = "cloud-web-app",
+            activeBranch = "main",
+        )
+        val seededProjects = listOf(localProject, cloudProject)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = seededProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = localProject.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = seededProjects,
+            summaries = emptyList(),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Initially a named project is selected and branch picker is visible
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+
+            // Open project picker -> "No Project" option is available and selectable
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-no-project")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = false)
+                .performClick()
+            composeRule.waitForIdle()
+
+            // Picker reflects "No Project", store records canonical Recents sentinel, and branch picker hides
+            assertEquals(
+                dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                coordinator.workspaceStore.state.value.selectedProjectId,
+            )
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = true)
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("home-branch-picker").fetchSemanticsNodes().size,
+            )
+
+            // Re-selecting a named project restores branch picker and project label
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-demo-service").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals("demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
     }
 }
 

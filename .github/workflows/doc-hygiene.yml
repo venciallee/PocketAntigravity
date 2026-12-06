@@ -1,10 +1,30 @@
-name: PR Documentation Hygiene Check (Static + AI)
+name: Documentation Audit & Hygiene Gate (PR, Commit, Release & Weekly)
 
 on:
   pull_request:
     branches: [main, "release/**"]
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, "release/**"]
+    tags:
+      - "v*"
+      - "android-v*"
+      - "release-*"
+  release:
+    types: [created, published, prereleased]
+  schedule:
+    # Weekly Monday 09:00 UTC full-repo documentation review & pruning audit
+    - cron: "0 9 * * 1"
   workflow_dispatch:
+    inputs:
+      audit_mode:
+        description: "Audit scope: full (whole-repo release/periodic audit) or diff (recent commit diff)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - diff
 
 permissions: {}
 
@@ -14,11 +34,12 @@ concurrency:
 
 jobs:
   doc-hygiene:
-    name: Documentation Hygiene Gate (Deterministic + AI)
+    name: Documentation Audit Gate (Deterministic + AI)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      issues: write
       pull-requests: write
 
     steps:
@@ -33,27 +54,84 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: "[Layer 1] Deterministic Documentation Hygiene & Anti-Bloat Gate"
+      - name: Resolve Audit Scope (PR Diff / Commit Diff / Full Release & Weekly)
+        id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          REF_SHORT: ${{ github.ref_name }}
+          INPUT_AUDIT_MODE: ${{ inputs.audit_mode }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          AUDIT_MODE="diff"
+          BASE_REF=""
+          HEAD_REF="$(git rev-parse HEAD)"
+          REF_LABEL="${REF_SHORT}"
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            AUDIT_MODE="diff"
+            BASE_REF="${PR_BASE_SHA}"
+            HEAD_REF="${PR_HEAD_SHA}"
+          elif [ "${EVENT_NAME}" = "release" ] || [ "${EVENT_NAME}" = "schedule" ]; then
+            AUDIT_MODE="full"
+            REF_LABEL="${RELEASE_TAG:-weekly-schedule}"
+          elif [ "${EVENT_NAME}" = "push" ] && [[ "${REF_NAME}" == refs/tags/* ]]; then
+            AUDIT_MODE="full"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            AUDIT_MODE="${INPUT_AUDIT_MODE:-full}"
+            BASE_REF="$(git rev-parse HEAD~1 2>/dev/null || true)"
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            AUDIT_MODE="diff"
+            if [ -n "${PUSH_BEFORE}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              BASE_REF="${PUSH_BEFORE}"
+            else
+              BASE_REF="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
+            if [ -n "${PUSH_AFTER}" ] && git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null; then
+              HEAD_REF="${PUSH_AFTER}"
+            fi
+          fi
+
+          {
+            echo "audit_mode=${AUDIT_MODE}"
+            echo "base_ref=${BASE_REF}"
+            echo "head_ref=${HEAD_REF}"
+            echo "ref_label=${REF_LABEL}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: "[Layer 1] Deterministic Documentation Hygiene & Anti-Bloat Gate"
+        id: layer1
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
+          HEAD_REF: ${{ steps.scope.outputs.head_ref }}
         run: |
           set -euo pipefail
           python3 -m py_compile verification/verify_doc_hygiene.py scripts/ai_doc_review.py
           python3 verification/verify_doc_hygiene.py --self-test
           python3 scripts/ai_doc_review.py --self-test
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
-            python3 verification/verify_doc_hygiene.py --base "${PR_BASE_SHA}" --head "${PR_HEAD_SHA}"
-          else
-            python3 verification/verify_doc_hygiene.py
-          fi
 
-      - name: "[Layer 2] AI Semantic Documentation Review (Stale / Code-Mirroring / Plans / Trees)"
+          L1_RC=0
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_REF}" ] && [ -n "${HEAD_REF}" ]; then
+            python3 verification/verify_doc_hygiene.py --base "${BASE_REF}" --head "${HEAD_REF}" --out /tmp/doc-hygiene-l1.json || L1_RC=$?
+          else
+            python3 verification/verify_doc_hygiene.py --out /tmp/doc-hygiene-l1.json || L1_RC=$?
+          fi
+          echo "exit_code=${L1_RC}" >> "$GITHUB_OUTPUT"
+
+      - name: "[Layer 2] AI Semantic Documentation Audit & Drift Tracking"
+        id: layer2
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUDIT_MODE: ${{ steps.scope.outputs.audit_mode }}
+          BASE_REF: ${{ steps.scope.outputs.base_ref }}
+          HEAD_REF: ${{ steps.scope.outputs.head_ref }}
+          REF_LABEL: ${{ steps.scope.outputs.ref_label }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -68,28 +146,38 @@ jobs:
           AI_DOC_CHECK_STRICT: ${{ vars.AI_DOC_CHECK_STRICT }}
         run: |
           set -euo pipefail
-          BASE_REF="${PR_BASE_SHA}"
-          HEAD_REF="${PR_HEAD_SHA}"
-          FORK_FLAG=""
-          COMMENT_FLAG=""
-
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            BASE_REF="$(git rev-parse origin/main 2>/dev/null || git rev-parse HEAD~1)"
-            HEAD_REF="$(git rev-parse HEAD)"
-          else
+          EXTRA_ARGS=()
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
             if [ -n "${HEAD_REPO}" ] && [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
-              FORK_FLAG="--is-fork"
+              EXTRA_ARGS+=(--is-fork)
             else
-              COMMENT_FLAG="--post-comment"
+              EXTRA_ARGS+=(--post-comment)
             fi
+          else
+            EXTRA_ARGS+=(--upsert-audit-issue)
           fi
 
+          L2_RC=0
           python3 scripts/ai_doc_review.py \
+            --mode "${AUDIT_MODE}" \
             --base "${BASE_REF}" \
             --head "${HEAD_REF}" \
             --repo "${BASE_REPO}" \
             --pr "${PR_NUMBER}" \
             --pr-title "${PR_TITLE}" \
+            --ref-label "${REF_LABEL}" \
+            --deterministic-report /tmp/doc-hygiene-l1.json \
             --github-step-summary "${GITHUB_STEP_SUMMARY}" \
-            ${FORK_FLAG} \
-            ${COMMENT_FLAG}
+            "${EXTRA_ARGS[@]}" || L2_RC=$?
+          echo "exit_code=${L2_RC}" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce Documentation Hygiene Hard Gate
+        env:
+          L1_RC: ${{ steps.layer1.outputs.exit_code }}
+          L2_RC: ${{ steps.layer2.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          if [ "${L1_RC}" != "0" ] || [ "${L2_RC}" != "0" ]; then
+            echo "::error::Documentation hygiene gate failed (Layer 1 rc=${L1_RC}, Layer 2 rc=${L2_RC})."
+            exit 1
+          fi

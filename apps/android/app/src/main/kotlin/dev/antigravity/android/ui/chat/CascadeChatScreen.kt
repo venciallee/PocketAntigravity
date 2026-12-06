@@ -67,7 +67,6 @@ import androidx.compose.material.icons.rounded.DeviceHub
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
@@ -1732,7 +1731,13 @@ fun CascadeChatScreen(
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
-                val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode
+                val lastRenderedItemId = renderedItems.lastOrNull()?.id
+                val lastItemShowsActiveProgress = renderedItems.lastOrNull()
+                    ?.isActivelyShowingInlineProgress(
+                        isTrailingItem = true,
+                        isSessionStreaming = isCascadeStreaming,
+                    ) == true
+                val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -1948,11 +1953,14 @@ fun CascadeChatScreen(
                         items = renderedItems,
                         key = { it.id },
                     ) { item ->
+                        val isTrailingItem = item.id == lastRenderedItemId
                         when (item) {
                             is CascadeDisplayItem.EvidenceGroup -> {
                                 EvidenceGroupCompactRow(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
+                                    isTrailingItem = isTrailingItem,
+                                    isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenPlanReview = onOpenPlanReview,
@@ -1968,6 +1976,8 @@ fun CascadeChatScreen(
                                     onOpenPlanReview = onOpenPlanReview,
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
+                                    isTrailingItem = isTrailingItem,
+                                    isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                     onApproveCommand = {
                                         onBiometricPrompt("Approve command execution") {
                                             coordinator.chatStore.resolveWaitingInteractionLocally(
@@ -2566,6 +2576,8 @@ private fun CascadeStepItemView(
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isCloudConversation: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -2579,7 +2591,7 @@ private fun CascadeStepItemView(
 
         // 2. Forward-Compatible Generic Fallback Interaction Gate
         (step.status == CortexStepStatus.WAITING && step.requestedInteraction?.rawMemberKey != null) ||
-            (step.isWaitingForUser && step.isGenericToolStep) -> {
+            (step.isWaitingForUser && (step.isGenericToolStep || step.isUnrecognizedForwardStep)) -> {
             GenericFallbackInteractionCard(
                 step = step,
                 onAllowOnce = onApproveCommand,
@@ -2597,14 +2609,9 @@ private fun CascadeStepItemView(
             )
         }
 
-        // 4. Forward-Compatible Unknown Step Card (non-waiting)
-        step.isUnrecognizedForwardStep -> {
-            UnknownForwardStepCard(step = step)
-        }
-
-        // 4a. Unified Antigravity 2.0 Generic Tool Step (when rendered standalone)
-        step.isGenericToolStep -> {
-            val summary = step.fallbackSummary?.trim().orEmpty()
+        // 4. Unified Antigravity 2.0 Generic / Unrecognized Tool Step (when rendered standalone)
+        step.isGenericToolStep || step.isUnrecognizedForwardStep -> {
+            val summary = step.displayToolSummary.orEmpty()
             if (summary.isNotEmpty()) {
                 val colors = LocalAntigravityColors.current
                 Surface(
@@ -2775,6 +2782,8 @@ private fun CascadeStepItemView(
                 selectedFeedback = selectedFeedback,
                 onSelectFeedback = onSelectFeedback,
                 isVerificationMode = isVerificationMode,
+                isTrailingItem = isTrailingItem,
+                isSessionStreaming = isSessionStreaming,
             )
         }
 
@@ -3007,12 +3016,16 @@ private fun UserInputStepView(
 private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
     onToggle: () -> Unit,
     onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
+    val isRunning = isTrailingItem &&
+        isSessionStreaming &&
+        item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
     val durationLabel = item.formatWorkedDuration()
     val summaryLabel = if (isRunning) {
         tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
@@ -3196,8 +3209,8 @@ private fun EvidenceGroupCompactRow(
                                 }
                             }
 
-                            ev.isGenericToolStep -> {
-                                val summary = ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
+                            ev.isGenericToolStep || ev.isUnrecognizedForwardStep -> {
+                                val summary = ev.displayToolSummary
                                     ?: tr("Running tool…", "正在执行工具…")
                                 Row(
                                     modifier = Modifier
@@ -3233,8 +3246,8 @@ private fun EvidenceGroupCompactRow(
                             else -> {
                                 val label = ev.runCommand?.let { cmd ->
                                     ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                                } ?: ev.fallbackSummary?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?: ev.type.name
+                                } ?: ev.displayToolSummary
+                                    ?: tr("Tool action", "工具操作")
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
@@ -3262,6 +3275,8 @@ private fun PlannerResponseStepView(
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isVerificationMode: Boolean = false,
+    isTrailingItem: Boolean = true,
+    isSessionStreaming: Boolean = true,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
@@ -3279,7 +3294,7 @@ private fun PlannerResponseStepView(
     }
     val planner = step.plannerResponse ?: return
     val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
-    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
+    val isStreamingThought = isTrailingItem && isSessionStreaming && isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -3952,9 +3967,10 @@ private fun GenericFallbackInteractionCard(
 ) {
     val colors = LocalAntigravityColors.current
     val interaction = step.requestedInteraction
-    val title = formatForwardStepTitle(step.rawTypeName ?: interaction?.rawMemberKey)
+    val readableRawName = step.rawTypeName?.takeUnless { it.startsWith("STEP_TYPE_", ignoreCase = true) }
+    val title = formatForwardStepTitle(interaction?.rawMemberKey ?: readableRawName)
     val summary = interaction?.rawSummary?.takeIf { it.isNotBlank() }
-        ?: step.fallbackSummary?.takeIf { it.isNotBlank() }
+        ?: step.displayToolSummary?.takeIf { it.isNotBlank() }
         ?: tr(
             "Upstream host requested approval for ${interaction?.rawMemberKey ?: "action"}.",
             "上游主机请求批准操作：${interaction?.rawMemberKey ?: "未知操作"}。",
@@ -4518,65 +4534,6 @@ private fun ErrorCopyDebugInfoPill(
     }
 }
 
-/**
- * Forward-compatible card for unrecognized future upstream `CortexStepType` wire values.
- */
-@Composable
-private fun UnknownForwardStepCard(step: CascadeStep) {
-    val colors = LocalAntigravityColors.current
-    val formattedTitle = formatForwardStepTitle(step.rawTypeName)
-
-    AntigravitySurfaceCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("card-forward-step-${step.stepIndex}"),
-        containerColor = colors.surfaceCard,
-        borderColor = colors.cardBorder,
-        cornerRadius = 16.dp,
-        contentPadding = PaddingValues(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Extension,
-                contentDescription = null,
-                tint = colors.accentPeriwinkle,
-                modifier = Modifier.size(17.dp),
-            )
-            Text(
-                text = formattedTitle,
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.inkReading,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = step.status.displayBadgeText,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.statusColorFor(step.status),
-            )
-        }
-        if (!step.rawTypeName.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = step.rawTypeName.orEmpty(),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted,
-            )
-        }
-        if (!step.fallbackSummary.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = step.fallbackSummary.orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkLabel,
-            )
-        }
-    }
-}
-
 @Composable
 private fun SubagentStepCard(
     subagent: SubagentPayload,
@@ -4930,7 +4887,7 @@ private fun DraftTargetSelectorBar(
 ) {
     val colors = LocalAntigravityColors.current
     val isNoProject = dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(draft.projectId)
-    val localizedNoProject = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近")
+    val localizedNoProject = tr("No Project", "无项目")
     val currentProjectLabel = if (isNoProject) {
         localizedNoProject
     } else {
