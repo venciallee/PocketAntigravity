@@ -4,22 +4,44 @@ import AntigravityData
 
 /// Scroll-frame tracker for 2-tier sticky drawer headers (`Pinned` / `Projects` / `Recents` + active project).
 ///
+/// The drawer renders one flat `LazyVStack` (no nested lazy containers), so section and project bounds are derived
+/// from the frames of the rows that are currently rendered plus the flat-list index ranges in `DrawerStickyIndexMap`,
+/// the same model Android uses for its flat `LazyColumn`.
+///
 /// Kept as a separate `@Observable` object so scroll geometry writes inside `ScrollView` never force
 /// `AgentsSidebarDrawerView.body` to recompute its conversation lists; only `DrawerStickyOverlayView`
 /// observes `snapshot` and re-renders when the active sticky header or push-out offset actually changes.
 @MainActor
 @Observable
 final class DrawerStickyTracker {
-    @ObservationIgnored private var sectionBounds: [DrawerStickySectionKind: DrawerStickyBounds] = [:]
+    @ObservationIgnored private var indexMap: DrawerStickyIndexMap = .empty
+    @ObservationIgnored private var indexById: [String: Int] = [:]
+    @ObservationIgnored private var entryFrames: [String: DrawerStickyBounds] = [:]
     @ObservationIgnored private var sectionHeaderHeights: [DrawerStickySectionKind: Double] = [:]
-    @ObservationIgnored private var projectEntries: [String: DrawerStickyProjectMetrics] = [:]
     @ObservationIgnored private var projectHeaderHeights: [String: Double] = [:]
 
     private(set) var snapshot: DrawerStickySnapshot = .none
 
-    func updateSectionBounds(_ kind: DrawerStickySectionKind, bounds: DrawerStickyBounds) {
-        if sectionBounds[kind] == bounds { return }
-        sectionBounds[kind] = bounds
+    func updateIndexMap(_ map: DrawerStickyIndexMap) {
+        if indexMap == map { return }
+        indexMap = map
+        var ids: [String: Int] = [:]
+        ids.reserveCapacity(map.entryIds.count)
+        for (index, id) in map.entryIds.enumerated() where ids[id] == nil {
+            ids[id] = index
+        }
+        indexById = ids
+        recompute()
+    }
+
+    func updateEntryFrame(id: String, bounds: DrawerStickyBounds) {
+        if entryFrames[id] == bounds { return }
+        entryFrames[id] = bounds
+        recompute()
+    }
+
+    func removeEntryFrame(id: String) {
+        guard entryFrames.removeValue(forKey: id) != nil else { return }
         recompute()
     }
 
@@ -30,83 +52,34 @@ final class DrawerStickyTracker {
         recompute()
     }
 
-    func removeSection(_ kind: DrawerStickySectionKind) {
-        guard sectionBounds.removeValue(forKey: kind) != nil else { return }
-        recompute()
-    }
-
-    func updateProjectBounds(
-        id: String,
-        section: DrawerStickySectionKind,
-        isStickyEligible: Bool,
-        bounds: DrawerStickyBounds
-    ) {
-        let headerHeight = projectHeaderHeights[id] ?? 0
-        let entry = DrawerStickyProjectMetrics(
-            id: id,
-            section: section,
-            bounds: bounds,
-            headerHeight: headerHeight,
-            isStickyEligible: isStickyEligible
-        )
-        if projectEntries[id] == entry { return }
-        projectEntries[id] = entry
-        recompute()
-    }
-
     func updateProjectHeaderHeight(id: String, height: Double) {
         let clamped = max(0, height)
         if let existing = projectHeaderHeights[id], abs(existing - clamped) < 0.25 { return }
         projectHeaderHeights[id] = clamped
-        if let current = projectEntries[id] {
-            projectEntries[id] = DrawerStickyProjectMetrics(
-                id: current.id,
-                section: current.section,
-                bounds: current.bounds,
-                headerHeight: clamped,
-                isStickyEligible: current.isStickyEligible
-            )
-            recompute()
-        }
-    }
-
-    func updateProjectEligibility(id: String, isStickyEligible: Bool) {
-        guard let current = projectEntries[id], current.isStickyEligible != isStickyEligible else { return }
-        projectEntries[id] = DrawerStickyProjectMetrics(
-            id: current.id,
-            section: current.section,
-            bounds: current.bounds,
-            headerHeight: current.headerHeight,
-            isStickyEligible: isStickyEligible
-        )
         recompute()
     }
 
-    func removeProject(id: String) {
-        guard projectEntries.removeValue(forKey: id) != nil else { return }
-        recompute()
-    }
-
+    /// Hides the sticky overlay until fresh geometry arrives. Row frames are intentionally kept: rows that stay
+    /// in place never re-report geometry, while rows that leave the rendered window are dropped by `removeEntryFrame`.
     func reset() {
-        sectionBounds.removeAll()
-        projectEntries.removeAll()
         if snapshot != .none {
             snapshot = .none
         }
     }
 
     private func recompute() {
-        let orderedProjects = projectEntries.values.sorted { lhs, rhs in
-            if lhs.bounds.minY != rhs.bounds.minY {
-                return lhs.bounds.minY < rhs.bounds.minY
+        var framesByIndex: [Int: DrawerStickyBounds] = [:]
+        framesByIndex.reserveCapacity(entryFrames.count)
+        for (id, bounds) in entryFrames {
+            if let index = indexById[id] {
+                framesByIndex[index] = bounds
             }
-            return lhs.id < rhs.id
         }
-        let next = DrawerStickyHeaderResolver.resolve(
-            sectionOrder: DrawerStickySectionKind.allCases,
-            sectionBounds: sectionBounds,
+        let next = DrawerStickyHeaderResolver.resolveFlatList(
+            indexMap: indexMap,
+            framesByIndex: framesByIndex,
             sectionHeaderHeights: sectionHeaderHeights,
-            projects: orderedProjects
+            projectHeaderHeights: projectHeaderHeights
         )
         if next != snapshot {
             snapshot = next

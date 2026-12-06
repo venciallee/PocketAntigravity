@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import AntigravityData
 
@@ -7114,6 +7115,63 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(store.isUnsentLocalNewConversation(sentDraftId))
         store.discardUnsentEmptyLocalDrafts()
         XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == sentDraftId }))
+    }
+
+    @MainActor
+    func testUnsentDraftCheckDoesNotObserveStepPreloadsForSyncedConversations() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pa-drawer-observe-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let host = RemoteHostInstance(
+            instanceId: "inst-drawer-obs-1",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-drawer-obs-1")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir)
+        )
+        let syncedId = "11111111-2222-3333-4444-555555555555"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: syncedId,
+                title: "Synced drawer item",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .done,
+                stepCount: 4
+            )
+        ]
+
+        let invalidated = AtomicTestInt(0)
+        withObservationTracking {
+            XCTAssertFalse(store.isUnsentLocalNewConversation(syncedId))
+        } onChange: {
+            invalidated.increment()
+        }
+
+        // Preloading steps or mutating internal preload scheduler queues must NOT invalidate
+        // drawer observation for normal synced conversations.
+        store.stepsByCascadeId[syncedId] = [
+            CascadeStep(
+                cascadeId: syncedId,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Run checks"
+            )
+        ]
+        store.conversationPreloadQueue.append(syncedId)
+        store.preloadAttemptedAtByCascadeId[syncedId] = Date()
+
+        XCTAssertEqual(
+            invalidated.get(),
+            0,
+            "Drawer draft filtering must not observe stepsByCascadeId or internal preload queues for synced rows"
+        )
     }
 
     @MainActor

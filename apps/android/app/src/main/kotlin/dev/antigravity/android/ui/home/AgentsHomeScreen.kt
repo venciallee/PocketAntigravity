@@ -178,6 +178,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -2386,10 +2389,39 @@ fun AgentsSidebarDrawerContent(
     val colors = MaterialTheme.antigravityColors
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
-    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
+    // Narrow observation to only unsent local draft IDs so background step preloads and live
+    // chat streaming updates never recompose the entire drawer list during scroll.
+    val unsentLocalDraftIds by remember(coordinator) {
+        combine(
+            coordinator.chatState,
+            coordinator.syncState,
+        ) { _, sync ->
+            sync.summaries.asSequence()
+                .map { it.cascadeId }
+                .filter { coordinator.isUnsentLocalNewConversation(it) }
+                .toSet()
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) {
+            coordinator.syncState.value.summaries.asSequence()
+                .map { it.cascadeId }
+                .filter { coordinator.isUnsentLocalNewConversation(it) }
+                .toSet()
+        },
+    )
+    val failedCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.lastFailedSendByCascadeId.keys }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.lastFailedSendByCascadeId.keys },
+    )
+    val retryingCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.retryingOutboxByCascadeId.keys }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.retryingOutboxByCascadeId.keys },
+    )
     val scope = rememberCoroutineScope()
     var isPullRefreshing by remember { mutableStateOf(false) }
     val pullRefreshState = rememberPullToRefreshState()
@@ -2429,12 +2461,9 @@ fun AgentsSidebarDrawerContent(
             .filter { coordinator.projectMatchesHostScope(it, hostScope) }
     }
 
-    val failedCascadeIds = chatState.lastFailedSendByCascadeId.keys
-    val retryingCascadeIds = chatState.retryingOutboxByCascadeId.keys
-
     val visibleSummaries = remember(
         syncState.summaries,
-        chatState.stepsByCascadeId,
+        unsentLocalDraftIds,
         failedCascadeIds,
         retryingCascadeIds,
         displayOptions,
@@ -2445,7 +2474,7 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
-                if (coordinator.isUnsentLocalNewConversation(s.cascadeId)) return@filter false
+                if (s.cascadeId in unsentLocalDraftIds) return@filter false
                 val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
                 val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
                     s.status == CortexStepStatus.IN_PROGRESS ||

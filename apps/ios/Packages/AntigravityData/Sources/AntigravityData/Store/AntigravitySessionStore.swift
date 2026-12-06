@@ -760,11 +760,11 @@ public final class AntigravitySessionStore {
             }
         }
     }
-    internal var conversationPreloadTask: Task<Void, Never>? = nil
-    internal var conversationPreloadQueue: [String] = []
-    internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
-    internal var preloadPersistDebounceTask: Task<Void, Never>? = nil
-    internal var pendingPersistHostKeys: Set<String> = []
+    @ObservationIgnored internal var conversationPreloadTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var conversationPreloadQueue: [String] = []
+    @ObservationIgnored internal var preloadAttemptedAtByCascadeId: [String: Date] = [:]
+    @ObservationIgnored internal var preloadPersistDebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var pendingPersistHostKeys: Set<String> = []
     internal var hostSwitchTask: Task<Void, Never>? = nil
     internal var hostSwitchGeneration: UInt64 = 0
     internal var inFlightHostRefreshTasks: [String: Task<Bool, Never>] = [:]
