@@ -21,9 +21,12 @@ public struct ChatComposerView: View {
         case stop
     }
 
-    private enum PendingDevicePicker: Equatable {
+    private enum PendingPostSheetAction: Equatable {
         case photos
         case files
+        case triggerMentions(String)
+        case triggerActions
+        case openDriveSetup
     }
 
     private enum ComposerModalSheet: String, Identifiable {
@@ -49,6 +52,8 @@ public struct ChatComposerView: View {
     public var presentsInlineSlashPopup: Bool
     public var presentsInlineMentionPopup: Bool
     public var isSendBlocked: Bool
+    public var onRequestOpenMentions: ((String) -> Void)?
+    public var onRequestOpenActions: (() -> Void)?
     public var onSubmitDraft: ((String) -> Void)?
     @FocusState private var isInputFocused: Bool
 
@@ -57,14 +62,15 @@ public struct ChatComposerView: View {
     @State private var activeModalSheet: ComposerModalSheet? = nil
     @State private var isShowingPhotoPicker: Bool = false
     @State private var isShowingFileImporter: Bool = false
-    @State private var pendingDevicePicker: PendingDevicePicker? = nil
-    @State private var pendingDevicePickerTask: Task<Void, Never>? = nil
+    @State private var pendingPostSheetAction: PendingPostSheetAction? = nil
+    @State private var pendingPostSheetTask: Task<Void, Never>? = nil
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
     @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
     @State private var voiceManager = VoiceInputManager()
     @State private var isMentionPopupDismissed: Bool = false
+    @State private var isStandaloneSlashPopupForced: Bool = false
     @State private var voiceEditHandoffHighlight: Bool = false
     @State private var voiceEditHandoffTask: Task<Void, Never>? = nil
 
@@ -77,6 +83,8 @@ public struct ChatComposerView: View {
         presentsInlineSlashPopup: Bool = true,
         presentsInlineMentionPopup: Bool = true,
         isSendBlocked: Bool = false,
+        onRequestOpenMentions: ((String) -> Void)? = nil,
+        onRequestOpenActions: (() -> Void)? = nil,
         onSubmitDraft: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -87,6 +95,8 @@ public struct ChatComposerView: View {
         self.presentsInlineSlashPopup = presentsInlineSlashPopup
         self.presentsInlineMentionPopup = presentsInlineMentionPopup
         self.isSendBlocked = isSendBlocked
+        self.onRequestOpenMentions = onRequestOpenMentions
+        self.onRequestOpenActions = onRequestOpenActions
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
             self._attachedChipLabels = State(initialValue: isHomeComposer ? [] : store.composerAttachments.map(\.label))
@@ -111,6 +121,7 @@ public struct ChatComposerView: View {
             voiceManager.handleDraftTextChanged(newValue)
             store.isSlashPopupDismissedManually = false
             isMentionPopupDismissed = false
+            isStandaloneSlashPopupForced = false
         }
     }
 
@@ -157,6 +168,13 @@ public struct ChatComposerView: View {
 
     private var activeSlashCommands: [SlashCommandItem] {
         guard presentsInlineSlashPopup, !store.isSlashPopupDismissedManually else { return [] }
+        if isStandaloneSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: resolvedIsRemoteSession,
+                isNewConversation: isHomeComposer
+            )
+        }
         return store.filteredSlashCommands(
             for: currentDraftText,
             isRemoteOverride: resolvedIsRemoteSession,
@@ -361,6 +379,7 @@ public struct ChatComposerView: View {
                     },
                     onDismiss: {
                         store.isSlashPopupDismissedManually = true
+                        isStandaloneSlashPopupForced = false
                     }
                 )
                 .layoutPriority(2)
@@ -389,6 +408,19 @@ public struct ChatComposerView: View {
                         }
                         let updated = MentionAutocompleteEngine.applySelection(toDraft: currentDraftText)
                         setCurrentDraftText(updated)
+                    },
+                    onSelectGoogleDrive: {
+                        if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                            let updated = MentionAutocompleteEngine.appendMentionTrigger(
+                                toDraft: MentionAutocompleteEngine.applySelection(toDraft: currentDraftText),
+                                token: "@drive:"
+                            )
+                            setCurrentDraftText(updated)
+                        } else {
+                            isMentionPopupDismissed = true
+                            dismissComposerKeyboard()
+                            store.openGlobalCustomizations()
+                        }
                     },
                     onDismiss: {
                         isMentionPopupDismissed = true
@@ -572,11 +604,17 @@ public struct ChatComposerView: View {
                     }
                 }
 
-                // Workflow Command Pill (e.g. `⏱ automation` from Automations "Create with Prompt")
+                // Workflow Command Pill (e.g. `⏱ automation` or `🌐 browser`)
                 if let rawWorkflow = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !rawWorkflow.isEmpty {
                     let workflowName = rawWorkflow.hasPrefix("/") ? String(rawWorkflow.dropFirst()) : rawWorkflow
-                    let workflowIcon = workflowName.lowercased() == "automation" ? "clock" : "sparkles"
+                    let workflowIcon: String = {
+                        switch workflowName.lowercased() {
+                        case "automation": return "clock"
+                        case "browser": return "globe"
+                        default: return "sparkles"
+                        }
+                    }()
                     HStack(spacing: 6) {
                         Button {
                             store.composerWorkflowCommand = nil
@@ -754,8 +792,8 @@ public struct ChatComposerView: View {
             voiceManager.stopRecording()
             voiceEditHandoffTask?.cancel()
             voiceEditHandoffTask = nil
-            pendingDevicePickerTask?.cancel()
-            pendingDevicePickerTask = nil
+            pendingPostSheetTask?.cancel()
+            pendingPostSheetTask = nil
         }
         .background {
             // Isolate PhotosPicker and FileImporter on separate sibling presentation anchors so
@@ -783,7 +821,7 @@ public struct ChatComposerView: View {
                 }
         }
         .sheet(item: $activeModalSheet, onDismiss: {
-            presentPendingDevicePickerIfNeeded()
+            presentPendingPostSheetActionIfNeeded()
         }) { sheet in
             switch sheet {
             case .addContext:
@@ -792,24 +830,53 @@ public struct ChatComposerView: View {
                     startExpanded: true,
                     showHomeBackdrop: false,
                     isPresentedAsNativeSheet: true,
+                    isCloudSession: resolvedIsRemoteSession,
+                    workspaceUri: activeMentionWorkspaceUri,
+                    instanceUuidOverride: isHomeComposer ? nil : store.activeSummary?.originInstanceUuid,
                     onAddLabels: { added in
                         for item in added where !attachedChipLabels.contains(item) {
                             attachedChipLabels.append(item)
                         }
                     },
+                    onAttachChips: { chips in
+                        for chip in chips {
+                            if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+                                store.composerAttachments.append(chip)
+                            }
+                            if !attachedChipLabels.contains(chip.label) {
+                                attachedChipLabels.append(chip.label)
+                            }
+                        }
+                    },
                     onPickPhotos: {
-                        pendingDevicePicker = .photos
+                        pendingPostSheetAction = .photos
                         activeModalSheet = nil
                     },
                     onPickDeviceFile: {
-                        pendingDevicePicker = .files
+                        pendingPostSheetAction = .files
+                        activeModalSheet = nil
+                    },
+                    onTriggerMentions: { token in
+                        pendingPostSheetAction = .triggerMentions(token)
+                        activeModalSheet = nil
+                    },
+                    onTriggerActions: {
+                        pendingPostSheetAction = .triggerActions
+                        activeModalSheet = nil
+                    },
+                    onActivateBrowserWorkflow: {
+                        store.composerWorkflowCommand = "/browser"
+                        activeModalSheet = nil
+                    },
+                    onOpenDriveSetup: {
+                        pendingPostSheetAction = .openDriveSetup
                         activeModalSheet = nil
                     },
                     onDismiss: {
                         activeModalSheet = nil
                     }
                 )
-                .antigravityLiquidGlassSheet(detents: [.fraction(0.86), .large], dragIndicator: .visible)
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.76), .large], dragIndicator: .visible)
 
             case .modelAndMode:
                 ModelAndModeSheetView(
@@ -1337,14 +1404,14 @@ public struct ChatComposerView: View {
         .accessibilityIdentifier(isVoiceActive ? "composer-voice-recording-bar" : "composer-idle-toolbar")
     }
 
-    // MARK: - Media Import Helpers (PhotosPicker & Files)
+    // MARK: - Post-Sheet Action Handoff (PhotosPicker, FileImporter, Mentions, Actions, Drive Setup)
 
-    private func presentPendingDevicePickerIfNeeded() {
-        guard let next = pendingDevicePicker else { return }
-        pendingDevicePicker = nil
-        pendingDevicePickerTask?.cancel()
-        pendingDevicePickerTask = Task { @MainActor in
-            // Allow UIKit sheet dismissal transition to finish cleanly before presenting system pickers.
+    private func presentPendingPostSheetActionIfNeeded() {
+        guard let next = pendingPostSheetAction else { return }
+        pendingPostSheetAction = nil
+        pendingPostSheetTask?.cancel()
+        pendingPostSheetTask = Task { @MainActor in
+            // Allow UIKit sheet dismissal transition to finish cleanly before presenting system pickers or navigation.
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, activeModalSheet == nil else { return }
             switch next {
@@ -1352,6 +1419,30 @@ public struct ChatComposerView: View {
                 isShowingPhotoPicker = true
             case .files:
                 isShowingFileImporter = true
+            case .triggerMentions(let token):
+                if let onRequestOpenMentions {
+                    onRequestOpenMentions(token)
+                } else {
+                    let updated = MentionAutocompleteEngine.appendMentionTrigger(
+                        toDraft: currentDraftText,
+                        token: token
+                    )
+                    setCurrentDraftText(updated)
+                    isMentionPopupDismissed = false
+                }
+                isInputFocused = true
+            case .triggerActions:
+                store.isSlashPopupDismissedManually = false
+                if let onRequestOpenActions {
+                    onRequestOpenActions()
+                } else if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: currentDraftText) {
+                    setCurrentDraftText(prepared)
+                } else {
+                    isStandaloneSlashPopupForced = true
+                }
+                isInputFocused = true
+            case .openDriveSetup:
+                store.openGlobalCustomizations()
             }
         }
     }
@@ -1638,6 +1729,7 @@ public struct ChatComposerView: View {
     // MARK: - Actions
 
     private func handleSlashCommandSelection(_ cmd: SlashCommandItem) {
+        isStandaloneSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             setCurrentDraftText("")
             handleImmediateClientAction(cmd)

@@ -2200,6 +2200,139 @@ final class AntigravityV233Tests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testPluginsRefreshSyncsWithConnectingStateRotatedHostFamilyAndRetryProbe() async throws {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _listInstancesCalls = 0
+            private var _pluginTargetUuids: [String] = []
+            func recordList() { lock.lock(); defer { lock.unlock() }; _listInstancesCalls += 1 }
+            func recordPluginTarget(_ uuid: String) { lock.lock(); defer { lock.unlock() }; _pluginTargetUuids.append(uuid) }
+            var listInstancesCalls: Int { lock.lock(); defer { lock.unlock() }; return _listInstancesCalls }
+            var pluginTargetUuids: [String] { lock.lock(); defer { lock.unlock() }; return _pluginTargetUuids }
+        }
+
+        let oldUuid = "uuid-dark-ray-old"
+        let rotatedUuid = "uuid-bright-sky-new"
+        let recorder = Recorder()
+
+        PluginSyncMockURLProtocol.storage.set { req in
+            let urlStr = req.url?.absoluteString ?? ""
+            let body = PluginSyncMockURLProtocol.readBody(req)
+            if urlStr.contains("ApiService/ListInstances") {
+                recorder.recordList()
+                let json = """
+                [[["\(oldUuid)",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]],["\(rotatedUuid)",["mbp01a2b3c-bright-sky","2.36.0",true],1,[1740000010,0]]],5]
+                """
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (resp, Data(json.utf8))
+            }
+            if urlStr.contains("ApiService/ProxyCommand") {
+                let inner: String
+                if body.contains("GetAllPlugins") {
+                    if body.contains(rotatedUuid) { recorder.recordPluginTarget(rotatedUuid) }
+                    if body.contains(oldUuid) { recorder.recordPluginTarget(oldUuid) }
+                    inner = """
+                    {"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}
+                    """
+                } else if body.contains("GetAllCustomAgentConfigs") {
+                    inner = #"{"configs":[]}"#
+                } else if body.contains("GetWorkspaceInfos") {
+                    inner = #"{"workspaceInfos":[]}"#
+                } else if body.contains("GetAllCascadeTrajectories") {
+                    inner = #"{"trajectorySummaries":{}}"#
+                } else {
+                    inner = "{}"
+                }
+                let b64 = Data(inner.utf8).base64EncodedString()
+                let wrapped = #"["\#(b64)",[["content-type","application/json"]]]"#
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (resp, Data(wrapped.utf8))
+            }
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/x-protobuf"]
+            )!
+            return (resp, Data())
+        }
+        defer { PluginSyncMockURLProtocol.storage.set(nil) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [PluginSyncMockURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionConfig)
+
+        let staleHost = RemoteHostInstance(
+            instanceId: oldUuid,
+            hostname: "mbp01a2b3c-dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(oldUuid)")!,
+            isOnline: false
+        )
+        let rpcClient = AntigravityRPCClient(
+            host: staleHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            authUser: "0",
+            resolvedInstanceUuid: oldUuid,
+            relayApiKey: "AI" + "zaSyIOSPLUGINSYNC000000000000000000",
+            urlSession: mockSession
+        )
+
+        let store = AntigravitySessionStore(
+            activeHost: staleHost,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            createInitialRPCClient: false
+        )
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.hosts = [staleHost]
+        store.rpcClient = rpcClient
+        store.selectedHostScope = .localHost(id: oldUuid, name: "mbp01a2b3c-dark-ray")
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: oldUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected)
+        ]
+
+        // 1. While handshaking/connecting, refreshCustomizations shows .loading (never premature .disconnected)
+        store.isLiveBackendConnected = false
+        store.isConnectingToBackend = true
+        let connectingKey = store.customizationsConnectivityKey(for: .global)
+        XCTAssertTrue(connectingKey.contains("connecting:"), "Unexpected connecting key: \(connectingKey)")
+        await store.refreshCustomizations(scope: .global)
+        XCTAssertEqual(store.customizationsLoadPhase, .loading)
+        XCTAssertTrue(store.isRefreshingCustomizations)
+
+        // 2. Once connecting finishes with stale offline cache, Retry (`probeIfOffline: true`) probes
+        //    live ListInstances, resolves rotated same-host-family online host, and loads plugins!
+        store.isConnectingToBackend = false
+        store.connectionLifecyclePhase = .offlineBackoff(attempt: 0, nextRetrySeconds: 5)
+        await store.refreshCustomizations(scope: .global, probeIfOffline: true)
+
+        XCTAssertGreaterThan(recorder.listInstancesCalls, 0, "Retry must probe live ListInstances when cached host is offline")
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: oldUuid, hostname: "mbp01a2b3c-dark-ray"))
+        XCTAssertEqual(store.customizationsLoadPhase, .loaded)
+        XCTAssertEqual(store.customizations.plugins.map(\.name), ["GitHub"])
+        XCTAssertEqual(recorder.pluginTargetUuids, [rotatedUuid])
+        XCTAssertEqual(store.customizationsHostName, "mbp01a2b3c-bright-sky")
+
+        let onlineKey = store.customizationsConnectivityKey(for: .global)
+        XCTAssertEqual(onlineKey, "global|online:\(rotatedUuid)")
+        XCTAssertNotEqual(connectingKey, onlineKey)
+    }
+
     // MARK: - Artifact Preview File Types
 
     func testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
@@ -2415,5 +2548,54 @@ final class AntigravityV233Tests: XCTestCase {
         )
         XCTAssertEqual(store4.homeDraftText, "")
         XCTAssertTrue(store4.draftsByCascadeId.isEmpty)
+    }
+}
+
+private final class PluginSyncMockURLProtocol: URLProtocol {
+    final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
+        func set(_ h: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?) {
+            lock.lock(); defer { lock.unlock() }
+            handler = h
+        }
+        func get() -> (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? {
+            lock.lock(); defer { lock.unlock() }
+            return handler
+        }
+    }
+    static let storage = Box()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let handler = Self.storage.get() else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
+        do {
+            let (resp, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+    override func stopLoading() {}
+    static func readBody(_ req: URLRequest) -> String {
+        if let body = req.httpBody {
+            return String(data: body, encoding: .utf8) ?? ""
+        }
+        guard let stream = req.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buf, maxLength: buf.count)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+        }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }
