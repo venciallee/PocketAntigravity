@@ -115,14 +115,9 @@ public struct AntigravityMarkdownView: View {
             if url.scheme == "antigravity-ref" {
                 let targetRef = MarkdownLinkFormatting.extractCopiedReference(from: url)
                 let shortBadge = MarkdownLinkFormatting.shortFileBadge(targetRef)
-                let isPreviewableArtifact = ResolvedEmbedResource.isEmbeddableTextArtifactPath(targetRef)
-                    || MarkdownEmbedKind.detect(from: targetRef) == .image
-                let lowerRef = targetRef.lowercased()
-                let isInteractiveDoc = lowerRef.hasSuffix(".html") || lowerRef.hasSuffix(".htm") || lowerRef.hasSuffix(".svg")
+                let isPreviewableArtifact = ResolvedEmbedResource.isPreviewableArtifactPath(targetRef)
                 Task { @MainActor in
-                    if isPreviewableArtifact,
-                       let store,
-                       (store.cachedEmbedResource(for: targetRef) != nil || isInteractiveDoc) {
+                    if isPreviewableArtifact, store != nil {
                         inspectedArtifactURI = targetRef
                         return
                     }

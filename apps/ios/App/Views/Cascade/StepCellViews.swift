@@ -38,6 +38,7 @@ public enum ChatRelativeTimeFormatter: Sendable {
 public struct UserPromptContextBubbleView: View {
     public let promptText: String?
     public let contextChips: [String]
+    public let attachedMedia: [StepMediaAttachment]
     public let store: AntigravitySessionStore?
     public let isQueuedInOutbox: Bool
     public let deliveryStrategy: MessageDeliveryStrategy
@@ -51,10 +52,13 @@ public struct UserPromptContextBubbleView: View {
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
     @State private var isConfirmingRevert: Bool = false
+    @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
+    @State private var attachedArtifactURI: String? = nil
 
     public init(
         promptText: String? = nil,
         contextChips: [String] = ["@transfers.go", "Skill · go-testing"],
+        attachedMedia: [StepMediaAttachment] = [],
         store: AntigravitySessionStore? = nil,
         isQueuedInOutbox: Bool = false,
         deliveryStrategy: MessageDeliveryStrategy = .unspecified,
@@ -68,6 +72,7 @@ public struct UserPromptContextBubbleView: View {
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
+        self.attachedMedia = attachedMedia
         self.store = store
         self.isQueuedInOutbox = isQueuedInOutbox
         self.deliveryStrategy = deliveryStrategy
@@ -89,14 +94,86 @@ public struct UserPromptContextBubbleView: View {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 5) {
                 VStack(alignment: .leading, spacing: 7) {
+                    let imageMedia = attachedMedia.filter(\.isImage)
+                    let nonImageMedia = attachedMedia.filter { !$0.isImage && $0.uri?.isEmpty == false }
+                    let handledMediaLabelsLower = Set((imageMedia + nonImageMedia).map { $0.label.lowercased() })
+                    let remainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+
+                    if !imageMedia.isEmpty {
+                        if imageMedia.count == 1, let only = imageMedia.first {
+                            StepMediaThumbnailView(
+                                media: only,
+                                store: store,
+                                width: 210,
+                                height: 150,
+                                cornerRadius: 14
+                            ) {
+                                imagePreviewPresentation = ImagePreviewPresentation(
+                                    items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                    initialIndex: 0
+                                )
+                            }
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(imageMedia.enumerated()), id: \.element.id) { idx, media in
+                                        StepMediaThumbnailView(
+                                            media: media,
+                                            store: store,
+                                            width: 88,
+                                            height: 88,
+                                            cornerRadius: 12
+                                        ) {
+                                            imagePreviewPresentation = ImagePreviewPresentation(
+                                                items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                                initialIndex: idx
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !nonImageMedia.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(nonImageMedia) { media in
+                                    Button {
+                                        if let uri = media.uri, !uri.isEmpty {
+                                            AntigravityHaptics.selection()
+                                            attachedArtifactURI = uri
+                                        }
+                                    } label: {
+                                        let kind = MarkdownEmbedKind.detect(from: media.uri ?? media.label)
+                                        HStack(spacing: 5) {
+                                            Image(systemName: kind.semanticIcon.sfSymbolName)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                            Text(media.label)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(AntigravityTheme.inkLabel)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(AntigravityTheme.surfacePopover)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
                     if let promptText, !promptText.isEmpty {
                         AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
                     }
 
-                    if !contextChips.isEmpty {
+                    if !remainingContextChips.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                ForEach(contextChips, id: \.self) { chip in
+                                ForEach(remainingContextChips, id: \.self) { chip in
                                     Text(chip)
                                         .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
                                         .foregroundStyle(AntigravityTheme.inkLabel)
@@ -184,6 +261,33 @@ public struct UserPromptContextBubbleView: View {
                 "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
             ))
         }
+        .sheet(
+            isPresented: Binding(
+                get: { attachedArtifactURI != nil },
+                set: { if !$0 { attachedArtifactURI = nil } }
+            )
+        ) {
+            if let uri = attachedArtifactURI {
+                RemoteArtifactPreviewSheet(uri: uri, store: store)
+            }
+        }
+        #if os(iOS)
+        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #else
+        .sheet(item: $imagePreviewPresentation) { presentation in
+            FullScreenImagePreviewSheet(
+                items: presentation.items,
+                initialIndex: presentation.initialIndex,
+                store: store
+            )
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -1237,6 +1341,7 @@ public struct CascadeStepCellView: View {
                 UserPromptContextBubbleView(
                     promptText: step.userInput,
                     contextChips: step.attachedMentions,
+                    attachedMedia: step.attachedMedia,
                     store: store,
                     isQueuedInOutbox: step.isQueuedInOutbox,
                     deliveryStrategy: step.deliveryStrategy,
@@ -1302,8 +1407,7 @@ public struct CascadeStepCellView: View {
                                 store.currentRoute = .planReview
                             } else if store.activeArtifacts.contains(where: { $0.artifactPath == tappedPath }) {
                                 store.presentedSheet = .richArtifactViewer(artifactPath: tappedPath)
-                            } else if ResolvedEmbedResource.isEmbeddableTextArtifactPath(tappedPath)
-                                || MarkdownEmbedKind.detect(from: tappedPath) == .image {
+                            } else if ResolvedEmbedResource.isPreviewableArtifactPath(tappedPath) {
                                 previewArtifactURI = tappedPath
                             } else {
                                 MarkdownClipboardHelper.copyText(MarkdownLinkFormatting.cleanDisplayPath(tappedPath))
@@ -1394,7 +1498,8 @@ public struct CascadeStepCellView: View {
             case .codeAction:
                 if let ca = step.codeAction {
                     Button {
-                        if ca.isArtifactFile {
+                        let embedKind = MarkdownEmbedKind.detect(from: ca.targetFileUri)
+                        if ca.isArtifactFile || embedKind == .image || embedKind == .video || embedKind == .pdf {
                             previewArtifactURI = ca.targetFileUri
                         } else {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
@@ -1447,7 +1552,12 @@ public struct CascadeStepCellView: View {
                 if let vf = step.viewFile, !step.isWaitingForUser {
                     Button {
                         if step.type != .listDirectory {
-                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            let embedKind = MarkdownEmbedKind.detect(from: vf.fileUri)
+                            if embedKind == .htmlWidget || embedKind == .svg || embedKind == .image || embedKind == .video || embedKind == .pdf {
+                                previewArtifactURI = vf.fileUri
+                            } else {
+                                store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            }
                         }
                     } label: {
                         HStack(spacing: 8) {

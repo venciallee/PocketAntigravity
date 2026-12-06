@@ -16,6 +16,7 @@ import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.RevertPreviewResult
+import dev.antigravity.shared.model.StepMediaAttachment
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.deriveLocalRevertFilePreviews
@@ -1270,6 +1271,9 @@ public class CascadeChatDomainStore(
         val nextStepIndex = baselineMaxStepIndex + 1
         val isOfflineVerification = client == null && isVerificationMode
         val nowMs = currentTimeMillis()
+        val optimisticMedia = attachments.mapIndexedNotNull { idx, chip ->
+            StepMediaAttachment.fromComposerChip(chip, idx)
+        }
         val optimisticStep = CascadeStep(
             cascadeId = targetCascadeId,
             stepIndex = nextStepIndex,
@@ -1278,6 +1282,7 @@ public class CascadeChatDomainStore(
             createdAtEpochMs = nowMs,
             userInput = effectiveMessage,
             attachedMentions = attachments.map { it.label },
+            attachedMedia = optimisticMedia,
             isQueuedInOutbox = !isOfflineVerification && (!isDeviceNetworkReachable || client == null),
             deliveryStrategy = deliveryStrategy,
             recordedExecutionMode = mode,
@@ -1964,10 +1969,12 @@ public class CascadeChatDomainStore(
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
         val sanitized = steps.map { it.sanitizingLegacyCorruptedMcpStep() }
-        val displayItems = CascadeDisplayItem.buildDisplayItems(sanitized)
         _state.update { prev ->
+            val previousSteps = prev.stepsByCascadeId[cascadeId].orEmpty()
+            val merged = StepMediaAttachment.preserveLocalMediaAcrossSync(previousSteps, sanitized)
+            val displayItems = CascadeDisplayItem.buildDisplayItems(merged)
             prev.copy(
-                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to sanitized),
+                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to merged),
                 displayItemsByCascadeId = prev.displayItemsByCascadeId + (cascadeId to displayItems),
             )
         }
@@ -2087,6 +2094,7 @@ public class CascadeChatDomainStore(
         }
 
         val consumedRemoteStepIndices = mutableSetOf<Int>()
+        val carriedMediaByRemoteStepIndex = mutableMapOf<Int, List<StepMediaAttachment>>()
         val remainingPending = mutableListOf<PendingOptimisticUserTurn>()
         for (turn in validPending) {
             val isConfirmedOnServer = if (turn.baselineMaxStepIndex >= 0) {
@@ -2097,6 +2105,9 @@ public class CascadeChatDomainStore(
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
+                    if (turn.step.attachedMedia.isNotEmpty()) {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     true
                 } else {
                     val remoteStartsAfterBaseline = (remoteSteps.firstOrNull()?.stepIndex ?: 0) > turn.baselineMaxStepIndex + 1
@@ -2109,6 +2120,9 @@ public class CascadeChatDomainStore(
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
+                    if (turn.step.attachedMedia.isNotEmpty()) {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     true
                 } else {
                     remoteSteps.any { it.hasRenderableChatContent || it.isErrorMessageStep }
@@ -2121,6 +2135,9 @@ public class CascadeChatDomainStore(
                 }
                 if (matchingUser != null) {
                     consumedRemoteStepIndices.add(matchingUser.stepIndex)
+                    if (turn.step.attachedMedia.isNotEmpty()) {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     true
                 } else {
                     false
@@ -2132,18 +2149,33 @@ public class CascadeChatDomainStore(
             }
         }
 
+        val enrichedRemoteSteps = if (carriedMediaByRemoteStepIndex.isEmpty()) {
+            remoteSteps
+        } else {
+            remoteSteps.map { remote ->
+                val localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex]
+                if (localMedia != null) {
+                    remote.copy(
+                        attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote.attachedMedia, localMedia),
+                    )
+                } else {
+                    remote
+                }
+            }
+        }
+
         if (remainingPending.size != pendingList.size) {
             pendingOptimisticTurnsByCascadeId.update { prev ->
                 if (remainingPending.isEmpty()) prev - cascadeId else prev + (cascadeId to remainingPending)
             }
         }
         if (remainingPending.isEmpty()) {
-            return remoteSteps
+            return enrichedRemoteSteps
         }
 
-        var nextIdx = (remoteSteps.maxOfOrNull { it.stepIndex } ?: -1) + 1
-        val merged = ArrayList<CascadeStep>(remoteSteps.size + remainingPending.size)
-        merged.addAll(remoteSteps)
+        var nextIdx = (enrichedRemoteSteps.maxOfOrNull { it.stepIndex } ?: -1) + 1
+        val merged = ArrayList<CascadeStep>(enrichedRemoteSteps.size + remainingPending.size)
+        merged.addAll(enrichedRemoteSteps)
         for (turn in remainingPending) {
             merged.add(
                 turn.step.copy(

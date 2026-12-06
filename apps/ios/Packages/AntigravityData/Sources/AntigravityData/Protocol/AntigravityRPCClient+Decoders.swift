@@ -515,6 +515,53 @@ extension AntigravityRPCClient {
             ?? nonEmptyString(obj["user_input"]?.stringValue)
         var mentions: [String] = (obj["attachedMentions"]?.arrayValue ?? obj["attached_mentions"]?.arrayValue)?
             .compactMap(\.stringValue) ?? []
+        var attachedMedia: [StepMediaAttachment] = []
+        func appendDecodedMediaObject(_ mediaObj: [String: JSONValue], idx: Int) {
+            let mime = nonEmptyString(mediaObj["mimeType"]?.stringValue)
+                ?? nonEmptyString(mediaObj["mime_type"]?.stringValue)
+                ?? "image/jpeg"
+            let inlineData = nonEmptyString(mediaObj["inlineData"]?.stringValue)
+                ?? nonEmptyString(mediaObj["inline_data"]?.stringValue)
+                ?? nonEmptyString(mediaObj["inlineBase64Data"]?.stringValue)
+                ?? nonEmptyString(mediaObj["inline_base64_data"]?.stringValue)
+            let thumbnailData = nonEmptyString(mediaObj["thumbnail"]?.stringValue)
+                ?? nonEmptyString(mediaObj["thumbnailBase64Data"]?.stringValue)
+                ?? nonEmptyString(mediaObj["thumbnail_base64_data"]?.stringValue)
+            let uri = nonEmptyString(mediaObj["uri"]?.stringValue)
+                ?? nonEmptyString(mediaObj["fileUri"]?.stringValue)
+                ?? nonEmptyString(mediaObj["file_uri"]?.stringValue)
+                ?? nonEmptyString(mediaObj["url"]?.stringValue)
+            let label = nonEmptyString(mediaObj["description"]?.stringValue)
+                ?? nonEmptyString(mediaObj["label"]?.stringValue)
+                ?? uri.flatMap { raw -> String? in
+                    let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+                    let last = (clean as NSString).lastPathComponent
+                    return last.isEmpty ? nil : last
+                }
+                ?? (mime.lowercased().hasPrefix("image/") ? "image-\(idx + 1)" : "media-\(idx + 1)")
+            if !label.isEmpty && !mentions.contains(label) {
+                mentions.append(label)
+            }
+            let id = nonEmptyString(mediaObj["id"]?.stringValue) ?? "media-\(stepIndex)-\(idx)-\(label)"
+            if !attachedMedia.contains(where: { $0.id == id || ($0.label == label && $0.uri == uri && $0.inlineBase64Data == inlineData) }) {
+                attachedMedia.append(
+                    StepMediaAttachment(
+                        id: id,
+                        label: label,
+                        mimeType: mime,
+                        inlineBase64Data: inlineData,
+                        thumbnailBase64Data: thumbnailData,
+                        uri: uri
+                    )
+                )
+            }
+        }
+        if let topMediaArr = obj["attachedMedia"]?.arrayValue ?? obj["attached_media"]?.arrayValue {
+            for (idx, mediaVal) in topMediaArr.enumerated() {
+                guard let mediaObj = mediaVal.objectValue else { continue }
+                appendDecodedMediaObject(mediaObj, idx: idx)
+            }
+        }
         var recordedMode: CascadeExecutionMode?
         var recordedModelId: String?
 
@@ -567,13 +614,7 @@ extension AntigravityRPCClient {
             if let mediaArr = uiObj["media"]?.arrayValue {
                 for (idx, mediaVal) in mediaArr.enumerated() {
                     guard let mediaObj = mediaVal.objectValue else { continue }
-                    let mime = mediaObj["mimeType"]?.stringValue ?? mediaObj["mime_type"]?.stringValue ?? ""
-                    let label = nonEmptyString(mediaObj["description"]?.stringValue)
-                        ?? nonEmptyString(mediaObj["uri"]?.stringValue).map { ($0 as NSString).lastPathComponent }
-                        ?? (mime.hasPrefix("image/") ? "image-\(idx + 1)" : "media-\(idx + 1)")
-                    if !label.isEmpty && !mentions.contains(label) {
-                        mentions.append(label)
-                    }
+                    appendDecodedMediaObject(mediaObj, idx: idx)
                 }
             }
             if let userCfg = (uiObj["userConfig"] ?? uiObj["user_config"] ?? uiObj["lastUserConfig"] ?? uiObj["last_user_config"])?.objectValue,
@@ -592,7 +633,7 @@ extension AntigravityRPCClient {
                     recordedModelId = nil
                 }
             }
-            if stepType == .unspecified && (userText != nil || !mentions.isEmpty) {
+            if stepType == .unspecified && (userText != nil || !mentions.isEmpty || !attachedMedia.isEmpty) {
                 stepType = .userInput
             }
         }
@@ -1230,6 +1271,7 @@ extension AntigravityRPCClient {
             createdAt: createdDate,
             userInput: userText,
             attachedMentions: mentions,
+            attachedMedia: attachedMedia,
             plannerResponse: plannerPayload,
             taskBoundary: taskBoundaryPayload,
             runCommand: runCmdPayload,
