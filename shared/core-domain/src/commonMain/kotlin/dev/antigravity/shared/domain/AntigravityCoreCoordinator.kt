@@ -464,7 +464,12 @@ public class AntigravityCoreCoordinator(
         if (client.capabilityProfile().isMethodKnownUnsupported("GetCustomizationsCatalog")) {
             return settingsStore.state.value.customizations
         }
-        return settingsStore.refreshCustomizations(client)
+        return refreshCustomizations(
+            workspaceUri = null,
+            instanceUuidOverride = null,
+            isCloudProject = false,
+            probeIfOffline = false,
+        )
     }
 
     public fun dismissCapabilityError() {

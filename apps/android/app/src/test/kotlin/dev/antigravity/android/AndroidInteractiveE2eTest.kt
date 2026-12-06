@@ -7219,8 +7219,15 @@ class AndroidInteractiveE2eTest {
 
             // 2. Selecting "Allow in this chat" approves directly in 1 tap WITHOUT mandatory BiometricPrompt
             composeRule.onNodeWithTag("menu-allow-in-chat-10").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastDispatchedInteraction != null
+            }
             composeRule.waitForIdle()
             assertFalse("Live in-app approval must NOT trigger mandatory BiometricPrompt", biometricInvoked)
+            assertEquals(
+                "PERMISSION_SCOPE_CONVERSATION",
+                coordinator.chatState.value.lastDispatchedInteraction?.permission?.scope,
+            )
             assertEquals(
                 CortexStepStatus.DONE,
                 coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 10 }?.status,
@@ -7342,6 +7349,7 @@ class AndroidInteractiveE2eTest {
     fun pluginsScreenAutomaticallyReloadsWhenHostTransitionsFromOfflineToOnline() {
         val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val servePlugins = java.util.concurrent.atomic.AtomicBoolean(false)
         Thread {
             while (serverRunning.get()) {
                 val socket = try {
@@ -7385,17 +7393,24 @@ class AndroidInteractiveE2eTest {
                                     rem -= r
                                 }
                             }
+                            var statusLine = "HTTP/1.1 200 OK"
                             val bodyText = when {
                                 path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
                                 path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
-                                path.endsWith("/GetAllPlugins") ->
-                                    """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                                path.endsWith("/GetAllPlugins") -> {
+                                    if (!servePlugins.get()) {
+                                        statusLine = "HTTP/1.1 503 Service Unavailable"
+                                        """{"code":"unavailable","message":"Host offline"}"""
+                                    } else {
+                                        """{"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}"""
+                                    }
+                                }
                                 path.endsWith("/GetAllCustomAgentConfigs") -> """{"configs":[]}"""
                                 else -> "{}"
                             }
                             val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
                             val responseHeaders = (
-                                "HTTP/1.1 200 OK\r\n" +
+                                "$statusLine\r\n" +
                                     "Content-Type: application/json\r\n" +
                                     "Content-Length: ${bodyBytes.size}\r\n" +
                                     "Connection: close\r\n\r\n"
@@ -7438,6 +7453,7 @@ class AndroidInteractiveE2eTest {
                 errorMessage = "Mac Studio offline",
                 preserveCloudOnline = false,
             )
+            coordinator.settingsStore.resetCustomizations()
 
             composeRule.setContent {
                 dev.antigravity.android.core.ui.theme.AntigravityTheme {
@@ -7454,6 +7470,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("customizations-status-card").assertIsDisplayed()
 
             // Host comes back online without leaving Plugins screen -> reactively reloads and renders GitHub plugin
+            servePlugins.set(true)
             val onlineHost = coordinator.connectionState.value.activeHost!!.copy(isOnline = true)
             coordinator.connectionStore.seedVerificationConnection(
                 activeHost = onlineHost,
