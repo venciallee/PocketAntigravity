@@ -1,5 +1,66 @@
 import Foundation
 
+/// Pure policy governing pull-to-refresh eligibility on the conversation detail screen.
+/// Disables pull-to-refresh while initial loading, foreground sync, older-message pagination,
+/// streaming, or host reconnect is in progress so state and trajectory data never race.
+public struct ChatPullToRefreshPolicy: Equatable, Sendable {
+    public let canSupportPullToRefresh: Bool
+    public let isBusy: Bool
+    public let canStartRefresh: Bool
+    public let isRefreshControlEnabled: Bool
+
+    public init(
+        canSupportPullToRefresh: Bool,
+        isBusy: Bool,
+        canStartRefresh: Bool,
+        isRefreshControlEnabled: Bool
+    ) {
+        self.canSupportPullToRefresh = canSupportPullToRefresh
+        self.isBusy = isBusy
+        self.canStartRefresh = canStartRefresh
+        self.isRefreshControlEnabled = isRefreshControlEnabled
+    }
+
+    public static func evaluate(
+        isVerificationOrFixture: Bool,
+        hasPendingDraft: Bool,
+        activeCascadeId: String,
+        isUnsentLocalNewConversation: Bool,
+        hasPairedOrConnectedBackend: Bool,
+        isLoadingSteps: Bool,
+        hasInFlightStepSync: Bool,
+        isLoadingOlderMessages: Bool,
+        hiddenPrefixCount: Int,
+        isCascadeStreaming: Bool,
+        isConnectingToBackend: Bool,
+        isRefreshingRelayHosts: Bool,
+        isPullRefreshing: Bool
+    ) -> ChatPullToRefreshPolicy {
+        let canSupport = !isVerificationOrFixture
+            && !hasPendingDraft
+            && !activeCascadeId.isEmpty
+            && !isUnsentLocalNewConversation
+            && hasPairedOrConnectedBackend
+        let busy = isLoadingSteps
+            || hasInFlightStepSync
+            || isLoadingOlderMessages
+            || hiddenPrefixCount > 0
+            || isCascadeStreaming
+            || isConnectingToBackend
+            || isRefreshingRelayHosts
+        let canStart = canSupport && !busy && !isPullRefreshing
+        // Keep the native refresh control attached while an active pull-to-refresh is in flight
+        // so SwiftUI does not tear down UIRefreshControl when `isLoadingSteps` flips to true mid-refresh.
+        let controlEnabled = canSupport && (isPullRefreshing || !busy)
+        return ChatPullToRefreshPolicy(
+            canSupportPullToRefresh: canSupport,
+            isBusy: busy,
+            canStartRefresh: canStart,
+            isRefreshControlEnabled: controlEnabled
+        )
+    }
+}
+
 /// Summary push streams, federated host/workspace synchronization, heartbeat, offline backoff, and step polling.
 extension AntigravitySessionStore {
     internal func ensureSummaryEnvelopeStreamRunning() {
@@ -1478,6 +1539,20 @@ extension AntigravitySessionStore {
         !cascadeId.isEmpty && stepPollingTask != nil && activeStepSyncCascadeId == cascadeId
     }
 
+    /// Runs a single forced step synchronization pass for `cascadeId` and awaits its completion.
+    /// Used by pull-to-refresh so the native refresh indicator stays active for the actual sync duration,
+    /// then automatically resumes live polling if the conversation is still streaming.
+    public func refreshStepsForCascade(_ cascadeId: String) async {
+        guard !cascadeId.isEmpty else { return }
+        syncStepsForCascade(cascadeId, pollUntilIdle: false, forceRefresh: true, cancelInFlight: true)
+        let activeTask = stepPollingTask
+        await activeTask?.value
+        guard !Task.isCancelled, activeCascadeId == cascadeId else { return }
+        if isCascadeStreaming, !hasActiveStepSync(for: cascadeId) {
+            syncStepsForCascade(cascadeId, pollUntilIdle: true, forceRefresh: false, cancelInFlight: false)
+        }
+    }
+
     nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
         existing: [CascadeStep],
         incoming: [CascadeStep]
@@ -1670,6 +1745,7 @@ extension AntigravitySessionStore {
         stepPollingTask?.cancel()
         stepPollingTask = nil
         activeStepSyncCascadeId = nil
+        inFlightStepSyncCascadeId = nil
         activeStepSyncPollsUntilIdle = false
         isSleepingBetweenStepPolls = false
         pendingStreamResyncCascadeId = nil
@@ -1764,12 +1840,16 @@ extension AntigravitySessionStore {
                 isLoadingSteps = isActivelyConnectingNow && !isBrandNewEmptySession
                 isSyncingLatestSteps = keepSyncingWhileConnecting
                 activeStepSyncCascadeId = cascadeId
+                inFlightStepSyncCascadeId = cascadeId
                 activeStepSyncPollsUntilIdle = pollUntilIdle
                 stepPollingTask = Task { [weak self] in
                     defer {
                         if let self, self.stepSyncGeneration == generation {
                             self.stepPollingTask = nil
                             self.activeStepSyncCascadeId = nil
+                            if self.inFlightStepSyncCascadeId == cascadeId {
+                                self.inFlightStepSyncCascadeId = nil
+                            }
                             self.activeStepSyncPollsUntilIdle = false
                         }
                     }
@@ -1857,6 +1937,7 @@ extension AntigravitySessionStore {
         let clientRef = rpcClient
         let countsAsForeground = pollUntilIdle || activeRoute == .cascadeChat(cascadeId)
         activeStepSyncCascadeId = cascadeId
+        inFlightStepSyncCascadeId = cascadeId
         activeStepSyncPollsUntilIdle = pollUntilIdle
         if countsAsForeground {
             activeForegroundStepSyncCount += 1
@@ -1887,6 +1968,9 @@ extension AntigravitySessionStore {
                         }
                         self.stepPollingTask = nil
                         self.activeStepSyncCascadeId = nil
+                        if self.inFlightStepSyncCascadeId == cascadeId {
+                            self.inFlightStepSyncCascadeId = nil
+                        }
                         self.activeStepSyncPollsUntilIdle = false
                     }
                 }
@@ -2422,10 +2506,14 @@ extension AntigravitySessionStore {
                     )
                     if self.stepSyncGeneration == generation {
                         self.isSleepingBetweenStepPolls = true
+                        if self.inFlightStepSyncCascadeId == cascadeId {
+                            self.inFlightStepSyncCascadeId = nil
+                        }
                     }
                     try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                     if self.stepSyncGeneration == generation {
                         self.isSleepingBetweenStepPolls = false
+                        self.inFlightStepSyncCascadeId = cascadeId
                     }
                 } else {
                     let streamCoversTarget: Bool = {
@@ -2447,10 +2535,14 @@ extension AntigravitySessionStore {
                     }
                     if self.stepSyncGeneration == generation {
                         self.isSleepingBetweenStepPolls = true
+                        if self.inFlightStepSyncCascadeId == cascadeId {
+                            self.inFlightStepSyncCascadeId = nil
+                        }
                     }
                     try? await Task.sleep(nanoseconds: UInt64(fallbackInterval * 1_000_000_000))
                     if self.stepSyncGeneration == generation {
                         self.isSleepingBetweenStepPolls = false
+                        self.inFlightStepSyncCascadeId = cascadeId
                     }
                 }
             }
