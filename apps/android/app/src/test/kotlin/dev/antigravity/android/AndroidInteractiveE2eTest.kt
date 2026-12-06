@@ -8446,4 +8446,64 @@ class AndroidInteractiveE2eTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun atc83_liveOverviewAndPlanReviewShowCleanEmptyStatesWithoutDemoFallbackOrUploadedMedia() {
+        val coordinator = AntigravityCoreCoordinator()
+        try {
+            coordinator.isVerificationMode = false
+            coordinator.chatStore.setActiveCascade("cas-research-only", markLoadingIfEmpty = false)
+            // Seed an uploaded media snapshot that must be ignored by Overview & Plan Review
+            val uploadedMedia = dev.antigravity.shared.model.ArtifactSnapshot(
+                artifactPath = "file:///Users/dev/.gemini/antigravity/brain/cas-research-only/.user_uploaded/uploaded_media_0_1796574724655",
+                title = "uploaded_media_0_1796574724655",
+                summary = "",
+                kind = dev.antigravity.shared.model.ArtifactKind.UNKNOWN,
+                content = "",
+                userFacing = false,
+            )
+            coordinator.reviewStore.seedFixture(
+                artifacts = listOf(uploadedMedia),
+                planChanges = emptyList(),
+                planComments = emptyList(),
+                diffs = emptyList(),
+                selectedArtifactPath = uploadedMedia.artifactPath,
+            )
+
+            var showPlanReview by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showPlanReview) {
+                        dev.antigravity.android.ui.chat.ConversationOverviewSheet(
+                            coordinator = coordinator,
+                            onDismiss = {},
+                        )
+                    } else {
+                        dev.antigravity.android.ui.review.ImplementationPlanReviewScreen(
+                            coordinator = coordinator,
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Overview shows clean empty state — no Plan Review button, no fake Subagents/Background Tasks, no uploaded_media
+            composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
+            composeRule.onNodeWithTag("overview-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithText("Plan Review").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("Background Tasks", ignoreCase = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+
+            // 2. Live Plan Review with no real plan shows clean empty state — never hardcoded TestSettlementBatch demo data or paused banner
+            showPlanReview = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("plan-empty-state").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("plan-paused-banner").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("TestSettlementBatch", substring = true).fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithText("uploaded_media_0_1796574724655", substring = true).fetchSemanticsNodes().size)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
 }

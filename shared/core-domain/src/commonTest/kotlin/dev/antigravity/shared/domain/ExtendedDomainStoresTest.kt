@@ -1072,7 +1072,7 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
-    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() {
+    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() = runTest {
         val unifiedStepJson = kotlinx.serialization.json.Json.parseToJsonElement(
             """
             {
@@ -1186,9 +1186,42 @@ class ExtendedDomainStoresTest {
         reviewStore.selectDiffFileByPath("Bar.kt")
         assertEquals(1, reviewStore.state.value.selectedDiffFileIndex)
 
+        val synthesizedArtifacts = dev.antigravity.shared.model.ArtifactSnapshot.mergeUserVisible(
+            remote = emptyList(),
+            steps = listOf(turn1User, step1, turn2User, step2, artifactStep),
+        )
+        assertEquals(1, synthesizedArtifacts.size)
+        assertEquals("plan.md", synthesizedArtifacts[0].title)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.IMPLEMENTATION_PLAN, synthesizedArtifacts[0].kind)
+
+        reviewStore.refreshArtifacts(
+            client = null,
+            cascadeId = "cas-live-kmp",
+            fallbackSteps = listOf(artifactStep),
+        )
+        assertEquals(1, reviewStore.state.value.artifacts.size)
+        reviewStore.addPlanComment("plan.md", "Plan", "Check scope")
+        assertEquals(1, reviewStore.state.value.planComments.size)
+
         reviewStore.resetForConversation()
         assertTrue(reviewStore.state.value.diffs.isEmpty())
+        assertTrue(reviewStore.state.value.artifacts.isEmpty())
+        assertTrue(reviewStore.state.value.planComments.isEmpty())
+        assertEquals("", reviewStore.state.value.selectedArtifactPath)
         assertEquals(0, reviewStore.state.value.selectedDiffTurn)
+
+        val orchStore = OrchestrationAndSideChannelStore()
+        orchStore.updateLiveOverview(
+            dev.antigravity.shared.model.ConversationOverviewSnapshot(
+                modifiedFiles = listOf("apps/android/Foo.kt"),
+                changedFilesCount = 1,
+                totalAdditions = 10,
+            ),
+        )
+        assertEquals(1, orchStore.state.value.overview.modifiedFiles.size)
+        orchStore.resetForConversation()
+        assertTrue(orchStore.state.value.overview.modifiedFiles.isEmpty())
+        assertEquals(0, orchStore.state.value.overview.totalAdditions)
     }
 
     @Test

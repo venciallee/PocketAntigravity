@@ -17,6 +17,8 @@ public struct ImplementationPlanReviewViewController: View {
     @State private var commentCount: Int = 2
     @State private var isAddingSelectionComment: Bool = false
     @State private var newSelectionCommentDraft: String = ""
+    @State private var resolvedLiveContent: String? = nil
+    @State private var isLoadingLiveContent: Bool = false
 
     public init(store: AntigravitySessionStore) {
         self.store = store
@@ -26,61 +28,32 @@ public struct ImplementationPlanReviewViewController: View {
 
     private var livePlanArtifact: ArtifactSnapshot? {
         guard !store.isVerificationMode else { return nil }
-        return store.activeArtifacts.first(where: { $0.artifactPath == store.selectedArtifactPath })
-            ?? store.activeArtifacts.first(where: { $0.kind == .implementationPlan })
-            ?? store.activeArtifacts.first
+        let visible = store.activeArtifacts.filter(\.isUserVisibleArtifact)
+        return visible.first(where: { $0.artifactPath == store.selectedArtifactPath && $0.kind == .implementationPlan })
+            ?? visible.first(where: { $0.kind == .implementationPlan })
+            ?? visible.first(where: { $0.artifactPath == store.selectedArtifactPath })
+    }
+
+    private var isAwaitingLiveReview: Bool {
+        if store.isVerificationMode { return true }
+        guard let plan = livePlanArtifact else { return false }
+        return plan.requestFeedback || store.pendingWaitingStep != nil
+    }
+
+    private var effectiveCommentCount: Int {
+        store.isVerificationMode ? commentCount : store.planComments.count
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             topHeaderBar
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1. Amber Paused Banner
-                    pausedReviewBanner
+            if store.isVerificationMode {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // 1. Amber Paused Banner
+                        pausedReviewBanner
 
-                    if let livePlan = livePlanArtifact {
-                        Text(livePlan.title)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        AntigravityMarkdownView(markdown: livePlan.content, variant: .assistant)
-
-                        if !store.planComments.isEmpty {
-                            Text(lang.t("Review Comments (\(store.planComments.count))", "审阅评论（\(store.planComments.count)）"))
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .padding(.top, 4)
-                            ForEach(store.planComments) { comment in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("\(comment.authorName) · \(comment.statusLabel)")
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundStyle(AntigravityTheme.statusWaiting)
-                                        Spacer()
-                                        Text(comment.targetFilePath)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    }
-                                    Text(comment.body)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(AntigravityTheme.inkReading)
-                                }
-                                .padding(12)
-                                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-                                )
-                            }
-                        }
-
-                        if isAddingSelectionComment {
-                            inlineSelectionCommentEditor
-                        }
-                    } else {
                         // 2. H1 Plan Title & Problem Statement (`UE11` Verification Showcase)
                         Text("Isolate the fake clock in settlement tests")
                             .font(.system(size: 22, weight: .bold))
@@ -114,24 +87,137 @@ public struct ImplementationPlanReviewViewController: View {
                             .foregroundStyle(AntigravityTheme.inkReading)
                             .padding(.top, 2)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+
+                // 5. Sticky Bottom Bar (`Proceed` + `Send comments`)
+                bottomDecisionBar
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            } else if let livePlan = livePlanArtifact {
+                let effectiveMarkdown = livePlan.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (resolvedLiveContent ?? "")
+                    : livePlan.content
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if isAwaitingLiveReview {
+                            pausedReviewBanner
+                        }
+
+                        Text(livePlan.title)
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if effectiveMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isLoadingLiveContent {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .tint(AntigravityTheme.accentPeriwinkle)
+                                Text(lang.t("Loading plan content…", "正在加载计划内容…"))
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                            }
+                            .padding(.vertical, 12)
+                        } else if effectiveMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(lang.t("Plan content is unavailable on this host.", "当前主机暂无法加载此计划内容。"))
+                                .font(.system(size: 14))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .padding(.vertical, 8)
+                        } else {
+                            AntigravityMarkdownView(markdown: effectiveMarkdown, variant: .assistant)
+                        }
+
+                        if !store.planComments.isEmpty {
+                            Text(lang.t("Review Comments (\(store.planComments.count))", "审阅评论（\(store.planComments.count)）"))
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .padding(.top, 4)
+                            ForEach(store.planComments) { comment in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("\(comment.authorName) · \(comment.statusLabel)")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                                        Spacer()
+                                        Text(FilePatchDiff.cleanDisplayFilePath(comment.targetFilePath))
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    }
+                                    Text(comment.body)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                }
+                                .padding(12)
+                                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+                                )
+                            }
+                        }
+
+                        if isAddingSelectionComment {
+                            inlineSelectionCommentEditor
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+
+                if isAwaitingLiveReview || !store.planComments.isEmpty {
+                    Divider()
+                        .overlay(AntigravityTheme.subtleDivider)
+
+                    bottomDecisionBar
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+            } else if store.isLoadingTurnDiffs {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Loading implementation plan…", "正在加载实施计划…"))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                    Text(lang.t("No implementation plan yet", "当前对话暂无实施计划"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                    Text(lang.t(
+                        "When the agent writes an implementation plan for this conversation, it will appear here.",
+                        "当代理为此对话生成实施计划时，将显示在这里。"
+                    ))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("plan-empty-state")
             }
-
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
-
-            // 5. Sticky Bottom Bar (`Proceed` + `Send comments`)
-            bottomDecisionBar
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
         }
         .background(AntigravityTheme.canvasObsidian)
-        .task {
-            if !store.isVerificationMode {
-                await store.loadLiveArtifactsAndDiffs()
-                commentCount = max(0, store.planComments.count)
+        .task(id: store.activeCascadeId) {
+            guard !store.isVerificationMode else { return }
+            resolvedLiveContent = nil
+            await store.loadLiveArtifactsAndDiffs()
+            if let plan = livePlanArtifact,
+               plan.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isLoadingLiveContent = true
+                defer { isLoadingLiveContent = false }
+                let resolved = await store.resolveEmbedResource(uri: plan.artifactPath)
+                resolvedLiveContent = resolved?.textContent
             }
         }
     }
@@ -139,8 +225,15 @@ public struct ImplementationPlanReviewViewController: View {
     // MARK: - 1. Top Header Bar
 
     private var topHeaderBar: some View {
-        let subtitle = livePlanArtifact.map { "\($0.title) · v\($0.version)" }
-            ?? "Fix flaky TestSettlementBatch · v2"
+        let subtitle: String = {
+            if store.isVerificationMode {
+                return "Fix flaky TestSettlementBatch · v2"
+            }
+            if let livePlan = livePlanArtifact {
+                return "\(livePlan.title) · v\(livePlan.version)"
+            }
+            return store.activeSummary?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }()
         return HStack(spacing: 8) {
             AntigravityBackButton(
                 diameter: 38,
@@ -156,45 +249,39 @@ public struct ImplementationPlanReviewViewController: View {
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(AntigravityTheme.inkReading)
                     .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer()
 
-            // `[💬 N]` Comments Badge
-            Button {
-                isAddingSelectionComment.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "bubble.left")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("\(livePlanArtifact != nil ? store.planComments.count : commentCount)")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 52, minHeight: AntigravityTheme.minTouchTargetPt)
-                .background(AntigravityTheme.surfacePill)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("plan-comments-badge")
-
-            Button {
-                store.currentRoute = .chatAndComposer
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
+            if store.isVerificationMode || livePlanArtifact != nil {
+                // `[💬 N]` Comments Badge
+                Button {
+                    isAddingSelectionComment.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bubble.left")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("\(effectiveCommentCount)")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
                     .foregroundStyle(AntigravityTheme.inkReading)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 52, minHeight: AntigravityTheme.minTouchTargetPt)
+                    .background(AntigravityTheme.surfacePill)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("plan-comments-badge")
             }
-            .buttonStyle(.plain)
         }
         .padding(.leading, 12)
-        .padding(.trailing, 6)
+        .padding(.trailing, 12)
         .padding(.vertical, 4)
     }
 
@@ -409,8 +496,17 @@ public struct ImplementationPlanReviewViewController: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Button {
-                if !newSelectionCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    commentCount += 1
+                let trimmed = newSelectionCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if store.isVerificationMode {
+                        commentCount += 1
+                    } else {
+                        _ = store.addPlanComment(
+                            targetFilePath: livePlanArtifact?.artifactPath ?? "implementation_plan.md",
+                            quotedSpan: livePlanArtifact?.title ?? "Implementation Plan",
+                            body: trimmed
+                        )
+                    }
                     newSelectionCommentDraft = ""
                 }
                 isAddingSelectionComment = false
@@ -455,40 +551,53 @@ public struct ImplementationPlanReviewViewController: View {
     // MARK: - 4. Sticky Bottom Bar
 
     private var bottomDecisionBar: some View {
-        HStack(spacing: 12) {
+        let count = effectiveCommentCount
+        let canSendComments = count > 0
+        return HStack(spacing: 12) {
+            if isAwaitingLiveReview {
+                Button {
+                    if let targetPath = livePlanArtifact?.artifactPath ?? store.activeArtifacts.first?.artifactPath {
+                        store.approveArtifactPlan(artifactPath: targetPath)
+                    }
+                    store.currentRoute = .chatAndComposer
+                } label: {
+                    Text(lang.t("Proceed", "继续执行"))
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(AntigravityTheme.surfacePill)
+                        .overlay(
+                            Capsule()
+                                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+                        )
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-plan-proceed")
+            }
+
             Button {
-                if let firstPath = store.activeArtifacts.first?.artifactPath {
-                    store.approveArtifactPlan(artifactPath: firstPath)
+                guard canSendComments else { return }
+                if store.isVerificationMode {
+                    store.composerDraftText = "Plan review: submitted \(count) inline comments."
+                    store.sendCurrentDraft()
+                } else {
+                    let formatted = store.planComments.map { "- \($0.body)" }.joined(separator: "\n")
+                    store.composerDraftText = "Plan review feedback:\n\(formatted)"
+                    store.sendCurrentDraft()
+                    store.planComments = []
                 }
                 store.currentRoute = .chatAndComposer
             } label: {
-                Text(lang.t("Proceed", "继续执行"))
-                    .font(.system(size: 15.5, weight: .bold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(AntigravityTheme.surfacePill)
-                    .overlay(
-                        Capsule()
-                            .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-plan-proceed")
-
-            Button {
-                store.composerDraftText = "Plan review: submitted \(commentCount) inline comments."
-                store.sendCurrentDraft()
-                store.currentRoute = .chatAndComposer
-            } label: {
-                Text(lang.t("Send \(commentCount) comments", "发送 \(commentCount) 条评论"))
+                Text(lang.t("Send \(count) comments", "发送 \(count) 条评论"))
                     .font(.system(size: 15.5, weight: .bold))
                     .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(AntigravityTheme.accentPeriwinkle)
+                    .background(canSendComments ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.accentPeriwinkle.opacity(0.4))
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(!canSendComments)
             .accessibilityIdentifier("btn-plan-send-comments")
         }
     }

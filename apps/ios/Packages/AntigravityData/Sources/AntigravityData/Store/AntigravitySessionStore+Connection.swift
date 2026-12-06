@@ -3614,6 +3614,10 @@ extension AntigravitySessionStore {
         settledEmptyTitleCascadeIds.removeAll()
         preloadAttemptedAtByCascadeId.removeAll()
         syncedConfigCascadeIds.removeAll()
+        activeArtifacts = []
+        selectedArtifactPath = ""
+        planComments = []
+        conversationOverview = ConversationOverviewSnapshot()
         activeTurnDiffs = []
         if !isEditingPendingDraft {
             pendingDraftConversation = nil

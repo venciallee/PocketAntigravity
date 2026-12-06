@@ -1,11 +1,13 @@
 import SwiftUI
 import AntigravityData
 
-/// Native iOS Conversation Overview drawer surfacing Review diffs, Modified Files,
-/// Subagents, Background Tasks (with Cancel), Goals, Artifacts, Documents, and GitHub PRs (v2.30-v2.33).
+/// Native iOS Conversation Overview drawer aligned with Antigravity Browser:
+/// surfaces only real conversation data on demand — Changed Files, user-visible Artifacts,
+/// and linked GitHub Pull Requests — with a clean empty state when none are present.
 public struct ConversationOverviewSheetView: View {
     @Bindable private var store: AntigravitySessionStore
     @Environment(\.dismiss) private var dismiss
+    @State private var isRefreshing: Bool = false
 
     public init(store: AntigravitySessionStore) {
         self.store = store
@@ -13,20 +15,94 @@ public struct ConversationOverviewSheetView: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
+    private struct ChangedFileEntry: Identifiable {
+        let id: String
+        let filePath: String
+        let displayPath: String
+        let additions: Int
+        let deletions: Int
+    }
+
+    private var changedFiles: [ChangedFileEntry] {
+        let diffs = store.isVerificationMode ? store.activeTurnDiffs : store.effectiveLiveTurnDiffs
+        if !diffs.isEmpty {
+            return diffs.map { diff in
+                let display = FilePatchDiff.cleanDisplayFilePath(diff.filePath)
+                return ChangedFileEntry(
+                    id: diff.filePath,
+                    filePath: diff.filePath,
+                    displayPath: display,
+                    additions: max(0, diff.additions),
+                    deletions: max(0, diff.deletions)
+                )
+            }
+        }
+        return store.conversationOverview.modifiedFiles.map { file in
+            ChangedFileEntry(
+                id: file,
+                filePath: file,
+                displayPath: FilePatchDiff.cleanDisplayFilePath(file),
+                additions: 0,
+                deletions: 0
+            )
+        }
+    }
+
+    private var totalAdditions: Int {
+        let sum = changedFiles.reduce(0) { $0 + $1.additions }
+        return sum > 0 ? sum : max(0, store.conversationOverview.reviewAdditions)
+    }
+
+    private var totalDeletions: Int {
+        let sum = changedFiles.reduce(0) { $0 + $1.deletions }
+        return sum > 0 ? sum : max(0, store.conversationOverview.reviewDeletions)
+    }
+
+    private var visibleArtifacts: [ArtifactSnapshot] {
+        let primary = store.activeArtifacts.filter(\.isUserVisibleArtifact)
+        if !primary.isEmpty { return primary }
+        return store.conversationOverview.artifacts.filter(\.isUserVisibleArtifact)
+    }
+
+    private var linkedPullRequests: [GitHubPullRequestInfo] {
+        store.conversationOverview.pullRequests.map { store.resolvedPullRequest($0) }
+    }
+
+    private var hasAnyOverviewContent: Bool {
+        !changedFiles.isEmpty || !visibleArtifacts.isEmpty || !linkedPullRequests.isEmpty
+    }
+
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    reviewCard
-                    pullRequestsCard
-                    subagentsCard
-                    backgroundTasksCard
-                    goalsCard
-                    artifactsCard
-                    filesAndLinksCard
+            Group {
+                if !hasAnyOverviewContent && isRefreshing {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(AntigravityTheme.accentPeriwinkle)
+                        Text(lang.t("Loading overview…", "正在加载对话概览…"))
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !hasAnyOverviewContent {
+                    emptyOverviewState
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if !changedFiles.isEmpty {
+                                changedFilesCard
+                            }
+                            if !visibleArtifacts.isEmpty {
+                                artifactsCard
+                            }
+                            if !linkedPullRequests.isEmpty {
+                                pullRequestsCard
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
             }
             .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
             .navigationTitle(lang.t("Conversation Overview", "对话概览"))
@@ -41,350 +117,225 @@ public struct ConversationOverviewSheetView: View {
                 }
             }
             .task {
+                guard !store.isVerificationMode else { return }
+                isRefreshing = true
+                defer { isRefreshing = false }
                 await store.refreshConversationOverview()
-                if !store.activeCascadeId.isEmpty {
-                    await store.loadLiveArtifactsAndDiffs(for: store.activeCascadeId)
-                }
             }
         }
         .accessibilityIdentifier("sheet_conversation_overview")
     }
 
-    private var reviewCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(lang.t("Review & Diffs", "审查与变更"), systemImage: "doc.text.magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                Spacer()
-                Text("+\(store.conversationOverview.reviewAdditions)")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.statusDone)
-                Text("-\(store.conversationOverview.reviewDeletions)")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.statusError)
-            }
-            HStack(spacing: 10) {
-                Button {
-                    store.presentedSheet = nil
-                    store.activeRoute = .turnDiffReview
-                } label: {
-                    Text(lang.t("Open Diff Review", "打开变更审查"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 38)
-                        .background(AntigravityTheme.accentPeriwinkle, in: RoundedRectangle(cornerRadius: 12))
-                }
-                Button {
-                    store.presentedSheet = nil
-                    store.activeRoute = .planReview
-                } label: {
-                    Text(lang.t("Plan Review", "方案审查"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 38)
-                        .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
-                }
-            }
+    private var emptyOverviewState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+            Text(lang.t("Nothing to review yet", "暂无可概览内容"))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.inkReading)
+            Text(lang.t(
+                "Changed files, artifacts, and linked pull requests from this conversation will appear here.",
+                "当前对话中修改的文件、生成的产物和关联的 Pull Request 会显示在这里。"
+            ))
+            .font(.system(size: 13.5))
+            .foregroundStyle(AntigravityTheme.inkSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28)
         }
-        .padding(14)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("overview-empty-state")
     }
 
-    @ViewBuilder
-    private var pullRequestsCard: some View {
-        let prs = store.conversationOverview.pullRequests.map { store.resolvedPullRequest($0) }
-        if !prs.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(lang.t("Pull Requests (\(prs.count))", "拉取请求 (\(prs.count))"), systemImage: "arrow.triangle.pull")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                ForEach(prs) { pr in
-                    let dotColor: Color = {
-                        switch pr.state {
-                        case .open: return AntigravityTheme.statusDone
-                        case .merged: return AntigravityTheme.statusMerged
-                        case .closed: return AntigravityTheme.statusError
-                        case .draft, .unknown: return AntigravityTheme.inkSecondary
-                        }
-                    }()
-                    let detailLine: String = {
-                        if pr.checksSummary.isEmpty {
-                            return pr.title
-                        }
-                        return "\(pr.title) · \(pr.checksSummary)"
-                    }()
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text("\(pr.ownerRepo) #\(pr.number)")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                if pr.state != .unknown {
-                                    Text(pr.state.rawValue.uppercased())
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(dotColor.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(dotColor)
-                                }
-                            }
-                            Text(detailLine)
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if let url = URL(string: pr.url) {
-                            Link(destination: url) {
-                                Image(systemName: "arrow.up.right.square")
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                store.markPullRequestOpenedExternally(pr)
-                            })
-                        }
-                    }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
-                }
-            }
-            .padding(14)
-            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
-        }
-    }
-
-    private var subagentsCard: some View {
+    private var changedFilesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(lang.t("Subagents (\(store.conversationOverview.subagents.count))", "子代理 (\(store.conversationOverview.subagents.count))"), systemImage: "person.3.sequence")
+            HStack(spacing: 8) {
+                Label(
+                    lang.t("Changed Files (\(changedFiles.count))", "变更文件 (\(changedFiles.count))"),
+                    systemImage: "doc.text.magnifyingglass"
+                )
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(AntigravityTheme.inkReading)
-            if store.conversationOverview.subagents.isEmpty {
-                Text(lang.t("No active subagents spawned in this conversation.", "此对话中暂无活跃子代理。"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            } else {
-                ForEach(store.conversationOverview.subagents) { sub in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(sub.role)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                Text(sub.status.localizedTitle(for: lang))
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(AntigravityTheme.surfaceElevated, in: Capsule())
-                                    .foregroundStyle(sub.status == .inProgress ? AntigravityTheme.statusRunning : AntigravityTheme.statusDone)
-                            }
-                            if !sub.summary.isEmpty {
-                                Text(sub.summary)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(2)
-                            }
-                        }
-                        Spacer()
-                        if sub.status == .inProgress || sub.status == .waiting {
-                            Button(lang.t("Stop", "停止")) {
-                                store.stopSubagent(sub.subagentId)
-                            }
-                            .font(.system(size: 12, weight: .semibold))
+
+                Spacer(minLength: 4)
+
+                if totalAdditions > 0 || totalDeletions > 0 {
+                    HStack(spacing: 5) {
+                        Text("+\(totalAdditions)")
+                            .foregroundStyle(AntigravityTheme.statusDone)
+                        Text("-\(totalDeletions)")
                             .foregroundStyle(AntigravityTheme.statusError)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(AntigravityTheme.statusError.opacity(0.14), in: Capsule())
-                        }
                     }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                 }
             }
-        }
-        .padding(14)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
-    }
 
-    private var backgroundTasksCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(lang.t("Background Tasks (\(store.conversationOverview.backgroundTasks.count))", "后台任务 (\(store.conversationOverview.backgroundTasks.count))"), systemImage: "gearshape.2")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkReading)
-            if store.conversationOverview.backgroundTasks.isEmpty {
-                Text(lang.t("No background shell or daemon tasks running.", "当前无后台 Shell 或守护进程任务。"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            } else {
-                ForEach(store.conversationOverview.backgroundTasks) { task in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(task.title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                            Text("\(task.commandSummary) · \(task.elapsedLabel)")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if task.canCancel && task.status == .inProgress {
-                            Button(lang.t("Cancel", "取消")) {
-                                store.cancelBackgroundTask(task.id)
-                            }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.statusError)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(AntigravityTheme.statusError.opacity(0.14), in: Capsule())
-                            .accessibilityIdentifier("btn_cancel_bg_task_\(task.id)")
-                        } else {
-                            Text(task.status.localizedTitle(for: lang))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                        }
-                    }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
-                }
-            }
-        }
-        .padding(14)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private var goalsCard: some View {
-        if !store.conversationOverview.goals.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Label(lang.t("Goals (\(store.conversationOverview.goals.count))", "目标 (\(store.conversationOverview.goals.count))"), systemImage: "target")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                ForEach(store.conversationOverview.goals) { goal in
-                    HStack {
-                        Text(goal.title)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                        Spacer()
-                        Text(goal.progressText)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
-                }
-            }
-            .padding(14)
-            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
-        }
-    }
-
-    private var artifactsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(lang.t("Artifacts (\(store.activeArtifacts.count))", "产物 (\(store.activeArtifacts.count))"), systemImage: "doc.richtext")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkReading)
-            if store.activeArtifacts.isEmpty {
-                Text(lang.t("No artifacts captured yet.", "暂未生成产物。"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            } else {
-                ForEach(store.activeArtifacts) { artifact in
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(changedFiles) { file in
                     Button {
-                        store.selectedArtifactPath = artifact.artifactPath
-                        if artifact.kind == .implementationPlan {
-                            store.presentedSheet = nil
-                            store.activeRoute = .planReview
-                        } else {
-                            store.presentedSheet = .richArtifactViewer(artifactPath: artifact.artifactPath)
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: iconName(for: artifact.kind))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(artifact.title)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                Text(artifact.artifactPath)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkMuted)
-                        }
-                        .padding(10)
-                        .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
-    }
-
-    private var filesAndLinksCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(lang.t("Modified Files (\(store.conversationOverview.modifiedFiles.count))", "修改的文件 (\(store.conversationOverview.modifiedFiles.count))"), systemImage: "folder")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkReading)
-            if store.conversationOverview.modifiedFiles.isEmpty {
-                Text(lang.t("No modified files tracked yet.", "暂未跟踪到修改的文件。"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            } else {
-                ForEach(store.conversationOverview.modifiedFiles, id: \.self) { file in
-                    Button {
-                        store.presentedSheet = .fileDiffPreview(filePath: file, stepIndex: nil)
+                        store.presentedSheet = .fileDiffPreview(filePath: file.filePath, stepIndex: nil)
                     } label: {
                         HStack(spacing: 8) {
-                            AntigravityFileIconView(path: file, size: 18)
-                            Text(file)
-                                .font(.system(size: 12, design: .monospaced))
+                            AntigravityFileIconView(path: file.filePath, size: 18)
+                            Text(file.displayPath)
+                                .font(.system(size: 12.5, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkLabel)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            Spacer()
+                            Spacer(minLength: 6)
+                            if file.additions > 0 || file.deletions > 0 {
+                                HStack(spacing: 4) {
+                                    if file.additions > 0 {
+                                        Text("+\(file.additions)")
+                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                    }
+                                    if file.deletions > 0 {
+                                        Text("-\(file.deletions)")
+                                            .foregroundStyle(AntigravityTheme.statusError)
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            }
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(AntigravityTheme.inkMuted)
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 11))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
+
+            Button {
+                store.presentedSheet = nil
+                store.activeRoute = .turnDiffReview
+            } label: {
+                Text(lang.t("View All Changed Files", "查看全部变更文件"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 40)
+                    .background(AntigravityTheme.accentPeriwinkle, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("btn-overview-open-diff-review")
         }
         .padding(14)
         .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
     }
 
-    private func iconName(for kind: ArtifactKind) -> String {
-        switch kind {
-        case .pdfDocument: return "doc.fill"
-        case .jupyterNotebook: return "curlybraces.square"
-        case .imageAsset: return "photo"
-        case .videoAsset: return "video"
-        case .generativeUIHTML: return "safari"
-        case .urlBookmark: return "link"
-        case .unsupportedAsset: return "doc.questionmark"
-        default: return "doc.text"
+    private var artifactsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(
+                lang.t("Artifacts (\(visibleArtifacts.count))", "产物 (\(visibleArtifacts.count))"),
+                systemImage: "doc.richtext"
+            )
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(AntigravityTheme.inkReading)
+
+            ForEach(visibleArtifacts) { artifact in
+                Button {
+                    store.selectedArtifactPath = artifact.artifactPath
+                    store.presentedSheet = .richArtifactViewer(artifactPath: artifact.artifactPath)
+                } label: {
+                    HStack(spacing: 10) {
+                        AntigravityFileIconView(path: artifact.artifactPath, size: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(artifact.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                            Text(FilePatchDiff.cleanDisplayFilePath(artifact.artifactPath))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 6)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
+                    .padding(10)
+                    .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .padding(14)
+        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
+    }
+
+    private var pullRequestsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(
+                lang.t("Pull Requests (\(linkedPullRequests.count))", "拉取请求 (\(linkedPullRequests.count))"),
+                systemImage: "arrow.triangle.pull"
+            )
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(AntigravityTheme.inkReading)
+
+            ForEach(linkedPullRequests) { pr in
+                let dotColor: Color = {
+                    switch pr.state {
+                    case .open: return AntigravityTheme.statusDone
+                    case .merged: return AntigravityTheme.statusMerged
+                    case .closed: return AntigravityTheme.statusError
+                    case .draft, .unknown: return AntigravityTheme.inkSecondary
+                    }
+                }()
+                let detailLine: String = {
+                    if pr.checksSummary.isEmpty {
+                        return pr.title
+                    }
+                    return "\(pr.title) · \(pr.checksSummary)"
+                }()
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("\(pr.ownerRepo) #\(pr.number)")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                            if pr.state != .unknown {
+                                Text(pr.state.rawValue.uppercased())
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(dotColor.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(dotColor)
+                            }
+                        }
+                        Text(detailLine)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let url = URL(string: pr.url) {
+                        Link(destination: url) {
+                            Image(systemName: "arrow.up.right.square")
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            store.markPullRequestOpenedExternally(pr)
+                        })
+                    }
+                }
+                .padding(10)
+                .background(AntigravityTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .padding(14)
+        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AntigravityTheme.glassHairline, lineWidth: 1))
     }
 }

@@ -650,6 +650,79 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(store.conversationOverview.pullRequests.first?.state, .merged)
     }
 
+    @MainActor
+    func testConversationOverviewFiltersUploadedMediaAndResetsOnConversationSwitch() async {
+        // 1. Extensionless uploaded media must never be classified as .implementationPlan or shown as user-visible
+        let uploadedKind = ArtifactSnapshot.inferKind(
+            rawKindStr: nil,
+            path: "file:///Users/dev/.gemini/antigravity/brain/cas-a/.user_uploaded/uploaded_media_0_1796574724655"
+        )
+        XCTAssertEqual(uploadedKind.kind, .unsupportedAsset)
+        XCTAssertTrue(ArtifactSnapshot.isInternalOrUploadedPath("uploaded_media_0_1796574724655"))
+        XCTAssertTrue(ArtifactSnapshot.isInternalOrUploadedPath("/Users/dev/.gemini/antigravity/brain/cas-a/scratch/tmp"))
+
+        let uploadedSnap = ArtifactSnapshot(
+            artifactPath: "file:///Users/dev/.gemini/antigravity/brain/cas-a/.user_uploaded/uploaded_media_0_1796574724655",
+            title: "uploaded_media_0_1796574724655",
+            summary: "",
+            kind: .unsupportedAsset,
+            content: "",
+            userFacing: true
+        )
+        XCTAssertFalse(uploadedSnap.isUserVisibleArtifact)
+
+        let realPlanSnap = ArtifactSnapshot(
+            artifactPath: "file:///Users/dev/.gemini/antigravity/brain/cas-a/implementation_plan.md",
+            title: "implementation_plan.md",
+            summary: "Plan",
+            kind: .implementationPlan,
+            content: "# Real Plan",
+            userFacing: true
+        )
+        XCTAssertTrue(realPlanSnap.isUserVisibleArtifact)
+
+        let merged = ArtifactSnapshot.mergeUserVisible(remote: [uploadedSnap, realPlanSnap], steps: [])
+        XCTAssertEqual(merged.map(\.artifactPath), [realPlanSnap.artifactPath])
+
+        // 2. Switching conversations clears activeArtifacts, selectedArtifactPath, planComments & conversationOverview
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.summaries = [
+            CascadeSummary(cascadeId: "cas-a", title: "First Chat", workspaceUri: "file:///Users/dev/app", status: .done, stepCount: 1),
+            CascadeSummary(cascadeId: "cas-b", title: "Second Chat", workspaceUri: "file:///Users/dev/app", status: .done, stepCount: 1)
+        ]
+        store.activeCascadeId = "cas-a"
+        store.activeArtifacts = [realPlanSnap]
+        store.selectedArtifactPath = realPlanSnap.artifactPath
+        _ = store.addPlanComment(targetFilePath: realPlanSnap.artifactPath, quotedSpan: "Plan", body: "Looks good")
+        store.conversationOverview = ConversationOverviewSnapshot(
+            reviewAdditions: 42,
+            reviewDeletions: 5,
+            modifiedFiles: ["Sources/Foo.swift"],
+            subagents: [SubagentPayload(subagentId: "sub-1", role: "Helper", typeName: "self", modelLabel: "Gemini", status: .done, summary: "Done")],
+            backgroundTasks: [BackgroundTaskItem(id: "bg-1", title: "Task", commandSummary: "cmd", status: .done, elapsedLabel: "1s")],
+            goals: [ConversationGoalItem(id: "g-1", title: "Goal", status: .done, progressText: "1/1")],
+            artifacts: [realPlanSnap],
+            documentLinks: [],
+            pullRequests: []
+        )
+
+        store.selectCascade("cas-b")
+        XCTAssertTrue(store.activeArtifacts.isEmpty)
+        XCTAssertEqual(store.selectedArtifactPath, "")
+        XCTAssertTrue(store.planComments.isEmpty)
+        XCTAssertTrue(store.conversationOverview.modifiedFiles.isEmpty)
+        XCTAssertTrue(store.conversationOverview.artifacts.isEmpty)
+        XCTAssertTrue(store.conversationOverview.backgroundTasks.isEmpty)
+        XCTAssertTrue(store.conversationOverview.goals.isEmpty)
+
+        // 3. Refreshing overview on empty chat stays cleanly empty without resurrecting stale data
+        await store.refreshConversationOverview()
+        XCTAssertTrue(store.conversationOverview.modifiedFiles.isEmpty)
+        XCTAssertTrue(store.conversationOverview.artifacts.isEmpty)
+        XCTAssertTrue(store.conversationOverview.backgroundTasks.isEmpty)
+        XCTAssertTrue(store.conversationOverview.goals.isEmpty)
+    }
+
     // MARK: - TC-23: Slash Commands, Typo-Tolerant Mentions & Persisted Preferences
 
     @MainActor
