@@ -270,6 +270,9 @@ public object KmpBridgeHelpers {
         sourceStepIndex: Int? = null,
         permActionDescription: String? = null,
         permShellName: String? = null,
+        sourceCascadeId: String? = null,
+        subagentRole: String? = null,
+        subagentTypeName: String? = null,
     ): CascadeStep {
         val rcPayload = if (!runCommandLine.isNullOrEmpty() || !runCommandProposed.isNullOrEmpty()) {
             RunCommandPayload(
@@ -358,6 +361,9 @@ public object KmpBridgeHelpers {
             requestedInteraction = requested,
             sourceTrajectoryId = sourceTrajectoryId,
             sourceStepIndex = sourceStepIndex,
+            sourceCascadeId = sourceCascadeId,
+            subagentRole = subagentRole,
+            subagentTypeName = subagentTypeName,
         )
     }
 

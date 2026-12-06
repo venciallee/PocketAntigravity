@@ -1720,6 +1720,7 @@ extension AntigravitySessionStore {
             lastFailedSendByCascadeId.removeAll()
             activeArtifacts = []
             activeTurnDiffs = []
+            turnDiffLoadFailure = nil
             planChanges = []
             planComments = []
             composerAttachments = []
@@ -3619,6 +3620,7 @@ extension AntigravitySessionStore {
         planComments = []
         conversationOverview = ConversationOverviewSnapshot()
         activeTurnDiffs = []
+        turnDiffLoadFailure = nil
         if !isEditingPendingDraft {
             pendingDraftConversation = nil
             composerWorkflowCommand = nil

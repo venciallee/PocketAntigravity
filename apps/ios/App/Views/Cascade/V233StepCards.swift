@@ -581,15 +581,15 @@ public struct StepInlineApprovalCardView: View {
     private func submitSelectedOption() {
         switch selectedOption {
         case .allowOnce:
-            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
         case .allowInConversation:
-            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation)
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowInConversation, stepOverride: step)
         case .alwaysAllow:
-            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow)
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow, stepOverride: step)
         case .reject:
             let feedback = rejectReasonText.trimmingCharacters(in: .whitespacesAndNewlines)
             rejectReasonText = ""
-            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject)
+            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
             if !feedback.isEmpty {
                 store.composerDraftText = feedback
                 store.sendCurrentDraft(bypassStreamingQueue: true)
@@ -707,6 +707,18 @@ public struct StepInlineApprovalCardView: View {
             let info = descriptor
             let optionRows = options(for: info)
             VStack(alignment: .leading, spacing: 10) {
+                if let subRole = step.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !subRole.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: step.subagentTypeName?.lowercased() == "browser" ? "globe" : "cpu")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                        Text(subRole)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                }
+
                 HStack(spacing: 8) {
                     Image(systemName: info.icon)
                         .font(.system(size: 14, weight: .medium))
@@ -843,7 +855,7 @@ public struct StepInlineApprovalCardView: View {
 
                     Button {
                         rejectReasonText = ""
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
                         Text(lang.t("Deny", "拒绝"))
                             .font(.system(size: 13.5, weight: .medium))
@@ -934,7 +946,7 @@ internal struct InlineGenericInteractionCardView: View {
                     .lineLimit(3)
                 HStack(spacing: 10) {
                     Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
                         Text(lang.t("Deny", "拒绝"))
                             .font(.system(size: 14, weight: .semibold))
@@ -946,7 +958,7 @@ internal struct InlineGenericInteractionCardView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce)
+                        store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
                     } label: {
                         Text(lang.t("Allow Once", "仅允许一次"))
                             .font(.system(size: 14, weight: .bold))

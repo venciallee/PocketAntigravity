@@ -44,6 +44,7 @@ import dev.antigravity.shared.model.SkillSummary
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import dev.antigravity.shared.model.WaitingInteractionPreviewFormatter
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
@@ -2017,6 +2018,7 @@ public class AntigravityCoreCoordinator(
                                         consecutiveStreamFailures = 0
                                         lastBackendActivityAtMs = nowMs
                                         val prevSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                                        val prevSubagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
                                         val prevSummary = conversationSyncStore.state.value.summaries
                                             .firstOrNull { it.cascadeId == cascadeId }
                                         val prevSummaryStatus = prevSummary?.status
@@ -2029,15 +2031,25 @@ public class AntigravityCoreCoordinator(
                                                 isSnapshotComplete = update.isSnapshotComplete,
                                             )
                                         }
+                                        if (update.hasWaitingStepsUpdate) {
+                                            chatStore.applySubagentWaitingSteps(
+                                                cascadeId = cascadeId,
+                                                waitingSteps = update.pendingWaitingSteps,
+                                            )
+                                        }
                                         val effectiveSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                                             .ifEmpty { update.steps }
+                                        val currentSubagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
+                                        val waitingChanged = currentSubagentWaitings != prevSubagentWaitings
                                         val stepsChanged = effectiveSteps.isNotEmpty() && effectiveSteps != prevSteps
                                         val stillRunningAfterFrame = reconcileLiveRunStatusAndOptimisticWindow(
                                             cascadeId = cascadeId,
                                             steps = effectiveSteps,
                                             runStatus = update.runStatus,
+                                            pendingWaitingSteps = currentSubagentWaitings,
+                                            hasWaitingStepsUpdate = update.hasWaitingStepsUpdate,
                                         )
-                                        if (stepsChanged || !stillRunningAfterFrame) {
+                                        if (stepsChanged || waitingChanged || !stillRunningAfterFrame) {
                                             monitor.lastMeaningfulUpdateMs = nowMs
                                         }
                                         val emittedUpdate = if (effectiveSteps.isNotEmpty() && effectiveSteps != update.steps) {
@@ -2045,7 +2057,10 @@ public class AntigravityCoreCoordinator(
                                                 steps = effectiveSteps,
                                                 totalLength = maxOf(update.totalLength ?: 0, effectiveSteps.size),
                                                 isSnapshotComplete = update.isSnapshotComplete && !chatStore.hasPendingOptimisticUserTurn(cascadeId),
+                                                pendingWaitingSteps = currentSubagentWaitings,
                                             )
+                                        } else if (update.pendingWaitingSteps != currentSubagentWaitings) {
+                                            update.copy(pendingWaitingSteps = currentSubagentWaitings)
                                         } else {
                                             update
                                         }
@@ -2053,7 +2068,7 @@ public class AntigravityCoreCoordinator(
                                             .firstOrNull { it.cascadeId == cascadeId }
                                         val statusChanged = nextSummary?.status != prevSummaryStatus
                                         val totalAdvanced = (emittedUpdate.totalLength ?: 0) > maxOf(prevSteps.size, prevSummaryStepCount)
-                                        if (stepsChanged || statusChanged || totalAdvanced || update.isSnapshotComplete) {
+                                        if (stepsChanged || waitingChanged || statusChanged || totalAdvanced || update.isSnapshotComplete) {
                                             _liveChatUpdates.tryEmit(emittedUpdate)
                                         }
 
@@ -2471,6 +2486,8 @@ public class AntigravityCoreCoordinator(
         isCloudHint: Boolean = false,
         defaultProjectSlug: String = "",
         defaultWorkspaceUri: String = "",
+        pendingWaitingSteps: List<CascadeStep> = emptyList(),
+        hasWaitingStepsUpdate: Boolean = false,
     ): Boolean {
         val withinOptimistic = (optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L) > currentTimeMillis()
         val isRunning = conversationSyncStore.reconcileLiveRunStatus(
@@ -2482,10 +2499,13 @@ public class AntigravityCoreCoordinator(
             defaultProjectSlug = defaultProjectSlug,
             defaultWorkspaceUri = defaultWorkspaceUri,
             withinOptimisticSendWindow = withinOptimistic,
+            pendingWaitingSteps = pendingWaitingSteps,
+            hasWaitingStepsUpdate = hasWaitingStepsUpdate,
         )
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
+        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED } ||
+            pendingWaitingSteps.any { it.isWaitingForUser }
         if (!isRunning || hasWaiting || CascadeStep.hasTerminalTurnOutcome(steps)) {
             optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
         }
@@ -4222,17 +4242,30 @@ public class AntigravityCoreCoordinator(
         }
         var resolvedStepIndex = stepIndex
         var resolvedStepOverride = stepOverride
+        val summary = syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCloud = isSummaryCloudRuntime(targetCid, summary)
+        val resolvedOrigin = instanceUuidOverride ?: summary?.originInstanceUuid
         if (resolvedStepOverride == null && targetCid.isNotBlank()) {
+            val subagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[targetCid].orEmpty()
+            val summaryWaitings = summary?.pendingWaitingSteps.orEmpty()
             val cached = chatStore.state.value.stepsByCascadeId[targetCid].orEmpty()
             val exactCached = cached.firstOrNull {
                 it.stepIndex == resolvedStepIndex && it.requestedInteraction != null
+            } ?: subagentWaitings.firstOrNull {
+                it.stepIndex == resolvedStepIndex && it.effectiveRequestedInteraction != null
+            } ?: summaryWaitings.firstOrNull {
+                it.stepIndex == resolvedStepIndex && it.effectiveRequestedInteraction != null
+            } ?: subagentWaitings.lastOrNull {
+                it.isWaitingForUser && it.effectiveRequestedInteraction != null
+            } ?: summaryWaitings.lastOrNull {
+                it.isWaitingForUser && it.effectiveRequestedInteraction != null
             }
-            if (exactCached == null) {
-                val summary = syncState.value.summaries.firstOrNull {
-                    it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
-                }
-                val resolvedCloud = isSummaryCloudRuntime(targetCid, summary)
-                val resolvedOrigin = instanceUuidOverride ?: summary?.originInstanceUuid
+            if (exactCached != null && exactCached.isSubagentWaitingStep) {
+                resolvedStepIndex = exactCached.stepIndex
+                resolvedStepOverride = exactCached
+            } else if (exactCached == null) {
                 val refreshed = try {
                     forceSyncSteps(
                         cascadeId = targetCid,
@@ -4258,19 +4291,28 @@ public class AntigravityCoreCoordinator(
             }
         }
         val client = connectionStore.activeClient()
-        val summaryTrajectoryId = conversationSyncStore.state.value.summaries
-            .firstOrNull { it.cascadeId == cascadeId }
-            ?.trajectoryId
-        return chatStore.resolveWaitingInteraction(
+        val summaryTrajectoryId = summary?.trajectoryId
+        val dispatched = chatStore.resolveWaitingInteraction(
             client = client,
             cascadeId = cascadeId,
             stepIndex = resolvedStepIndex,
             decision = decision,
             workspaceUri = workspaceUri,
-            instanceUuidOverride = instanceUuidOverride,
+            instanceUuidOverride = resolvedOrigin,
             stepOverride = resolvedStepOverride,
             summaryTrajectoryId = summaryTrajectoryId,
+            isCloud = resolvedCloud,
         )
+        if (targetCid.isNotBlank()) {
+            val resolvedKey = resolvedStepOverride?.waitingInteractionKey
+                ?: "${dispatched.cascadeId}|${dispatched.effectiveTrajectoryId}|${dispatched.stepIndex}"
+            conversationSyncStore.clearResolvedWaitingStep(
+                cascadeId = targetCid,
+                waitingInteractionKey = resolvedKey,
+                targetCascadeId = dispatched.cascadeId,
+            )
+        }
+        return dispatched
     }
 
     @Throws(Throwable::class)
@@ -4310,6 +4352,9 @@ public class AntigravityCoreCoordinator(
         transitions: List<SummaryStatusTransition>,
         isInitialSync: Boolean,
     ) {
+        if (transitions.isNotEmpty()) {
+            chatStore.syncSubagentWaitingStepsFromSummaries(transitions.map { it.updated })
+        }
         if (isVerificationMode || isInitialSync || transitions.isEmpty()) return
         val appearance = settingsStore.state.value.appearance
         if (!appearance.notificationsEnabled) return
@@ -4342,12 +4387,17 @@ public class AntigravityCoreCoordinator(
                 }
             }
 
+            val prevWaitingKeys = previous?.pendingWaitingSteps?.map { it.waitingInteractionKey }.orEmpty()
+            val updatedWaitingKeys = updated.pendingWaitingSteps.map { it.waitingInteractionKey }
+            val hasNewWaitingInteraction = updatedWaitingKeys.isNotEmpty() && updatedWaitingKeys != prevWaitingKeys
+
             val shouldNotify = NotificationTransitionPolicy.shouldNotify(
                 previousStatus = effectivePrevStatus,
                 newStatus = updated.status,
                 wasManuallyCancelled = wasManual,
                 notificationsEnabled = appearance.notificationsEnabled,
                 suppressManualStopNotification = appearance.suppressManualStopNotification,
+                hasNewWaitingInteraction = hasNewWaitingInteraction,
             )
             if (!shouldNotify) {
                 if (updated.status != CortexStepStatus.WAITING && updated.status != CortexStepStatus.BLOCKED) {
@@ -4363,21 +4413,13 @@ public class AntigravityCoreCoordinator(
                 (activeCid == cid || AntigravityCloudDetector.matchesCascadeIdentifier(activeCid, cid))
             if (isViewingThisChat) continue
 
-            val cachedSteps = chatStore.state.value.stepsByCascadeId[cid].orEmpty()
-            val waitingStep = cachedSteps.lastOrNull {
-                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
-            }
-            val pendingPreview = waitingStep?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.runCommand?.commandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.askQuestion?.question?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.permission?.let { "${it.action}(${it.target})" }
-                ?: waitingStep?.requestedInteraction?.filePermission?.absolutePathUri?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.mcpToolName?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.rawSummary?.takeIf { it.isNotBlank() }
+            val waitingStep = chatStore.state.value.pendingWaitingStepsFor(cid).lastOrNull()
+                ?: updated.pendingWaitingSteps.lastOrNull { it.isWaitingForUser }
+            val pendingPreview = waitingStep?.let { WaitingInteractionPreviewFormatter.formatPreview(it) }
                 ?: updated.pendingInteractionTitle?.takeIf { it.isNotBlank() }
 
-            val signature = "${updated.status.name}|${updated.stepCount}|${pendingPreview.orEmpty()}"
+            val waitingKeySig = waitingStep?.waitingInteractionKey.orEmpty()
+            val signature = "${updated.status.name}|${updated.stepCount}|$waitingKeySig|${pendingPreview.orEmpty()}"
             if (lastNotifiedSignatureByCascadeId.value[cid] == signature) {
                 continue
             }

@@ -240,6 +240,7 @@ public struct CascadeChatViewController: View {
         let cmdLen = lastStep?.runCommand?.outputPreview?.count ?? 0
         let statusRaw = lastStep?.status.rawValue ?? 0
         let waitingIdx = store.pendingWaitingStep?.stepIndex ?? -1
+        let subagentWaitingHash = store.activeSubagentWaitingSteps.map(\.waitingInteractionKey).joined(separator: ",").hashValue
         let lastDisplayHash = store.displayItems.last?.id.hashValue ?? 0
         let streamingFlag = store.isCascadeStreaming ? 1 : 0
         return (store.activeSteps.count &* 1_000_003)
@@ -251,6 +252,7 @@ public struct CascadeChatViewController: View {
             &+ (cmdLen &* 17)
             &+ statusRaw
             &+ (waitingIdx &* 97)
+            &+ (subagentWaitingHash &* 37)
             &+ (lastDisplayHash &* 29)
             &+ (streamingFlag &* 53)
     }
@@ -337,7 +339,7 @@ public struct CascadeChatViewController: View {
         alwaysTargetBottomAnchor: Bool
     ) -> String {
         if !alwaysTargetBottomAnchor, let waiting = store.pendingWaitingStep {
-            return scrollTargetId(forStepIndex: waiting.stepIndex)
+            return scrollTargetId(forWaitingStep: waiting)
         }
         guard !isStaticESDDFixtureView else {
             return "chat-bottom-anchor"
@@ -765,6 +767,50 @@ public struct CascadeChatViewController: View {
                                             .padding(.vertical, 6)
                                             .id("chat-inline-working-indicator")
                                             .accessibilityIdentifier("chat-inline-working-indicator")
+                                        }
+
+                                        let subagentWaitings = store.activeSubagentWaitingSteps
+                                        if !subagentWaitings.isEmpty {
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                HStack(spacing: 6) {
+                                                    Circle()
+                                                        .fill(AntigravityTheme.statusWaiting)
+                                                        .frame(width: 7, height: 7)
+                                                    Text(
+                                                        subagentWaitings.count == 1
+                                                            ? lang.t("1 subagent blocked", "1 个子代理等待审批")
+                                                            : lang.t("\(subagentWaitings.count) subagents blocked", "\(subagentWaitings.count) 个子代理等待审批")
+                                                    )
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                                }
+                                                .padding(.horizontal, 4)
+                                                .id("chat-subagent-blocked-header")
+                                                .accessibilityIdentifier("chat-subagent-blocked-header")
+
+                                                let dockedWaitingKey: String? = {
+                                                    guard !isStaticESDDFixtureView, !isTurnStopped,
+                                                          let docked = store.pendingWaitingStep,
+                                                          let dockedReq = docked.effectiveRequestedInteraction,
+                                                          dockedReq.kind != .askQuestion,
+                                                          dockedReq.kind != .elicitation else { return nil }
+                                                    return docked.waitingInteractionKey
+                                                }()
+                                                let inlineSubagentWaitings = subagentWaitings.filter {
+                                                    $0.waitingInteractionKey != dockedWaitingKey
+                                                }
+                                                ForEach(inlineSubagentWaitings, id: \.waitingInteractionKey) { subStep in
+                                                    if let req = subStep.effectiveRequestedInteraction {
+                                                        StepInlineApprovalCardView(
+                                                            store: store,
+                                                            step: subStep,
+                                                            requested: req
+                                                        )
+                                                        .id("subagent-waiting-\(subStep.waitingInteractionKey)")
+                                                    }
+                                                }
+                                            }
+                                            .padding(.top, 4)
                                         }
 
                                         // Keep the bottom anchor tight against the trailing item (pulling
@@ -2244,9 +2290,16 @@ public struct CascadeChatViewController: View {
         return "chat-bottom-anchor"
     }
 
+    private func scrollTargetId(forWaitingStep waiting: CascadeStep) -> String {
+        if waiting.isSubagentWaitingStep {
+            return "chat-subagent-blocked-header"
+        }
+        return scrollTargetId(forStepIndex: waiting.stepIndex)
+    }
+
     private func openPendingApproval(for waiting: CascadeStep, scrollProxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.2)) {
-            scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+            scrollProxy.scrollTo(scrollTargetId(forWaitingStep: waiting), anchor: .bottom)
         }
         let effective = waiting.effectiveRequestedInteraction
         let kind = effective?.kind
@@ -2258,7 +2311,7 @@ public struct CascadeChatViewController: View {
             return
         } else {
             // Match Antigravity Browser: 1-tap inline approval directly without wrapping in a second modal sheet.
-            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce)
+            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce, stepOverride: waiting)
         }
     }
 
@@ -2272,6 +2325,12 @@ public struct CascadeChatViewController: View {
                 return lang.t("Waiting for your approval · Step 5 of 7", "等待你的审批 · 第 5/7 步")
             }
             if let waitingStep {
+                if let role = waitingStep.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                    return lang.t("\(role) · Needs approval", "\(role) · 需要审批")
+                }
+                if waitingStep.isSubagentWaitingStep {
+                    return lang.t("Subagent needs approval", "子代理需要审批")
+                }
                 return lang.t("Approval needed · Step \(waitingStep.stepIndex + 1)", "需要审批 · 第 \(waitingStep.stepIndex + 1) 步")
             }
             if store.isCascadeStreaming {
@@ -2293,7 +2352,7 @@ public struct CascadeChatViewController: View {
             if let waiting = waitingStep, !isStaticESDDFixtureView {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+                        scrollProxy.scrollTo(scrollTargetId(forWaitingStep: waiting), anchor: .bottom)
                     }
                 } label: {
                     HStack(spacing: 8) {

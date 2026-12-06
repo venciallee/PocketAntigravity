@@ -7,7 +7,7 @@ import UIKit
 /// State `UE01_AGENTS_HOME`: Minimalist New Conversation Home (`docs/ue/ios/Main.png`).
 /// - Top bar: Left sidebar trigger (`btn-sidebar`), centered Host Switcher capsule (`host-switcher-pill`),
 ///   right Global Search trigger (`btn-global-search`).
-/// - Center: Dynamic hero greeting (`Welcome back, <name>. What can I help with?`, or nameless fallback).
+/// - Center: Dynamic hero greeting (`Welcome back, <name>.`, or nameless fallback) + subtle subtitle (`Your personal dev agent`).
 /// - Bottom: Compact amber `Needs approval` banner (when an agent awaits approval) + docked outer
 ///   project/branch selector wrapping `ChatComposerView`.
 public struct AgentsHomeViewController: View {
@@ -537,15 +537,23 @@ public struct AgentsHomeViewController: View {
                     Spacer(minLength: 8)
 
                     // Centered Hero Greeting (`Main.png`)
-                    Text(store.homeHeroGreetingText)
-                        .font(.system(size: 30, weight: .bold))
-                        .tracking(-0.5)
-                        .lineSpacing(3)
-                        .multilineTextAlignment(.center)
-                        .minimumScaleFactor(0.72)
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                        .padding(.horizontal, 28)
-                        .accessibilityIdentifier("home-hero-greeting")
+                    VStack(spacing: 8) {
+                        Text(store.homeHeroGreetingText)
+                            .font(.system(size: 30, weight: .bold))
+                            .tracking(-0.5)
+                            .lineSpacing(3)
+                            .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.72)
+                            .foregroundStyle(AntigravityTheme.textPrimary)
+                            .accessibilityIdentifier("home-hero-greeting")
+
+                        Text(store.homeHeroSubtitleText)
+                            .font(.system(size: 15, weight: .regular))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .accessibilityIdentifier("home-hero-subtitle")
+                    }
+                    .padding(.horizontal, 28)
 
                     Spacer(minLength: 8)
                 }

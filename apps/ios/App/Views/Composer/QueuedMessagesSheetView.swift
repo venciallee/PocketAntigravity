@@ -37,7 +37,11 @@ public struct QueuedMessagesSheetView: View {
         VStack(spacing: 0) {
             // Sheet Header
             ZStack {
-                Text(lang.t("Queued (\(items.count))", "排队消息 (\(items.count))"))
+                Text(
+                    items.count == 1
+                        ? lang.t("Queued Message", "排队消息")
+                        : lang.t("Queued (\(items.count))", "排队消息 (\(items.count))")
+                )
                     .font(.system(size: 17.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
 

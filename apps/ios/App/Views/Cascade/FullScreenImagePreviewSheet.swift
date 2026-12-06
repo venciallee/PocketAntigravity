@@ -415,9 +415,10 @@ public struct FullScreenImagePreviewSheet: View {
 
             if items.count > 1 {
                 TabView(selection: $currentIndex) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         ZoomableImagePageView(
                             item: item,
+                            isActivePage: currentIndex == idx,
                             store: store,
                             dismissDragY: $dismissDragY,
                             onDismissRequest: { dismiss() }
@@ -428,9 +429,11 @@ public struct FullScreenImagePreviewSheet: View {
                 #if os(iOS)
                 .tabViewStyle(.page(indexDisplayMode: .automatic))
                 #endif
+                .accessibilityIdentifier("image-preview-pager")
             } else if let item = items.first {
                 ZoomableImagePageView(
                     item: item,
+                    isActivePage: true,
                     store: store,
                     dismissDragY: $dismissDragY,
                     onDismissRequest: { dismiss() }
@@ -450,6 +453,7 @@ public struct FullScreenImagePreviewSheet: View {
                         Text("\(currentIndex + 1) / \(items.count)")
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(Color.white.opacity(0.72))
+                            .accessibilityIdentifier("image-preview-counter")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -489,6 +493,7 @@ public struct FullScreenImagePreviewSheet: View {
 
 private struct ZoomableImagePageView: View {
     let item: ImagePreviewItem
+    let isActivePage: Bool
     let store: AntigravitySessionStore?
     @Binding var dismissDragY: CGFloat
     let onDismissRequest: () -> Void
@@ -497,96 +502,30 @@ private struct ZoomableImagePageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var resolved: ResolvedEmbedResource? = nil
+    @State private var downloadedRemoteData: Data? = nil
     @State private var isLoading: Bool = false
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var committedScale: CGFloat = 1.0
-    @State private var panOffset: CGSize = .zero
-    @State private var committedOffset: CGSize = .zero
-
-    private var effectiveScale: CGFloat {
-        max(1.0, min(4.0, zoomScale))
-    }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.clear
-                imageContent
-                    .frame(maxWidth: geo.size.width, maxHeight: geo.size.height)
-                    .scaleEffect(effectiveScale)
-                    .offset(x: panOffset.width, y: panOffset.height + (effectiveScale <= 1.01 ? dismissDragY : 0))
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                AntigravityHaptics.selection()
-                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                    if effectiveScale > 1.05 {
-                        zoomScale = 1.0
-                        committedScale = 1.0
-                        panOffset = .zero
-                        committedOffset = .zero
-                    } else {
-                        zoomScale = 2.5
-                        committedScale = 2.5
-                    }
-                }
-            }
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { value in
-                        zoomScale = max(1.0, min(4.0, committedScale * value))
-                    }
-                    .onEnded { value in
-                        let finalScale = max(1.0, min(4.0, committedScale * value))
-                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                            if finalScale <= 1.05 {
-                                zoomScale = 1.0
-                                committedScale = 1.0
-                                panOffset = .zero
-                                committedOffset = .zero
-                            } else {
-                                zoomScale = finalScale
-                                committedScale = finalScale
-                                panOffset = clampedOffset(panOffset, scale: finalScale, container: geo.size)
-                                committedOffset = panOffset
-                            }
-                        }
-                    }
-            )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12)
-                    .onChanged { value in
-                        if effectiveScale > 1.02 {
-                            let proposed = CGSize(
-                                width: committedOffset.width + value.translation.width,
-                                height: committedOffset.height + value.translation.height
-                            )
-                            panOffset = clampedOffset(proposed, scale: effectiveScale, container: geo.size)
-                        } else if abs(value.translation.height) > abs(value.translation.width) * 1.25 {
-                            dismissDragY = value.translation.height
-                        }
-                    }
-                    .onEnded { value in
-                        if effectiveScale > 1.02 {
-                            committedOffset = panOffset
-                        } else if abs(value.translation.height) > 110 || abs(value.predictedEndTranslation.height) > 220 {
-                            onDismissRequest()
-                        } else {
-                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                dismissDragY = 0
-                            }
-                        }
-                    }
-            )
+        ZStack {
+            Color.clear
+            imageContent
         }
-        .task(id: "\(item.id):\(item.hostResourceURI ?? "")") {
-            guard item.binaryData == nil,
-                  (item.inlineBase64Data?.isEmpty ?? true),
-                  item.remoteURL == nil,
-                  let uri = item.hostResourceURI, !uri.isEmpty else {
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: "\(item.id):\(item.hostResourceURI ?? ""):\(item.remoteURL?.absoluteString ?? "")") {
+            if item.binaryData != nil || !(item.inlineBase64Data?.isEmpty ?? true) {
                 return
             }
+            if let remoteURL = item.remoteURL {
+                isLoading = true
+                defer { isLoading = false }
+                if let (data, response) = try? await URLSession.shared.data(from: remoteURL),
+                   !data.isEmpty,
+                   (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true {
+                    downloadedRemoteData = data
+                }
+                return
+            }
+            guard let uri = item.hostResourceURI, !uri.isEmpty else { return }
             isLoading = true
             defer { isLoading = false }
             if let store {
@@ -597,44 +536,34 @@ private struct ZoomableImagePageView: View {
         }
     }
 
-    private func clampedOffset(_ proposed: CGSize, scale: CGFloat, container: CGSize) -> CGSize {
-        let maxX = max(0, (container.width * (scale - 1)) / 2)
-        let maxY = max(0, (container.height * (scale - 1)) / 2)
-        return CGSize(
-            width: min(maxX, max(-maxX, proposed.width)),
-            height: min(maxY, max(-maxY, proposed.height))
-        )
-    }
-
     @ViewBuilder
     private var imageContent: some View {
         #if canImport(UIKit)
+        let resolvedBinary = item.binaryData ?? downloadedRemoteData ?? resolved?.binaryData
         if let uiImg = AntigravityImageCache.fullImage(
-            cacheKey: "full:\(item.id):\(item.binaryData?.count ?? 0):\(item.inlineBase64Data?.count ?? 0)",
-            binaryData: item.binaryData ?? resolved?.binaryData,
+            cacheKey: "full:\(item.id):\(resolvedBinary?.count ?? 0):\(item.inlineBase64Data?.count ?? 0)",
+            binaryData: resolvedBinary,
             base64Data: item.inlineBase64Data ?? item.thumbnailBase64Data
         ) {
-            Image(uiImage: uiImg)
-                .resizable()
-                .scaledToFit()
-                .padding(.vertical, 48)
-        } else if let remoteURL = item.remoteURL {
-            AsyncImage(url: remoteURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .padding(.vertical, 48)
-                case .empty:
-                    ProgressView()
-                        .tint(.white)
-                case .failure:
-                    unavailableState
-                @unknown default:
-                    unavailableState
+            ZoomableUIKitImageView(
+                image: uiImg,
+                isActivePage: isActivePage,
+                reduceMotion: reduceMotion,
+                onDismissDragChanged: { dragY in
+                    dismissDragY = dragY
+                },
+                onDismissDragEnded: { shouldDismiss in
+                    if shouldDismiss {
+                        dismissDragY = 0
+                        onDismissRequest()
+                    } else {
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            dismissDragY = 0
+                        }
+                    }
                 }
-            }
+            )
+            .ignoresSafeArea()
         } else if isLoading {
             VStack(spacing: 10) {
                 ProgressView()
@@ -670,3 +599,248 @@ private struct ZoomableImagePageView: View {
         }
     }
 }
+
+#if canImport(UIKit)
+/// Native `UIScrollView`-backed zoomable photo view modeled after Apple Photos.
+///
+/// Key gesture-arbitration invariants:
+/// - At `1x` zoom, `scrollView.panGestureRecognizer` is disabled so horizontal swipes pass
+///   directly to the enclosing `TabView(.page)` pager with zero gesture conflict.
+/// - Pinch-to-zoom (`1x–4x`) and double-tap zoom (`1x ↔ 2.5x`) work natively via `UIScrollView`
+///   and dynamically re-enable panning whenever `zoomScale > 1.01`.
+/// - Vertical swipe-to-dismiss only begins when `zoomScale <= 1.01` and velocity is strictly
+///   vertical (`|vy| > |vx| * 1.4`), never intercepting horizontal page swipes.
+private struct ZoomableUIKitImageView: UIViewRepresentable {
+    let image: UIImage
+    let isActivePage: Bool
+    let reduceMotion: Bool
+    let onDismissDragChanged: (CGFloat) -> Void
+    let onDismissDragEnded: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> ZoomableImageContainerView {
+        let container = ZoomableImageContainerView()
+        let scrollView = container.scrollView
+        scrollView.delegate = context.coordinator
+        scrollView.panGestureRecognizer.isEnabled = false
+
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+
+        let verticalDismissPan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleVerticalDismissPan(_:))
+        )
+        verticalDismissPan.delegate = context.coordinator
+        container.addGestureRecognizer(verticalDismissPan)
+
+        context.coordinator.containerView = container
+        container.setImage(image)
+        return container
+    }
+
+    func updateUIView(_ uiView: ZoomableImageContainerView, context: Context) {
+        context.coordinator.parent = self
+        uiView.setImage(image)
+        if !isActivePage && uiView.scrollView.zoomScale > 1.01 {
+            uiView.scrollView.setZoomScale(1.0, animated: false)
+            uiView.scrollView.panGestureRecognizer.isEnabled = false
+            uiView.centerImageView()
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        var parent: ZoomableUIKitImageView
+        weak var containerView: ZoomableImageContainerView?
+
+        init(parent: ZoomableUIKitImageView) {
+            self.parent = parent
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            containerView?.imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            containerView?.centerImageView()
+            scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > 1.01
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            if scale <= 1.05 {
+                scrollView.setZoomScale(1.0, animated: !parent.reduceMotion)
+                scrollView.panGestureRecognizer.isEnabled = false
+            } else {
+                scrollView.panGestureRecognizer.isEnabled = true
+            }
+            containerView?.centerImageView()
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let container = containerView else { return }
+            let scrollView = container.scrollView
+            let animated = !parent.reduceMotion
+            AntigravityHaptics.selection()
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: animated)
+                scrollView.panGestureRecognizer.isEnabled = false
+            } else {
+                let targetScale: CGFloat = 2.5
+                let tapPoint = gesture.location(in: container.imageView)
+                let width = scrollView.bounds.width / targetScale
+                let height = scrollView.bounds.height / targetScale
+                let zoomRect = CGRect(
+                    x: tapPoint.x - width / 2,
+                    y: tapPoint.y - height / 2,
+                    width: width,
+                    height: height
+                )
+                scrollView.panGestureRecognizer.isEnabled = true
+                scrollView.zoom(to: zoomRect, animated: animated)
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let container = containerView else {
+                return false
+            }
+            guard container.scrollView.zoomScale <= 1.01 else { return false }
+            let velocity = pan.velocity(in: container)
+            // Strictly vertical swipes only — never intercept horizontal page swipes.
+            return abs(velocity.y) > abs(velocity.x) * 1.4 && abs(velocity.y) > 40
+        }
+
+        @objc func handleVerticalDismissPan(_ pan: UIPanGestureRecognizer) {
+            guard let container = containerView else { return }
+            let translation = pan.translation(in: container)
+            let velocity = pan.velocity(in: container)
+            switch pan.state {
+            case .began, .changed:
+                container.scrollView.transform = CGAffineTransform(translationX: 0, y: translation.y)
+                parent.onDismissDragChanged(translation.y)
+            case .ended, .cancelled, .failed:
+                let shouldDismiss = pan.state == .ended
+                    && (abs(translation.y) > 110 || abs(velocity.y) > 700)
+                if shouldDismiss {
+                    parent.onDismissDragEnded(true)
+                } else {
+                    if parent.reduceMotion {
+                        container.scrollView.transform = .identity
+                    } else {
+                        UIView.animate(
+                            withDuration: 0.28,
+                            delay: 0,
+                            usingSpringWithDamping: 0.88,
+                            initialSpringVelocity: 0.5,
+                            options: [.allowUserInteraction, .beginFromCurrentState]
+                        ) {
+                            container.scrollView.transform = .identity
+                        }
+                    }
+                    parent.onDismissDragEnded(false)
+                }
+            default:
+                break
+            }
+        }
+    }
+}
+
+@MainActor
+private final class ZoomableImageContainerView: UIView {
+    let scrollView = UIScrollView()
+    let imageView = UIImageView()
+    private var lastLayoutSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        scrollView.backgroundColor = .clear
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 4.0
+        scrollView.bouncesZoom = true
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.decelerationRate = .fast
+        addSubview(scrollView)
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
+        imageView.isUserInteractionEnabled = true
+        scrollView.addSubview(imageView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setImage(_ image: UIImage) {
+        if imageView.image === image { return }
+        imageView.image = image
+        lastLayoutSize = .zero
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size.width > 0 && bounds.size.height > 0 else { return }
+        if lastLayoutSize == bounds.size { return }
+        lastLayoutSize = bounds.size
+
+        scrollView.frame = bounds
+        scrollView.zoomScale = 1.0
+        scrollView.panGestureRecognizer.isEnabled = false
+
+        let fittedSize = aspectFitSize(for: imageView.image?.size ?? bounds.size, in: bounds.size)
+        imageView.frame = CGRect(origin: .zero, size: fittedSize)
+        scrollView.contentSize = fittedSize
+        centerImageView()
+    }
+
+    func centerImageView() {
+        let boundsSize = scrollView.bounds.size
+        var frameToCenter = imageView.frame
+        if frameToCenter.size.width < boundsSize.width {
+            frameToCenter.origin.x = (boundsSize.width - frameToCenter.size.width) / 2.0
+        } else {
+            frameToCenter.origin.x = 0
+        }
+        if frameToCenter.size.height < boundsSize.height {
+            frameToCenter.origin.y = (boundsSize.height - frameToCenter.size.height) / 2.0
+        } else {
+            frameToCenter.origin.y = 0
+        }
+        imageView.frame = frameToCenter
+    }
+
+    private func aspectFitSize(for imageSize: CGSize, in containerSize: CGSize) -> CGSize {
+        guard imageSize.width > 0 && imageSize.height > 0 else { return containerSize }
+        let horizontalInset: CGFloat = 0
+        let verticalInset: CGFloat = 96
+        let availW = max(1, containerSize.width - horizontalInset)
+        let availH = max(1, containerSize.height - verticalInset)
+        let widthRatio = availW / imageSize.width
+        let heightRatio = availH / imageSize.height
+        let scale = min(widthRatio, heightRatio)
+        return CGSize(
+            width: max(1, (imageSize.width * scale).rounded()),
+            height: max(1, (imageSize.height * scale).rounded())
+        )
+    }
+}
+#endif

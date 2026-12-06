@@ -677,11 +677,25 @@ public data class CascadeStep(
     public val fallbackSummary: String? = null,
     public val sourceTrajectoryId: String? = null,
     public val sourceStepIndex: Int? = null,
+    public val sourceCascadeId: String? = null,
+    public val subagentRole: String? = null,
+    public val subagentTypeName: String? = null,
 ) {
     public val id: String get() = "$cascadeId-$stepIndex"
 
     public val isWaitingForUser: Boolean
         get() = status == CortexStepStatus.WAITING || status == CortexStepStatus.BLOCKED
+
+    public val effectiveApprovalTargetCascadeId: String
+        get() = sourceCascadeId?.trim()?.takeIf { it.isNotEmpty() } ?: cascadeId
+
+    public val waitingInteractionKey: String
+        get() = "$effectiveApprovalTargetCascadeId|${sourceTrajectoryId?.trim().orEmpty()}|${sourceStepIndex ?: stepIndex}"
+
+    public val isSubagentWaitingStep: Boolean
+        get() = !subagentRole.isNullOrBlank() ||
+            !subagentTypeName.isNullOrBlank() ||
+            (!sourceCascadeId.isNullOrBlank() && sourceCascadeId != cascadeId)
 
     /**
      * Authoritative [requestedInteraction] if provided by the server, or a deterministic fallback
@@ -1864,12 +1878,56 @@ public data class CascadeSummary(
     public val permissionPreset: AgentPermissionPreset? = null,
     public val hasResolvedTitle: Boolean = !CascadeSummaryTitleResolver.isPlaceholderTitle(title),
     public val trajectoryId: String? = null,
+    public val pendingWaitingSteps: List<CascadeStep> = emptyList(),
+    public val blockedSubagentCount: Int = 0,
     @Transient public val hasAuthoritativeAnnotations: Boolean = false,
 ) {
     public val id: String get() = cascadeId
 
     public val needsTitleHydration: Boolean
         get() = !hasResolvedTitle || CascadeSummaryTitleResolver.isPlaceholderTitle(title)
+}
+
+public object WaitingInteractionPreviewFormatter {
+    public fun formatPreview(step: CascadeStep, includeSubagentRole: Boolean = true): String? {
+        val req = step.effectiveRequestedInteraction ?: step.requestedInteraction
+        val base = when {
+            !step.runCommand?.proposedCommandLine.isNullOrBlank() -> step.runCommand?.proposedCommandLine?.trim()
+            !step.runCommand?.commandLine.isNullOrBlank() -> step.runCommand?.commandLine?.trim()
+            !req?.runCommand?.proposedCommandLine.isNullOrBlank() -> req?.runCommand?.proposedCommandLine?.trim()
+            !req?.askQuestion?.question.isNullOrBlank() -> req?.askQuestion?.question?.trim()
+            req?.permission != null -> {
+                val perm = req.permission
+                val lowerAction = perm.action.trim().lowercase()
+                val desc = perm.actionDescription?.trim()?.takeIf { it.isNotEmpty() }
+                val pattern = perm.suggestedPersistPattern?.trim()?.takeIf { it.isNotEmpty() }
+                val target = perm.target.trim().takeIf { it.isNotEmpty() && it != "*" }
+                when {
+                    lowerAction == "execute_url" -> {
+                        val hostOrUrl = pattern ?: target ?: perm.reason?.trim()
+                        val headline = desc ?: "Allow executing actions on this URL?"
+                        if (!hostOrUrl.isNullOrEmpty()) "$headline ($hostOrUrl)" else headline
+                    }
+                    desc != null && target != null -> "$desc · $target"
+                    desc != null -> desc
+                    target != null -> "${perm.action}($target)"
+                    else -> perm.action
+                }
+            }
+            !req?.executeUrl?.url.isNullOrBlank() -> {
+                val domain = req?.executeUrl?.domain?.trim()?.takeIf { it.isNotEmpty() }
+                domain?.let { "Allow executing actions on $it" } ?: req?.executeUrl?.url?.trim()
+            }
+            !req?.filePermission?.absolutePathUri.isNullOrBlank() -> req?.filePermission?.absolutePathUri?.trim()
+            !req?.mcpToolName.isNullOrBlank() -> req?.mcpToolName?.trim()
+            !req?.rawSummary.isNullOrBlank() -> req?.rawSummary?.trim()
+            !step.fallbackSummary.isNullOrBlank() -> step.fallbackSummary?.trim()
+            else -> null
+        } ?: return null
+
+        val role = if (includeSubagentRole) step.subagentRole?.trim()?.takeIf { it.isNotEmpty() } else null
+        return if (role != null) "$role · $base" else base
+    }
 }
 
 internal fun lastPathComponent(rawUri: String): String {

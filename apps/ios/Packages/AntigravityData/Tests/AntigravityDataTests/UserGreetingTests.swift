@@ -29,11 +29,15 @@ final class UserGreetingTests: XCTestCase {
         // Greeting copy renders real name when present, or clean nameless fallback
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: "Vencial Lee"),
-            "Welcome back, Vencial.\nWhat can I help with?"
+            "Welcome back, Vencial."
         )
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: nil),
-            "Welcome back.\nWhat can I help with?"
+            "Welcome back."
+        )
+        XCTAssertEqual(
+            UserGreetingFormatter.homeHeroSubtitle(),
+            "Your personal dev agent"
         )
         XCTAssertEqual(
             UserGreetingFormatter.compactBackdropGreeting(displayName: "Vencial Lee"),
@@ -45,16 +49,20 @@ final class UserGreetingTests: XCTestCase {
         )
         XCTAssertEqual(
             UserGreetingFormatter.addContextBackdropGreeting(displayName: nil),
-            "Welcome back.\nWhat can I help with?"
+            "Welcome back."
         )
         // Chinese greeting copy renders real name when present, or clean nameless fallback
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: "Vencial Lee", language: .zhHans),
-            "欢迎回来，Vencial。\n有什么可以帮你？"
+            "欢迎回来，Vencial。"
         )
         XCTAssertEqual(
             UserGreetingFormatter.homeHeroGreeting(displayName: nil, language: .zhHans),
-            "欢迎回来。\n有什么可以帮你？"
+            "欢迎回来。"
+        )
+        XCTAssertEqual(
+            UserGreetingFormatter.homeHeroSubtitle(language: .zhHans),
+            "你的个人开发智能体"
         )
         XCTAssertEqual(
             UserGreetingFormatter.compactBackdropGreeting(displayName: "Vencial Lee", language: .zhHans),
@@ -66,7 +74,7 @@ final class UserGreetingTests: XCTestCase {
         )
         XCTAssertEqual(
             UserGreetingFormatter.addContextBackdropGreeting(displayName: nil, language: .zhHans),
-            "欢迎回来。\n有什么可以帮你？"
+            "欢迎回来。"
         )
     }
 
@@ -108,7 +116,8 @@ final class UserGreetingTests: XCTestCase {
         // Fresh live store must NEVER display mock "Alex"
         XCTAssertNil(liveStore.userDisplayName)
         XCTAssertFalse(liveStore.homeHeroGreetingText.contains("Alex"))
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhat can I help with?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.")
+        XCTAssertEqual(liveStore.homeHeroSubtitleText, "Your personal dev agent")
 
         // Refreshing via KMP engine populates real name and persists it
         let mockEngine = StubUserProfileKmpEngine(returnedName: "Vencial Lee")
@@ -117,14 +126,16 @@ final class UserGreetingTests: XCTestCase {
         await liveStore.refreshUserProfile()
 
         XCTAssertEqual(liveStore.userDisplayName, "Vencial")
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.")
         XCTAssertFalse(liveStore.homeHeroGreetingText.contains("Alex"))
 
-        // Switching app language updates hero greeting immediately
+        // Switching app language updates hero greeting and subtitle immediately
         liveStore.setAppLanguage(.zhHans)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "欢迎回来，Vencial。\n有什么可以帮你？")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "欢迎回来，Vencial。")
+        XCTAssertEqual(liveStore.homeHeroSubtitleText, "你的个人开发智能体")
         liveStore.setAppLanguage(.english)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back, Vencial.")
+        XCTAssertEqual(liveStore.homeHeroSubtitleText, "Your personal dev agent")
 
         // Cold-starting a new live store immediately restores the cached real name
         let restarted = AntigravitySessionStore.makeLiveStore(
@@ -134,16 +145,17 @@ final class UserGreetingTests: XCTestCase {
             preferencesStore: prefs
         )
         XCTAssertEqual(restarted.userDisplayName, "Vencial")
-        XCTAssertEqual(restarted.homeHeroGreetingText, "Welcome back, Vencial.\nWhat can I help with?")
+        XCTAssertEqual(restarted.homeHeroGreetingText, "Welcome back, Vencial.")
 
         // Disconnect clears cached name cleanly
         await liveStore.disconnectBackendAndClearKeychain()
         XCTAssertNil(liveStore.userDisplayName)
-        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.\nWhat can I help with?")
+        XCTAssertEqual(liveStore.homeHeroGreetingText, "Welcome back.")
 
         // ESDD verification store keeps deterministic "Alex" fixture
         let verifyStore = AntigravitySessionStore.makeESDDVerificationStore()
-        XCTAssertEqual(verifyStore.homeHeroGreetingText, "Welcome back, Alex.\nWhat can I help with?")
+        XCTAssertEqual(verifyStore.homeHeroGreetingText, "Welcome back, Alex.")
+        XCTAssertEqual(verifyStore.homeHeroSubtitleText, "Your personal dev agent")
         XCTAssertFalse(verifyStore.isInteractiveDemoMode)
     }
 

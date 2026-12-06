@@ -94,12 +94,12 @@ public final class NotificationCoordinator: NSObject {
         let summary = activeStore?.summaries.first(where: {
             $0.cascadeId == event.cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, event.cascadeId)
         })
-        let waitingStep = activeStore?.stepsByCascadeId[event.cascadeId]?.last(where: {
-            $0.status == .waiting || $0.status == .blocked
-        })
+        let waitingStep = activeStore?.pendingWaitingSteps(for: event.cascadeId).last
+            ?? summary?.pendingWaitingSteps.last(where: \.isWaitingForUser)
         let isApproval = event.isApproval
             || summary?.status == .waiting
             || summary?.status == .blocked
+            || waitingStep != nil
             || event.title.localizedCaseInsensitiveContains("approv")
             || event.title.localizedCaseInsensitiveContains("command")
 
@@ -118,9 +118,22 @@ public final class NotificationCoordinator: NSObject {
             info["cascadeTitle"] = summary?.title ?? event.title
             info["stepIndex"] = waitingStep?.stepIndex ?? max(1, event.stepIndex)
             info["totalSteps"] = max(event.totalSteps, summary?.totalSteps ?? 1, waitingStep?.stepIndex ?? 1)
-            info["promptTitle"] = isZh ? "确认执行命令？" : "Run this command?"
-            info["commandLine"] = waitingStep?.runCommand?.proposedCommandLine
-                ?? waitingStep?.runCommand?.commandLine
+            let permSpec = waitingStep?.effectiveRequestedInteraction?.permission
+            let lowerPermAction = permSpec?.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let dynamicPromptTitle: String = {
+                if let desc = permSpec?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                    return desc
+                }
+                if lowerPermAction == "execute_url" {
+                    return isZh ? "允许在此网址执行操作？" : "Allow executing actions on this URL?"
+                }
+                if waitingStep?.runCommand != nil || lowerPermAction == "command" || lowerPermAction == "unsandboxed" {
+                    return isZh ? "确认执行命令？" : "Run this command?"
+                }
+                return isZh ? "需要你的审批" : "Approval required"
+            }()
+            info["promptTitle"] = dynamicPromptTitle
+            info["commandLine"] = waitingStep.flatMap { WaitingInteractionPreviewFormatter.formatPreview(step: $0) }
                 ?? event.pendingActionPreview
                 ?? summary?.pendingInteractionTitle
                 ?? event.body

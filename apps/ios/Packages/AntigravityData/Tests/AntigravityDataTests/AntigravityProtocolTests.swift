@@ -7807,6 +7807,109 @@ final class AntigravityProtocolTests: XCTestCase {
             "Explicit localProjectId must survive empty workspaceUri, got: \(lastStartBody.get())"
         )
     }
+
+    @MainActor
+    func testSubagentWaitingStepDecodingAndStoreApprovalRouting() {
+        // 1. Decode StreamAgentStateUpdates frame carrying subtrajectoryUpdates + waitingSteps
+        let rawJson: [String: JSONValue] = [
+            "update": .object([
+                "conversationId": .string("cas-parent-ios"),
+                "status": .string("CASCADE_RUN_STATUS_IDLE"),
+                "subtrajectoryUpdates": .object([
+                    "cas-sub-ios": .object([
+                        "metadata": .object([
+                            "parentConversationId": .string("cas-parent-ios"),
+                            "subagentSpec": .object([
+                                "typeName": .string("browser"),
+                                "role": .string("Antigravity Browser UI Inspector")
+                            ])
+                        ]),
+                        "waitingSteps": .array([
+                            .object([
+                                "stepIndex": .int(2),
+                                "step": .object([
+                                    "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+                                    "status": .string("CORTEX_STEP_STATUS_WAITING"),
+                                    "requestedInteraction": .object([
+                                        "permission": .object([
+                                            "resource": .object([
+                                                "action": .string("execute_url"),
+                                                "target": .string("https://antigravity.google.com")
+                                            ]),
+                                            "suggestedPersistPattern": .string("google.com"),
+                                            "persistSuggestionType": .string("PERSIST_SUGGESTION_TYPE_SUGGESTED"),
+                                            "actionDescription": .string("Allow executing actions on this URL?")
+                                        ])
+                                    ])
+                                ])
+                            ])
+                        ])
+                    ])
+                ])
+            ])
+        ]
+
+        let decoded = AntigravityRPCClient.decodeAgentStateStepsUpdate(rawJson, cascadeId: "cas-parent-ios")
+        XCTAssertTrue(decoded.hasSubtrajectoryUpdates)
+        let subWaitings = decoded.subtrajectoryWaitingStepsByKey["cas-sub-ios"] ?? []
+        XCTAssertEqual(subWaitings.count, 1)
+        let subStep = subWaitings[0]
+        XCTAssertEqual(subStep.sourceCascadeId, "cas-sub-ios")
+        XCTAssertEqual(subStep.sourceTrajectoryId, "cas-sub-ios")
+        XCTAssertEqual(subStep.sourceStepIndex, 2)
+        XCTAssertEqual(subStep.subagentRole, "Antigravity Browser UI Inspector")
+        XCTAssertEqual(subStep.subagentTypeName, "browser")
+        XCTAssertTrue(subStep.isSubagentWaitingStep)
+
+        // 2. Store receives KmpLiveChatUpdate with subagent waiting step -> pendingWaitingStep & resolveWaitingStep route to child
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.isVerificationMode = false
+        store.activeCascadeId = "cas-parent-ios"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: "cas-parent-ios",
+                title: "Optimize chat UI",
+                workspaceUri: "file:///Users/dev/code/demo-app",
+                status: .done,
+                stepCount: 5,
+                trajectoryId: "traj-parent-ios"
+            )
+        ]
+        store.stepsByCascadeId["cas-parent-ios"] = [
+            CascadeStep(
+                cascadeId: "cas-parent-ios",
+                stepIndex: 0,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Checking browser UI...")
+            )
+        ]
+
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: "cas-parent-ios",
+                steps: store.stepsByCascadeId["cas-parent-ios"] ?? [],
+                totalLength: 1,
+                runStatus: "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+                isSnapshotComplete: true,
+                pendingWaitingSteps: subWaitings,
+                hasWaitingStepsUpdate: true
+            )
+        )
+
+        XCTAssertEqual(store.activeSubagentWaitingSteps.count, 1)
+        XCTAssertEqual(store.pendingWaitingStep?.sourceCascadeId, "cas-sub-ios")
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+        XCTAssertEqual(store.summaries.first?.blockedSubagentCount, 1)
+
+        store.resolveWaitingStep(stepIndex: subStep.stepIndex, decision: .allowInConversation, stepOverride: subStep)
+        XCTAssertEqual(store.lastDispatchedInteraction?.cascadeId, "cas-sub-ios")
+        XCTAssertEqual(store.lastDispatchedInteraction?.effectiveTrajectoryId, "cas-sub-ios")
+        XCTAssertEqual(store.lastDispatchedInteraction?.stepIndex, 2)
+        XCTAssertEqual(store.lastDispatchedInteraction?.permission?.grantPatterns, ["execute_url(google.com)"])
+        XCTAssertEqual(store.lastDispatchedInteraction?.permission?.scope, "PERMISSION_SCOPE_CONVERSATION")
+        XCTAssertTrue(store.activeSubagentWaitingSteps.isEmpty)
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

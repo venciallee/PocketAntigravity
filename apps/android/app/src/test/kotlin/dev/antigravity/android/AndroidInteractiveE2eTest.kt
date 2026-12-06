@@ -41,6 +41,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -62,6 +64,10 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1216,6 +1222,52 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24d_multiImagePreviewSupportsHorizontalSwipePaging() {
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        val items = listOf(
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-1",
+                title = "photo-1.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "swipe-photo-2",
+                title = "photo-2.jpg",
+                mimeType = "image/png",
+                inlineBase64Data = samplePngBase64,
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog(
+                    items = items,
+                    initialIndex = 0,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("image-preview-lightbox").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
+
+        // Swipe left at 1x zoom must advance HorizontalPager cleanly to photo-2.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-2.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("2 / 2")
+
+        // Swipe right back to photo-1.jpg
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("photo-1.jpg")
+        composeRule.onNodeWithTag("image-preview-counter").assertTextContains("1 / 2")
     }
 
     @Test
@@ -3009,55 +3061,46 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
 
-        // 2. Typing while streaming shows inline Steer pill inside composer toolbar (zero stacked bar above composer)
+        // 2. Typing while streaming keeps the composer ultra-clean (Claude-style: no stacked bar, no inline Steer pill)
         coordinator.chatStore.setDraftInputText("预期")
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-queue-now").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
-        coordinator.settingsStore.updateAppearance {
-            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
+        // 3. Single queued message renders as a dimmed right-aligned bubble; tapping opens native M3 popover menu
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.chatStore.setDraftInputText("")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
-        val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-steer-queued-$firstQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
         composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
 
-        // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
-        coordinator.chatStore.setDraftInputText("第二条排队消息")
+        // 4. Tapping bubble -> Undo send restores message back to composer cleanly
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-menu-undo").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals("预期", coordinator.chatState.value.draftInputText)
+
+        // 5. Multiple queued messages stay collapsed in ONE dimmed bubble with `+1` badge
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "预期")
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第二条排队消息")
+        coordinator.chatStore.setDraftInputText("Keep my active draft")
         composeRule.waitForIdle()
         assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
         val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
-        composeRule.onNodeWithTag("btn-queued-open-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
+        composeRule.onNodeWithText("+1", useUnmergedTree = true).assertIsDisplayed()
 
-        // 5. Tapping inline expand toggle reveals both rows in place, and tapping again folds back to 1 bar
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
+        // 6. Tapping bubble -> Send next now steers head (#1) with NEXT_INVOCATION while preserving active draft
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-queued-toggle-expand").performClick()
-        composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-queued-row-$secondQueuedId").fetchSemanticsNodes().size)
-
-        // 6. Tapping the collapsed summary bar opens the native Bottom Sheet; steering from sheet preserves active draft
-        coordinator.chatStore.setDraftInputText("Keep my active draft")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-queued-open-sheet").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$firstQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sheet-steer-queued-$firstQueuedId").performClick()
+        composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
         composeRule.waitForIdle()
         assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
         assertEquals(secondQueuedId, coordinator.orchestrationStore.state.value.queuedMessages.single().id)
@@ -3069,8 +3112,18 @@ class AndroidInteractiveE2eTest {
             },
         )
 
-        // 7. Removing the remaining item from the sheet auto-dismisses the sheet cleanly
-        composeRule.onNodeWithTag("btn-sheet-remove-queued-$secondQueuedId").performClick()
+        // 7. Adding another queued item -> tapping bubble -> View all opens native Bottom Sheet; Clear All empties & dismisses
+        coordinator.enqueueFollowUpMessage(cascadeId = cid, text = "第三条排队消息")
+        composeRule.waitForIdle()
+        val thirdQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
+        composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-queued-menu-show-all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("queued-messages-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$secondQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet-queued-row-$thirdQueuedId").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-queued-clear-all").performClick()
         composeRule.waitForIdle()
         assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
         assertEquals(0, composeRule.onAllNodesWithTag("queued-messages-sheet").fetchSemanticsNodes().size)
@@ -4028,6 +4081,88 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("checkbox-viewed").assertDoesNotExist()
         composeRule.onNodeWithTag("line-comment-composer").assertDoesNotExist()
     }
+
+    @Test
+    fun liveTurnDiffLoadFailureShowsReasonAndRetryInsteadOfEmptyState() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-auth-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.Unauthorized),
+                cascadeId = cid,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-load-failed").assertIsDisplayed()
+        composeRule.onNodeWithText("The host rejected access", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-diff-retry").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-empty-state").assertDoesNotExist()
+    }
+
+    @Test
+    fun liveTurnDiffRefreshFailureKeepsRecordedEditsAndShowsBanner() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-refresh-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        val editStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                targetFileUri = "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
+                description = "Add per-tenant bucket",
+                additions = 1,
+                deletions = 0,
+                diffPreviewLines = listOf("@@ -18,2 +18,3 @@", " type bucket struct {", "+    mu sync.Mutex", " }"),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.GatewayTimeout),
+                cascadeId = cid,
+                fallbackSteps = listOf(editStep),
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-refresh-failed-banner").assertIsDisplayed()
+        composeRule.onNodeWithText("    mu sync.Mutex", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-hunk-gap", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("17 unchanged lines", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-load-failed").assertDoesNotExist()
+    }
+
+    /** Client for a stand-in host that answers every RPC with [status]. */
+    private fun rpcClientRespondingWith(status: HttpStatusCode) =
+        dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+            host = RemoteHostInstance(
+                instanceId = "lan-dev",
+                hostname = "dev-mac",
+                channel = RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:9",
+                isOnline = true,
+            ),
+            httpClientOverride = HttpClient(MockEngine { respond("host error", status) }),
+        )
 
     @Test
     fun atc56_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
@@ -6571,7 +6706,7 @@ class AndroidInteractiveE2eTest {
             )
             coordinator.chatStore.setDraftInputText("steer auth dir")
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("composer-btn-steer-now").fetchSemanticsNodes().size)
             val sendsBeforeQueue = sentPayloads.size
             composeRule.onNodeWithTag("composer-btn-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -6585,7 +6720,9 @@ class AndroidInteractiveE2eTest {
                     it.kind == dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FOLDER && it.label == "@auth/"
                 },
             )
-            composeRule.onNodeWithTag("btn-steer-queued-${queuedFollowUp.id}").performClick()
+            composeRule.onNodeWithTag("btn-queued-bubble").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-queued-menu-send-now").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeQueue }
             val steeredPayload = sentPayloads.last()
             assertTrue("steer auth dir" in steeredPayload)

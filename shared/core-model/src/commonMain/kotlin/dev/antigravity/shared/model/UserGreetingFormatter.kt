@@ -51,7 +51,7 @@ public object UserGreetingFormatter {
     }
 
     /**
-     * Builds the centered Home (`UE01`) hero greeting copy.
+     * Builds the centered Home (`UE01`) hero greeting headline.
      */
     public fun homeHeroGreeting(
         displayName: String?,
@@ -60,16 +60,27 @@ public object UserGreetingFormatter {
         val clean = formatGreetingName(displayName)
         if (language.isChinese) {
             return if (clean != null) {
-                "欢迎回来，$clean。\n有什么可以帮你？"
+                "欢迎回来，$clean。"
             } else {
-                "欢迎回来。\n有什么可以帮你？"
+                "欢迎回来。"
             }
         }
         return if (clean != null) {
-            "Welcome back, $clean.\nWhat can I help with?"
+            "Welcome back, $clean."
         } else {
-            "Welcome back.\nWhat can I help with?"
+            "Welcome back."
         }
+    }
+
+    /**
+     * Builds the subtle Home (`UE01`) hero subtitle rendered below the greeting headline.
+     */
+    public fun homeHeroSubtitle(
+        language: AppLanguage = AppLanguage.ENGLISH,
+    ): String = if (language.isChinese) {
+        "你的个人开发智能体"
+    } else {
+        "Your personal dev agent"
     }
 
     /**

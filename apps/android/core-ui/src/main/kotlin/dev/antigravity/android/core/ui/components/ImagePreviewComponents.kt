@@ -8,8 +8,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +57,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -80,6 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -559,12 +564,20 @@ fun FullScreenImagePreviewDialog(
                 if (items.size > 1) {
                     HorizontalPager(
                         state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("image-preview-pager"),
                     ) { page ->
-                        ZoomableImagePreviewPage(item = items[page])
+                        ZoomableImagePreviewPage(
+                            item = items[page],
+                            isActivePage = pagerState.currentPage == page,
+                        )
                     }
                 } else {
-                    ZoomableImagePreviewPage(item = items.first())
+                    ZoomableImagePreviewPage(
+                        item = items.first(),
+                        isActivePage = true,
+                    )
                 }
 
                 // Floating Top Chrome
@@ -605,6 +618,7 @@ fun FullScreenImagePreviewDialog(
                                         fontFamily = FontFamily.Monospace,
                                     ),
                                     color = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.testTag("image-preview-counter"),
                                 )
                             }
                         }
@@ -642,6 +656,7 @@ fun FullScreenImagePreviewDialog(
 @Composable
 private fun ZoomableImagePreviewPage(
     item: ImagePreviewItem,
+    isActivePage: Boolean = true,
 ) {
     val resolveEmbed = LocalEmbedResourceResolver.current
     val designProfile = LocalAntigravityDesignProfile.current
@@ -680,6 +695,12 @@ private fun ZoomableImagePreviewPage(
     var targetScale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) {
+            targetScale = 1f
+            offset = Offset.Zero
+        }
+    }
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
         animationSpec = AntigravityMotion.pressScaleSpring(designProfile),
@@ -703,19 +724,50 @@ private fun ZoomableImagePreviewPage(
                 )
             }
             .pointerInput(item.id) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (targetScale * zoom).coerceIn(1f, 4f)
-                    targetScale = nextScale
-                    if (nextScale <= 1.02f) {
-                        offset = Offset.Zero
-                    } else {
-                        val maxX = max(0f, (containerSize.width * (nextScale - 1f)) / 2f)
-                        val maxY = max(0f, (containerSize.height * (nextScale - 1f)) / 2f)
-                        offset = Offset(
-                            x = (offset.x + pan.x).coerceIn(-maxX, maxX),
-                            y = (offset.y + pan.y).coerceIn(-maxY, maxY),
-                        )
-                    }
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        val isMultiTouchPinch = pressedCount >= 2 && zoomChange != 1f
+                        if (isMultiTouchPinch || (pressedCount >= 2 && targetScale > 1.02f)) {
+                            val nextScale = (targetScale * zoomChange).coerceIn(1f, 4f)
+                            targetScale = nextScale
+                            if (nextScale <= 1.02f) {
+                                offset = Offset.Zero
+                            } else {
+                                val maxX = max(0f, (containerSize.width * (nextScale - 1f)) / 2f)
+                                val maxY = max(0f, (containerSize.height * (nextScale - 1f)) / 2f)
+                                offset = Offset(
+                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                            }
+                            event.changes.forEach { change ->
+                                if (change.positionChanged()) change.consume()
+                            }
+                        } else if (targetScale > 1.02f && panChange != Offset.Zero) {
+                            val maxX = max(0f, (containerSize.width * (targetScale - 1f)) / 2f)
+                            val maxY = max(0f, (containerSize.height * (targetScale - 1f)) / 2f)
+                            val atLeftEdgeSwipingPrev = offset.x >= maxX - 1f && panChange.x > 0f
+                            val atRightEdgeSwipingNext = offset.x <= -maxX + 1f && panChange.x < 0f
+                            val mostlyHorizontal = abs(panChange.x) > abs(panChange.y)
+                            if (!((atLeftEdgeSwipingPrev || atRightEdgeSwipingNext) && mostlyHorizontal)) {
+                                offset = Offset(
+                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
+                            }
+                        }
+                        // At 1x zoom with 1 finger, do not consume pointer events so HorizontalPager
+                        // receives horizontal swipes directly and switches images seamlessly.
+                    } while (event.changes.any { it.pressed })
                 }
             },
         contentAlignment = Alignment.Center,

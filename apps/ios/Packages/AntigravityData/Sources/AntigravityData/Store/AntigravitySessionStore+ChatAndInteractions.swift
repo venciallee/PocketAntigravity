@@ -2246,21 +2246,48 @@ extension AntigravitySessionStore {
 
     public func resolveWaitingStep(
         stepIndex: Int,
-        decision: InteractionDecision
+        decision: InteractionDecision,
+        stepOverride: CascadeStep? = nil
     ) {
         lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
         stepConfirmedWaitingCascadeIds.remove(activeCascadeId)
-        guard var steps = stepsByCascadeId[activeCascadeId],
-              let idx = steps.firstIndex(where: { $0.stepIndex == stepIndex }) else {
+        let currentSubagentWaitings = pendingSubagentWaitingSteps(for: activeCascadeId)
+        let matchedSubagentStep: CascadeStep? = {
+            if let override = stepOverride, override.isSubagentWaitingStep {
+                return override
+            }
+            if let override = stepOverride,
+               let byKey = currentSubagentWaitings.first(where: { $0.waitingInteractionKey == override.waitingInteractionKey }) {
+                return byKey
+            }
+            if stepOverride == nil,
+               !(stepsByCascadeId[activeCascadeId]?.contains(where: { $0.stepIndex == stepIndex && $0.isWaitingForUser }) ?? false),
+               let byIdx = currentSubagentWaitings.first(where: { $0.stepIndex == stepIndex }) ?? currentSubagentWaitings.last {
+                return byIdx
+            }
+            return nil
+        }()
+
+        let isSubagentTarget = matchedSubagentStep != nil
+        var steps = stepsByCascadeId[activeCascadeId] ?? []
+        let mainStepIdx = isSubagentTarget ? nil : steps.firstIndex(where: { $0.stepIndex == stepIndex })
+        let targetStep: CascadeStep
+        if let sub = matchedSubagentStep {
+            targetStep = sub
+        } else if let mainStepIdx {
+            targetStep = stepOverride ?? steps[mainStepIdx]
+        } else if let override = stepOverride {
+            targetStep = override
+        } else {
             return
         }
-        let targetStep = steps[idx]
+
         let previousSummary = summaries.first(where: { $0.cascadeId == activeCascadeId })
         let payload = InteractionBuilder.buildPayload(
             step: targetStep,
             decision: decision,
             workspaceUri: selectedWorkspaceUri,
-            summaryTrajectoryId: previousSummary?.trajectoryId
+            summaryTrajectoryId: isSubagentTarget ? nil : previousSummary?.trajectoryId
         )
         if payload == nil,
            targetStep.effectiveRequestedInteraction?.isUnrecognizedWireMember == true,
@@ -2271,15 +2298,13 @@ extension AntigravitySessionStore {
         lastDispatchedInteraction = payload
         stepLoadErrorText = nil
 
-        switch decision {
-        case .reject:
-            steps[idx].status = .cancelled
-            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
-                summaries[sumIdx].status = .cancelled
-                summaries[sumIdx].statusSubtitle = "Denied · Awaiting instructions"
-                summaries[sumIdx].pendingInteractionTitle = nil
+        if isSubagentTarget {
+            let remaining = currentSubagentWaitings.filter { $0.waitingInteractionKey != targetStep.waitingInteractionKey }
+            if remaining.isEmpty {
+                pendingSubagentWaitingStepsByCascadeId.removeValue(forKey: activeCascadeId)
+            } else {
+                pendingSubagentWaitingStepsByCascadeId[activeCascadeId] = remaining
             }
-        case .allowOnce, .allowWithFaceID, .alwaysAllowInTurn, .allowInConversation, .alwaysAllow, .allowWithModifiedCommand, .answerQuestion:
             if (decision == .alwaysAllowInTurn || decision == .allowInConversation || decision == .alwaysAllow),
                let pattern = targetStep.requestedInteraction?.permission?.suggestedPersistPattern {
                 activeTurnGrants.insert(pattern)
@@ -2288,52 +2313,86 @@ extension AntigravitySessionStore {
                     addPermissionRule(PermissionRuleEntry(list: .allow, action: ruleAction, target: pattern))
                 }
             }
-            steps[idx].status = .done
-
-            // Advance 7-segment task checklist if present
-            if let tbIdx = steps.lastIndex(where: { $0.type == .taskBoundary }),
-               var boundary = steps[tbIdx].taskBoundary {
-                boundary.completedCount = min(boundary.totalCount, boundary.completedCount + 1)
-                boundary.taskName = "Task · \(boundary.completedCount) of \(boundary.totalCount) done"
-                for cIdx in boundary.checklist.indices where boundary.checklist[cIdx].status == .waiting {
-                    boundary.checklist[cIdx].status = .done
-                    boundary.checklist[cIdx].trailingBadge = "p99 4.2ms"
+            if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
+                summaries[sumIdx].pendingWaitingSteps = remaining
+                summaries[sumIdx].blockedSubagentCount = remaining.filter(\.isSubagentWaitingStep).count
+                if remaining.isEmpty {
+                    summaries[sumIdx].status = (decision == .reject) ? .done : .inProgress
+                    summaries[sumIdx].statusSubtitle = (decision == .reject)
+                        ? "Denied · Awaiting instructions"
+                        : "Running · Approved action"
+                    summaries[sumIdx].pendingInteractionTitle = nil
+                } else {
+                    summaries[sumIdx].pendingInteractionTitle = remaining.last.flatMap {
+                        WaitingInteractionPreviewFormatter.formatPreview(step: $0)
+                    }
                 }
-                steps[tbIdx].taskBoundary = boundary
+                summaries[sumIdx].updatedAt = Date()
             }
-
-            if !hasPairedBackend && !isLiveBackendConnected {
-                let nextStepIndex = (steps.map(\.stepIndex).max() ?? stepIndex) + 1
-                let followUp = CascadeStep(
-                    cascadeId: activeCascadeId,
-                    stepIndex: nextStepIndex,
-                    type: .plannerResponse,
-                    status: .done,
-                    plannerResponse: PlannerResponsePayload(
-                        response: "Face ID verified — executed `\(targetStep.runCommand?.commandLine ?? "approved action")`. Load test sustained 2,000 req/s with 0 drops.",
-                        thinking: "Received signed HandleCascadeUserInteraction approval on step \(stepIndex).",
-                        thinkingDurationSeconds: 1.4
-                    )
-                )
-                steps.append(followUp)
-
+        } else if let idx = mainStepIdx {
+            switch decision {
+            case .reject:
+                steps[idx].status = .cancelled
                 if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
-                    summaries[sumIdx].status = .done
-                    summaries[sumIdx].stepCount = steps.count
-                    summaries[sumIdx].currentStepIndex = min(summaries[sumIdx].totalSteps, summaries[sumIdx].currentStepIndex + 1)
-                    summaries[sumIdx].statusSubtitle = "Done · Load test passed"
+                    summaries[sumIdx].status = .cancelled
+                    summaries[sumIdx].statusSubtitle = "Denied · Awaiting instructions"
+                    summaries[sumIdx].pendingInteractionTitle = nil
+                }
+            case .allowOnce, .allowWithFaceID, .alwaysAllowInTurn, .allowInConversation, .alwaysAllow, .allowWithModifiedCommand, .answerQuestion:
+                if (decision == .alwaysAllowInTurn || decision == .allowInConversation || decision == .alwaysAllow),
+                   let pattern = targetStep.requestedInteraction?.permission?.suggestedPersistPattern {
+                    activeTurnGrants.insert(pattern)
+                    if decision == .alwaysAllow, let spec = targetStep.requestedInteraction?.permission {
+                        let ruleAction = PermissionRuleAction(rawValue: spec.action.lowercased()) ?? .command
+                        addPermissionRule(PermissionRuleEntry(list: .allow, action: ruleAction, target: pattern))
+                    }
+                }
+                steps[idx].status = .done
+
+                // Advance 7-segment task checklist if present
+                if let tbIdx = steps.lastIndex(where: { $0.type == .taskBoundary }),
+                   var boundary = steps[tbIdx].taskBoundary {
+                    boundary.completedCount = min(boundary.totalCount, boundary.completedCount + 1)
+                    boundary.taskName = "Task · \(boundary.completedCount) of \(boundary.totalCount) done"
+                    for cIdx in boundary.checklist.indices where boundary.checklist[cIdx].status == .waiting {
+                        boundary.checklist[cIdx].status = .done
+                        boundary.checklist[cIdx].trailingBadge = "p99 4.2ms"
+                    }
+                    steps[tbIdx].taskBoundary = boundary
+                }
+
+                if !hasPairedBackend && !isLiveBackendConnected {
+                    let nextStepIndex = (steps.map(\.stepIndex).max() ?? stepIndex) + 1
+                    let followUp = CascadeStep(
+                        cascadeId: activeCascadeId,
+                        stepIndex: nextStepIndex,
+                        type: .plannerResponse,
+                        status: .done,
+                        plannerResponse: PlannerResponsePayload(
+                            response: "Face ID verified — executed `\(targetStep.runCommand?.commandLine ?? "approved action")`. Load test sustained 2,000 req/s with 0 drops.",
+                            thinking: "Received signed HandleCascadeUserInteraction approval on step \(stepIndex).",
+                            thinkingDurationSeconds: 1.4
+                        )
+                    )
+                    steps.append(followUp)
+
+                    if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
+                        summaries[sumIdx].status = .done
+                        summaries[sumIdx].stepCount = steps.count
+                        summaries[sumIdx].currentStepIndex = min(summaries[sumIdx].totalSteps, summaries[sumIdx].currentStepIndex + 1)
+                        summaries[sumIdx].statusSubtitle = "Done · Load test passed"
+                        summaries[sumIdx].pendingInteractionTitle = nil
+                        summaries[sumIdx].updatedAt = Date()
+                    }
+                } else if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
+                    summaries[sumIdx].status = .inProgress
+                    summaries[sumIdx].statusSubtitle = "Running · Approved action"
                     summaries[sumIdx].pendingInteractionTitle = nil
                     summaries[sumIdx].updatedAt = Date()
                 }
-            } else if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
-                summaries[sumIdx].status = .inProgress
-                summaries[sumIdx].statusSubtitle = "Running · Approved action"
-                summaries[sumIdx].pendingInteractionTitle = nil
-                summaries[sumIdx].updatedAt = Date()
             }
+            stepsByCascadeId[activeCascadeId] = steps
         }
-
-        stepsByCascadeId[activeCascadeId] = steps
         presentedSheet = nil
 
         if let payload, (kmpEngine != nil || rpcClient != nil) {
@@ -2352,7 +2411,8 @@ extension AntigravitySessionStore {
                 do {
                     if let engineRef {
                         var bridgedStep = targetStep
-                        if (bridgedStep.sourceTrajectoryId?.isEmpty ?? true),
+                        if !isSubagentTarget,
+                           (bridgedStep.sourceTrajectoryId?.isEmpty ?? true),
                            let sumTid = previousSummary?.trajectoryId, !sumTid.isEmpty {
                             bridgedStep.sourceTrajectoryId = sumTid
                         }
@@ -2373,8 +2433,14 @@ extension AntigravitySessionStore {
                 await storeRef.removeOutboxEntry(id: entry.id)
                 guard let self else { return }
                 if let interactionError {
-                    if var currentSteps = self.stepsByCascadeId[cid],
-                       let rollbackIdx = currentSteps.firstIndex(where: { $0.stepIndex == targetStep.stepIndex }) {
+                    if isSubagentTarget {
+                        var existingSubs = self.pendingSubagentWaitingStepsByCascadeId[cid] ?? []
+                        if !existingSubs.contains(where: { $0.waitingInteractionKey == targetStep.waitingInteractionKey }) {
+                            existingSubs.append(targetStep)
+                            self.pendingSubagentWaitingStepsByCascadeId[cid] = existingSubs
+                        }
+                    } else if var currentSteps = self.stepsByCascadeId[cid],
+                              let rollbackIdx = currentSteps.firstIndex(where: { $0.stepIndex == targetStep.stepIndex }) {
                         currentSteps[rollbackIdx].status = targetStep.status
                         self.stepsByCascadeId[cid] = currentSteps
                     }
@@ -2383,6 +2449,8 @@ extension AntigravitySessionStore {
                         self.summaries[sumIdx].status = prev.status
                         self.summaries[sumIdx].statusSubtitle = prev.statusSubtitle
                         self.summaries[sumIdx].pendingInteractionTitle = prev.pendingInteractionTitle
+                        self.summaries[sumIdx].pendingWaitingSteps = prev.pendingWaitingSteps
+                        self.summaries[sumIdx].blockedSubagentCount = prev.blockedSubagentCount
                     }
                     self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = "Approval failed: \(interactionError)"
