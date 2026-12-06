@@ -3749,6 +3749,9 @@ public class AntigravityCoreCoordinator(
         stepOverride: CascadeStep? = null,
     ): CascadeUserInteractionPayload {
         val client = connectionStore.activeClient()
+        val summaryTrajectoryId = conversationSyncStore.state.value.summaries
+            .firstOrNull { it.cascadeId == cascadeId }
+            ?.trajectoryId
         return chatStore.resolveWaitingInteraction(
             client = client,
             cascadeId = cascadeId,
@@ -3757,6 +3760,7 @@ public class AntigravityCoreCoordinator(
             workspaceUri = workspaceUri,
             instanceUuidOverride = instanceUuidOverride,
             stepOverride = stepOverride,
+            summaryTrajectoryId = summaryTrajectoryId,
         )
     }
 

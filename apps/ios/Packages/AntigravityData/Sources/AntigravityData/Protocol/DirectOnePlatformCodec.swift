@@ -186,6 +186,7 @@ public enum DirectOnePlatformCodec: Sendable {
 
     public static func permissionScopeEnumNumber(_ scope: String) -> Int {
         let upper = scope.uppercased()
+        if upper.contains("UNSPECIFIED") { return 0 }
         if upper.contains("ONCE") { return 1 }
         if upper.contains("CONVERSATION") || upper.contains("TURN") { return 2 }
         if upper.contains("WORKSPACE") { return 3 }
@@ -1381,8 +1382,12 @@ public enum DirectOnePlatformCodec: Sendable {
         conversationId: String,
         payload: CascadeUserInteractionPayload
     ) -> Data {
+        let interactionTrajectoryId: String = {
+            let trimmed = payload.trajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? conversationId : trimmed
+        }()
         var inter = ProtoWriter()
-        inter.writeStringField(1, conversationId)
+        inter.writeStringField(1, interactionTrajectoryId)
         inter.writeInt32Field(2, payload.stepIndex, writeIfZero: true)
         if let rc = payload.runCommand {
             var sub = ProtoWriter()

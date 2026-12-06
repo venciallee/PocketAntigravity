@@ -50,10 +50,34 @@ public enum InteractionBuilder: Sendable {
         "read", "list", "view", "search", "stat", "glob", "grep", "find", "fetch", "get"
     ]
 
+    private static func nonEmptyCommand(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func resolveProposedCommandLine(
+        step: CascadeStep,
+        requested: RequestedInteraction
+    ) -> String {
+        let stepProposed = nonEmptyCommand(step.runCommand?.proposedCommandLine)
+        let stepCmd = nonEmptyCommand(step.runCommand?.commandLine)
+        let reqProposed = nonEmptyCommand(requested.runCommand?.proposedCommandLine)
+        return [stepProposed, stepCmd, reqProposed]
+            .compactMap { $0 }
+            .first(where: { $0 != "/workspace" && $0 != "~" })
+            ?? stepProposed
+            ?? stepCmd
+            ?? reqProposed
+            ?? ""
+    }
+
     public static func buildPayload(
         step: CascadeStep,
         decision: InteractionDecision,
-        workspaceUri: String? = nil
+        workspaceUri: String? = nil,
+        summaryTrajectoryId: String? = nil
     ) -> CascadeUserInteractionPayload? {
         guard let requested = step.effectiveRequestedInteraction else {
             return nil
@@ -65,34 +89,44 @@ public enum InteractionBuilder: Sendable {
             return nil
         }
 
+        let resolvedTrajectoryId: String = {
+            if let s = step.sourceTrajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+            if let s = summaryTrajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+            return step.cascadeId
+        }()
+        let resolvedStepIndex = step.sourceStepIndex ?? step.stepIndex
+
         if decision == .reject {
             switch requested.kind {
             case .permission:
                 return CascadeUserInteractionPayload(
                     cascadeId: step.cascadeId,
-                    stepIndex: step.stepIndex,
+                    stepIndex: resolvedStepIndex,
                     kind: .permission,
                     workspaceUri: workspaceUri,
-                    permission: .init(allow: false),
-                    rawMemberKey: requested.rawMemberKey
+                    permission: .init(allow: false, scope: "PERMISSION_SCOPE_UNSPECIFIED"),
+                    rawMemberKey: requested.rawMemberKey,
+                    trajectoryId: resolvedTrajectoryId
                 )
             case .filePermission:
                 return CascadeUserInteractionPayload(
                     cascadeId: step.cascadeId,
-                    stepIndex: step.stepIndex,
+                    stepIndex: resolvedStepIndex,
                     kind: .filePermission,
                     workspaceUri: workspaceUri,
-                    filePermission: .init(allow: false, absolutePathUri: requested.filePermission?.absolutePathUri),
-                    rawMemberKey: requested.rawMemberKey
+                    filePermission: .init(allow: false, scope: "PERMISSION_SCOPE_UNSPECIFIED", absolutePathUri: requested.filePermission?.absolutePathUri),
+                    rawMemberKey: requested.rawMemberKey,
+                    trajectoryId: resolvedTrajectoryId
                 )
             case .runCommand:
-                let proposed = requested.runCommand?.proposedCommandLine
-                    ?? step.runCommand?.proposedCommandLine
-                    ?? step.runCommand?.commandLine
-                    ?? ""
+                let proposed = resolveProposedCommandLine(step: step, requested: requested)
                 return CascadeUserInteractionPayload(
                     cascadeId: step.cascadeId,
-                    stepIndex: step.stepIndex,
+                    stepIndex: resolvedStepIndex,
                     kind: .runCommand,
                     workspaceUri: workspaceUri,
                     runCommand: .init(
@@ -101,28 +135,30 @@ public enum InteractionBuilder: Sendable {
                         submittedCommandLine: proposed,
                         faceIdVerified: false
                     ),
-                    rawMemberKey: requested.rawMemberKey
+                    rawMemberKey: requested.rawMemberKey,
+                    trajectoryId: resolvedTrajectoryId
                 )
             default:
                 return CascadeUserInteractionPayload(
                     cascadeId: step.cascadeId,
-                    stepIndex: step.stepIndex,
+                    stepIndex: resolvedStepIndex,
                     kind: requested.kind,
                     workspaceUri: workspaceUri,
                     genericConfirm: false,
-                    rawMemberKey: requested.rawMemberKey
+                    rawMemberKey: requested.rawMemberKey,
+                    trajectoryId: resolvedTrajectoryId
                 )
             }
         }
 
+        // Exact `exa.cortex_pb.PermissionScope` enum values verified from Antigravity 2.38.0 cortex.proto:
+        // ONCE (1), CONVERSATION (2), WORKSPACE (3), GLOBAL (4), PROJECT (5).
         let resolvedScope: String
         switch decision {
-        case .allowInConversation:
+        case .allowInConversation, .alwaysAllowInTurn:
             resolvedScope = "PERMISSION_SCOPE_CONVERSATION"
         case .alwaysAllow:
-            resolvedScope = "PERMISSION_SCOPE_ALWAYS"
-        case .alwaysAllowInTurn:
-            resolvedScope = "PERMISSION_SCOPE_TURN"
+            resolvedScope = "PERMISSION_SCOPE_GLOBAL"
         default:
             resolvedScope = "PERMISSION_SCOPE_ONCE"
         }
@@ -133,37 +169,43 @@ public enum InteractionBuilder: Sendable {
             if let spec = requested.permission {
                 let shouldGrant = (decision == .alwaysAllowInTurn || decision == .allowInConversation || decision == .alwaysAllow)
                 if shouldGrant && spec.persistSuggestionType != .blocked {
-                    let patternTarget = spec.suggestedPersistPattern ?? spec.target
-                    grants = ["\(spec.action)(\(patternTarget))"]
+                    let rawPattern = spec.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let patternTarget = (rawPattern?.isEmpty == false) ? rawPattern! : spec.target.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !patternTarget.isEmpty {
+                        if patternTarget.hasPrefix("\(spec.action)(") && patternTarget.hasSuffix(")") {
+                            grants = [patternTarget]
+                        } else {
+                            grants = ["\(spec.action)(\(patternTarget))"]
+                        }
+                    }
                 }
             }
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: .permission,
                 workspaceUri: workspaceUri,
                 permission: .init(allow: true, grantPatterns: grants, scope: resolvedScope),
                 approvalScope: resolvedScope,
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         case .filePermission:
             let uri = requested.filePermission?.absolutePathUri
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: .filePermission,
                 workspaceUri: workspaceUri,
                 filePermission: .init(allow: true, scope: resolvedScope, absolutePathUri: uri),
                 approvalScope: resolvedScope,
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         case .runCommand:
-            let proposed = requested.runCommand?.proposedCommandLine
-                ?? step.runCommand?.proposedCommandLine
-                ?? step.runCommand?.commandLine
-                ?? ""
+            let proposed = resolveProposedCommandLine(step: step, requested: requested)
             let submitted: String
             if case .allowWithModifiedCommand(let custom) = decision {
                 submitted = custom
@@ -173,7 +215,7 @@ public enum InteractionBuilder: Sendable {
             let faceId = (decision == .allowWithFaceID)
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: .runCommand,
                 workspaceUri: workspaceUri,
                 runCommand: .init(
@@ -183,7 +225,8 @@ public enum InteractionBuilder: Sendable {
                     faceIdVerified: faceId
                 ),
                 approvalScope: resolvedScope,
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         case .askQuestion, .elicitation:
@@ -192,48 +235,52 @@ public enum InteractionBuilder: Sendable {
             }
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
                 askQuestion: .init(
                     selectedOptions: selectedOptions,
                     customResponse: (customWriteIn?.isEmpty == false) ? customWriteIn : nil
                 ),
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         case .executeUrl, .downloadUrl, .mcp:
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
                 genericConfirm: true,
                 approvalScope: resolvedScope,
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         case .browserUpload, .workflowScript:
             // One-time browser upload and dynamic workflow script approvals are strictly single-use
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
                 genericConfirm: true,
                 approvalScope: "PERMISSION_SCOPE_ONCE",
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
 
         default:
             return CascadeUserInteractionPayload(
                 cascadeId: step.cascadeId,
-                stepIndex: step.stepIndex,
+                stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
                 genericConfirm: true,
                 approvalScope: resolvedScope,
-                rawMemberKey: requested.rawMemberKey
+                rawMemberKey: requested.rawMemberKey,
+                trajectoryId: resolvedTrajectoryId
             )
         }
     }

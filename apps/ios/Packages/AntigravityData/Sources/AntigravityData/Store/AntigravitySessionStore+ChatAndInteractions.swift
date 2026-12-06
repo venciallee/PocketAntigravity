@@ -1445,10 +1445,12 @@ extension AntigravitySessionStore {
             return
         }
         let targetStep = steps[idx]
+        let previousSummary = summaries.first(where: { $0.cascadeId == activeCascadeId })
         let payload = InteractionBuilder.buildPayload(
             step: targetStep,
             decision: decision,
-            workspaceUri: selectedWorkspaceUri
+            workspaceUri: selectedWorkspaceUri,
+            summaryTrajectoryId: previousSummary?.trajectoryId
         )
         if payload == nil,
            targetStep.effectiveRequestedInteraction?.isUnrecognizedWireMember == true,
@@ -1457,6 +1459,7 @@ extension AntigravitySessionStore {
             return
         }
         lastDispatchedInteraction = payload
+        stepLoadErrorText = nil
 
         switch decision {
         case .reject:
@@ -1529,7 +1532,7 @@ extension AntigravitySessionStore {
             let engineRef = kmpEngine
             let workspaceUriRef = selectedWorkspaceUri
             let cid = activeCascadeId
-            let originUuid = summaries.first(where: { $0.cascadeId == cid })?.originInstanceUuid
+            let originUuid = previousSummary?.originInstanceUuid
             let shouldSyncLive = (hasPairedBackend || isLiveBackendConnected)
             let isRejection = (decision == .reject)
             let entry = OutboxEntry(cascadeId: cid, kind: .interactionApproval, messageText: "\(payload.stepIndex)")
@@ -1538,8 +1541,13 @@ extension AntigravitySessionStore {
                 var interactionError: String? = nil
                 do {
                     if let engineRef {
+                        var bridgedStep = targetStep
+                        if (bridgedStep.sourceTrajectoryId?.isEmpty ?? true),
+                           let sumTid = previousSummary?.trajectoryId, !sumTid.isEmpty {
+                            bridgedStep.sourceTrajectoryId = sumTid
+                        }
                         _ = try await engineRef.resolveWaitingInteraction(
-                            step: targetStep,
+                            step: bridgedStep,
                             decision: decision,
                             workspaceUri: workspaceUriRef,
                             instanceUuidOverride: originUuid
@@ -1555,13 +1563,25 @@ extension AntigravitySessionStore {
                 await storeRef.removeOutboxEntry(id: entry.id)
                 guard let self else { return }
                 if let interactionError {
+                    if var currentSteps = self.stepsByCascadeId[cid],
+                       let rollbackIdx = currentSteps.firstIndex(where: { $0.stepIndex == targetStep.stepIndex }) {
+                        currentSteps[rollbackIdx].status = targetStep.status
+                        self.stepsByCascadeId[cid] = currentSteps
+                    }
+                    if let prev = previousSummary,
+                       let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == cid }) {
+                        self.summaries[sumIdx].status = prev.status
+                        self.summaries[sumIdx].statusSubtitle = prev.statusSubtitle
+                        self.summaries[sumIdx].pendingInteractionTitle = prev.pendingInteractionTitle
+                    }
+                    self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = "Approval failed: \(interactionError)"
                 } else if shouldSyncLive && !isRejection {
                     self.optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(6.0)
                 }
-                if shouldSyncLive && !cid.isEmpty {
+                if shouldSyncLive && interactionError == nil && !cid.isEmpty {
                     self.syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
-                    self.syncStepsForCascade(cid, pollUntilIdle: !isRejection && interactionError == nil, forceRefresh: true)
+                    self.syncStepsForCascade(cid, pollUntilIdle: !isRejection, forceRefresh: true)
                 }
             }
         }

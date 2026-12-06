@@ -1170,10 +1170,13 @@ public final class AntigravitySessionStore {
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
                     || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))
+                let preserveApprovalFailureBanner = !remoteAdvanced
+                    && (self.stepLoadErrorText?.hasPrefix("Approval failed:") == true)
+                    && normalizedMergedSteps.contains(where: \.isWaitingForUser)
                 if remoteAdvanced {
                     self.lastFailedSendByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = nil
-                } else if self.lastFailedSendByCascadeId[cid] == nil {
+                } else if self.lastFailedSendByCascadeId[cid] == nil && !preserveApprovalFailureBanner {
                     self.stepLoadErrorText = nil
                 }
             }

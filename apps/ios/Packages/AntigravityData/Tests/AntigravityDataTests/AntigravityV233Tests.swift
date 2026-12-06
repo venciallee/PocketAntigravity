@@ -459,7 +459,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(convPayload.permission?.grantPatterns, ["write_file(/tmp/*)"])
 
         let alwaysPayload = try XCTUnwrap(InteractionBuilder.buildPayload(step: permStep, decision: .alwaysAllow))
-        XCTAssertEqual(alwaysPayload.permission?.scope, "PERMISSION_SCOPE_ALWAYS")
+        XCTAssertEqual(alwaysPayload.permission?.scope, "PERMISSION_SCOPE_GLOBAL")
 
         // Sensitive v2.33 gates must NEVER auto-accept and browserUpload/workflowScript force ONCE scope
         let dangerousKinds: [RequestedInteraction] = [

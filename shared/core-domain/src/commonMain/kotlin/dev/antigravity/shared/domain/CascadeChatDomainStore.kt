@@ -1053,8 +1053,11 @@ public class CascadeChatDomainStore(
             _state.update {
                 if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                     val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                    val keepFailedApprovalError = !remoteAdvanced &&
+                        it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                        mergedSteps.any { s -> s.isWaitingForUser }
                     val fallbackError = when {
-                        keepFailedSendError -> it.stepLoadErrorText
+                        keepFailedSendError || keepFailedApprovalError -> it.stepLoadErrorText
                         mergedSteps.isEmpty() && knownStepCount > 0 && it.stepsByCascadeId[cascadeId].isNullOrEmpty() ->
                             "Could not load trajectory steps. Tap retry to reload."
                         else -> null
@@ -1561,20 +1564,32 @@ public class CascadeChatDomainStore(
         workspaceUri: String? = null,
         instanceUuidOverride: String? = null,
         stepOverride: CascadeStep? = null,
+        summaryTrajectoryId: String? = null,
     ): CascadeUserInteractionPayload {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val currentSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-        val targetStep = stepOverride ?: currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        val originalStep = currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        val targetStep = stepOverride ?: originalStep
             ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex not found in $targetCascadeId")
 
         val payload = InteractionBuilder.buildPayload(
             step = targetStep,
             decision = decision,
             workspaceUri = workspaceUri,
+            summaryTrajectoryId = summaryTrajectoryId,
         ) ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex has no requestedInteraction")
 
-        _state.update { it.copy(lastDispatchedInteraction = payload) }
+        _state.update {
+            it.copy(
+                lastDispatchedInteraction = payload,
+                stepLoadErrorText = if (it.activeCascadeId == targetCascadeId && it.stepLoadErrorText?.startsWith("Approval failed:") == true) {
+                    null
+                } else {
+                    it.stepLoadErrorText
+                },
+            )
+        }
 
         val outboxEntry = DurableOutboxEntry(
             id = "interaction-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
@@ -1602,6 +1617,28 @@ public class CascadeChatDomainStore(
                 projectionStorage.saveSteps(targetCascadeId, updated)
             }
             return payload
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // Explicit rollback: restore waiting status and surface transparent error banner
+            val rollbackStep = originalStep ?: targetStep
+            val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+            if (latestSteps.isNotEmpty()) {
+                val rolledBack = latestSteps.map { step ->
+                    if (step.stepIndex == stepIndex) rollbackStep.copy(status = CortexStepStatus.WAITING) else step
+                }
+                putSteps(targetCascadeId, rolledBack)
+                projectionStorage.saveSteps(targetCascadeId, rolledBack)
+            }
+            val detail = (e.message ?: e::class.simpleName ?: "Unknown error").trim()
+            _state.update { prev ->
+                if (prev.activeCascadeId == targetCascadeId) {
+                    prev.copy(stepLoadErrorText = "Approval failed: $detail")
+                } else {
+                    prev
+                }
+            }
+            throw e
         } finally {
             projectionStorage.removeOutbox(outboxEntry.id)
             refreshOutboxCount()

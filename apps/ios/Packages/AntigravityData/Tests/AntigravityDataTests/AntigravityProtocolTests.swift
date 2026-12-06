@@ -6941,6 +6941,180 @@ final class AntigravityProtocolTests: XCTestCase {
         store.discardUnsentEmptyLocalDrafts()
         XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == sentDraftId }))
     }
+
+    @MainActor
+    func testUpstream238ApprovalSyncWireFormatProtobufDecodeAndRollback() async throws {
+        func pbVarint(_ value: UInt64) -> Data { Data(ProtobufStepCodec.encodeVarint(value)) }
+        func pbLd(_ field: Int, _ bytes: Data) -> Data {
+            var d = pbVarint(UInt64((field << 3) | 2))
+            d.append(pbVarint(UInt64(bytes.count)))
+            d.append(bytes)
+            return d
+        }
+        func pbStr(_ field: Int, _ text: String) -> Data { pbLd(field, Data(text.utf8)) }
+        func pbVar(_ field: Int, _ val: UInt64) -> Data { pbVarint(UInt64(field << 3)) + pbVarint(val) }
+
+        // 1. Real Antigravity 2.38.0 binary PermissionInteractionSpec (1: PermissionResource{1:action, 2:target})
+        //    + CortexStepMetadata field 20 SourceTrajectoryStepInfo {1: trajectory_id, 2: step_index}
+        let resourceMsg = pbStr(1, "unsandboxed") + pbStr(2, "git status -sb")
+        let permSpec = pbLd(1, resourceMsg)
+            + pbStr(2, "git *")
+            + pbVar(3, 1) // SUGGESTED
+            + pbStr(4, "Needs git index lock access")
+            + pbStr(5, "Run unsandboxed command")
+            + pbStr(7, "zsh")
+        let srcInfo = pbStr(1, "traj-real-99") + pbVar(2, 42)
+        let metadataMsg = pbLd(20, srcInfo)
+        let permStepBytes = pbVar(1, 21) + pbVar(4, 9) + pbLd(5, metadataMsg) + pbLd(56, pbLd(21, permSpec))
+
+        // 2. Real Antigravity empty CascadeRunCommandInteractionSpec (field 3 = {}) paired with CortexStepRunCommand (field 28)
+        //    Must reconcile real proposed_command_line and NEVER fabricate "/workspace".
+        let rcPayloadBytes = pbStr(2, "/Users/dev/sample-svc") + pbStr(23, "swift test") + pbStr(25, "swift test")
+        let rcStepBytes = pbVar(1, 21) + pbVar(4, 9) + pbLd(56, pbLd(3, Data())) + pbLd(28, rcPayloadBytes)
+
+        let respBytes = pbLd(1, permStepBytes) + pbLd(1, rcStepBytes)
+        let decoded = ProtobufStepCodec.decodeStepsResponse(respBytes, cascadeId: "cas-238-sync")
+        XCTAssertEqual(decoded.count, 2)
+
+        XCTAssertEqual(decoded[0].sourceTrajectoryId, "traj-real-99")
+        XCTAssertEqual(decoded[0].sourceStepIndex, 42)
+        XCTAssertEqual(decoded[0].requestedInteraction?.kind, .permission)
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.action, "unsandboxed")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.target, "git status -sb")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.actionDescription, "Run unsandboxed command")
+        XCTAssertEqual(decoded[0].requestedInteraction?.permission?.shellName, "zsh")
+
+        XCTAssertEqual(decoded[1].requestedInteraction?.kind, .runCommand)
+        XCTAssertEqual(decoded[1].requestedInteraction?.runCommand?.proposedCommandLine, "swift test")
+        XCTAssertNotEqual(decoded[1].requestedInteraction?.runCommand?.proposedCommandLine, "/workspace")
+
+        // 3. JSON decoding of nested PermissionResource + CascadeSummary.trajectoryId
+        let jsonSummary = try XCTUnwrap(AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-238-sync",
+            value: .object([
+                "summary": .string("Verify approval sync"),
+                "trajectoryId": .string("traj-sum-88"),
+                "stepCount": .int(5),
+                "status": .string("CASCADE_RUN_STATUS_WAITING_FOR_USER")
+            ])
+        ))
+        XCTAssertEqual(jsonSummary.trajectoryId, "traj-sum-88")
+
+        // 4. InteractionBuilder resolves sourceTrajectoryId / sourceStepIndex + valid PERMISSION_SCOPE_GLOBAL
+        let permPayload = try XCTUnwrap(InteractionBuilder.buildPayload(
+            step: decoded[0],
+            decision: .alwaysAllow,
+            summaryTrajectoryId: jsonSummary.trajectoryId
+        ))
+        XCTAssertEqual(permPayload.cascadeId, "cas-238-sync")
+        XCTAssertEqual(permPayload.effectiveTrajectoryId, "traj-real-99")
+        XCTAssertEqual(permPayload.stepIndex, 42)
+        XCTAssertEqual(permPayload.permission?.scope, "PERMISSION_SCOPE_GLOBAL")
+
+        // 5. handleCascadeUserInteraction over Direct Host & Cloud Relay sends top-level cascadeId,
+        //    persistGrants (NEVER turnGrants), and omits faceIdVerified on Cloud Relay without throwing Unauthorized.
+        let capturedBodies = AtomicTestString("")
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let bodyData = HostIsolationMockRelayURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            capturedBodies.set(capturedBodies.get() + "\n" + bodyStr)
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            if url.absoluteString.contains("ProxyCommand") {
+                // Cloud Relay ProxyCommand response: [base64("{}"), [["content-type","application/json"]]]
+                let relayResp = Data("[\"e30=\",[[\"content-type\",\"application/json\"]]]".utf8)
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, relayResp)
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("{}".utf8))
+        }
+        defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        let relayHost = RemoteHostInstance(
+            instanceId: "inst-approval-test",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com")!,
+            isOnline: true
+        )
+        let relayClient = AntigravityRPCClient(
+            host: relayHost,
+            sessionCookie: "SAPISID=test; SID=test",
+            resolvedInstanceUuid: "inst-approval-test",
+            relayApiKey: "AIzaSyTESTAPPROVALSYNC000000000000000",
+            urlSession: mockSession
+        )
+        try await relayClient.handleCascadeUserInteraction(permPayload)
+        let rcAllowOncePayload = try XCTUnwrap(InteractionBuilder.buildPayload(
+            step: decoded[1],
+            decision: .allowOnce,
+            summaryTrajectoryId: jsonSummary.trajectoryId
+        ))
+        try await relayClient.handleCascadeUserInteraction(rcAllowOncePayload)
+
+        let rawLog = capturedBodies.get()
+        // Decode inner base64 ProxyCommand payloads (index 2 of JSPB array)
+        let lines = rawLog.split(separator: "\n").map(String.init)
+        XCTAssertGreaterThanOrEqual(lines.count, 2)
+        var decodedInnerPayloads: [String] = []
+        for line in lines {
+            if let arr = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [Any],
+               arr.count >= 3,
+               let b64 = arr[2] as? String,
+               let innerData = Data(base64Encoded: b64) {
+                decodedInnerPayloads.append(String(decoding: innerData, as: UTF8.self))
+            }
+        }
+        XCTAssertEqual(decodedInnerPayloads.count, 2)
+        let permWire = decodedInnerPayloads[0]
+        XCTAssertTrue(permWire.contains("\"cascadeId\":\"cas-238-sync\""), "HandleCascadeUserInteraction must send top-level cascadeId: \(permWire)")
+        XCTAssertTrue(permWire.contains("\"trajectoryId\":\"traj-real-99\""))
+        XCTAssertTrue(permWire.contains("\"stepIndex\":42"))
+        XCTAssertTrue(permWire.contains("\"persistGrants\""), "Permission interaction must use persistGrants, not turnGrants: \(permWire)")
+        XCTAssertFalse(permWire.contains("\"turnGrants\""), "Must never emit legacy turnGrants: \(permWire)")
+        XCTAssertTrue(permWire.contains("PERMISSION_SCOPE_GLOBAL"))
+
+        let rcWire = decodedInnerPayloads[1]
+        XCTAssertTrue(rcWire.contains("\"cascadeId\":\"cas-238-sync\""))
+        XCTAssertTrue(rcWire.contains("\"trajectoryId\":\"traj-sum-88\""))
+        XCTAssertTrue(rcWire.contains("\"submittedCommandLine\":\"swift test\""))
+        XCTAssertFalse(rcWire.contains("faceIdVerified"), "Cloud Relay must never emit faceIdVerified: \(rcWire)")
+
+        // 6. Store rollback + persistent "Approval failed:" error banner across sync refreshes
+        let failingConfig = URLSessionConfiguration.ephemeral
+        failingConfig.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let url = req.url ?? URL(string: "http://127.0.0.1:42999")!
+            let resp = HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("{\"message\":\"internal approval error\"}".utf8))
+        }
+        let failClient = AntigravityRPCClient(
+            baseURL: URL(string: "http://127.0.0.1:42999")!,
+            csrfToken: "csrf-fail",
+            urlSession: URLSession(configuration: failingConfig)
+        )
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = failClient
+        store.summaries = [jsonSummary]
+        store.activeCascadeId = "cas-238-sync"
+        store.stepsByCascadeId["cas-238-sync"] = [decoded[0]]
+
+        store.resolveWaitingStep(stepIndex: 0, decision: .allowOnce)
+        // Wait for async failure rollback
+        for _ in 0..<40 {
+            if store.stepLoadErrorText?.hasPrefix("Approval failed:") == true { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(store.stepLoadErrorText?.hasPrefix("Approval failed:") == true, "Approval RPC failure must surface error banner")
+        XCTAssertEqual(store.stepsByCascadeId["cas-238-sync"]?.first?.status, .waiting, "Failed approval must roll step status back to waiting")
+        XCTAssertEqual(store.summaries.first?.status, .waiting, "Failed approval must roll summary status back to waiting")
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
