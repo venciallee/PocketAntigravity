@@ -119,7 +119,7 @@ internal fun DiffSyncStrip(modifier: Modifier = Modifier) {
         )
         Text(
             text = tr("Syncing latest changes from host…", "正在从主机同步最新变更…"),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
             color = colors.inkSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

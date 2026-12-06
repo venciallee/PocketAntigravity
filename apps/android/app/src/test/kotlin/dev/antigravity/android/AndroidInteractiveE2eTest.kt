@@ -62,6 +62,10 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -4031,101 +4035,84 @@ class AndroidInteractiveE2eTest {
 
     @Test
     fun liveTurnDiffLoadFailureShowsReasonAndRetryInsteadOfEmptyState() {
-        val server = startHostRespondingWith(statusCode = 401)
-        try {
-            val coordinator = AntigravityCoreCoordinator()
-            coordinator.isVerificationMode = false
-            val cid = "live-review-auth-failed"
-            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
-            coordinator.reviewStore.resetForConversation()
-            kotlinx.coroutines.runBlocking {
-                coordinator.reviewStore.refreshTurnDiff(client = rpcClientFor(server), cascadeId = cid)
-            }
-
-            composeRule.setContent {
-                dev.antigravity.android.core.ui.theme.AntigravityTheme {
-                    dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
-                }
-            }
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("diff-load-failed").assertIsDisplayed()
-            composeRule.onNodeWithText("The host rejected access", useUnmergedTree = true).assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-diff-retry").assertIsDisplayed()
-            composeRule.onNodeWithTag("diff-empty-state").assertDoesNotExist()
-        } finally {
-            server.stop(0)
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-auth-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.Unauthorized),
+                cascadeId = cid,
+            )
         }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-load-failed").assertIsDisplayed()
+        composeRule.onNodeWithText("The host rejected access", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-diff-retry").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-empty-state").assertDoesNotExist()
     }
 
     @Test
     fun liveTurnDiffRefreshFailureKeepsRecordedEditsAndShowsBanner() {
-        val server = startHostRespondingWith(statusCode = 504)
-        try {
-            val coordinator = AntigravityCoreCoordinator()
-            coordinator.isVerificationMode = false
-            val cid = "live-review-refresh-failed"
-            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
-            coordinator.reviewStore.resetForConversation()
-            val editStep = CascadeStep(
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-refresh-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        val editStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                targetFileUri = "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
+                description = "Add per-tenant bucket",
+                additions = 1,
+                deletions = 0,
+                diffPreviewLines = listOf("@@ -18,2 +18,3 @@", " type bucket struct {", "+    mu sync.Mutex", " }"),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.GatewayTimeout),
                 cascadeId = cid,
-                stepIndex = 1,
-                type = CortexStepType.CODE_ACTION,
-                status = CortexStepStatus.DONE,
-                codeAction = dev.antigravity.shared.model.CodeActionPayload(
-                    targetFileUri = "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
-                    description = "Add per-tenant bucket",
-                    additions = 1,
-                    deletions = 0,
-                    diffPreviewLines = listOf("@@ -18,2 +18,3 @@", " type bucket struct {", "+    mu sync.Mutex", " }"),
-                ),
+                fallbackSteps = listOf(editStep),
             )
-            kotlinx.coroutines.runBlocking {
-                coordinator.reviewStore.refreshTurnDiff(
-                    client = rpcClientFor(server),
-                    cascadeId = cid,
-                    fallbackSteps = listOf(editStep),
-                )
-            }
-
-            composeRule.setContent {
-                dev.antigravity.android.core.ui.theme.AntigravityTheme {
-                    dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
-                }
-            }
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("diff-refresh-failed-banner").assertIsDisplayed()
-            composeRule.onNodeWithText("    mu sync.Mutex", useUnmergedTree = true).assertIsDisplayed()
-            composeRule.onNodeWithTag("diff-hunk-gap", useUnmergedTree = true).assertIsDisplayed()
-            composeRule.onNodeWithText("17 unchanged lines", useUnmergedTree = true).assertIsDisplayed()
-            composeRule.onNodeWithTag("diff-load-failed").assertDoesNotExist()
-        } finally {
-            server.stop(0)
         }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-refresh-failed-banner").assertIsDisplayed()
+        composeRule.onNodeWithText("    mu sync.Mutex", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-hunk-gap", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("17 unchanged lines", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-load-failed").assertDoesNotExist()
     }
 
-    /** Local stand-in host that answers every RPC with [statusCode]. */
-    private fun startHostRespondingWith(statusCode: Int): com.sun.net.httpserver.HttpServer {
-        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange ->
-            val body = "host error".toByteArray()
-            exchange.sendResponseHeaders(statusCode, body.size.toLong())
-            exchange.responseBody.use { it.write(body) }
-        }
-        server.start()
-        return server
-    }
-
-    private fun rpcClientFor(server: com.sun.net.httpserver.HttpServer) =
+    /** Client for a stand-in host that answers every RPC with [status]. */
+    private fun rpcClientRespondingWith(status: HttpStatusCode) =
         dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
             host = RemoteHostInstance(
                 instanceId = "lan-dev",
                 hostname = "dev-mac",
                 channel = RemoteConnectionChannel.DIRECT_HOST,
-                endpointUrl = "http://127.0.0.1:${server.address.port}",
+                endpointUrl = "http://127.0.0.1:9",
                 isOnline = true,
             ),
+            httpClientOverride = HttpClient(MockEngine { respond("host error", status) }),
         )
 
     @Test

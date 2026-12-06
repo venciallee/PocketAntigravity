@@ -542,7 +542,7 @@ fun TurnDiffReviewScreen(
                             )
                             Text(
                                 text = tr("Fetching line changes…", "正在获取逐行变更…"),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                 color = colors.inkMuted,
                             )
                         }
