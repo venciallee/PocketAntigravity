@@ -23,7 +23,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
             networkMonitor: KmpNetworkPathMonitorAdapter(),
             powerStateProvider: KmpPowerStateAdapter(),
             preferencesStore: KmpUserDefaultsPreferencesAdapter(),
-            liveCookieProvider: KmpWebKitCookieProvider()
+            liveCookieProvider: KmpWebKitCookieProvider(),
+            fileBlobStore: KmpDiskFileBlobStore()
         )
         return KmpCoreEngineAdapter(coordinator: coordinator)
     }
@@ -441,6 +442,65 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         )
     }
 
+    public func replayPendingOutboxNow(
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode
+    ) async -> AntigravityData.KmpOutboxReplayResult {
+        let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
+        let kmpMode = KmpBridgeHelpers.shared.executionModeFromIsPlanning(isPlanning: mode == .planning)
+        let result = try? await coordinator.replayPendingOutboxNow(
+            modelId: modelId,
+            effort: kmpEffort,
+            mode: kmpMode
+        )
+        let migrated: [String: String] = result?.migratedCascadeIds ?? [:]
+        return AntigravityData.KmpOutboxReplayResult(
+            replayedCount: Int(result?.replayedCount ?? 0),
+            migratedCascadeIds: migrated
+        )
+    }
+
+    public func dismissFailedSend(cascadeId: String) async -> Bool {
+        let removed = try? await coordinator.dismissFailedSend(cascadeId: cascadeId)
+        return removed?.boolValue ?? false
+    }
+
+    public func hydratePersistedDeliveryState() async -> Bool {
+        let hasPending = try? await coordinator.hydratePersistedDeliveryState()
+        return hasPending?.boolValue ?? false
+    }
+
+    public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> {
+        return AsyncStream { continuation in
+            let task = Task { [self] in
+                for await chatState in self.coordinator.chatState {
+                    if Task.isCancelled { break }
+                    var failedMap: [String: AntigravityData.PersistedFailedSendRecord] = [:]
+                    for (cid, req) in chatState.lastFailedSendByCascadeId {
+                        failedMap[cid] = KmpModelConverters.toSwiftFailedSend(req)
+                    }
+                    var retryingMap: [String: AntigravityData.KmpOutboxRetryInfo] = [:]
+                    for (cid, status) in chatState.retryingOutboxByCascadeId {
+                        retryingMap[cid] = KmpModelConverters.toSwiftOutboxRetry(status)
+                    }
+                    continuation.yield(
+                        AntigravityData.KmpChatDeliveryStateSnapshot(
+                            pendingOutboxCount: Int(chatState.pendingOutboxCount),
+                            failedSendsByCascadeId: failedMap,
+                            retryingByCascadeId: retryingMap,
+                            migratedCascadeIds: chatState.lastMigratedCascadeIds
+                        )
+                    )
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? {
         do {
             guard let kmpItems = try await coordinator.listAutomations(
@@ -514,6 +574,14 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public var isSummaryStreamHealthy: Bool {
         coordinator.isSummaryStreamHealthy()
+    }
+
+    public var isUsingShortPollingFallback: Bool {
+        coordinator.isUsingShortPollingFallback()
+    }
+
+    public var connectionDiagnosticsReport: String {
+        coordinator.connectionDiagnosticsReport()
     }
 
     public var hasActiveBackendClient: Bool {
@@ -846,6 +914,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     #else
     public static func makeDefault() -> (any AntigravityKmpEnginePort)? { nil }
     public var engineName: String { "Unavailable" }
+    public var isSummaryStreamHealthy: Bool { false }
+    public var isUsingShortPollingFallback: Bool { false }
+    public var connectionDiagnosticsReport: String { "" }
     public var hasActiveBackendClient: Bool { false }
     public func resolveEmbedResource(uri: String, cascadeId: String?) async -> AntigravityData.ResolvedEmbedResource? { nil }
     public var lastHandshakeDiagnostic: String { "" }
@@ -862,6 +933,10 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
     public func replayPendingOutbox(modelId: String, effort: AntigravityData.ThinkingEffortLevel, mode: AntigravityData.CascadeExecutionMode) async -> Int { 0 }
     public func replayPendingOutboxWithMigrations(modelId: String, effort: AntigravityData.ThinkingEffortLevel, mode: AntigravityData.CascadeExecutionMode) async -> AntigravityData.KmpOutboxReplayResult { KmpOutboxReplayResult(replayedCount: 0) }
+    public func replayPendingOutboxNow(modelId: String, effort: AntigravityData.ThinkingEffortLevel, mode: AntigravityData.CascadeExecutionMode) async -> AntigravityData.KmpOutboxReplayResult { KmpOutboxReplayResult(replayedCount: 0) }
+    public func dismissFailedSend(cascadeId: String) async -> Bool { false }
+    public func hydratePersistedDeliveryState() async -> Bool { false }
+    public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> { AsyncStream { $0.finish() } }
     public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? { nil }
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {}
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }

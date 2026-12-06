@@ -675,11 +675,107 @@ public data class CascadeStep(
     public val voiceSummary: VoiceCallTranscriptSummary? = null,
     public val rawTypeName: String? = null,
     public val fallbackSummary: String? = null,
+    public val sourceTrajectoryId: String? = null,
+    public val sourceStepIndex: Int? = null,
 ) {
     public val id: String get() = "$cascadeId-$stepIndex"
 
     public val isWaitingForUser: Boolean
         get() = status == CortexStepStatus.WAITING || status == CortexStepStatus.BLOCKED
+
+    /**
+     * Authoritative [requestedInteraction] if provided by the server, or a deterministic fallback
+     * synthesized from the step type & payload when [isWaitingForUser] is true so approval UI
+     * and `HandleCascadeUserInteraction` dispatch can never be missing on a waiting step.
+     */
+    public val effectiveRequestedInteraction: RequestedInteraction?
+        get() {
+            if (requestedInteraction != null) return requestedInteraction
+            if (!isWaitingForUser) return null
+            runCommand?.let { cmd ->
+                val proposed = cmd.proposedCommandLine?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: cmd.commandLine.trim()
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.RUN_COMMAND,
+                    runCommand = RunCommandInteractionSpec(
+                        proposedCommandLine = proposed,
+                        cwd = cmd.cwd.ifBlank { "~" },
+                    ),
+                    rawMemberKey = "runCommand",
+                )
+            }
+            if (type == CortexStepType.RUN_COMMAND) {
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.RUN_COMMAND,
+                    runCommand = RunCommandInteractionSpec(
+                        proposedCommandLine = "",
+                        cwd = "~",
+                    ),
+                    rawMemberKey = "runCommand",
+                )
+            }
+            if (type == CortexStepType.SEND_COMMAND_INPUT) {
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.SEND_COMMAND_INPUT,
+                    rawMemberKey = "sendCommandInput",
+                    rawSummary = plannerResponse?.response,
+                )
+            }
+            mcpToolCall?.let { mcp ->
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.MCP,
+                    mcpServerName = mcp.serverName,
+                    mcpToolName = mcp.toolName,
+                    pluginName = mcp.pluginName,
+                    rawMemberKey = "mcp",
+                    rawSummary = mcp.argumentsPreview,
+                )
+            }
+            if (type == CortexStepType.MCP_TOOL_CALL) {
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.MCP,
+                    rawMemberKey = "mcp",
+                )
+            }
+            dynamicWorkflow?.let { wf ->
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.WORKFLOW_SCRIPT,
+                    workflowScript = WorkflowScriptInteractionSpec(
+                        title = wf.description,
+                        pythonScript = wf.pythonScript,
+                        phaseNames = wf.phases.map { it.name },
+                    ),
+                    rawMemberKey = "workflowScript",
+                )
+            }
+            viewFile?.let { vf ->
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
+                    filePermission = FilePermissionInteractionSpec(
+                        absolutePathUri = vf.fileUri,
+                        isDirectory = type == CortexStepType.LIST_DIRECTORY,
+                    ),
+                    rawMemberKey = "filePermission",
+                    rawSummary = vf.fileUri,
+                )
+            }
+            codeAction?.let { ca ->
+                return RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
+                    filePermission = FilePermissionInteractionSpec(
+                        absolutePathUri = ca.targetFileUri,
+                        isDirectory = false,
+                    ),
+                    rawMemberKey = "filePermission",
+                    rawSummary = ca.targetFileUri,
+                )
+            }
+            return RequestedInteraction(
+                kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION,
+                rawMemberKey = "approvalInteraction",
+                rawSummary = fallbackSummary ?: plannerResponse?.response,
+            )
+        }
 
     public val isErrorMessageStep: Boolean
         get() = type == CortexStepType.ERROR_MESSAGE ||
@@ -1767,6 +1863,7 @@ public data class CascadeSummary(
     public val lastUserViewTimeEpochMs: Long? = null,
     public val permissionPreset: AgentPermissionPreset? = null,
     public val hasResolvedTitle: Boolean = !CascadeSummaryTitleResolver.isPlaceholderTitle(title),
+    public val trajectoryId: String? = null,
     @Transient public val hasAuthoritativeAnnotations: Boolean = false,
 ) {
     public val id: String get() = cascadeId

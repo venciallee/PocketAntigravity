@@ -248,56 +248,87 @@ extension AntigravityRPCClient {
             )
         }
         if let permInt = reqInt["permission"]?.objectValue {
-            let action = nonEmptyString(permInt["action"]?.stringValue)
+            let resourceObj = permInt["resource"]?.objectValue
+            let action = nonEmptyString(resourceObj?["action"]?.stringValue)
+                ?? nonEmptyString(permInt["action"]?.stringValue)
                 ?? nonEmptyString(permInt["toolName"]?.stringValue)
                 ?? nonEmptyString(permInt["permissionType"]?.stringValue)
                 ?? "tool"
             let pattern = nonEmptyString(permInt["suggestedPersistPattern"]?.stringValue)
+                ?? nonEmptyString(permInt["suggested_persist_pattern"]?.stringValue)
                 ?? nonEmptyString(permInt["persistPattern"]?.stringValue)
             let targetKeys = ["target", "resource", "path", "absolutePathUri", "command"]
-            var resolvedTarget: String? = nil
-            for key in targetKeys {
-                if let candidate = nonEmptyString(permInt[key]?.stringValue) {
-                    resolvedTarget = candidate
-                    break
+            var resolvedTarget: String? = nonEmptyString(resourceObj?["target"]?.stringValue)
+            if resolvedTarget == nil {
+                for key in targetKeys {
+                    if let candidate = nonEmptyString(permInt[key]?.stringValue) {
+                        resolvedTarget = candidate
+                        break
+                    }
                 }
             }
             let target = resolvedTarget ?? pattern ?? "*"
             let reason = nonEmptyString(permInt["reason"]?.stringValue)
                 ?? nonEmptyString(permInt["description"]?.stringValue)
                 ?? nonEmptyString(permInt["message"]?.stringValue)
+            let actionDesc = nonEmptyString(permInt["actionDescription"]?.stringValue)
+                ?? nonEmptyString(permInt["action_description"]?.stringValue)
+            let shellName = nonEmptyString(permInt["shellName"]?.stringValue)
+                ?? nonEmptyString(permInt["shell_name"]?.stringValue)
             let plugin = nonEmptyString(permInt["pluginName"]?.stringValue)
                 ?? nonEmptyString(permInt["serverName"]?.stringValue)
-            let persistType = decodePersistSuggestionType(permInt["persistSuggestionType"])
+            let persistType = decodePersistSuggestionType(
+                permInt["persistSuggestionType"] ?? permInt["persist_suggestion_type"]
+            )
             return RequestedInteraction(
                 kind: .permission,
                 permission: PermissionInteractionSpec(
                     action: action,
                     target: target,
-                    suggestedPersistPattern: pattern ?? target,
+                    suggestedPersistPattern: pattern,
                     persistSuggestionType: persistType,
                     reason: reason,
                     pluginName: plugin,
-                    toolIconName: nonEmptyString(permInt["toolIconName"]?.stringValue)
+                    toolIconName: nonEmptyString(permInt["toolIconName"]?.stringValue),
+                    actionDescription: actionDesc,
+                    shellName: shellName
                 ),
                 pluginName: plugin,
                 rawMemberKey: "permission",
-                rawSummary: reason ?? "\(action)(\(target))"
+                rawSummary: actionDesc ?? reason ?? "\(action)(\(target))"
             )
         }
         if let fpInt = (reqInt["filePermission"] ?? reqInt["file_permission"])?.objectValue {
             let uri = nonEmptyString(fpInt["absolutePathUri"]?.stringValue)
+                ?? nonEmptyString(fpInt["absolute_path_uri"]?.stringValue)
                 ?? nonEmptyString(fpInt["fileUri"]?.stringValue)
                 ?? nonEmptyString(fpInt["absolutePath"]?.stringValue)
                 ?? nonEmptyString(fpInt["path"]?.stringValue)
                 ?? ""
+            let rawBlockReason = fpInt["blockReason"] ?? fpInt["block_reason"]
+            let blockReason: String? = {
+                if let str = nonEmptyString(rawBlockReason?.stringValue) {
+                    let upper = str.uppercased()
+                    if upper.contains("OUTSIDE_WORKSPACE") { return "Outside workspace" }
+                    if upper.contains("GITIGNORED") { return "Gitignored path" }
+                    if upper.contains("UNSPECIFIED") { return nil }
+                    return str
+                }
+                if let num = rawBlockReason?.intValue {
+                    switch num {
+                    case 1: return "Outside workspace"
+                    case 2: return "Gitignored path"
+                    default: return nil
+                    }
+                }
+                return nonEmptyString(fpInt["reason"]?.stringValue)
+            }()
             return RequestedInteraction(
                 kind: .filePermission,
                 filePermission: FilePermissionInteractionSpec(
                     absolutePathUri: uri,
-                    isDirectory: fpInt["isDirectory"]?.boolValue ?? false,
-                    blockReason: nonEmptyString(fpInt["blockReason"]?.stringValue)
-                        ?? nonEmptyString(fpInt["reason"]?.stringValue)
+                    isDirectory: fpInt["isDirectory"]?.boolValue ?? fpInt["is_directory"]?.boolValue ?? false,
+                    blockReason: blockReason
                 ),
                 rawMemberKey: "filePermission",
                 rawSummary: uri.isEmpty ? nil : uri
@@ -1228,7 +1259,13 @@ extension AntigravityRPCClient {
             plannerPayload = PlannerResponsePayload(response: "")
         }
 
-        let createdDate = Self.parseProtoTimestamp(obj["metadata"]?.objectValue?["createdAt"] ?? obj["createdAt"]) ?? Date(timeIntervalSince1970: 0)
+        let metadataObj = obj["metadata"]?.objectValue
+        let createdDate = Self.parseProtoTimestamp(metadataObj?["createdAt"] ?? obj["createdAt"]) ?? Date(timeIntervalSince1970: 0)
+        let srcInfoObj = (metadataObj?["sourceTrajectoryStepInfo"] ?? metadataObj?["source_trajectory_step_info"])?.objectValue
+        let sourceTrajectoryId = nonEmptyString(srcInfoObj?["trajectoryId"]?.stringValue)
+            ?? nonEmptyString(srcInfoObj?["trajectory_id"]?.stringValue)
+        let sourceStepIndex = srcInfoObj?["stepIndex"]?.intValue
+            ?? srcInfoObj?["step_index"]?.intValue
 
         // Forward compatibility: if a newer Desktop host emits a step type we don't recognize yet,
         // preserve its raw type name & extract a readable fallback summary from any unknown sub-object.
@@ -1303,7 +1340,9 @@ extension AntigravityRPCClient {
             swarmBoard: swarmBoardPayload,
             mcpToolCall: mcpToolCallPayload,
             rawTypeName: rawTypeName,
-            fallbackSummary: fallbackSummary
+            fallbackSummary: fallbackSummary,
+            sourceTrajectoryId: sourceTrajectoryId,
+            sourceStepIndex: sourceStepIndex
         )
     }
 
@@ -1445,14 +1484,22 @@ extension AntigravityRPCClient {
         } else {
             status = CortexStepStatus.from(jsonName: statusRaw)
         }
-        if status == .unspecified {
-            if obj["waitingForUser"]?.boolValue == true
-                || obj["hasPendingInteraction"]?.boolValue == true
-                || obj["needsUserAction"]?.boolValue == true {
-                status = .waiting
-            } else if obj["isRunning"]?.boolValue == true || obj["running"]?.boolValue == true {
-                status = .inProgress
-            }
+        let summaryRequestedInteraction: RequestedInteraction? = obj["requestedInteraction"]?.objectValue.flatMap {
+            Self.decodeJSONRequestedInteraction($0, fallbackCommandLine: nil, fallbackCwd: nil)
+        }
+        let hasExplicitWaitingFlag = obj["waitingForUser"]?.boolValue == true
+            || obj["hasPendingInteraction"]?.boolValue == true
+            || obj["needsUserAction"]?.boolValue == true
+            || obj["waitingForUserInput"]?.boolValue == true
+            || summaryRequestedInteraction != nil
+        if hasExplicitWaitingFlag
+            && status != .error
+            && status != .cancelled
+            && status != .blocked {
+            status = .waiting
+        } else if status == .unspecified
+            && (obj["isRunning"]?.boolValue == true || obj["running"]?.boolValue == true) {
+            status = .inProgress
         }
         let isActiveRun = status == .inProgress || status == .pending || status == .waiting
 
@@ -1681,6 +1728,35 @@ extension AntigravityRPCClient {
             || obj["isPinned"] != nil
             || obj["isArchived"] != nil
 
+        let trajectoryId = nonEmptyString(obj["trajectoryId"]?.stringValue)
+            ?? nonEmptyString(obj["trajectory_id"]?.stringValue)
+            ?? nonEmptyString(trajMeta?["trajectoryId"]?.stringValue)
+        let pendingInteractionTitle: String? = {
+            if let direct = Self.nonEmptyString(obj["pendingInteractionTitle"]?.stringValue) {
+                return direct
+            }
+            if let cmd = Self.nonEmptyString(obj["pendingCommand"]?.stringValue) {
+                return cmd
+            }
+            guard let req = summaryRequestedInteraction else { return nil }
+            if let cmd = Self.nonEmptyString(req.runCommand?.proposedCommandLine) {
+                return cmd
+            }
+            if let question = Self.nonEmptyString(req.askQuestion?.question) {
+                return question
+            }
+            if let perm = req.permission {
+                return "\(perm.action)(\(perm.target))"
+            }
+            if let uri = Self.nonEmptyString(req.filePermission?.absolutePathUri) {
+                return uri
+            }
+            if let mcp = Self.nonEmptyString(req.mcpToolName) {
+                return mcp
+            }
+            return Self.nonEmptyString(req.rawSummary)
+        }()
+
         return CascadeSummary(
             cascadeId: cascadeId,
             title: title,
@@ -1697,6 +1773,7 @@ extension AntigravityRPCClient {
             isPinned: isPinned,
             isArchived: isArchived,
             isUnread: isUnread,
+            pendingInteractionTitle: pendingInteractionTitle,
             isCloud: isCloud,
             cloudProjectId: cloudProjectId,
             localProjectId: localProjectId,
@@ -1704,6 +1781,7 @@ extension AntigravityRPCClient {
             lastUserViewTime: lastViewedDate,
             permissionPreset: permissionPreset,
             hasResolvedTitle: hasResolvedTitle,
+            trajectoryId: trajectoryId,
             hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
     }

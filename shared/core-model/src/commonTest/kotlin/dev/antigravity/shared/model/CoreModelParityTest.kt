@@ -566,6 +566,33 @@ class CoreModelParityTest {
     }
 
     @Test
+    fun testEmbedDisplayPathIsWorkspaceRelativeAndNeverAbsolute() {
+        val ws = "file:///Users/dev/demo-agent"
+        fun path(src: String, root: String? = ws) = ResolvedEmbedResource.displayPath(src, root)
+
+        assertEquals("docs/specs/report.docx", path("file:///Users/dev/demo-agent/docs/specs/report.docx"))
+        assertEquals("docs/specs/report.docx", path("/Users/dev/demo-agent/docs/specs/report.docx", "$ws/"))
+        assertEquals("widget.html", path("/Users/dev/demo-agent/widget.html?v=2#top"))
+        assertEquals("notes.md", path("file:///Users/dev/My%20Project/notes.md", "file:///Users/dev/My%20Project"))
+        assertEquals("notes.md", path("file:///Users/dev/My%20Project/notes.md", "/Users/dev/My Project"))
+        assertEquals("src/main.py", path("file:///C:/Users/dev/sample-svc/src/main.py", "file:///C:/Users/dev/sample-svc"))
+        assertEquals("README.md", path("C:\\Users\\dev\\sample-svc\\README.md", "C:\\Users\\dev\\sample-svc"))
+
+        // Outside the workspace, unknown or cloud roots, and sibling folders fall back to `parent/file`.
+        assertEquals("demo-agent-2/a.txt", path("/Users/dev/demo-agent-2/a.txt"))
+        assertEquals("docs/report.docx", path("/Users/dev/demo-agent/docs/report.docx", null))
+        assertEquals("docs/report.docx", path("/Users/dev/demo-agent/docs/report.docx", "cloud://demo-repo"))
+        assertEquals("demo-agent", path("/Users/dev/demo-agent/"))
+        assertEquals("report.md", path("report.md", null))
+
+        // Non-local sources keep the last segment, and data URIs show nothing.
+        assertEquals("chart.png", path("https://example.com/assets/chart.png?w=2"))
+        assertEquals("panel.png", path("sidecar://panel.png"))
+        assertEquals("", path("data:image/png;base64,AAAA"))
+        assertEquals("", path("  "))
+    }
+
+    @Test
     fun testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
         assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("file:///Users/dev/demo-agent/main.py"))
         assertEquals(EmbedFileCategory.TEXT, ResolvedEmbedResource.fileCategory("/Users/dev/sample-svc/build.log?line=4#L4"))

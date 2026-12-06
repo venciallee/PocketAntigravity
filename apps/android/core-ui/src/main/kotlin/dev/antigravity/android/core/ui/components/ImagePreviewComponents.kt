@@ -88,6 +88,9 @@ import kotlin.math.max
  */
 val LocalEmbedResourceResolver = compositionLocalOf<(suspend (String) -> ResolvedEmbedResource?)?> { null }
 
+/** Active conversation's workspace URI, so embed headers can show workspace-relative paths. */
+val LocalEmbedWorkspaceUri = compositionLocalOf<String?> { null }
+
 data class ImagePreviewItem(
     val id: String,
     val title: String,

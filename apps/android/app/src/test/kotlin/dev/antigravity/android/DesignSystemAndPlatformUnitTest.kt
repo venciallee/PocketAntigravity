@@ -19,6 +19,7 @@ import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.ui.chat.formatPlanQuotaLabel
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppLanguage
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
@@ -279,6 +280,89 @@ class DesignSystemAndPlatformUnitTest {
                 wasManuallyCancelled = false,
             )
         )
+    }
+
+    @Test
+    fun statusAlertNotificationSpecAndActionsMatchPlatformPolicy() {
+        // Standalone status alert specs & deterministic per-cascade notification IDs
+        val approvalEvent = ConversationNotificationEvent(
+            id = "notif-cas-1-1",
+            cascadeId = "cas-approval-1",
+            title = "Merge release PR",
+            previousStatus = CortexStepStatus.IN_PROGRESS,
+            newStatus = CortexStepStatus.WAITING,
+            stepIndex = 5,
+            totalSteps = 7,
+            pendingActionPreview = "gh pr merge 42 --squash",
+            isApproval = true,
+        )
+        val approvalSpecEn = AndroidLiveUpdateBuilder.buildStatusAlertSpec(approvalEvent, isChinese = false)
+        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_WAITING_ALERTS, approvalSpecEn.channelId)
+        assertTrue(approvalSpecEn.isApproval)
+        assertTrue(approvalSpecEn.requiresBiometricApprovalAction)
+        assertTrue(approvalSpecEn.hasDenyAction)
+        assertTrue(approvalSpecEn.body.contains("gh pr merge 42 --squash"))
+        assertTrue(approvalSpecEn.notificationId >= 50_000)
+        assertTrue(approvalSpecEn.notificationId != 4091)
+
+        val approvalSpecZh = AndroidLiveUpdateBuilder.buildStatusAlertSpec(approvalEvent, isChinese = true)
+        assertTrue(approvalSpecZh.body.contains("需要你确认"))
+
+        val doneEvent = ConversationNotificationEvent(
+            id = "notif-cas-2-2",
+            cascadeId = "cas-done-2",
+            title = "Refactor parser",
+            previousStatus = CortexStepStatus.IN_PROGRESS,
+            newStatus = CortexStepStatus.DONE,
+            isApproval = false,
+        )
+        val doneAlertSpec = AndroidLiveUpdateBuilder.buildStatusAlertSpec(doneEvent, isChinese = false)
+        assertEquals(AndroidLiveUpdateBuilder.CHANNEL_STATUS_ALERTS, doneAlertSpec.channelId)
+        assertFalse(doneAlertSpec.requiresBiometricApprovalAction)
+        assertFalse(doneAlertSpec.hasDenyAction)
+        assertTrue(doneAlertSpec.notificationId != approvalSpecEn.notificationId)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val contentPi = android.app.PendingIntent.getActivity(
+            context,
+            1,
+            Intent("test.open"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val approvePi = android.app.PendingIntent.getActivity(
+            context,
+            2,
+            Intent("test.approve"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val denyPi = android.app.PendingIntent.getBroadcast(
+            context,
+            3,
+            Intent("test.deny"),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builtApproval = AndroidLiveUpdateBuilder.buildStatusAlertNotification(
+            context = context,
+            event = approvalEvent,
+            contentIntent = contentPi,
+            approveIntent = approvePi,
+            denyIntent = denyPi,
+            isChinese = false,
+        )
+        assertEquals(2, builtApproval.actions?.size ?: 0)
+        assertEquals(
+            dev.antigravity.android.core.platform.R.drawable.ic_stat_brand,
+            builtApproval.smallIcon?.resId,
+        )
+        val builtDone = AndroidLiveUpdateBuilder.buildStatusAlertNotification(
+            context = context,
+            event = doneEvent,
+            contentIntent = contentPi,
+            approveIntent = null,
+            denyIntent = null,
+            isChinese = false,
+        )
+        assertEquals(0, builtDone.actions?.size ?: 0)
     }
 
     @Test
@@ -868,5 +952,34 @@ class DesignSystemAndPlatformUnitTest {
         feed.resetForNewSession(isStarting = true)
         assertEquals(0f, feed.sampleAtLogicalIndex(11), 0.0001f)
         assertEquals(0f, feed.currentLiveLevel(), 0.0001f)
+    }
+
+    @Test
+    fun connectionStabilityPolicyAndDiagnosticsRedactionParity() {
+        val policy = dev.antigravity.shared.protocol.ConnectionPowerPolicy
+        assertEquals(
+            listOf(2.0, 4.0, 8.0, 16.0, 32.0, 60.0),
+            (0..5).map { policy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = false) },
+        )
+        assertEquals(
+            listOf(4.0, 8.0, 16.0, 32.0, 64.0, 120.0),
+            (0..5).map { policy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = true) },
+        )
+        assertEquals(1_500L, policy.NETWORK_UNSATISFIED_DEBOUNCE_MS)
+        assertEquals(12_000L, policy.SHORT_BACKGROUND_GRACE_MS)
+        assertEquals(2_500L, policy.SOFT_OFFLINE_RECHECK_DELAY_MS)
+        assertEquals(3, policy.STREAM_SHORT_POLL_DEGRADATION_THRESHOLD)
+
+        val coordinator = dev.antigravity.shared.domain.AntigravityCoreCoordinator()
+        coordinator.connectionStore.recordDiagnosticEvent(
+            code = "android-diag",
+            detail = "SAPISID=secret_cookie Bearer tok_abc AI" + "zaSyANDROIDSECRET0000000000000000000",
+        )
+        val report = coordinator.connectionDiagnosticsReport()
+        assertTrue(report.contains("android-diag"))
+        assertFalse(report.contains("secret_cookie"))
+        assertFalse(report.contains("tok_abc"))
+        assertFalse(report.contains("ANDROIDSECRET"))
+        coordinator.close()
     }
 }

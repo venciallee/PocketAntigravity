@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -111,6 +115,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -131,6 +136,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -138,6 +144,9 @@ import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.ComposerMorphingToolbar
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Public
+import dev.antigravity.android.ui.chat.AddContextSheetScreen
 import dev.antigravity.android.ui.chat.MentionAutocompletePopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
@@ -186,6 +195,7 @@ fun AgentsHomeScreen(
     onOpenPermissionsPreset: (Boolean) -> Unit = {},
     onOpenSlashMenu: () -> Unit = {},
     onOpenVoiceMode: () -> Unit = {},
+    onOpenCustomizations: () -> Unit = {},
     onOpenReSignIn: () -> Unit = {},
     onExitDemoMode: () -> Unit = {},
     composerDraftOverride: String? = null,
@@ -283,13 +293,23 @@ fun AgentsHomeScreen(
     LaunchedEffect(selectedProject?.id, hostScope, isExplicitNoProjectSelected) {
         if (isExplicitNoProjectSelected) {
             if (workspaceState.selectedProjectId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                coordinator.workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                coordinator.workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = hostScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return@LaunchedEffect
         }
         val targetProject = selectedProject
         if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
-            coordinator.workspaceStore.selectProject(targetProject.id)
+            coordinator.workspaceStore.selectProject(
+                projectId = targetProject.id,
+                hostScope = hostScope,
+                persist = false,
+                isFallback = true,
+            )
         }
     }
     val isConnectingToHost = !coordinator.isVerificationMode &&
@@ -398,17 +418,23 @@ fun AgentsHomeScreen(
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
     var isSlashPopupDismissed by remember { mutableStateOf(false) }
+    var isSlashPopupForced by remember { mutableStateOf(false) }
     var isMentionPopupDismissed by remember { mutableStateOf(false) }
+    var isAddContextOverlayOpen by remember { mutableStateOf(false) }
     var mentionBrowseFilter by remember { mutableStateOf<dev.antigravity.shared.model.MentionBrowseCategory?>(null) }
     var mentionHostSearchResult by remember { mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty) }
     var isSearchingMentionHostFiles by remember { mutableStateOf(false) }
     var homeComposerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
+    val isGoogleDriveEnabled = remember(settingsState.customizations.plugins) {
+        dev.antigravity.shared.model.MentionContextEngine.hasGoogleDrivePluginEnabled(settingsState.customizations.plugins)
+    }
 
     val homeSlashMatches = remember(
         draftText,
         composerDraftOverride,
         isSlashPopupDismissed,
+        isSlashPopupForced,
         isSelectedProjectCloud,
         settingsState.customizations,
         settingsState.hasLiveCustomizationsCatalog,
@@ -417,6 +443,12 @@ fun AgentsHomeScreen(
     ) {
         if (composerDraftOverride != null || isSlashPopupDismissed) {
             emptyList()
+        } else if (isSlashPopupForced) {
+            coordinator.filteredSlashCommands(
+                draft = "/",
+                isRemoteAgent = isSelectedProjectCloud,
+                isNewConversation = true,
+            )
         } else {
             coordinator.filteredSlashCommands(
                 draft = draftText,
@@ -455,13 +487,23 @@ fun AgentsHomeScreen(
         } else {
             coordinator.chatState.value.homeDraftInputText
         }
-        val text = latestDraft.trim()
+        val rawText = latestDraft.trim()
+        val workflowPrefix = chatState.composerWorkflowCommand?.trim().orEmpty()
         val attachments = workspaceState.attachedComposerChips
-        if (text.isEmpty() && attachments.isEmpty()) return
-        val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-        if (clientAction != null && handleHomeClientSlashAction(clientAction)) {
-            return
+        if (rawText.isEmpty() && attachments.isEmpty() && workflowPrefix.isEmpty()) return
+        val text = when {
+            workflowPrefix.isEmpty() -> rawText
+            rawText.isEmpty() -> workflowPrefix
+            rawText.startsWith(workflowPrefix, ignoreCase = true) -> rawText
+            else -> "$workflowPrefix $rawText"
         }
+        if (workflowPrefix.isEmpty()) {
+            val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+            if (clientAction != null && handleHomeClientSlashAction(clientAction)) {
+                return
+            }
+        }
+        coordinator.chatStore.setComposerWorkflowCommand(null)
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
             effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -565,6 +607,7 @@ fun AgentsHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .antigravityDismissKeyboardOnTap()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -574,12 +617,25 @@ fun AgentsHomeScreen(
                         .size(AntigravityDesignTokens.MinTouchTarget)
                         .testTag("btn-sidebar"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = tr("Open sidebar", "打开侧边栏"),
-                        tint = colors.inkReading,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = tr("Open sidebar", "打开侧边栏"),
+                            tint = colors.inkReading,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        if (chatState.lastFailedSendByCascadeId.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.statusError)
+                                    .testTag("sidebar-trigger-failed-dot"),
+                            )
+                        }
+                    }
                 }
 
                 Box(
@@ -589,16 +645,31 @@ fun AgentsHomeScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Box {
+                        var lastPassiveRecoveryAtMs by remember { mutableStateOf(0L) }
                         Surface(
                             onClick = {
                                 hostMenuExpanded = true
                                 if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
+                                    val nowMs = currentTimeMillis()
+                                    val shouldAccelerateBackoff =
+                                        connectionState.lifecyclePhase is ConnectionLifecyclePhase.OfflineBackoff &&
+                                            connectionState.isDeviceNetworkReachable &&
+                                            !connectionState.requiresCloudSignIn &&
+                                            !connectionState.isConnecting &&
+                                            (nowMs - lastPassiveRecoveryAtMs) >= 3_000L
+                                    if (shouldAccelerateBackoff) {
+                                        lastPassiveRecoveryAtMs = nowMs
+                                    }
                                     scope.launch {
                                         try {
-                                            coordinator.refreshAvailableRelayHostsIfStale(
-                                                minIntervalMs = 5_000L,
-                                                verifyEndToEnd = false,
-                                            )
+                                            if (shouldAccelerateBackoff) {
+                                                coordinator.reconnectNow()
+                                            } else {
+                                                coordinator.refreshAvailableRelayHostsIfStale(
+                                                    minIntervalMs = 5_000L,
+                                                    verifyEndToEnd = false,
+                                                )
+                                            }
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (_: Throwable) {
@@ -1066,7 +1137,11 @@ fun AgentsHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .antigravityDismissKeyboardOnTap(
+                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                )
+                                .padding(horizontal = 32.dp)
+                                .testTag("home-hero-canvas"),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (showGreeting) {
@@ -1255,7 +1330,7 @@ fun AgentsHomeScreen(
                                         },
                                         onClick = {
                                             projectMenuExpanded = false
-                                            coordinator.workspaceStore.selectProject(
+                                            coordinator.selectProjectForCurrentScope(
                                                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
                                             )
                                         },
@@ -1360,7 +1435,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1425,7 +1500,7 @@ fun AgentsHomeScreen(
                                                     },
                                                     onClick = {
                                                         projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
+                                                        coordinator.selectProjectForCurrentScope(project.id)
                                                     },
                                                     modifier = Modifier.testTag("home-project-option-${project.id}"),
                                                 )
@@ -1537,6 +1612,54 @@ fun AgentsHomeScreen(
                                     )
                                 }
 
+                                val cleanHomeWorkflow = chatState.composerWorkflowCommand?.trim().orEmpty()
+                                if (cleanHomeWorkflow.isNotEmpty()) {
+                                    val workflowName = cleanHomeWorkflow.removePrefix("/")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Surface(
+                                            onClick = { coordinator.chatStore.setComposerWorkflowCommand(null) },
+                                            shape = CircleShape,
+                                            color = colors.surfaceElevated,
+                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            modifier = Modifier.testTag("composer-workflow-chip"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = when (workflowName.lowercase()) {
+                                                        "automation" -> Icons.Rounded.Schedule
+                                                        "browser" -> Icons.Rounded.Public
+                                                        else -> Icons.Rounded.AutoAwesome
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = workflowName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = colors.inkReading,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = tr("Remove workflow", "移除工作流"),
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 val placeholderCopy = tr(
                                     "Ask anything, @ to mention, / for actions",
                                     "随便问点什么，输入 @ 引用，/ 调用指令",
@@ -1560,6 +1683,7 @@ fun AgentsHomeScreen(
                                         voiceController.handleUserDraftChanged(updated)
                                         updateHomeDraft(updated)
                                         isSlashPopupDismissed = false
+                                        isSlashPopupForced = false
                                         isMentionPopupDismissed = false
                                     },
                                     modifier = Modifier
@@ -1594,7 +1718,9 @@ fun AgentsHomeScreen(
                                     },
                                 )
 
-                                val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
+                                val canSendHome = draftText.isNotBlank() ||
+                                    workspaceState.attachedComposerChips.isNotEmpty() ||
+                                    !chatState.composerWorkflowCommand.isNullOrBlank()
                                 val homeVoiceContextHint = remember(draftText, scopedSummaries) {
                                     buildList {
                                         draftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -1634,7 +1760,14 @@ fun AgentsHomeScreen(
                                         colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
                                     },
                                     sendContentDescription = tr("Send", "发送"),
-                                    onAddContext = onOpenAddContext,
+                                    onAddContext = {
+                                        keyboardController?.hide()
+                                        if (coordinator.isVerificationMode) {
+                                            onOpenAddContext()
+                                        } else {
+                                            isAddContextOverlayOpen = true
+                                        }
+                                    },
                                     onCancelVoice = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         voiceController.cancelRecordingAndRestoreDraft()
@@ -1828,11 +1961,15 @@ fun AgentsHomeScreen(
                         SlashCommandAutocompletePopup(
                             commands = homeSlashMatches,
                             onSelectCommand = { cmd ->
+                                isSlashPopupForced = false
                                 if (!handleHomeClientSlashAction(cmd)) {
                                     updateHomeDraft(SlashCommandItem.applySelection(cmd, draftText))
                                 }
                             },
-                            onDismiss = { isSlashPopupDismissed = true },
+                            onDismiss = {
+                                isSlashPopupDismissed = true
+                                isSlashPopupForced = false
+                            },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(
@@ -1861,6 +1998,23 @@ fun AgentsHomeScreen(
                                 coordinator.workspaceStore.addComposerChip(chip)
                                 updateHomeDraft(dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText))
                             },
+                            isGoogleDriveEnabled = isGoogleDriveEnabled,
+                            onSelectGoogleDrive = {
+                                if (isGoogleDriveEnabled) {
+                                    val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText)
+                                    updateHomeDraft(
+                                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                            base,
+                                            token = "@drive:",
+                                        ),
+                                    )
+                                    isMentionPopupDismissed = false
+                                } else {
+                                    isMentionPopupDismissed = true
+                                    keyboardController?.hide()
+                                    onOpenCustomizations()
+                                }
+                            },
                             onDismiss = { isMentionPopupDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1873,6 +2027,42 @@ fun AgentsHomeScreen(
                         )
                     }
             }
+        }
+
+        if (isAddContextOverlayOpen) {
+            AddContextSheetScreen(
+                coordinator = coordinator,
+                onDismiss = { isAddContextOverlayOpen = false },
+                showHomeBackdrop = false,
+                isCloudSessionOverride = isSelectedProjectCloud,
+                workspaceUriOverride = selectedProject?.workspaceUri.orEmpty(),
+                instanceUuidOverride = selectedProject?.originInstanceUuid,
+                onTriggerMentions = { token ->
+                    isSlashPopupForced = false
+                    updateHomeDraft(
+                        dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                            draftText,
+                            token = token,
+                        ),
+                    )
+                    isMentionPopupDismissed = false
+                },
+                onTriggerActions = {
+                    isMentionPopupDismissed = true
+                    isSlashPopupDismissed = false
+                    val prepared = dev.antigravity.shared.model.MentionContextEngine.prepareSlashTriggerDraft(draftText)
+                    if (prepared != null) {
+                        updateHomeDraft(prepared)
+                        isSlashPopupForced = false
+                    } else {
+                        isSlashPopupForced = true
+                    }
+                },
+                onActivateBrowserWorkflow = {
+                    coordinator.chatStore.setComposerWorkflowCommand("/browser")
+                },
+                onOpenDriveSetup = onOpenCustomizations,
+            )
         }
 
         if (isSearchOpen) {
@@ -1904,6 +2094,7 @@ private fun GlobalSearchModalSheet(
     val colors = MaterialTheme.antigravityColors
     val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
@@ -2030,6 +2221,20 @@ private fun GlobalSearchModalSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     when {
+                                        item.cascadeId in chatState.lastFailedSendByCascadeId -> {
+                                            DrawerFailedSendDot(
+                                                cascadeId = item.cascadeId,
+                                                tagPrefix = "search-failed-dot",
+                                                outerSize = 16.dp,
+                                            )
+                                        }
+                                        item.cascadeId in chatState.retryingOutboxByCascadeId -> {
+                                            MiniProgressRing(
+                                                color = colors.statusWaiting,
+                                                trackColor = colors.ringTrack,
+                                                size = 14.dp,
+                                            )
+                                        }
                                         item.status == CortexStepStatus.WAITING -> {
                                             StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
                                         }
@@ -2158,7 +2363,7 @@ fun AgentsSidebarDrawerOverlay(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AgentsSidebarDrawerContent(
     coordinator: AntigravityCoreCoordinator,
@@ -2183,6 +2388,32 @@ fun AgentsSidebarDrawerContent(
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
+    val scope = rememberCoroutineScope()
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
+    val isDrawerSyncing = !coordinator.isVerificationMode &&
+        connectionState.hasPairedBackend &&
+        (connectionState.isConnecting || syncState.isRefreshing || isPullRefreshing)
+
+    fun triggerDrawerPullRefresh() {
+        if (isPullRefreshing || coordinator.isVerificationMode || !connectionState.hasPairedBackend) return
+        scope.launch {
+            isPullRefreshing = true
+            try {
+                if (connectionState.isConnected || connectionState.isCloudOnline) {
+                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = false)
+                } else {
+                    coordinator.reconnectNow()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Errors are surfaced via connectionState / syncState.
+            } finally {
+                isPullRefreshing = false
+            }
+        }
+    }
 
     val allProjects = remember(
         workspaceState.projects,
@@ -2196,9 +2427,14 @@ fun AgentsSidebarDrawerContent(
             .filter { coordinator.projectMatchesHostScope(it, hostScope) }
     }
 
+    val failedCascadeIds = chatState.lastFailedSendByCascadeId.keys
+    val retryingCascadeIds = chatState.retryingOutboxByCascadeId.keys
+
     val visibleSummaries = remember(
         syncState.summaries,
         chatState.stepsByCascadeId,
+        failedCascadeIds,
+        retryingCascadeIds,
         displayOptions,
         hostScope,
         connectionState.knownHosts,
@@ -2213,7 +2449,9 @@ fun AgentsSidebarDrawerContent(
                     s.status == CortexStepStatus.IN_PROGRESS ||
                     s.status == CortexStepStatus.PENDING ||
                     s.status == CortexStepStatus.WAITING ||
-                    s.status == CortexStepStatus.BLOCKED
+                    s.status == CortexStepStatus.BLOCKED ||
+                    s.cascadeId in failedCascadeIds ||
+                    s.cascadeId in retryingCascadeIds
                 coordinator.summaryMatchesHostScope(s, hostScope) && matchesArchive && matchesActiveOnly
             }
         val comparator: Comparator<CascadeSummary> = when (displayOptions.sortBy) {
@@ -2301,68 +2539,105 @@ fun AgentsSidebarDrawerContent(
             color = colors.subtleDivider,
         )
 
-        // Scrollable Pinned & Projects list
+        // Scrollable Pinned & Projects list — memoized so drawer open/close state transitions
+        // never recompute project grouping on the settle-animation frame.
         val clipboardManager = LocalClipboardManager.current
         val groupBy = displayOptions.groupBy
-        val consumedIds = mutableSetOf<String>()
-        val namedProjects = allProjects.filterNot { project ->
-            project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
-        }
-        val rawGroups = namedProjects.map { project ->
-            val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
-            val projectItems = visibleSummaries.filter { s ->
-                if (s.cascadeId in consumedIds) return@filter false
-                val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
-                if (summaryIsCloud != projIsCloud) return@filter false
-                val sameHostForFallback = projIsCloud ||
-                    project.originInstanceUuid.isNullOrBlank() ||
-                    s.originInstanceUuid.isNullOrBlank() ||
-                    s.originInstanceUuid == project.originInstanceUuid
-                val matchesProject = s.projectSlug == project.id ||
-                    (s.projectSlug == project.name && sameHostForFallback)
-                matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
-            }
-            projectItems.forEach { consumedIds.add(it.cascadeId) }
-            project to projectItems
-        }
-        val populatedRuntimeNames = rawGroups
-            .filter { (_, items) -> items.isNotEmpty() }
-            .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
-            .toSet()
-        val dedupedGroups = rawGroups
-            .filterNot { (proj, items) ->
-                items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
-            }
-            .let { groups ->
-                if (displayOptions.sortProjectsOrder == "Alphabetical") {
-                    groups.sortedWith(
-                        compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
-                            { (proj, _) -> proj.name.lowercase() },
-                            { (proj, _) -> proj.id },
-                        ),
-                    )
-                } else {
-                    groups
+        val sections = remember(
+            allProjects,
+            visibleSummaries,
+            displayOptions,
+            workspaceState.pinnedProjectIds,
+            esddProjectAnchoredId,
+        ) {
+            if (groupBy == DisplayGroupBy.NONE) {
+                val flatItems = visibleSummaries.filter { s ->
+                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
                 }
+                SidebarDrawerSections(
+                    pinnedProjectGroups = emptyList(),
+                    unpinnedGroups = emptyList(),
+                    runtimeProjectSections = emptyList(),
+                    flatItems = flatItems,
+                    recentsItems = emptyList(),
+                )
+            } else {
+                val consumedIds = HashSet<String>(visibleSummaries.size)
+                val namedProjects = allProjects.filterNot { project ->
+                    project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
+                }
+                val rawGroups = namedProjects.map { project ->
+                    val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
+                    val projectItems = visibleSummaries.filter { s ->
+                        if (s.cascadeId in consumedIds) return@filter false
+                        val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
+                        if (summaryIsCloud != projIsCloud) return@filter false
+                        val sameHostForFallback = projIsCloud ||
+                            project.originInstanceUuid.isNullOrBlank() ||
+                            s.originInstanceUuid.isNullOrBlank() ||
+                            s.originInstanceUuid == project.originInstanceUuid
+                        val matchesProject = s.projectSlug == project.id ||
+                            (s.projectSlug == project.name && sameHostForFallback)
+                        matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+                    }
+                    projectItems.forEach { consumedIds.add(it.cascadeId) }
+                    project to projectItems
+                }
+                val populatedRuntimeNames = rawGroups
+                    .filter { (_, items) -> items.isNotEmpty() }
+                    .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
+                    .toSet()
+                val dedupedGroups = rawGroups
+                    .filterNot { (proj, items) ->
+                        items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
+                    }
+                    .let { groups ->
+                        if (displayOptions.sortProjectsOrder == "Alphabetical") {
+                            groups.sortedWith(
+                                compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
+                                    { (proj, _) -> proj.name.lowercase() },
+                                    { (proj, _) -> proj.id },
+                                ),
+                            )
+                        } else {
+                            groups
+                        }
+                    }
+                val pinnedProjectGroups = if (displayOptions.archivedOnly) {
+                    emptyList()
+                } else {
+                    dedupedGroups.filter { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+                }
+                val unpinnedGroups = if (displayOptions.archivedOnly) {
+                    dedupedGroups
+                } else {
+                    dedupedGroups.filterNot { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+                }
+                val runtimeProjectSections = if (groupBy == DisplayGroupBy.HOST) {
+                    val localProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
+                    val cloudProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
+                    buildList {
+                        if (localProjectGroups.isNotEmpty()) add(false to localProjectGroups)
+                        if (cloudProjectGroups.isNotEmpty()) add(true to cloudProjectGroups)
+                    }
+                } else {
+                    emptyList()
+                }
+                val recentsItems = visibleSummaries.filter { s ->
+                    s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+                }
+                SidebarDrawerSections(
+                    pinnedProjectGroups = pinnedProjectGroups,
+                    unpinnedGroups = unpinnedGroups,
+                    runtimeProjectSections = runtimeProjectSections,
+                    flatItems = emptyList(),
+                    recentsItems = recentsItems,
+                )
             }
-        val pinnedProjectGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
-            emptyList()
-        } else {
-            dedupedGroups.filter { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
         }
-        val unpinnedGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
-            dedupedGroups
-        } else {
-            dedupedGroups.filterNot { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
-        }
-
-        val recentsItems = if (groupBy == DisplayGroupBy.NONE) {
-            emptyList()
-        } else {
-            visibleSummaries.filter { s ->
-                s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
-            }
-        }
+        val pinnedProjectGroups = sections.pinnedProjectGroups
+        val unpinnedGroups = sections.unpinnedGroups
+        val recentsItems = sections.recentsItems
         val recentsGroupId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         val recentsTargetProjectId = if (hostScope is AgentsHostFilterScope.AntigravityCloud) {
             "cloud:$recentsGroupId"
@@ -2470,14 +2745,7 @@ fun AgentsSidebarDrawerContent(
             }
 
             DisplayGroupBy.HOST -> {
-                val localProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
-                val cloudProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
-                val runtimeProjectSections = buildList {
-                    if (localProjectGroups.isNotEmpty()) add(false to localProjectGroups)
-                    if (cloudProjectGroups.isNotEmpty()) add(true to cloudProjectGroups)
-                }
-
-                runtimeProjectSections.forEachIndexed { sectionIndex, (sectionIsCloud, sectionGroups) ->
+                sections.runtimeProjectSections.forEachIndexed { sectionIndex, (sectionIsCloud, sectionGroups) ->
                     drawerListEntries += DrawerListEntry.RuntimeSectionHeader(
                         isCloud = sectionIsCloud,
                         isFirstSection = sectionIndex == 0,
@@ -2495,10 +2763,7 @@ fun AgentsSidebarDrawerContent(
             }
 
             DisplayGroupBy.NONE -> {
-                val flatItems = visibleSummaries.filter { s ->
-                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
-                }
-                flatItems.forEach { summary ->
+                sections.flatItems.forEach { summary ->
                     drawerListEntries += DrawerListEntry.FlatConversation(summary)
                 }
             }
@@ -2541,10 +2806,33 @@ fun AgentsSidebarDrawerContent(
         val sectionHeaderHeightsPx = remember { mutableStateMapOf<DrawerStickySectionKind, Int>() }
         val projectHeaderHeightsPx = remember { mutableStateMapOf<String, Int>() }
 
-        Box(
+        val hasAnyVisibleDrawerContent = pinnedItems.isNotEmpty() ||
+            pinnedProjectGroups.isNotEmpty() ||
+            if (groupBy == DisplayGroupBy.NONE) {
+                visibleSummaries.any { s ->
+                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
+                }
+            } else {
+                unpinnedGroups.isNotEmpty() || recentsItems.isNotEmpty()
+            }
+
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = ::triggerDrawerPullRefresh,
+            state = pullRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = isPullRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = colors.surfaceElevated,
+                    color = colors.accentPeriwinkle,
+                )
+            },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("sidebar-pull-refresh"),
         ) {
             LazyColumn(
                 state = listState,
@@ -2571,11 +2859,12 @@ fun AgentsSidebarDrawerContent(
                                 },
                             )
                         }
-
                         is DrawerListEntry.PinnedConversation -> {
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indentLevel = 0,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2596,6 +2885,7 @@ fun AgentsSidebarDrawerContent(
                             DrawerProjectsSectionHeader(
                                 groupBy = entry.groupBy,
                                 isSticky = false,
+                                isDrawerSyncing = isDrawerSyncing,
                                 onOpenDisplayOptions = onOpenDisplayOptions,
                                 onOpenNewProject = onOpenNewProject,
                                 modifier = Modifier.onSizeChanged { size ->
@@ -2690,6 +2980,8 @@ fun AgentsSidebarDrawerContent(
                                 DrawerConversationRow(
                                     summary = entry.summary,
                                     isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                    hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                    isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                     indentLevel = if (entry.nestedUnderRuntime) 2 else 1,
                                     displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                     onVisible = {
@@ -2707,6 +2999,8 @@ fun AgentsSidebarDrawerContent(
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indentLevel = 0,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2740,6 +3034,8 @@ fun AgentsSidebarDrawerContent(
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indented = false,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2749,6 +3045,32 @@ fun AgentsSidebarDrawerContent(
                                 },
                                 onClick = { onOpenConversation(entry.summary.cascadeId) },
                                 onLongClick = { onLongPressConversation(entry.summary.cascadeId) },
+                            )
+                        }
+                    }
+                }
+                if (isDrawerSyncing && !hasAnyVisibleDrawerContent) {
+                    item(key = "sidebar-loading-state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp)
+                                .testTag("sidebar-loading-state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.2.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = tr("Loading conversations...", "正在加载对话..."),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkSecondary,
                             )
                         }
                     }
@@ -2769,6 +3091,7 @@ fun AgentsSidebarDrawerContent(
                 recentsTargetProjectId = recentsTargetProjectId,
                 recentsCount = recentsItems.size,
                 isRecentsCollapsed = isRecentsCollapsed,
+                isDrawerSyncing = isDrawerSyncing,
                 coordinator = coordinator,
                 onOpenDisplayOptions = onOpenDisplayOptions,
                 onOpenNewProject = onOpenNewProject,
@@ -2798,6 +3121,14 @@ fun AgentsSidebarDrawerContent(
         )
     }
 }
+
+private data class SidebarDrawerSections(
+    val pinnedProjectGroups: List<Pair<ProjectWorkspace, List<CascadeSummary>>>,
+    val unpinnedGroups: List<Pair<ProjectWorkspace, List<CascadeSummary>>>,
+    val runtimeProjectSections: List<Pair<Boolean, List<Pair<ProjectWorkspace, List<CascadeSummary>>>>>,
+    val flatItems: List<CascadeSummary>,
+    val recentsItems: List<CascadeSummary>,
+)
 
 @Composable
 private fun DrawerNavItem(
@@ -2991,6 +3322,7 @@ private fun DrawerPinnedSectionHeader(
 private fun DrawerProjectsSectionHeader(
     groupBy: DisplayGroupBy,
     isSticky: Boolean,
+    isDrawerSyncing: Boolean = false,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
     modifier: Modifier = Modifier,
@@ -3003,19 +3335,47 @@ private fun DrawerProjectsSectionHeader(
             .testTag(if (isSticky) "sticky-section-projects" else "sidebar-section-projects"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (groupBy == DisplayGroupBy.NONE) {
-                tr("Conversations", "对话")
-            } else {
-                tr("Projects", "项目")
-            },
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = colors.inkSecondary,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (groupBy == DisplayGroupBy.NONE) {
+                    tr("Conversations", "对话")
+                } else {
+                    tr("Projects", "项目")
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkSecondary,
+            )
+            if (isDrawerSyncing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.testTag(
+                        if (isSticky) "sticky-sidebar-syncing-indicator" else "sidebar-syncing-indicator",
+                    ),
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = tr("Syncing", "同步中"),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        }
         IconButton(
             onClick = onOpenDisplayOptions,
             modifier = Modifier
@@ -3187,6 +3547,7 @@ private fun DrawerStickyHeaderOverlay(
     recentsTargetProjectId: String,
     recentsCount: Int,
     isRecentsCollapsed: Boolean,
+    isDrawerSyncing: Boolean = false,
     coordinator: AntigravityCoreCoordinator,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
@@ -3299,6 +3660,7 @@ private fun DrawerStickyHeaderOverlay(
                     DrawerProjectsSectionHeader(
                         groupBy = groupBy,
                         isSticky = true,
+                        isDrawerSyncing = isDrawerSyncing,
                         onOpenDisplayOptions = onOpenDisplayOptions,
                         onOpenNewProject = onOpenNewProject,
                         modifier = Modifier.onSizeChanged { size ->
@@ -3611,6 +3973,8 @@ private fun DrawerProjectHeaderRow(
 private fun DrawerConversationRow(
     summary: CascadeSummary,
     isSelected: Boolean,
+    hasFailedSend: Boolean = false,
+    isRetryingSend: Boolean = false,
     indented: Boolean = false,
     indentLevel: Int = if (indented) 1 else 0,
     displayTitle: String = summary.title,
@@ -3666,15 +4030,47 @@ private fun DrawerConversationRow(
             modifier = Modifier.weight(1f),
         )
 
-        DrawerConversationTrailingIndicator(summary = summary)
+        DrawerConversationTrailingIndicator(
+            summary = summary,
+            hasFailedSend = hasFailedSend,
+            isRetryingSend = isRetryingSend,
+        )
     }
 }
 
 @Composable
-internal fun DrawerConversationTrailingIndicator(summary: CascadeSummary) {
+internal fun DrawerConversationTrailingIndicator(
+    summary: CascadeSummary,
+    hasFailedSend: Boolean = false,
+    isRetryingSend: Boolean = false,
+) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     when {
+        hasFailedSend -> {
+            DrawerFailedSendDot(
+                cascadeId = summary.cascadeId,
+                tagPrefix = "drawer-failed-dot",
+                outerSize = 18.dp,
+            )
+        }
+
+        isRetryingSend -> {
+            val retryingDesc = tr("Retrying send", "正在重试发送")
+            Box(
+                modifier = Modifier
+                    .semantics { contentDescription = retryingDesc }
+                    .testTag("drawer-retrying-${summary.cascadeId}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                MiniProgressRing(
+                    color = colors.statusWaiting,
+                    trackColor = colors.ringTrack,
+                    size = 14.dp,
+                )
+            }
+        }
+
         summary.pendingInteractionTitle != null ||
             summary.status == CortexStepStatus.WAITING ||
             summary.status == CortexStepStatus.BLOCKED -> {
@@ -3705,6 +4101,36 @@ internal fun DrawerConversationTrailingIndicator(summary: CascadeSummary) {
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun DrawerFailedSendDot(
+    cascadeId: String,
+    tagPrefix: String,
+    outerSize: Dp = 18.dp,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val failedDesc = tr("Send failed", "发送失败")
+    Box(
+        modifier = Modifier
+            .size(outerSize)
+            .semantics { contentDescription = failedDesc }
+            .testTag("$tagPrefix-$cascadeId"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(outerSize)
+                .clip(CircleShape)
+                .background(colors.statusError.copy(alpha = 0.22f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(colors.statusError),
+        )
     }
 }
 

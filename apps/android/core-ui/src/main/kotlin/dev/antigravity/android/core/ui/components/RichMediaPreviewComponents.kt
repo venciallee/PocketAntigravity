@@ -22,6 +22,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -71,10 +72,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +99,7 @@ import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SemanticIcon
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -606,6 +611,20 @@ fun MarkdownAgentEmbedCard(
     val shortName = remember(src) {
         ResolvedEmbedResource.normalizePath(src).trimEnd('/').substringAfterLast('/')
     }
+    val workspaceUri = LocalEmbedWorkspaceUri.current
+    val displayPath = remember(src, workspaceUri) { ResolvedEmbedResource.displayPath(src, workspaceUri) }
+    var didCopyPath by remember(src) { mutableStateOf(false) }
+    LaunchedEffect(didCopyPath) {
+        if (didCopyPath) {
+            delay(1_500)
+            didCopyPath = false
+        }
+    }
+    val copyPathLabel = tr("Copy Path", "复制路径")
+    val copyFullPath = {
+        clipboard.setText(AnnotatedString(ResolvedEmbedResource.normalizePath(src)))
+        didCopyPath = true
+    }
 
     var resolved by remember(src, initialResolved) { mutableStateOf(initialResolved) }
     var isLoading by remember(src) { mutableStateOf(false) }
@@ -704,7 +723,19 @@ fun MarkdownAgentEmbedCard(
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (displayPath.isEmpty()) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .pointerInput(src) { detectTapGestures(onLongPress = { copyFullPath() }) }
+                                    .semantics { onLongClick(label = copyPathLabel) { copyFullPath(); true } }
+                            },
+                        ),
+                ) {
                     Text(
                         text = displayTitle,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -712,13 +743,27 @@ fun MarkdownAgentEmbedCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = if (shortName.isNotEmpty()) "${kind.displayBadge} · $shortName" else kind.displayBadge,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row {
+                        val subtitleStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                        Text(
+                            text = if (didCopyPath) tr("Path Copied", "已复制路径") else kind.displayBadge,
+                            style = subtitleStyle,
+                            color = if (didCopyPath) colors.statusDone else colors.inkSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (displayPath.isNotEmpty() && !didCopyPath) {
+                            Text(
+                                text = " · $displayPath",
+                                style = subtitleStyle,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.MiddleEllipsis,
+                                modifier = Modifier.testTag("embed-display-path"),
+                            )
+                        }
+                    }
                 }
 
                 if (res != null && !res.textContent.isNullOrEmpty() && (res.isHtml || res.isSvg)) {

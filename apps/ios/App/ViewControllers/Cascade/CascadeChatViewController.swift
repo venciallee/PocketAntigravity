@@ -36,6 +36,8 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
+    @State private var lastRenderedItemCount: Int = 0
+    @State private var lastFirstRenderedItemId: String? = nil
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var isRenameAlertPresented: Bool = false
     @State private var renameDraftTitle: String = ""
@@ -232,6 +234,20 @@ public struct CascadeChatViewController: View {
             &+ (streamingFlag &* 53)
     }
 
+    /// True when the active conversation is known to have earlier server steps that have not
+    /// been hydrated into memory yet (for example, when the user sends a message while history
+    /// is still loading, leaving only the optimistic user step at `stepIndex > 0` in memory).
+    private var isAwaitingHistoricalPrefix: Bool {
+        guard !isStaticESDDFixtureView, activePendingDraft == nil else { return false }
+        guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        let steps = store.activeSteps
+        let knownCount = store.activeSummary?.stepCount ?? 0
+        guard knownCount > steps.count else { return false }
+        if steps.isEmpty { return true }
+        return (steps.first?.stepIndex ?? 0) > 0
+            || steps.allSatisfy { $0.type == .userInput }
+    }
+
     private var isActivelyConnectingForChat: Bool {
         guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
@@ -254,7 +270,7 @@ public struct CascadeChatViewController: View {
             return store.isLoadingSteps
                 || store.isCascadeStreaming
         }
-        return store.isLoadingSteps && !store.isCascadeStreaming
+        return store.isLoadingSteps && (!store.isCascadeStreaming || isAwaitingHistoricalPrefix)
     }
 
     private var floatingHistoryLoadingPillState: (title: String, accessibilityId: String)? {
@@ -296,6 +312,30 @@ public struct CascadeChatViewController: View {
     }
 
     @MainActor
+    private func performBottomScrollTargets(
+        scrollProxy: ScrollViewProxy,
+        alwaysTargetBottomAnchor: Bool
+    ) {
+        if !alwaysTargetBottomAnchor, let waiting = store.pendingWaitingStep {
+            scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+            return
+        }
+        if !isStaticESDDFixtureView, let lastItem = store.displayItems.last {
+            scrollProxy.scrollTo(lastItem.id, anchor: .bottom)
+            let lastItemShowsActiveProgress = lastItem.isActivelyShowingInlineProgress(
+                isTrailingItem: true,
+                isSessionStreaming: store.isCascadeStreaming
+            )
+            if store.isCascadeStreaming && !lastItemShowsActiveProgress {
+                scrollProxy.scrollTo("chat-inline-working-indicator", anchor: .bottom)
+            }
+        } else if !isStaticESDDFixtureView, store.isCascadeStreaming {
+            scrollProxy.scrollTo("chat-inline-working-indicator", anchor: .bottom)
+        }
+        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+    }
+
+    @MainActor
     private func snapToBottomEdge(
         scrollProxy: ScrollViewProxy,
         alwaysTargetBottomAnchor: Bool = false
@@ -303,11 +343,10 @@ public struct CascadeChatViewController: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            if !alwaysTargetBottomAnchor, let waiting = store.pendingWaitingStep {
-                scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
-            } else {
-                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-            }
+            performBottomScrollTargets(
+                scrollProxy: scrollProxy,
+                alwaysTargetBottomAnchor: alwaysTargetBottomAnchor
+            )
         }
     }
 
@@ -347,7 +386,10 @@ public struct CascadeChatViewController: View {
                     snapToBottomEdge(scrollProxy: scrollProxy)
                 } else if latestScrollLayoutSnapshot.containerHeight > 0 {
                     consecutiveSettledChecks += 1
-                    if consecutiveSettledChecks >= 2 && idx >= 2 && !store.isLoadingSteps {
+                    if consecutiveSettledChecks >= 2
+                        && idx >= 2
+                        && !store.isLoadingSteps
+                        && !isAwaitingHistoricalPrefix {
                         break
                     }
                 }
@@ -366,8 +408,10 @@ public struct CascadeChatViewController: View {
         }
 
         if !Task.isCancelled && store.activeCascadeId == cascadeId {
-            anchoredCascadeId = cascadeId
-            hasSettledInitialScroll = true
+            if !isAwaitingHistoricalPrefix {
+                anchoredCascadeId = cascadeId
+                hasSettledInitialScroll = true
+            }
         }
     }
 
@@ -424,13 +468,19 @@ public struct CascadeChatViewController: View {
         func scrollAnchor(animate: Bool, duration: Double) {
             if animate {
                 withAnimation(.easeOut(duration: duration)) {
-                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    performBottomScrollTargets(
+                        scrollProxy: scrollProxy,
+                        alwaysTargetBottomAnchor: true
+                    )
                 }
             } else {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    performBottomScrollTargets(
+                        scrollProxy: scrollProxy,
+                        alwaysTargetBottomAnchor: true
+                    )
                 }
             }
         }
@@ -479,6 +529,7 @@ public struct CascadeChatViewController: View {
 
         VStack(spacing: 0) {
             chatTopNavigationBar
+                .antigravityDismissKeyboardOnTap()
 
             if isActiveSessionCloud {
                 Rectangle()
@@ -526,124 +577,131 @@ public struct CascadeChatViewController: View {
                                             .id("chat-bottom-anchor")
                                     }
                                 } else {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        LazyVStack(alignment: .leading, spacing: 9) {
-                                            if hiddenPrefixCount > 0 {
-                                                Button {
+                                    LazyVStack(alignment: .leading, spacing: 9) {
+                                        if hiddenPrefixCount > 0 {
+                                            Button {
+                                                loadOlderMessages(
+                                                    scrollProxy: scrollProxy,
+                                                    anchorItemId: renderedItems.first?.id
+                                                )
+                                            } label: {
+                                                Color.clear
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 12)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
+                                            .accessibilityIdentifier("btn-load-earlier-messages")
+                                            .onAppear {
+                                                if hasSettledInitialScroll
+                                                    && !isLoadingOlderMessages
+                                                    && !isPullRefreshing
+                                                    && !isSettlingAutoScroll
+                                                    && !store.isLoadingSteps
+                                                    && !isAwaitingHistoricalPrefix
+                                                    && !store.isAutoScrollPinnedToBottom {
                                                     loadOlderMessages(
                                                         scrollProxy: scrollProxy,
                                                         anchorItemId: renderedItems.first?.id
                                                     )
-                                                } label: {
-                                                    Color.clear
-                                                        .frame(maxWidth: .infinity)
-                                                        .frame(height: 12)
-                                                        .contentShape(Rectangle())
                                                 }
-                                                .buttonStyle(.plain)
-                                                .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
-                                                .accessibilityIdentifier("btn-load-earlier-messages")
-                                                .onAppear {
-                                                    if hasSettledInitialScroll && !isLoadingOlderMessages && !isPullRefreshing {
-                                                        loadOlderMessages(
-                                                            scrollProxy: scrollProxy,
-                                                            anchorItemId: renderedItems.first?.id
-                                                        )
-                                                    }
-                                                }
-                                            }
-
-                                            let trailingDisplayItemId = allDisplayItems.last?.id
-                                            let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
-                                                isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
-                                                isSessionStreaming: store.isCascadeStreaming
-                                            ) ?? false
-
-                                            ForEach(renderedItems) { item in
-                                                let isTrailingItem = (item.id == trailingDisplayItemId)
-                                                Group {
-                                                    switch item {
-                                                    case .single(let step):
-                                                        CascadeStepCellView(
-                                                            store: store,
-                                                            step: step,
-                                                            isTargetHostOnline: store.isDeviceNetworkReachable
-                                                                && isActiveSessionHostOnline
-                                                                && (isActiveSessionCloud || store.isLiveBackendConnected),
-                                                            isCloudConversation: isActiveSessionCloud,
-                                                            isTrailingItem: isTrailingItem,
-                                                            onRequestRevert: {
-                                                                pendingRevertStep = step
-                                                            }
-                                                        )
-                                                            .contextMenu {
-                                                                if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
-                                                                    Button {
-                                                                        store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
-                                                                    } label: {
-                                                                        Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
-                                                                    }
-                                                                }
-                                                                if (step.type == .plannerResponse || step.type == .notifyUser),
-                                                                   let responseText = step.plannerResponse?.response,
-                                                                   !responseText.isEmpty,
-                                                                   step.status != .inProgress,
-                                                                   step.status != .pending,
-                                                                   step.status != .error {
-                                                                    let currentFeedback = store.feedbackKind(for: step)
-                                                                    Button {
-                                                                        store.toggleStepFeedback(for: step, kind: .positive)
-                                                                    } label: {
-                                                                        Label(
-                                                                            lang.t("Good Response", "赞"),
-                                                                            systemImage: currentFeedback == .positive ? "hand.thumbsup.fill" : "hand.thumbsup"
-                                                                        )
-                                                                    }
-                                                                    Button {
-                                                                        store.toggleStepFeedback(for: step, kind: .negative)
-                                                                    } label: {
-                                                                        Label(
-                                                                            lang.t("Bad Response", "踩"),
-                                                                            systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                                                                        )
-                                                                    }
-                                                                }
-                                                                if RevertPreviewResult.canRevertUserStep(
-                                                                    step,
-                                                                    isCloudConversation: isActiveSessionCloud
-                                                                ) {
-                                                                    Button(role: .destructive) {
-                                                                        pendingRevertStep = step
-                                                                    } label: {
-                                                                        Label(lang.t("Undo to Here", "回退到此消息"), systemImage: "arrow.uturn.backward")
-                                                                    }
-                                                                }
-                                                            }
-                                                    case .evidenceGroup(let groupId, let groupedSteps):
-                                                        CascadeEvidenceGroupCardView(
-                                                            store: store,
-                                                            groupId: groupId,
-                                                            steps: groupedSteps,
-                                                            isTrailingItem: isTrailingItem
-                                                        )
-                                                    }
-                                                }
-                                                .id(item.id)
-                                            }
-
-                                            if store.isCascadeStreaming && !lastItemShowsActiveProgress {
-                                                AntigravityWorkingIndicatorView(
-                                                    title: lang.t("Working…", "处理中…"),
-                                                    isAnimated: shouldAnimateLive
-                                                )
-                                                .padding(.horizontal, 4)
-                                                .padding(.vertical, 6)
-                                                .accessibilityIdentifier("chat-inline-working-indicator")
                                             }
                                         }
 
-                                        // Keep the bottom anchor eager (outside LazyVStack) so ScrollViewProxy.scrollTo
-                                        // can always resolve it even when scrolled far up in long conversation history.
+                                        let trailingDisplayItemId = allDisplayItems.last?.id
+                                        let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
+                                            isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
+                                            isSessionStreaming: store.isCascadeStreaming
+                                        ) ?? false
+
+                                        ForEach(renderedItems) { item in
+                                            let isTrailingItem = (item.id == trailingDisplayItemId)
+                                            Group {
+                                                switch item {
+                                                case .single(let step):
+                                                    CascadeStepCellView(
+                                                        store: store,
+                                                        step: step,
+                                                        isTargetHostOnline: store.isDeviceNetworkReachable
+                                                            && isActiveSessionHostOnline
+                                                            && (isActiveSessionCloud || store.isLiveBackendConnected),
+                                                        isCloudConversation: isActiveSessionCloud,
+                                                        isTrailingItem: isTrailingItem,
+                                                        onRequestRevert: {
+                                                            pendingRevertStep = step
+                                                        }
+                                                    )
+                                                        .contextMenu {
+                                                            if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
+                                                                Button {
+                                                                    store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
+                                                                } label: {
+                                                                    Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
+                                                                }
+                                                            }
+                                                            if (step.type == .plannerResponse || step.type == .notifyUser),
+                                                               let responseText = step.plannerResponse?.response,
+                                                               !responseText.isEmpty,
+                                                               step.status != .inProgress,
+                                                               step.status != .pending,
+                                                               step.status != .error {
+                                                                let currentFeedback = store.feedbackKind(for: step)
+                                                                Button {
+                                                                    store.toggleStepFeedback(for: step, kind: .positive)
+                                                                } label: {
+                                                                    Label(
+                                                                        lang.t("Good Response", "赞"),
+                                                                        systemImage: currentFeedback == .positive ? "hand.thumbsup.fill" : "hand.thumbsup"
+                                                                    )
+                                                                }
+                                                                Button {
+                                                                    store.toggleStepFeedback(for: step, kind: .negative)
+                                                                } label: {
+                                                                    Label(
+                                                                        lang.t("Bad Response", "踩"),
+                                                                        systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                                                                    )
+                                                                }
+                                                            }
+                                                            if store.isStepRevertible(
+                                                                step,
+                                                                isCloudConversation: isActiveSessionCloud
+                                                            ) {
+                                                                Button(role: .destructive) {
+                                                                    pendingRevertStep = step
+                                                                } label: {
+                                                                    Label(lang.t("Undo to Here", "回退到此消息"), systemImage: "arrow.uturn.backward")
+                                                                }
+                                                            }
+                                                        }
+                                                case .evidenceGroup(let groupId, let groupedSteps):
+                                                    CascadeEvidenceGroupCardView(
+                                                        store: store,
+                                                        groupId: groupId,
+                                                        steps: groupedSteps,
+                                                        isTrailingItem: isTrailingItem
+                                                    )
+                                                }
+                                            }
+                                            .id(item.id)
+                                        }
+
+                                        if store.isCascadeStreaming && !lastItemShowsActiveProgress {
+                                            AntigravityWorkingIndicatorView(
+                                                title: lang.t("Working…", "处理中…"),
+                                                isAnimated: shouldAnimateLive
+                                            )
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 6)
+                                            .id("chat-inline-working-indicator")
+                                            .accessibilityIdentifier("chat-inline-working-indicator")
+                                        }
+
+                                        // Keep the bottom anchor inside LazyVStack (paired with concrete tail item
+                                        // scrolling) so ScrollViewProxy.scrollTo always materializes tail rows on
+                                        // iOS 18+/26 instead of overshooting LazyVStack's estimated height into a
+                                        // blank viewport.
                                         Color.clear
                                             .frame(maxWidth: .infinity)
                                             .frame(height: 1)
@@ -717,6 +775,8 @@ public struct CascadeChatViewController: View {
                             }
                         }
                         .onAppear {
+                            lastRenderedItemCount = renderedItems.count
+                            lastFirstRenderedItemId = renderedItems.first?.id
                             if isStaticESDDFixtureView {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                 DispatchQueue.main.async {
@@ -751,15 +811,48 @@ public struct CascadeChatViewController: View {
                             )
                         }
                         .onChange(of: streamingFollowSignature) { _, _ in
+                            let currentCount = renderedItems.count
+                            let currentFirstId = renderedItems.first?.id
+                            let didBackfillHistoryPrepend = (currentCount - lastRenderedItemCount >= 3)
+                                && (lastFirstRenderedItemId != nil)
+                                && (currentFirstId != lastFirstRenderedItemId)
+                            lastRenderedItemCount = currentCount
+                            lastFirstRenderedItemId = currentFirstId
+
                             guard !isStaticESDDFixtureView,
                                   !isUserScrolling,
-                                  store.isAutoScrollPinnedToBottom,
-                                  !isLoadingOlderMessages else { return }
+                                  store.isAutoScrollPinnedToBottom else { return }
+
+                            if didBackfillHistoryPrepend {
+                                // Historical messages arrived above a freshly sent optimistic message
+                                // (e.g. 1 -> 60+ items). Cancel any spurious top pagination and snap
+                                // directly to the bottom without animation so LazyVStack materializes
+                                // the tail cleanly instead of overshooting into a blank viewport.
+                                olderMessagesLoadTask?.cancel()
+                                olderMessagesLoadTask = nil
+                                isLoadingOlderMessages = false
+                                scrollToBottom(
+                                    scrollProxy: scrollProxy,
+                                    animated: false,
+                                    forceSettle: true
+                                )
+                                if !isAwaitingHistoricalPrefix {
+                                    anchoredCascadeId = store.activeCascadeId
+                                    hasSettledInitialScroll = true
+                                }
+                                return
+                            }
+
+                            guard !isLoadingOlderMessages else { return }
                             if !hasSettledInitialScroll {
                                 // Steps arrived/updated while initial entry scroll is still settling
                                 // (e.g. fresh server sync replacing cached steps). Snap immediately
                                 // without animation instead of dropping the update.
                                 snapToBottomEdge(scrollProxy: scrollProxy)
+                                if !isAwaitingHistoricalPrefix && !store.isLoadingSteps {
+                                    anchoredCascadeId = store.activeCascadeId
+                                    hasSettledInitialScroll = true
+                                }
                                 return
                             }
                             scrollToBottom(
@@ -839,12 +932,16 @@ public struct CascadeChatViewController: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
+                .antigravityDismissKeyboardOnTap(
+                    isEnabled: !draftState.isAutocompletePopupVisible
+                )
                 .antigravityScrollToBottomOverlay(
                     isVisible: (isStaticESDDFixtureView || hasSettledInitialScroll)
                         && isContentOccludedBelowComposer
                         && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
                     scrollProxy: scrollProxy,
                     bottomAnchorId: "chat-bottom-anchor",
+                    tailItemId: isStaticESDDFixtureView ? nil : renderedItems.last?.id,
                     isUserScrolling: isUserScrolling,
                     accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
                     isAnimated: shouldAnimateLive
@@ -858,7 +955,18 @@ public struct CascadeChatViewController: View {
                     store.isAutoScrollPinnedToBottom = true
                 }
 
-                if !allDisplayItems.isEmpty, let errText = store.stepLoadErrorText {
+                let hasInlineFailedBubble: Bool = {
+                    guard let failed = store.activeFailedSend else { return false }
+                    let trimmedFailed = failed.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return store.activeSteps.contains { step in
+                        step.type == .userInput && (
+                            step.stepIndex == failed.stepIndex
+                                || (!trimmedFailed.isEmpty
+                                    && step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedFailed)
+                        )
+                    }
+                }()
+                if !allDisplayItems.isEmpty, !hasInlineFailedBubble, let errText = store.stepLoadErrorText {
                     HStack(alignment: .center, spacing: 8) {
                         Circle()
                             .fill(AntigravityTheme.statusError)
@@ -1012,6 +1120,8 @@ public struct CascadeChatViewController: View {
             if anchoredCascadeId != store.activeCascadeId {
                 hasSettledInitialScroll = false
                 initialSettleSnapCount = 0
+                lastRenderedItemCount = 0
+                lastFirstRenderedItemId = nil
                 if store.displayItems.isEmpty {
                     isContentOccludedBelowComposer = false
                     latestScrollLayoutSnapshot = .empty
@@ -1062,6 +1172,8 @@ public struct CascadeChatViewController: View {
             anchoredCascadeId = nil
             hasSettledInitialScroll = false
             initialSettleSnapCount = 0
+            lastRenderedItemCount = 0
+            lastFirstRenderedItemId = nil
             latestScrollLayoutSnapshot = .empty
             isUserScrolling = false
             store.stopLiveChatStream()
@@ -1078,7 +1190,7 @@ public struct CascadeChatViewController: View {
                     pendingRevertStep = nil
                 }
             )
-            .antigravityAdaptiveSheet(detents: [.medium, .large])
+            .antigravityAdaptiveSheet(detents: [.height(320), .medium])
         }
         .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
             TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)
@@ -1235,6 +1347,89 @@ public struct CascadeChatViewController: View {
             } else {
                 EmptyView()
             }
+        } else if let failed = store.activeFailedSend {
+            let trimmedReason = failed.errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let retrySuffix = failed.attemptCount > 0
+                ? lang.t(" (retried \(failed.attemptCount)×)", "（已重试 \(failed.attemptCount) 次）")
+                : ""
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .fill(AntigravityTheme.statusError)
+                            .frame(width: 20, height: 20)
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    Text(lang.t("Message failed to send\(retrySuffix)", "消息发送失败\(retrySuffix)"))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                }
+                if !failed.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(failed.message)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(4)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AntigravityTheme.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if !trimmedReason.isEmpty {
+                    Text(trimmedReason)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AntigravityTheme.statusError)
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        store.retryLastFailedSend(for: failed.cascadeId)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(lang.t("Retry Send", "重试发送"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(Capsule().fill(AntigravityTheme.statusError))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-empty-failed-retry")
+
+                    Button {
+                        store.dismissFailedSend(for: failed.cascadeId)
+                    } label: {
+                        Text(lang.t("Delete", "删除"))
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-empty-failed-dismiss")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AntigravityTheme.surfaceErrorCardTint)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(AntigravityTheme.borderErrorCard, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.top, 12)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-empty-failed-send-card")
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)
@@ -1948,12 +2143,17 @@ public struct CascadeChatViewController: View {
         withAnimation(.easeOut(duration: 0.2)) {
             scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
         }
-        let kind = waiting.effectiveRequestedInteraction?.kind
+        let effective = waiting.effectiveRequestedInteraction
+        let kind = effective?.kind
         if kind == .askQuestion || kind == .elicitation {
             store.syncActiveLiveQuestionFromSteps(stepIndex: waiting.stepIndex)
             store.presentedSheet = .askQuestion(stepIndex: waiting.stepIndex)
+        } else if effective?.isUnrecognizedWireMember == true && (effective?.rawMemberKey?.isEmpty != false) {
+            // Newer desktop-only schema: keep scrolled to the inline notice without opening a modal sheet.
+            return
         } else {
-            store.presentedSheet = .permissionGate(stepIndex: waiting.stepIndex)
+            // Match Antigravity Browser: 1-tap inline approval directly without wrapping in a second modal sheet.
+            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce)
         }
     }
 
@@ -2093,13 +2293,13 @@ private struct RevertConfirmationSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.statusError)
                 Text(lang.t("Confirm Undo", "确认回退"))
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
                 Spacer(minLength: 0)
             }
@@ -2107,19 +2307,19 @@ private struct RevertConfirmationSheetView: View {
             Text(
                 effectiveConversationOnly
                     ? lang.t(
-                        "Only the conversation will be rewound; your files will be left as-is. This message will return to the input box for editing.",
-                        "仅回退对话记录，保留工作区文件改动。该条消息会回填到输入框以便重新编辑。"
+                        "Rewinds conversation only and keeps workspace files as-is.",
+                        "仅回退对话记录，保留当前工作区文件。"
                     )
                     : lang.t(
-                        "This message and subsequent steps will be removed, and its text will return to the input box for editing.",
-                        "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
+                        "Removes this message and later steps, and restores it to the input box.",
+                        "移除此消息及后续步骤，并将原消息回填到输入框。"
                     )
             )
-            .font(.system(size: 14, weight: .regular))
+            .font(.system(size: 13.5, weight: .regular))
             .foregroundStyle(AntigravityTheme.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Toggle(
                     isOn: Binding(
                         get: { !effectiveConversationOnly },
@@ -2131,7 +2331,7 @@ private struct RevertConfirmationSheetView: View {
                     )
                 ) {
                     Text(lang.t("Revert file changes", "同时还原文件改动"))
-                        .font(.system(size: 14.5, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkReading)
                 }
                 .disabled(!supportsConversationOnly)
@@ -2149,13 +2349,13 @@ private struct RevertConfirmationSheetView: View {
                     .foregroundStyle(AntigravityTheme.inkMuted)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(AntigravityTheme.surfaceCard)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                     )
             )
@@ -2172,7 +2372,7 @@ private struct RevertConfirmationSheetView: View {
                     Text(lang.t("Cancel", "取消"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background(
                             Capsule()
                                 .fill(AntigravityTheme.surfaceCard)
@@ -2192,7 +2392,7 @@ private struct RevertConfirmationSheetView: View {
                     Text(lang.t("Revert", "回退"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background(Capsule().fill(AntigravityTheme.statusError))
                 }
                 .buttonStyle(AntigravityTactileButtonStyle())
@@ -2200,8 +2400,8 @@ private struct RevertConfirmationSheetView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 16)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
         .antigravitySheetContentBackground(isPresentedAsNativeSheet: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dialog-confirm-user-revert")
@@ -2226,22 +2426,26 @@ private struct RevertConfirmationSheetView: View {
             }
             .padding(.horizontal, 4)
         } else if let preview {
+            let hasPreviewError = !(preview.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             VStack(alignment: .leading, spacing: 8) {
-                if let errMsg = preview.errorMessage, !errMsg.isEmpty {
-                    Text(lang.t("Could not load file preview: \(errMsg)", "无法获取文件变更预览：\(errMsg)"))
+                if let errMsg = preview.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !errMsg.isEmpty {
+                    Text(errMsg)
                         .font(.system(size: 12.5, weight: .regular))
                         .foregroundStyle(AntigravityTheme.statusWaiting)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if preview.files.isEmpty {
-                    Text(
-                        lang.t(
-                            "This undo action will not make any workspace file changes.",
-                            "本次回退不会改动任何工作区文件。"
+                    if !hasPreviewError {
+                        Text(
+                            lang.t(
+                                "No workspace file changes to revert.",
+                                "本次回退不涉及工作区文件改动。"
+                            )
                         )
-                    )
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkMuted)
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
                 } else {
                     Text(
                         lang.t(
@@ -2332,6 +2536,11 @@ private final class ChatDraftUIState {
     var draftText: String
     var composerHeight: CGFloat = 116
     var isMentionPopupDismissed: Bool = false
+    /// Set by the composer "Actions" button when the draft cannot take a `/` trigger.
+    var isSlashPopupForced: Bool = false
+    /// Published by `CascadeAutocompleteOverlay`; only flips when a popup opens or closes, so the
+    /// parent's tap-to-dismiss gate does not re-render the message list on every keystroke.
+    var isAutocompletePopupVisible: Bool = false
 
     init(draftText: String) {
         self.draftText = draftText
@@ -2357,10 +2566,28 @@ private struct CascadeComposerDockSection<Header: View>: View {
                 externalDraftText: $draftState.draftText,
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
-                isSendBlocked: isSendBlocked
+                isSendBlocked: isSendBlocked,
+                onRequestOpenMentions: { token in
+                    draftState.isSlashPopupForced = false
+                    let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: draftState.draftText, token: token)
+                    draftState.draftText = updated
+                    store.composerDraftText = updated
+                    draftState.isMentionPopupDismissed = false
+                },
+                onRequestOpenActions: {
+                    draftState.isMentionPopupDismissed = true
+                    store.isSlashPopupDismissedManually = false
+                    if let prepared = MentionAutocompleteEngine.prepareSlashTriggerDraft(forDraft: draftState.draftText) {
+                        draftState.draftText = prepared
+                        store.composerDraftText = prepared
+                        draftState.isSlashPopupForced = false
+                    } else {
+                        draftState.isSlashPopupForced = true
+                    }
+                }
             )
             .padding(.horizontal, 12)
-            .padding(.top, 4)
+            .padding(.top, 6)
             .padding(.bottom, 8)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -2375,6 +2602,7 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
             store.isSlashPopupDismissedManually = false
             draftState.isMentionPopupDismissed = false
+            draftState.isSlashPopupForced = false
         }
         .onChange(of: store.composerDraftText) { _, newValue in
             if draftState.draftText != newValue {
@@ -2396,6 +2624,13 @@ private struct CascadeAutocompleteOverlay: View {
 
     private var activeChatSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
+        if draftState.isSlashPopupForced {
+            return store.filteredSlashCommands(
+                for: "/",
+                isRemoteOverride: isActiveSessionCloud,
+                isNewConversation: isNewConversation
+            )
+        }
         return store.filteredSlashCommands(
             for: draftState.draftText,
             isRemoteOverride: isActiveSessionCloud,
@@ -2404,6 +2639,7 @@ private struct CascadeAutocompleteOverlay: View {
     }
 
     private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
+        draftState.isSlashPopupForced = false
         if cmd.executionKind == .clientAction {
             draftState.draftText = ""
             store.composerDraftText = ""
@@ -2438,6 +2674,7 @@ private struct CascadeAutocompleteOverlay: View {
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext(slashMatchesEmpty: chatSlashMatches.isEmpty)
         let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
+        let isPopupVisible = !chatSlashMatches.isEmpty || chatMentionContext != nil
         let popupMaxHeight = min(
             340,
             max(120, containerHeight - max(draftState.composerHeight, 104) - 24)
@@ -2454,6 +2691,7 @@ private struct CascadeAutocompleteOverlay: View {
                     },
                     onDismiss: {
                         store.isSlashPopupDismissedManually = true
+                        draftState.isSlashPopupForced = false
                     }
                 )
                 .padding(.horizontal, 14)
@@ -2471,6 +2709,19 @@ private struct CascadeAutocompleteOverlay: View {
                     onSelectCandidate: { candidate in
                         handleChatMentionSelection(candidate)
                     },
+                    onSelectGoogleDrive: {
+                        if MentionAutocompleteEngine.hasGoogleDrivePluginEnabled(in: store.customizations.plugins) {
+                            let base = MentionAutocompleteEngine.applySelection(toDraft: draftState.draftText)
+                            let updated = MentionAutocompleteEngine.appendMentionTrigger(toDraft: base, token: "@drive:")
+                            draftState.draftText = updated
+                            store.composerDraftText = updated
+                            draftState.isMentionPopupDismissed = false
+                        } else {
+                            draftState.isMentionPopupDismissed = true
+                            dismissChatKeyboard()
+                            store.openGlobalCustomizations()
+                        }
+                    },
                     onDismiss: {
                         draftState.isMentionPopupDismissed = true
                     }
@@ -2481,6 +2732,11 @@ private struct CascadeAutocompleteOverlay: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
+        .onChange(of: isPopupVisible, initial: true) { _, visible in
+            if draftState.isAutocompletePopupVisible != visible {
+                draftState.isAutocompletePopupVisible = visible
+            }
+        }
     }
 }
 

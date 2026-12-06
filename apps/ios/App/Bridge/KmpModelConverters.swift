@@ -185,6 +185,7 @@ enum KmpModelConverters {
                 AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue)
             },
             hasResolvedTitle: kmp.hasResolvedTitle,
+            trajectoryId: kmp.trajectoryId,
             hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
     }
@@ -207,7 +208,9 @@ enum KmpModelConverters {
             isCloudReachable: kmp.isCloudReachable,
             succeededInstanceUuids: Array(kmp.succeededInstanceUuids).sorted(),
             initialSyncCompleted: kmp.initialSyncCompleted,
-            hasMoreCloudPages: kmp.hasMoreCloudPages
+            hasMoreCloudPages: kmp.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids: kmp.authoritativeSummaryInstanceUuids.map { Array($0).sorted() },
+            cloudSummariesSucceeded: kmp.cloudSummariesSucceeded?.boolValue
         )
     }
 
@@ -237,7 +240,8 @@ enum KmpModelConverters {
             succeededInstanceUuids: kmp.succeededInstanceUuids,
             cloudSucceeded: kmp.cloudSucceeded,
             latencyMs: Int(kmp.latencyMs),
-            hasMoreCloudPages: kmp.hasMoreCloudPages
+            hasMoreCloudPages: kmp.hasMoreCloudPages,
+            authoritativeSummaryInstanceUuids: kmp.authoritativeSummaryInstanceUuids
         )
     }
 
@@ -429,7 +433,9 @@ enum KmpModelConverters {
             swarmBoard: swarmBoard,
             mcpToolCall: mcpToolCall,
             rawTypeName: kmp.rawTypeName,
-            fallbackSummary: kmp.fallbackSummary
+            fallbackSummary: kmp.fallbackSummary,
+            sourceTrajectoryId: kmp.sourceTrajectoryId,
+            sourceStepIndex: kmp.sourceStepIndex.map { Int($0.int32Value) }
         )
     }
 
@@ -473,7 +479,9 @@ enum KmpModelConverters {
                     persistSuggestionType: AntigravityData.PersistSuggestionType(rawValue: Int(p.persistSuggestionType.rawValue)) ?? .suggested,
                     reason: p.reason,
                     pluginName: p.pluginName,
-                    toolIconName: p.toolIconName
+                    toolIconName: p.toolIconName,
+                    actionDescription: p.actionDescription,
+                    shellName: p.shellName
                 )
             },
             filePermission: kmp.filePermission.map { fp in
@@ -523,7 +531,9 @@ enum KmpModelConverters {
             mcpToolName: kmp.mcpToolName,
             pluginName: kmp.pluginName,
             rawMemberKey: kmp.rawMemberKey,
-            rawSummary: kmp.rawSummary
+            rawSummary: kmp.rawSummary,
+            isUnrecognizedWireMember: kmp.isUnrecognizedWireMember,
+            rawWireFieldNumber: kmp.rawWireFieldNumber.map { Int($0.int32Value) }
         )
     }
 
@@ -566,7 +576,8 @@ enum KmpModelConverters {
             },
             genericConfirm: kmp.genericConfirm?.boolValue,
             approvalScope: kmp.approvalScope,
-            rawMemberKey: kmp.rawMemberKey
+            rawMemberKey: kmp.rawMemberKey,
+            trajectoryId: kmp.trajectoryId
         )
     }
 
@@ -610,6 +621,64 @@ enum KmpModelConverters {
         )
     }
 
+    static func toSwiftAttachment(_ chip: AntigravityShared.ComposerAttachmentChip) -> AntigravityData.ComposerAttachmentChip {
+        let kindName = KmpBridgeHelpers.shared.attachmentKindName(kind: chip.kind).uppercased()
+        let kind: AntigravityData.ComposerAttachmentChip.Kind
+        switch kindName {
+        case "FILE_MENTION": kind = .fileMention
+        case "FOLDER": kind = .folder
+        case "CONVERSATION_MENTION": kind = .conversationMention
+        case "RULE_MENTION": kind = .ruleMention
+        case "PLUGIN_MENTION": kind = .pluginMention
+        case "IMAGE_SCREENSHOT": kind = .imageScreenshot
+        case "TERMINAL_LOG": kind = .terminalLog
+        case "SKILL": kind = .skill
+        case "WORKFLOW": kind = .action
+        case "AUDIO_CLIP": kind = .audioRecording
+        case "PDF_DOCUMENT": kind = .pdfDocument
+        case "VIDEO_CLIP": kind = .videoClip
+        case "DIFF_QUOTE": kind = .codeQuote
+        default: kind = .fileMention
+        }
+        return AntigravityData.ComposerAttachmentChip(
+            id: chip.id,
+            kind: kind,
+            label: chip.label,
+            targetUri: chip.targetUri ?? chip.label,
+            mimeType: chip.mimeType,
+            inlineBase64Data: chip.inlinePayload
+        )
+    }
+
+    static func toSwiftFailedSend(_ req: AntigravityShared.FailedSendRequest) -> AntigravityData.PersistedFailedSendRecord {
+        AntigravityData.PersistedFailedSendRecord(
+            cascadeId: req.cascadeId,
+            stepIndex: Int(req.stepIndex),
+            message: req.message,
+            attachments: req.attachments.map(toSwiftAttachment),
+            deliveryStrategy: AntigravityData.MessageDeliveryStrategy.fromRawOrWire(req.deliveryStrategy.protoWireName),
+            errorMessage: req.errorMessage,
+            attemptCount: Int(req.attemptCount),
+            failedAt: req.failedAtEpochMs > 0
+                ? Date(timeIntervalSince1970: Double(req.failedAtEpochMs) / 1000.0)
+                : Date()
+        )
+    }
+
+    static func toSwiftOutboxRetry(_ status: AntigravityShared.OutboxRetryStatus) -> AntigravityData.KmpOutboxRetryInfo {
+        AntigravityData.KmpOutboxRetryInfo(
+            cascadeId: status.cascadeId,
+            stepIndex: Int(status.stepIndex),
+            attemptCount: Int(status.attemptCount),
+            maxAttempts: Int(status.maxAttempts),
+            nextRetryAt: status.nextRetryAtEpochMs > 0
+                ? Date(timeIntervalSince1970: Double(status.nextRetryAtEpochMs) / 1000.0)
+                : nil,
+            isRetryingNow: status.isRetryingNow,
+            lastErrorMessage: status.lastErrorMessage
+        )
+    }
+
     static func toKmpDecision(_ decision: AntigravityData.InteractionDecision) -> AntigravityShared.InteractionDecision {
         switch decision {
         case .allowOnce:
@@ -635,7 +704,7 @@ enum KmpModelConverters {
     }
 
     static func toKmpStepForInteraction(_ step: AntigravityData.CascadeStep) -> AntigravityShared.CascadeStep {
-        let req = step.requestedInteraction
+        let req = step.effectiveRequestedInteraction
         return KmpBridgeHelpers.shared.makeCascadeStepForInteraction(
             cascadeId: step.cascadeId,
             stepIndex: Int32(step.stepIndex),
@@ -673,7 +742,11 @@ enum KmpModelConverters {
             workflowScript: req?.workflowScript?.pythonScript,
             workflowPhases: req?.workflowScript?.phaseNames ?? [],
             mcpServerName: req?.mcpServerName,
-            mcpToolName: req?.mcpToolName
+            mcpToolName: req?.mcpToolName,
+            sourceTrajectoryId: step.sourceTrajectoryId,
+            sourceStepIndex: step.sourceStepIndex.map { KotlinInt(value: Int32($0)) },
+            permActionDescription: req?.permission?.actionDescription,
+            permShellName: req?.permission?.shellName
         )
     }
 

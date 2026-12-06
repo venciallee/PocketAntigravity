@@ -2193,6 +2193,110 @@ class CloudRelayAuthAndSyncRegressionTest {
     }
 
     @Test
+    fun testVerifyConnectionEmitsResolvedHostImmediatelyPreservesPrimaryOnSlowPeerAndSkipsDuplicateEmptyCloudProjects() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyPERFHANDSHAKE00000000000000000000"
+            val primaryUuid = "11111111-1111-4111-8111-111111111111"
+            val slowPeerUuid = "22222222-2222-4222-8222-222222222222"
+            var listProjectsCalls = 0
+            var listConversationsCalls = 0
+            var resolvedCallbackHost: String? = null
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$primaryUuid",["Studio-Mac","2.36.0",true],1,[1740000000,0]],["$slowPeerUuid",["Sleeping-Mini","2.36.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ListProjects") -> {
+                        listProjectsCalls += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/ListConversations") -> {
+                        listConversationsCalls += 1
+                        respond(
+                            content = "service unavailable",
+                            status = HttpStatusCode.ServiceUnavailable,
+                            headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = request.body.toByteArray().decodeToString()
+                        if (bodyText.contains(slowPeerUuid)) {
+                            // Simulate a sleeping secondary peer stalling past the secondary handshake cap
+                            kotlinx.coroutines.delay(6_000L)
+                            respond("gateway timeout", HttpStatusCode.GatewayTimeout)
+                        } else if (request.url.toString().contains("GetWorkspaceInfos")) {
+                            val payload = """{"workspaces":[{"workspaceUri":"file:///Users/dev/sample-svc","displayName":"sample-svc","activeBranch":"main"}]}"""
+                            val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            val payload = """{"trajectorySummaries":{"cas-fast-1":{"summary":"Fast primary chat","stepCount":4,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+                            val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = primaryUuid,
+                hostname = "Antigravity Desktop",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$primaryUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            val startMs = currentTimeMillis()
+            val handshake = client.verifyConnection(
+                allowCrossHostFallback = true,
+                onRelayResolved = { resolution ->
+                    resolvedCallbackHost = resolution.selected.name
+                },
+            )
+            val elapsedMs = currentTimeMillis() - startMs
+
+            assertEquals("Studio-Mac", resolvedCallbackHost, "onRelayResolved must emit resolved hostname before federated sync")
+            assertEquals("Studio-Mac", handshake.resolvedHostname)
+            assertTrue(primaryUuid in handshake.succeededInstanceUuids, "Fast primary Mac must remain succeeded despite slow peer")
+            assertTrue(
+                handshake.workspaces.any { it.workspaceUri == "file:///Users/dev/sample-svc" },
+                "Primary Mac workspace must NOT be discarded when secondary peer times out",
+            )
+            assertTrue(
+                handshake.summaries.any { it.cascadeId == "cas-fast-1" },
+                "Primary Mac summary must NOT be discarded when secondary peer times out",
+            )
+            assertFalse(handshake.initialSyncCompleted, "Timed-out secondary peer must still schedule deferred background hydration")
+            assertEquals(1, listProjectsCalls, "Empty 200 Direct Cloud ListProjects must not be called redundantly a second time")
+            assertEquals(1, listConversationsCalls, "Direct Cloud ListConversations must fail fast with maxRetries=0 during initial handshake")
+            assertTrue(elapsedMs < 5_000L, "Secondary peer stall must be capped well under 5s, got ${elapsedMs}ms")
+            client.close()
+        }
+    }
+
+    @Test
     fun testTransientWebChannelReconnectAbsorbedForRecentlyVerifiedHostWithoutOfflineFlap() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyTRANSIENTTUNNEL00000000000000000"
@@ -2274,6 +2378,83 @@ class CloudRelayAuthAndSyncRegressionTest {
                 probeAfterBlip.availableRelayInstances.first { it.uuid == hostUuid }.status,
             )
             client.close()
+        }
+    }
+
+    @Test
+    fun testListRelayInstancesSelfHealsHalfOpenSocketAndUnaryPoolResetPreservesStream() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "uuid-half-open-retry-1"
+            val validKey = "AI" + "zaSyHALFOPENRETRY00000000000000000000"
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "devmac01a2-dark-ray",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+
+            // 1. Client-side transport drop on first ListInstances attempt resets ONLY unary pool
+            //    and succeeds on the single fresh-TCP retry without touching streaming pool.
+            var transportAttempts = 0
+            val transportDropEngine = MockEngine { _ ->
+                transportAttempts += 1
+                if (transportAttempts == 1) {
+                    throw IllegalStateException("Connection reset by peer")
+                }
+                respond(
+                    content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+            }
+            val retryClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(transportDropEngine),
+            )
+            val instances = retryClient.listRelayInstances()
+            assertEquals(1, instances.size)
+            assertEquals(hostUuid, instances.first().uuid)
+            assertEquals(2, transportAttempts, "Client transport drop must retry once on fresh TCP socket")
+            assertEquals(1, retryClient.unaryPoolResetCount, "Retry must reset unary pool once")
+            assertEquals(0, retryClient.streamingPoolResetCount, "Unary transport retry must never kill streaming pool")
+
+            // 2. Explicit includeStreaming=false vs includeStreaming=true counters
+            retryClient.resetTransportConnectionPool(reason = "unary_only", force = true, includeStreaming = false)
+            assertEquals(2, retryClient.unaryPoolResetCount)
+            assertEquals(0, retryClient.streamingPoolResetCount)
+            retryClient.resetTransportConnectionPool(reason = "full_reset", force = true, includeStreaming = true)
+            assertEquals(3, retryClient.unaryPoolResetCount)
+            assertEquals(1, retryClient.streamingPoolResetCount)
+            retryClient.close()
+
+            // 3. Server-returned HTTP 504 response must NOT trigger transport retry (fail fast)
+            var server504Calls = 0
+            val server504Engine = MockEngine { _ ->
+                server504Calls += 1
+                respond(
+                    content = "Gateway Timeout",
+                    status = HttpStatusCode.GatewayTimeout,
+                    headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                )
+            }
+            val failFastClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(server504Engine),
+            )
+            var caught504: Throwable? = null
+            try {
+                failFastClient.listRelayInstances()
+            } catch (e: Throwable) {
+                caught504 = e
+            }
+            assertTrue(caught504 is AntigravityRpcError.HttpError && caught504.statusCode == 504)
+            assertEquals(1, server504Calls, "Server-returned HTTP 504 must fail fast without retrying")
+            assertEquals(0, failFastClient.unaryPoolResetCount)
+            failFastClient.close()
         }
     }
 }

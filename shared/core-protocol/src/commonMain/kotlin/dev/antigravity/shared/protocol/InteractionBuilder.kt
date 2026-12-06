@@ -43,40 +43,74 @@ public object InteractionBuilder {
         "read", "list", "view", "search", "stat", "glob", "grep", "find", "fetch", "get",
     )
 
+    private fun nonEmptyCommand(value: String?): String? {
+        val trimmed = value?.trim().orEmpty()
+        return trimmed.takeIf { it.isNotEmpty() }
+    }
+
+    private fun resolveProposedCommandLine(
+        step: CascadeStep,
+        requested: RequestedInteraction,
+    ): String {
+        val stepProposed = nonEmptyCommand(step.runCommand?.proposedCommandLine)
+        val stepCmd = nonEmptyCommand(step.runCommand?.commandLine)
+        val reqProposed = nonEmptyCommand(requested.runCommand?.proposedCommandLine)
+        // Prefer the actual command line from `step.runCommand` (or a real command on `requested`),
+        // never letting a synthetic `"/workspace"` cwd placeholder shadow the real command.
+        return listOf(stepProposed, stepCmd, reqProposed)
+            .firstOrNull { it != null && it != "/workspace" && it != "~" }
+            ?: stepProposed
+            ?: stepCmd
+            ?: reqProposed
+            ?: ""
+    }
+
     public fun buildPayload(
         step: CascadeStep,
         decision: InteractionDecision,
         workspaceUri: String? = null,
+        summaryTrajectoryId: String? = null,
     ): CascadeUserInteractionPayload? {
-        val requested = step.requestedInteraction ?: return null
+        val requested = step.effectiveRequestedInteraction ?: return null
+        if (requested.isUnrecognizedWireMember) return null
+
+        val resolvedTrajectoryId = step.sourceTrajectoryId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: summaryTrajectoryId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: step.cascadeId
+        val resolvedStepIndex = step.sourceStepIndex ?: step.stepIndex
 
         if (decision == InteractionDecision.Reject) {
             return when (requested.kind) {
                 RequestedInteraction.MemberKind.PERMISSION -> CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.PERMISSION,
                     workspaceUri = workspaceUri,
-                    permission = CascadeUserInteractionPayload.PermissionAnswer(allow = false),
+                    permission = CascadeUserInteractionPayload.PermissionAnswer(
+                        allow = false,
+                        scope = "PERMISSION_SCOPE_UNSPECIFIED",
+                    ),
+                    rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
                 RequestedInteraction.MemberKind.FILE_PERMISSION -> CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
                     workspaceUri = workspaceUri,
                     filePermission = CascadeUserInteractionPayload.FilePermissionAnswer(
                         allow = false,
+                        scope = "PERMISSION_SCOPE_UNSPECIFIED",
                         absolutePathUri = requested.filePermission?.absolutePathUri,
                     ),
+                    rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
                 RequestedInteraction.MemberKind.RUN_COMMAND -> {
-                    val proposed = requested.runCommand?.proposedCommandLine
-                        ?: step.runCommand?.proposedCommandLine
-                        ?: step.runCommand?.commandLine
-                        ?: ""
+                    val proposed = resolveProposedCommandLine(step, requested)
                     CascadeUserInteractionPayload(
                         cascadeId = step.cascadeId,
-                        stepIndex = step.stepIndex,
+                        stepIndex = resolvedStepIndex,
                         kind = RequestedInteraction.MemberKind.RUN_COMMAND,
                         workspaceUri = workspaceUri,
                         runCommand = CascadeUserInteractionPayload.RunCommandAnswer(
@@ -85,41 +119,56 @@ public object InteractionBuilder {
                             submittedCommandLine = proposed,
                             biometricVerified = false,
                         ),
+                        rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                        trajectoryId = resolvedTrajectoryId,
                     )
                 }
                 else -> CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = requested.kind,
                     workspaceUri = workspaceUri,
                     genericConfirm = false,
                     rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
             }
         }
 
+        // Exact `exa.cortex_pb.PermissionScope` enum values verified from Antigravity 2.38.0 cortex.proto:
+        // ONCE (1), CONVERSATION (2), WORKSPACE (3), GLOBAL (4), PROJECT (5).
         val resolvedScope = when (decision) {
-            InteractionDecision.AllowInConversation -> "PERMISSION_SCOPE_CONVERSATION"
-            InteractionDecision.AlwaysAllow -> "PERMISSION_SCOPE_ALWAYS"
-            InteractionDecision.AlwaysAllowInTurn -> "PERMISSION_SCOPE_TURN"
+            InteractionDecision.AllowInConversation,
+            InteractionDecision.AlwaysAllowInTurn -> "PERMISSION_SCOPE_CONVERSATION"
+            InteractionDecision.AlwaysAllow -> "PERMISSION_SCOPE_GLOBAL"
             else -> "PERMISSION_SCOPE_ONCE"
         }
 
         return when (requested.kind) {
             RequestedInteraction.MemberKind.PERMISSION -> {
-                val spec = requested.permission ?: return null
+                val spec = requested.permission
                 val shouldGrant = decision == InteractionDecision.AlwaysAllowInTurn ||
                     decision == InteractionDecision.AllowInConversation ||
                     decision == InteractionDecision.AlwaysAllow
-                val grants = if (shouldGrant && spec.persistSuggestionType != PersistSuggestionType.BLOCKED) {
-                    val patternTarget = spec.suggestedPersistPattern ?: spec.target
-                    listOf("${spec.action}($patternTarget)")
+                val grants = if (spec != null && shouldGrant && spec.persistSuggestionType != PersistSuggestionType.BLOCKED) {
+                    val rawPattern = spec.suggestedPersistPattern?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: spec.target.trim()
+                    if (rawPattern.isNotEmpty()) {
+                        val formatted = if (rawPattern.startsWith("${spec.action}(") && rawPattern.endsWith(")")) {
+                            rawPattern
+                        } else {
+                            "${spec.action}($rawPattern)"
+                        }
+                        listOf(formatted)
+                    } else {
+                        emptyList()
+                    }
                 } else {
                     emptyList()
                 }
                 CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.PERMISSION,
                     workspaceUri = workspaceUri,
                     permission = CascadeUserInteractionPayload.PermissionAnswer(
@@ -129,11 +178,12 @@ public object InteractionBuilder {
                     ),
                     approvalScope = resolvedScope,
                     rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
             }
             RequestedInteraction.MemberKind.FILE_PERMISSION -> CascadeUserInteractionPayload(
                 cascadeId = step.cascadeId,
-                stepIndex = step.stepIndex,
+                stepIndex = resolvedStepIndex,
                 kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
                 workspaceUri = workspaceUri,
                 filePermission = CascadeUserInteractionPayload.FilePermissionAnswer(
@@ -143,16 +193,14 @@ public object InteractionBuilder {
                 ),
                 approvalScope = resolvedScope,
                 rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                trajectoryId = resolvedTrajectoryId,
             )
             RequestedInteraction.MemberKind.RUN_COMMAND -> {
-                val proposed = requested.runCommand?.proposedCommandLine
-                    ?: step.runCommand?.proposedCommandLine
-                    ?: step.runCommand?.commandLine
-                    ?: ""
+                val proposed = resolveProposedCommandLine(step, requested)
                 val submitted = (decision as? InteractionDecision.AllowWithModifiedCommand)?.commandLine ?: proposed
                 CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = RequestedInteraction.MemberKind.RUN_COMMAND,
                     workspaceUri = workspaceUri,
                     runCommand = CascadeUserInteractionPayload.RunCommandAnswer(
@@ -163,6 +211,7 @@ public object InteractionBuilder {
                     ),
                     approvalScope = resolvedScope,
                     rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
             }
             RequestedInteraction.MemberKind.ASK_QUESTION,
@@ -170,7 +219,7 @@ public object InteractionBuilder {
                 val answer = decision as? InteractionDecision.AnswerQuestion ?: return null
                 CascadeUserInteractionPayload(
                     cascadeId = step.cascadeId,
-                    stepIndex = step.stepIndex,
+                    stepIndex = resolvedStepIndex,
                     kind = requested.kind,
                     workspaceUri = workspaceUri,
                     askQuestion = CascadeUserInteractionPayload.AskQuestionAnswer(
@@ -178,26 +227,29 @@ public object InteractionBuilder {
                         customResponse = answer.customWriteIn?.takeIf { it.isNotEmpty() },
                     ),
                     rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                    trajectoryId = resolvedTrajectoryId,
                 )
             }
             RequestedInteraction.MemberKind.BROWSER_UPLOAD,
             RequestedInteraction.MemberKind.WORKFLOW_SCRIPT -> CascadeUserInteractionPayload(
                 cascadeId = step.cascadeId,
-                stepIndex = step.stepIndex,
+                stepIndex = resolvedStepIndex,
                 kind = requested.kind,
                 workspaceUri = workspaceUri,
                 genericConfirm = true,
                 approvalScope = "PERMISSION_SCOPE_ONCE",
                 rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                trajectoryId = resolvedTrajectoryId,
             )
             else -> CascadeUserInteractionPayload(
                 cascadeId = step.cascadeId,
-                stepIndex = step.stepIndex,
+                stepIndex = resolvedStepIndex,
                 kind = requested.kind,
                 workspaceUri = workspaceUri,
                 genericConfirm = true,
                 approvalScope = resolvedScope,
                 rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,
+                trajectoryId = resolvedTrajectoryId,
             )
         }
     }

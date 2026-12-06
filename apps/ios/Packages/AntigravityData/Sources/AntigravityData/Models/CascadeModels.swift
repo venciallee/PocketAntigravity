@@ -840,6 +840,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var rawTypeName: String?
     /// Human-readable summary heuristically extracted from an unrecognized future step payload.
     public var fallbackSummary: String?
+    /// Authoritative `metadata.sourceTrajectoryStepInfo.trajectoryId` when present on upstream steps.
+    public var sourceTrajectoryId: String?
+    /// Authoritative `metadata.sourceTrajectoryStepInfo.stepIndex` when present on upstream steps.
+    public var sourceStepIndex: Int?
 
     public init(
         cascadeId: String,
@@ -868,7 +872,9 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         mcpToolCall: McpToolCallPayload? = nil,
         voiceSummary: VoiceCallTranscriptSummary? = nil,
         rawTypeName: String? = nil,
-        fallbackSummary: String? = nil
+        fallbackSummary: String? = nil,
+        sourceTrajectoryId: String? = nil,
+        sourceStepIndex: Int? = nil
     ) {
         self.cascadeId = cascadeId
         self.stepIndex = stepIndex
@@ -897,13 +903,15 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.voiceSummary = voiceSummary
         self.rawTypeName = rawTypeName
         self.fallbackSummary = fallbackSummary
+        self.sourceTrajectoryId = sourceTrajectoryId
+        self.sourceStepIndex = sourceStepIndex
     }
 
     private enum CodingKeys: String, CodingKey {
         case cascadeId, stepIndex, type, status, createdAt, userInput, attachedMentions, attachedMedia, isQueuedInOutbox, deliveryStrategy
         case plannerResponse, taskBoundary, runCommand, codeAction, viewFile, search, errorMessage, requestedInteraction
         case recordedExecutionMode, recordedModelId, subagent, dynamicWorkflow, swarmBoard, mcpToolCall
-        case voiceSummary, rawTypeName, fallbackSummary
+        case voiceSummary, rawTypeName, fallbackSummary, sourceTrajectoryId, sourceStepIndex
     }
 
     public init(from decoder: Decoder) throws {
@@ -935,6 +943,8 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.voiceSummary = try c.decodeIfPresent(VoiceCallTranscriptSummary.self, forKey: .voiceSummary)
         self.rawTypeName = try c.decodeIfPresent(String.self, forKey: .rawTypeName)
         self.fallbackSummary = try c.decodeIfPresent(String.self, forKey: .fallbackSummary)
+        self.sourceTrajectoryId = try c.decodeIfPresent(String.self, forKey: .sourceTrajectoryId)
+        self.sourceStepIndex = try c.decodeIfPresent(Int.self, forKey: .sourceStepIndex)
     }
 
     /// True when this step is paused waiting for explicit user approval, review, or structured input.
@@ -2200,6 +2210,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
     public var lastUserViewTime: Date?
     public var permissionPreset: AgentPermissionPreset?
     public var hasResolvedTitle: Bool
+    public var trajectoryId: String?
     public var hasAuthoritativeAnnotations: Bool
 
     public var needsTitleHydration: Bool {
@@ -2235,6 +2246,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         lastUserViewTime: Date? = nil,
         permissionPreset: AgentPermissionPreset? = nil,
         hasResolvedTitle: Bool? = nil,
+        trajectoryId: String? = nil,
         hasAuthoritativeAnnotations: Bool = false
     ) {
         self.cascadeId = cascadeId
@@ -2265,6 +2277,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.lastUserViewTime = lastUserViewTime
         self.permissionPreset = permissionPreset
         self.hasResolvedTitle = hasResolvedTitle ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(title)
+        self.trajectoryId = trajectoryId
         self.hasAuthoritativeAnnotations = hasAuthoritativeAnnotations
     }
 
@@ -2297,6 +2310,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         case lastUserViewTime
         case permissionPreset
         case hasResolvedTitle
+        case trajectoryId
     }
 
     public init(from decoder: Decoder) throws {
@@ -2337,6 +2351,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.permissionPreset = try container.decodeIfPresent(AgentPermissionPreset.self, forKey: .permissionPreset)
         self.hasResolvedTitle = try container.decodeIfPresent(Bool.self, forKey: .hasResolvedTitle)
             ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(decodedTitle)
+        self.trajectoryId = try container.decodeIfPresent(String.self, forKey: .trajectoryId)
         self.hasAuthoritativeAnnotations = false
     }
 }

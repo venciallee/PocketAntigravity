@@ -837,6 +837,8 @@ public object ProtobufStepCodec {
         var swarmBoardPayload: SwarmBoardPayload? = null
         var mcpToolCallPayload: McpToolCallPayload? = null
         var deferredCodeActionBytes: ByteArray? = null
+        var sourceTrajectoryId: String? = null
+        var sourceStepIndex: Int? = null
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -861,6 +863,11 @@ public object ProtobufStepCodec {
                 fieldNumber == 5 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
                         extractTimestampEpochMs(nested, targetField = 1)?.let { createdAtEpochMs = it }
+                        // CortexStepMetadata field 20 = SourceTrajectoryStepInfo { 1: trajectory_id, 2: step_index }
+                        extractMessageField(nested, 20)?.let { srcInfo ->
+                            nonEmpty(extractStringField(srcInfo, 1))?.let { sourceTrajectoryId = it }
+                            extractVarintField(srcInfo, 2)?.toInt()?.let { sourceStepIndex = it }
+                        }
                     }
                 }
                 (fieldNumber == 10 || fieldNumber == 23 || fieldNumber == 98) && wireType == 2 -> {
@@ -952,19 +959,6 @@ public object ProtobufStepCodec {
                 fieldNumber == 56 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
                         requestedInteraction = decodeRequestedInteraction(nested, stepType)
-                        if (requestedInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND &&
-                            runCommandPayload == null
-                        ) {
-                            val spec = requestedInteraction?.runCommand
-                            if (spec != null) {
-                                runCommandPayload = RunCommandPayload(
-                                    commandId = "cmd-$defaultIndex",
-                                    commandLine = spec.proposedCommandLine,
-                                    proposedCommandLine = spec.proposedCommandLine,
-                                    cwd = spec.cwd,
-                                )
-                            }
-                        }
                     }
                 }
                 fieldNumber == 93 && wireType == 2 -> {
@@ -1210,6 +1204,36 @@ public object ProtobufStepCodec {
             null
         }
 
+        // Reconcile `requestedInteraction` + `runCommandPayload` AFTER all step fields are parsed
+        // (field 56 can appear before or after field 28, and upstream `CascadeRunCommandInteractionSpec`
+        // is an empty message `{}` whose actual proposed command lives on `step.runCommand`).
+        if (requestedInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND) {
+            val spec = requestedInteraction?.runCommand
+            val resolvedCmd = nonEmpty(runCommandPayload?.proposedCommandLine)
+                ?: nonEmpty(runCommandPayload?.commandLine)
+                ?: nonEmpty(spec?.proposedCommandLine)
+                ?: ""
+            val resolvedCwd = nonEmpty(runCommandPayload?.cwd)
+                ?: nonEmpty(spec?.cwd)
+                ?: ""
+            requestedInteraction = requestedInteraction?.copy(
+                runCommand = RunCommandInteractionSpec(
+                    proposedCommandLine = resolvedCmd,
+                    cwd = resolvedCwd,
+                    isDaemon = spec?.isDaemon ?: false,
+                ),
+                rawMemberKey = requestedInteraction?.rawMemberKey ?: "runCommand",
+            )
+            if (runCommandPayload == null && resolvedCmd.isNotEmpty()) {
+                runCommandPayload = RunCommandPayload(
+                    commandId = "cmd-$defaultIndex",
+                    commandLine = resolvedCmd,
+                    proposedCommandLine = resolvedCmd,
+                    cwd = resolvedCwd.ifEmpty { "~" },
+                )
+            }
+        }
+
         return CascadeStep(
             cascadeId = cascadeId,
             stepIndex = defaultIndex,
@@ -1235,6 +1259,8 @@ public object ProtobufStepCodec {
             mcpToolCall = mcpToolCallPayload,
             rawTypeName = finalRawTypeName,
             fallbackSummary = finalFallbackSummary,
+            sourceTrajectoryId = sourceTrajectoryId,
+            sourceStepIndex = sourceStepIndex,
         )
     }
 
@@ -1672,74 +1698,224 @@ public object ProtobufStepCodec {
             }
             val nested = readLengthDelimited(data, cursor) ?: break
             return when (fieldNumber) {
-                2 -> RequestedInteraction(kind = RequestedInteraction.MemberKind.DEPLOY)
+                2 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.DEPLOY,
+                    rawMemberKey = "deploy",
+                )
                 3 -> {
-                    val cmd = nonEmpty(extractStringField(nested, 2)) ?: nonEmpty(extractStringField(nested, 1)) ?: ""
-                    val cwd = nonEmpty(extractStringField(nested, 1)) ?: "/workspace"
+                    // Upstream `CascadeRunCommandInteractionSpec` is empty `{}`; companion bridge
+                    // synthetic fixtures may populate `{1: cwd, 2: proposedCommandLine}`.
+                    // NEVER fabricate `"/workspace"` as `proposedCommandLine`.
+                    val cmd = nonEmpty(extractStringField(nested, 2)) ?: ""
+                    val cwd = nonEmpty(extractStringField(nested, 1)) ?: ""
                     RequestedInteraction(
                         kind = RequestedInteraction.MemberKind.RUN_COMMAND,
-                        runCommand = RunCommandInteractionSpec(proposedCommandLine = cmd.ifEmpty { cwd }, cwd = cwd),
+                        runCommand = RunCommandInteractionSpec(proposedCommandLine = cmd, cwd = cwd),
+                        rawMemberKey = "runCommand",
                     )
                 }
-                4, 10 -> {
+                4 -> {
+                    val url = nonEmpty(extractStringField(nested, 1)) ?: ""
+                    val domain = nonEmpty(extractStringField(nested, 2)) ?: url.substringAfter("://", url).substringBefore('/')
+                    val isRedirect = (extractVarintField(nested, 3) ?: 0UL) != 0UL
+                    RequestedInteraction(
+                        kind = RequestedInteraction.MemberKind.OPEN_BROWSER_URL,
+                        executeUrl = ExecuteUrlInteractionSpec(url = url, domain = domain, isRedirect = isRedirect),
+                        rawMemberKey = "openBrowserUrl",
+                        rawSummary = nonEmpty(url),
+                    )
+                }
+                5 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.RUN_EXTENSION_CODE,
+                    rawMemberKey = "runExtensionCode",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)) ?: nonEmpty(extractStringField(nested, 2)),
+                )
+                7 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.EXECUTE_BROWSER_JAVASCRIPT,
+                    rawMemberKey = "executeBrowserJavascript",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
+                8 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.CAPTURE_BROWSER_SCREENSHOT,
+                    rawMemberKey = "captureBrowserScreenshot",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
+                9 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.CLICK_BROWSER_PIXEL,
+                    rawMemberKey = "clickBrowserPixel",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
+                10 -> {
                     val url = nonEmpty(extractStringField(nested, 1)) ?: ""
                     val domain = nonEmpty(extractStringField(nested, 2)) ?: url.substringAfter("://", url).substringBefore('/')
                     val isRedirect = (extractVarintField(nested, 3) ?: 0UL) != 0UL
                     RequestedInteraction(
                         kind = RequestedInteraction.MemberKind.EXECUTE_URL,
                         executeUrl = ExecuteUrlInteractionSpec(url = url, domain = domain, isRedirect = isRedirect),
+                        rawMemberKey = "executeUrl",
                     )
                 }
+                13 -> {
+                    val url = nonEmpty(extractStringField(nested, 1)) ?: ""
+                    RequestedInteraction(
+                        kind = RequestedInteraction.MemberKind.BROWSER_ACTION,
+                        executeUrl = url.takeIf { it.isNotEmpty() }?.let {
+                            ExecuteUrlInteractionSpec(url = it, domain = it.substringAfter("://", it).substringBefore('/'))
+                        },
+                        rawMemberKey = "browserAction",
+                        rawSummary = nonEmpty(url) ?: nonEmpty(extractStringField(nested, 2)),
+                    )
+                }
+                14 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP,
+                    rawMemberKey = "openBrowserSetup",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
+                15 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP,
+                    rawMemberKey = "confirmBrowserSetup",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
+                16 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.SEND_COMMAND_INPUT,
+                    rawMemberKey = "sendCommandInput",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)) ?: nonEmpty(extractStringField(nested, 2)),
+                )
+                17 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.READ_URL_CONTENT,
+                    rawMemberKey = "readUrlContent",
+                    rawSummary = nonEmpty(extractStringField(nested, 1)),
+                )
                 18 -> RequestedInteraction(
                     kind = RequestedInteraction.MemberKind.MCP,
                     mcpServerName = nonEmpty(extractStringField(nested, 1)) ?: "mcp-server",
                     mcpToolName = nonEmpty(extractStringField(nested, 2)) ?: "invoke_tool",
                     pluginName = nonEmpty(extractStringField(nested, 3)),
+                    rawMemberKey = "mcp",
                 )
-                19 -> RequestedInteraction(
-                    kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
-                    filePermission = FilePermissionInteractionSpec(
-                        absolutePathUri = extractStringField(nested, 1) ?: "",
-                        isDirectory = (extractVarintField(nested, 2) ?: 0UL) != 0UL,
-                        blockReason = nonEmpty(extractStringField(nested, 3)),
+                19 -> {
+                    val blockReason = nonEmpty(extractStringField(nested, 3)) ?: when (extractVarintField(nested, 3)?.toInt()) {
+                        1 -> "Outside workspace"
+                        2 -> "Gitignored path"
+                        else -> null
+                    }
+                    RequestedInteraction(
+                        kind = RequestedInteraction.MemberKind.FILE_PERMISSION,
+                        filePermission = FilePermissionInteractionSpec(
+                            absolutePathUri = extractStringField(nested, 1) ?: "",
+                            isDirectory = (extractVarintField(nested, 2) ?: 0UL) != 0UL,
+                            blockReason = blockReason,
+                        ),
+                        rawMemberKey = "filePermission",
+                    )
+                }
+                20 -> RequestedInteraction(
+                    kind = RequestedInteraction.MemberKind.ELICITATION,
+                    askQuestion = AskQuestionInteractionSpec(
+                        question = nonEmpty(extractStringField(nested, 3)) ?: "Input requested",
+                        options = emptyList(),
+                        isMultiSelect = false,
                     ),
+                    mcpServerName = nonEmpty(extractStringField(nested, 1)),
+                    rawMemberKey = "elicitation",
+                    rawSummary = nonEmpty(extractStringField(nested, 3)),
                 )
                 21 -> {
-                    val action = nonEmpty(extractStringField(nested, 1)) ?: "read"
+                    // Upstream `exa.cortex_pb.PermissionInteractionSpec`:
+                    //   1: PermissionResource { 1: action, 2: target }
+                    //   2: suggested_persist_pattern
+                    //   3: persist_suggestion_type (enum varint: 0/1/2)
+                    //   4: reason
+                    //   5: action_description
+                    //   7: shell_name
+                    // Legacy synthetic fixture layout (retained for backward-compat tests):
+                    //   1: action (string), 2: pattern (string), 3: reason (string), 4: pluginName (string), 5: persistType (varint)
+                    val resourceBytes = extractMessageField(nested, 1)
+                    val resAction = resourceBytes?.let { nonEmpty(extractStringField(it, 1)) }
+                    val resTarget = resourceBytes?.let { nonEmpty(extractStringField(it, 2)) }
+                    val upstreamPersistVarint = extractVarintField(nested, 3)?.toInt()
+                    val isUpstreamLayout = (resAction != null || resTarget != null) || upstreamPersistVarint != null
                     val pattern = nonEmpty(extractStringField(nested, 2))
-                    val reason = nonEmpty(extractStringField(nested, 3))
-                    val plugin = nonEmpty(extractStringField(nested, 4))
-                    val persistRaw = (extractVarintField(nested, 5) ?: 1UL).toInt()
+                    val action: String
+                    val target: String
+                    val persistRaw: Int
+                    val reason: String?
+                    val plugin: String?
+                    val actionDesc: String?
+                    val shellName: String?
+                    if (isUpstreamLayout) {
+                        action = resAction ?: nonEmpty(extractStringField(nested, 1)) ?: "tool"
+                        target = resTarget ?: pattern ?: "*"
+                        persistRaw = upstreamPersistVarint ?: 1
+                        reason = nonEmpty(extractStringField(nested, 4))
+                        plugin = null
+                        actionDesc = nonEmpty(extractStringField(nested, 5))
+                        shellName = nonEmpty(extractStringField(nested, 7))
+                    } else {
+                        action = nonEmpty(extractStringField(nested, 1)) ?: "read"
+                        target = pattern ?: "*"
+                        persistRaw = extractVarintField(nested, 5)?.toInt() ?: 1
+                        reason = nonEmpty(extractStringField(nested, 3))
+                        plugin = nonEmpty(extractStringField(nested, 4))
+                        actionDesc = null
+                        shellName = null
+                    }
                     RequestedInteraction(
                         kind = RequestedInteraction.MemberKind.PERMISSION,
                         permission = PermissionInteractionSpec(
                             action = action,
-                            target = pattern ?: "*",
+                            target = target,
                             suggestedPersistPattern = pattern,
                             persistSuggestionType = PersistSuggestionType.fromRaw(persistRaw),
                             reason = reason,
                             pluginName = plugin,
+                            actionDescription = actionDesc,
+                            shellName = shellName,
                         ),
                         pluginName = plugin,
+                        rawMemberKey = "permission",
+                        rawSummary = actionDesc ?: reason ?: target,
                     )
                 }
-                22, 24 -> RequestedInteraction(
-                    kind = RequestedInteraction.MemberKind.ASK_QUESTION,
-                    askQuestion = AskQuestionInteractionSpec(
-                        question = extractStringField(nested, 1) ?: "Clarification needed",
-                        options = extractRepeatedStringField(nested, 2),
-                        isMultiSelect = (extractVarintField(nested, 3) ?: 0UL) != 0UL,
-                    ),
-                )
+                22, 24 -> {
+                    // Upstream `AskQuestionInteractionSpec`: field 1 = repeated AskQuestionEntry { 1: question, 2: repeated Option{1:id, 2:text}, 3: is_multi_select }
+                    val entryBytes = extractMessageField(nested, 1)
+                    val entryQuestion = entryBytes?.let { nonEmpty(extractStringField(it, 1)) }
+                    val spec = if (entryBytes != null && entryQuestion != null) {
+                        val opts = extractRepeatedMessageField(entryBytes, 2).mapNotNull { optBytes ->
+                            nonEmpty(extractStringField(optBytes, 2)) ?: nonEmpty(extractStringField(optBytes, 1))
+                        }
+                        AskQuestionInteractionSpec(
+                            question = entryQuestion,
+                            options = opts,
+                            isMultiSelect = (extractVarintField(entryBytes, 3) ?: 0UL) != 0UL,
+                        )
+                    } else {
+                        AskQuestionInteractionSpec(
+                            question = extractStringField(nested, 1) ?: "Clarification needed",
+                            options = extractRepeatedStringField(nested, 2),
+                            isMultiSelect = (extractVarintField(nested, 3) ?: 0UL) != 0UL,
+                        )
+                    }
+                    RequestedInteraction(
+                        kind = RequestedInteraction.MemberKind.ASK_QUESTION,
+                        askQuestion = spec,
+                        rawMemberKey = "askQuestion",
+                    )
+                }
                 23 -> {
                     val cmd = if (hintStepType == CortexStepType.RUN_COMMAND) nonEmpty(extractStringField(nested, 1)) else null
                     if (cmd != null) {
                         RequestedInteraction(
                             kind = RequestedInteraction.MemberKind.RUN_COMMAND,
-                            runCommand = RunCommandInteractionSpec(proposedCommandLine = cmd, cwd = "/workspace"),
+                            runCommand = RunCommandInteractionSpec(proposedCommandLine = cmd, cwd = ""),
+                            rawMemberKey = "runCommand",
                         )
                     } else {
-                        RequestedInteraction(kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION)
+                        RequestedInteraction(
+                            kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION,
+                            rawMemberKey = "approvalInteraction",
+                        )
                     }
                 }
                 25 -> {
@@ -1755,6 +1931,7 @@ public object ProtobufStepCodec {
                             mimeType = nonEmpty(extractStringField(nested, 4)) ?: "application/octet-stream",
                             destinationFolder = nonEmpty(extractStringField(nested, 5)) ?: "~/Downloads",
                         ),
+                        rawMemberKey = "downloadUrl",
                     )
                 }
                 26 -> RequestedInteraction(
@@ -1763,6 +1940,7 @@ public object ProtobufStepCodec {
                         origin = nonEmpty(extractStringField(nested, 1)) ?: "https://app.example.com",
                         fileNames = extractRepeatedStringField(nested, 2),
                     ),
+                    rawMemberKey = "browserUpload",
                 )
                 27 -> RequestedInteraction(
                     kind = RequestedInteraction.MemberKind.WORKFLOW_SCRIPT,
@@ -1771,6 +1949,7 @@ public object ProtobufStepCodec {
                         pythonScript = nonEmpty(extractStringField(nested, 2)) ?: "",
                         phaseNames = extractRepeatedStringField(nested, 3),
                     ),
+                    rawMemberKey = "workflowScript",
                 )
                 else -> RequestedInteraction(
                     kind = RequestedInteraction.MemberKind.APPROVAL_INTERACTION,
@@ -2456,6 +2635,22 @@ public object ProtobufStepCodec {
             skipField(wireType, data, cursor)
         }
         return null
+    }
+
+    private fun extractRepeatedMessageField(data: ByteArray, targetField: Int): List<ByteArray> {
+        val cursor = Cursor()
+        val out = mutableListOf<ByteArray>()
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber == targetField && wireType == 2) {
+                readLengthDelimited(data, cursor)?.let { out.add(it) }
+            } else {
+                skipField(wireType, data, cursor)
+            }
+        }
+        return out
     }
 
     private fun extractVarintField(data: ByteArray, targetField: Int): ULong? {

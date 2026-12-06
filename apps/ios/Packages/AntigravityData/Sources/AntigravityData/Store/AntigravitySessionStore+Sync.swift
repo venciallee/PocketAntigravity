@@ -142,6 +142,15 @@ extension AntigravitySessionStore {
                               self.summaryStreamGeneration == generation,
                               self.hostSwitchGeneration == boundHostGen else { break }
                         self.hasReceivedLocalStreamEvent = true
+                        self.consecutiveSwiftSummaryStreamErrors = 0
+                        if self.isSwiftSummaryStreamInShortPollingFallback {
+                            self.isSwiftSummaryStreamInShortPollingFallback = false
+                            self.nextSwiftSummaryStreamRetryAt = .distantPast
+                            self.recordConnectionDiagnostic(
+                                code: "stream-recovered",
+                                detail: "Summary push stream recovered from HTTP short-polling fallback"
+                            )
+                        }
                         self.lastBackendActivityAt = Date()
                         self.applyJetboxSummaryEvent(
                             event,
@@ -172,10 +181,27 @@ extension AntigravitySessionStore {
                                 return false
                             }()
                             let droppedAt = Date()
+                            let isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
                             if !isAuthError {
+                                if !isUnregistered {
+                                    self.consecutiveSwiftSummaryStreamErrors += 1
+                                    if self.consecutiveSwiftSummaryStreamErrors >= ConnectionPowerPolicy.streamShortPollDegradationThreshold {
+                                        if !self.isSwiftSummaryStreamInShortPollingFallback {
+                                            self.isSwiftSummaryStreamInShortPollingFallback = true
+                                            self.recordConnectionDiagnostic(
+                                                code: "stream-fallback-http-poll",
+                                                detail: "Summary push stream degraded; using unary HTTP short-polling fallback"
+                                            )
+                                        }
+                                        self.nextSwiftSummaryStreamRetryAt = Date().addingTimeInterval(
+                                            ConnectionPowerPolicy.streamShortPollDegradedRetrySeconds
+                                        )
+                                        return
+                                    }
+                                }
                                 // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
                                 // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
-                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
                                 guard !Task.isCancelled,
                                       self.summaryStreamGeneration == generation,
                                       self.hostSwitchGeneration == boundHostGen,
@@ -468,6 +494,7 @@ extension AntigravitySessionStore {
                     let localFullSyncInterval = nowNeedsFastLocalSync ? activeSyncInterval : onlineFullSyncInterval
                     let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= localFullSyncInterval
                         || !streamHealthy
+                        || self.hasIncompleteSummarySync
                     let needsCloudOnlySync = !needsFullSync
                         && nowNeedsFastCloudSync
                         && Date().timeIntervalSince(max(self.lastFullSyncAt, self.lastCloudActiveSyncAt)) >= activeSyncInterval
@@ -978,17 +1005,61 @@ extension AntigravitySessionStore {
             }
             guard self.hostSwitchGeneration == generation else { return }
             let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
-            applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHost)
+            var effectiveProbe = probe
 
-            if !probe.isSelectedHostOnline {
-                let hasReachablePeers = probe.availableRelayInstances.contains(where: \.status.isReachable)
+            // Soft-offline protection: absorb single transient Cloud Relay DISCONNECTED blips
+            // on an already-online host via one confirmation recheck before flipping the UI offline.
+            if !effectiveProbe.isSelectedHostOnline && !wasOfflineBeforeProbe && isRelay && isDeviceNetworkReachable {
+                recordConnectionDiagnostic(
+                    code: "soft-offline-pending",
+                    detail: "Heartbeat reported host offline; rechecking before UI flip"
+                )
+                let confirmDelay = softOfflineConfirmDelaySeconds
+                if confirmDelay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(confirmDelay * 1_000_000_000))
+                }
+                guard !Task.isCancelled,
+                      self.hostSwitchGeneration == generation,
+                      !self.isNetworkingSuspended,
+                      self.isDeviceNetworkReachable else {
+                    return
+                }
+                if let kmpEngine {
+                    effectiveProbe = try await kmpEngine.probeHostReachability(
+                        allowCrossHostFallback: allowCrossHost,
+                        verifyEndToEnd: false
+                    )
+                } else if let client = rpcClient {
+                    effectiveProbe = try await client.probeHostReachability(
+                        timeoutInterval: probeTimeout,
+                        allowCrossHostFallback: allowCrossHost
+                    )
+                }
+                guard self.hostSwitchGeneration == generation else { return }
+                if effectiveProbe.isSelectedHostOnline {
+                    recordConnectionDiagnostic(
+                        code: "soft-offline-absorbed",
+                        detail: "Transient heartbeat DISCONNECTED blip absorbed on recheck"
+                    )
+                } else {
+                    recordConnectionDiagnostic(
+                        code: "host-offline-confirmed",
+                        detail: "Host confirmed offline on heartbeat recheck"
+                    )
+                }
+            }
+
+            applyRelayProbeMetadata(effectiveProbe, allowCrossHostFallback: allowCrossHost)
+
+            if !effectiveProbe.isSelectedHostOnline {
+                let hasReachablePeers = effectiveProbe.availableRelayInstances.contains(where: \.status.isReachable)
                 markBackendOffline(
                     error: AntigravityRPCError.httpError(
                         statusCode: 503,
                         body: "\(activeHost.hostname) is offline"
                     ),
                     preservePeerOnlineStates: hasReachablePeers,
-                    preserveCloudOnline: probe.isCloudReachable
+                    preserveCloudOnline: effectiveProbe.isCloudReachable
                 )
                 return
             }
@@ -1004,7 +1075,7 @@ extension AntigravitySessionStore {
                 connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
             }
 
-            if probe.relayTopologyChanged {
+            if effectiveProbe.relayTopologyChanged {
                 cancelAllSummaryStreams()
                 lastStreamReopenAttemptAt = .distantPast
                 ensureActiveSummaryStreamRunning()
@@ -1029,11 +1100,12 @@ extension AntigravitySessionStore {
                             || (isRelay && availableRelayInstances.contains { $0.status.isReachable && localSummaryStreamTasks[$0.uuid] == nil })
                     }()
                     let missingCloudStream = (cloudSummaryStreamTask == nil)
-                    if missingLocalStream || missingCloudStream {
+                    let allowStreamReopen = !isSwiftSummaryStreamInShortPollingFallback || Date() >= nextSwiftSummaryStreamRetryAt
+                    if allowStreamReopen && (missingLocalStream || missingCloudStream) {
                         ensureSummaryEnvelopeStreamRunning()
                     }
                 }
-                if allowFullReconciliation {
+                if allowFullReconciliation || isUsingShortPollingFallback {
                     await refreshWorkspacesAndSummaries(
                         forceFullSync: false,
                         includeAutomations: false,
@@ -1278,6 +1350,8 @@ extension AntigravitySessionStore {
         )
         if !decodedBatch.upserts.isEmpty {
             let now = Date()
+            let hadPriorSummaries = !summaries.isEmpty
+            var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
             for decoded in decodedBatch.upserts {
                 let cid = decoded.cascadeId
                 changedIds.insert(cid)
@@ -1315,6 +1389,7 @@ extension AntigravitySessionStore {
                     merged.currentStepIndex = max(1, merged.stepCount)
                     merged.totalSteps = max(1, merged.stepCount)
                     merged.cloudProjectId = decoded.cloudProjectId ?? existing.cloudProjectId
+                    merged.localProjectId = merged.isCloud ? nil : (decoded.localProjectId ?? existing.localProjectId)
 
                     // Prevent a different peer window's stale IDLE snapshot from clobbering an active run at equal stepCount
                     let sameOrigin = (decoded.originInstanceUuid == nil)
@@ -1381,21 +1456,19 @@ extension AntigravitySessionStore {
                         now: now
                     )
 
+                    if merged.status == .waiting || merged.status == .blocked {
+                        merged.pendingInteractionTitle = decoded.pendingInteractionTitle ?? existing.pendingInteractionTitle
+                    } else {
+                        merged.pendingInteractionTitle = nil
+                    }
                     merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                         status: merged.status,
                         stepCount: merged.stepCount,
                         isUnread: merged.isUnread
                     )
                     summaries[idx] = merged
-                    if !isVerificationMode
-                        && existing.status != merged.status
-                        && activeRoute != .cascadeChat(cid) {
-                        evaluateNotificationTransition(
-                            cascadeId: cid,
-                            title: merged.title,
-                            previousStatus: existing.status,
-                            newStatus: merged.status
-                        )
+                    if existing.status != merged.status {
+                        pendingNotificationTransitions.append((previous: existing, updated: merged))
                     }
                     let existingLoadedCount = stepsByCascadeId[cid]?.count ?? 0
                     let hasUnfetchedSteps = merged.stepCount > existingLoadedCount
@@ -1413,6 +1486,9 @@ extension AntigravitySessionStore {
                         )
                     }
                     summaries.insert(fresh, at: 0)
+                    if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
+                        pendingNotificationTransitions.append((previous: nil, updated: fresh))
+                    }
                     if cid == activeCascadeId {
                         activeChatNeedsStepSync = true
                     }
@@ -1448,6 +1524,7 @@ extension AntigravitySessionStore {
                 cloudProjects: existingCloudProjects
             )
             summaries = updatedSummaries
+            processSummaryNotificationTransitions(pendingNotificationTransitions)
         }
 
         if !decodedBatch.deletes.isEmpty {
@@ -1624,6 +1701,7 @@ extension AntigravitySessionStore {
     nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
         existing: [CascadeStep],
         incoming: [CascadeStep],
+        preserveUnmatchedRecentSteers: Bool = true,
         totalLengthHint: Int? = nil,
         isSnapshotComplete: Bool = true
     ) -> [CascadeStep] {
@@ -1661,31 +1739,55 @@ extension AntigravitySessionStore {
         }
         guard !steeredExisting.isEmpty else { return baseMerged }
 
-        let steeredTexts = Set(
-            steeredExisting.compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        let tagged: [CascadeStep] = baseMerged.map { step in
-            guard step.type == .userInput,
-                  step.deliveryStrategy == .unspecified,
-                  let text = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  steeredTexts.contains(text) else {
-                return step
+        // Match each steered message by occurrence count (`priorCount` of identical normalized user
+        // messages strictly before it) rather than a global text Set so repeated short phrases like
+        // "ok" / "continue" never collide with earlier turns and get dropped.
+        var mergedUserPositionsByNorm: [String: [Int]] = [:]
+        for (pos, step) in baseMerged.enumerated() where step.type == .userInput {
+            let norm = Self.normalizeOptimisticPrompt(step.userInput)
+            if !norm.isEmpty {
+                mergedUserPositionsByNorm[norm, default: []].append(pos)
             }
-            var copy = step
-            copy.deliveryStrategy = .nextInvocation
-            return copy
+        }
+        var positionsToTag = Set<Int>()
+        var unmatchedSteers: [CascadeStep] = []
+        for localSteer in steeredExisting {
+            let norm = Self.normalizeOptimisticPrompt(localSteer.userInput)
+            guard !norm.isEmpty else { continue }
+            let priorCount = existing.reduce(into: 0) { count, step in
+                if step.type == .userInput
+                    && step.stepIndex < localSteer.stepIndex
+                    && Self.normalizeOptimisticPrompt(step.userInput) == norm {
+                    count += 1
+                }
+            }
+            let matchesInMerged = mergedUserPositionsByNorm[norm] ?? []
+            if matchesInMerged.count > priorCount {
+                positionsToTag.insert(matchesInMerged[priorCount])
+            } else {
+                unmatchedSteers.append(localSteer)
+            }
         }
 
+        let tagged: [CascadeStep] = positionsToTag.isEmpty
+            ? baseMerged
+            : baseMerged.enumerated().map { pos, step in
+                guard positionsToTag.contains(pos), step.deliveryStrategy == .unspecified else {
+                    return step
+                }
+                var copy = step
+                copy.deliveryStrategy = .nextInvocation
+                return copy
+            }
+
+        guard preserveUnmatchedRecentSteers, !unmatchedSteers.isEmpty else { return tagged }
+
         let now = Date()
-        let taggedUserTexts = Set(
-            tagged
-                .filter { $0.type == .userInput }
-                .compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        let missingRecentSteers = steeredExisting.filter { localSteer in
-            let clean = (localSteer.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isActivelyStreaming = Self.hasActiveOrPendingSteps(tagged)
+        let maxKeepAge: TimeInterval = isActivelyStreaming ? 600.0 : 300.0
+        let missingRecentSteers = unmatchedSteers.filter { localSteer in
             let age = now.timeIntervalSince(localSteer.createdAt)
-            return !clean.isEmpty && !taggedUserTexts.contains(clean) && age >= 0 && age <= 90.0
+            return age >= 0 && age <= maxKeepAge
         }
         guard !missingRecentSteers.isEmpty else { return tagged }
         var tailIdx = (tagged.map(\.stepIndex).max() ?? -1) + 1
@@ -1792,11 +1894,19 @@ extension AntigravitySessionStore {
         let existingStepsAtEntry = stepsByCascadeId[cascadeId] ?? []
         let isLocallyEmptyOrUnanswered = existingStepsAtEntry.isEmpty
             || CascadeStep.hasUnansweredLatestUserTurn(in: existingStepsAtEntry)
+        let knownCountForSync = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })?.stepCount ?? 0
+        let hasMissingPrefixInMemory = !existingStepsAtEntry.isEmpty && (
+            (existingStepsAtEntry.first?.stepIndex ?? 0) > 0
+                || (knownCountForSync > existingStepsAtEntry.count
+                    && existingStepsAtEntry.allSatisfy { $0.type == .userInput })
+        )
         if !cascadeId.isEmpty,
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
             if !forceRefresh {
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -1813,7 +1923,7 @@ extension AntigravitySessionStore {
                 // (e.g. KMP `applyHydratedStepsMetadata` emitting right before returning steps).
                 // Record a deferred re-check once the active iteration finishes.
                 pendingStreamResyncCascadeId = cascadeId
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -1848,15 +1958,33 @@ extension AntigravitySessionStore {
             return
         }
 
-        if lastFailedSendByCascadeId[cascadeId] == nil {
+        let keepApprovalFailure = (stepLoadErrorText?.hasPrefix("Approval failed:") == true)
+            && (stepsByCascadeId[cascadeId]?.contains(where: \.isWaitingForUser) == true)
+        if let failed = lastFailedSendByCascadeId[cascadeId] {
+            stepLoadErrorText = Self.formatSendBannerMessage(failed.errorMessage)
+        } else if !keepApprovalFailure {
             stepLoadErrorText = nil
         }
 
-        // Local optimistic IDs (`cas-<8hex>`) have not been materialized on the server via `StartCascade` yet.
-        // Never show a stuck "Loading conversation history..." spinner or `not_found` error on them.
-        if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
+        // Local optimistic IDs (`cas-<8hex>` / `cascade-new-*`) have not been materialized on the server
+        // via `StartCascade` yet. Still load any disk-persisted steps (e.g. failed or queued offline messages)
+        // so returning to the chat never renders a blank screen.
+        if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
+            || cascadeId.hasPrefix("cascade-new-") {
             isLoadingSteps = false
             isSyncingLatestSteps = false
+            if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                let storeRef = projectionStore
+                Task { [weak self] in
+                    let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
+                    guard !cached.isEmpty, let self else { return }
+                    if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+                        self.stepsByCascadeId[cascadeId] = cached
+                        self.harvestEmbedResources(from: cached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: cached, persist: false)
+                    }
+                }
+            }
             return
         }
 
@@ -2008,9 +2136,17 @@ extension AntigravitySessionStore {
             || initialSummary?.status == .waiting
             || initialSummary?.status == .blocked
         let hasInitialOptimisticTurn = withinInitialOptimisticSend || hasPendingOptimisticUserTurn(for: cascadeId)
+        let hasMissingHistoryPrefix = !initialInMemorySteps.isEmpty
+            && !isBrandNewEmptySession
+            && (
+                (initialInMemorySteps.first?.stepIndex ?? 0) > 0
+                    || (initialKnownCount > initialInMemorySteps.count
+                        && initialInMemorySteps.allSatisfy { $0.type == .userInput })
+            )
         let hasInitialUnansweredUserTurn = CascadeStep.hasUnansweredLatestUserTurn(in: initialInMemorySteps)
         let needsHistoryBackfill = !isBrandNewEmptySession && (
-            (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
+            hasMissingHistoryPrefix
+                || (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
                 || (!initialInMemorySteps.isEmpty
                     && (initialKnownCount > initialInMemorySteps.count || hasInitialUnansweredUserTurn)
                     && !isActiveRunSummary
@@ -2066,22 +2202,28 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            if (self?.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+            let currentForDisk = self?.stepsByCascadeId[cascadeId] ?? []
+            let needsDiskHydration = currentForDisk.isEmpty
+                || ((currentForDisk.first?.stepIndex ?? 0) > 0 && initialKnownCount > currentForDisk.count)
+            if needsDiskHydration {
                 let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
-                if !cached.isEmpty, let self, (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
-                    let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
-                        cascadeId: cascadeId,
-                        remoteSteps: cached
-                    )
-                    self.stepsByCascadeId[cascadeId] = mergedCached
-                    self.harvestEmbedResources(from: mergedCached)
-                    self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
-                    let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
-                        || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
-                            && !isActiveRunSummary
-                            && !hasInitialOptimisticTurn)
-                    if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
-                        self.isLoadingSteps = false
+                if !cached.isEmpty, let self {
+                    let latestNow = self.stepsByCascadeId[cascadeId] ?? []
+                    if latestNow.isEmpty || cached.count > latestNow.count {
+                        let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
+                            cascadeId: cascadeId,
+                            remoteSteps: cached
+                        )
+                        self.stepsByCascadeId[cascadeId] = mergedCached
+                        self.harvestEmbedResources(from: mergedCached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
+                        let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
+                            || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
+                                && !isActiveRunSummary
+                                && !hasInitialOptimisticTurn)
+                        if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
+                            self.isLoadingSteps = false
+                        }
                     }
                 }
             }
@@ -2133,9 +2275,15 @@ extension AntigravitySessionStore {
                 guard !Task.isCancelled, self.stepSyncGeneration == generation else { return }
                 if !rawPreloadedSteps.isEmpty {
                     let hadPendingOptimistic = self.hasPendingOptimisticUserTurn(for: cascadeId)
+                    let currentCached = self.stepsByCascadeId[cascadeId] ?? []
+                    let prefixMergedPreload = Self.mergeIncomingStepsPreservingCachedPrefix(
+                        existing: currentCached,
+                        incoming: rawPreloadedSteps,
+                        preserveUnmatchedRecentSteers: !hadPendingOptimistic
+                    )
                     let preloadedSteps = self.mergeRemoteStepsPreservingOptimisticTurn(
                         cascadeId: cascadeId,
-                        remoteSteps: rawPreloadedSteps
+                        remoteSteps: prefixMergedPreload
                     )
                     let prevCount = self.stepsByCascadeId[cascadeId]?.count ?? 0
                     if (self.stepsByCascadeId[cascadeId] ?? []) != preloadedSteps {
@@ -2328,7 +2476,8 @@ extension AntigravitySessionStore {
                         guard !remoteSteps.isEmpty else { return [] }
                         let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
                             existing: currentCached,
-                            incoming: remoteSteps
+                            incoming: remoteSteps,
+                            preserveUnmatchedRecentSteers: !hadPendingOptimistic
                         )
                         return self.mergeRemoteStepsPreservingOptimisticTurn(
                             cascadeId: cascadeId,
@@ -3167,9 +3316,15 @@ extension AntigravitySessionStore {
         }
 
         if !remoteSteps.isEmpty {
+            let currentCached = stepsByCascadeId[cascadeId] ?? []
+            let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
+                existing: currentCached,
+                incoming: remoteSteps,
+                preserveUnmatchedRecentSteers: !hasPendingOptimisticUserTurn(for: cascadeId)
+            )
             let mergedRemote = mergeRemoteStepsPreservingOptimisticTurn(
                 cascadeId: cascadeId,
-                remoteSteps: remoteSteps
+                remoteSteps: prefixMerged
             )
             locallyCreatedEmptyCascadeIds.remove(cascadeId)
             if (stepsByCascadeId[cascadeId] ?? []) != mergedRemote {

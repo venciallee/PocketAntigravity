@@ -600,6 +600,8 @@ public actor AntigravityRPCClient {
     internal var interactiveStreamURLSession: URLSession
     internal var lastTransportPoolResetAt: Date = .distantPast
     public private(set) var transportPoolResetCount: Int = 0
+    public private(set) var unaryPoolResetCount: Int = 0
+    public private(set) var streamingPoolResetCount: Int = 0
     internal let handshakeDiagBox: HandshakeDiagnosticBox
 
     internal final class HandshakeDiagnosticBox: @unchecked Sendable {
@@ -923,15 +925,26 @@ public actor AntigravityRPCClient {
     /// Gracefully retires stale HTTP/2 + TLS 1.3 connection pools after iOS background suspension,
     /// explicit `Reconnect Now`, or core RPC `-1001` transport timeouts so follow-up probes never
     /// stall on half-open zombie TCP sockets.
-    public func resetTransportConnectionPool(reason: String = "reconnect", force: Bool = false) {
+    ///
+    /// Pass `includeStreaming: false` on unary RPC timeouts/retries so draining a stalled unary
+    /// socket never tears down an active long-lived `JetboxSubscribeToSummaries` stream.
+    public func resetTransportConnectionPool(
+        reason: String = "reconnect",
+        force: Bool = false,
+        includeStreaming: Bool = true
+    ) {
         let now = Date()
         if !force && now.timeIntervalSince(lastTransportPoolResetAt) < 3.0 {
             return
         }
         lastTransportPoolResetAt = now
         transportPoolResetCount += 1
+        unaryPoolResetCount += 1
+        if includeStreaming {
+            streamingPoolResetCount += 1
+        }
         Self.logStepSyncDiagnostic(
-            "Transport pool reset reason=\(reason) custom=\(hasCustomURLSessionOverride) count=\(transportPoolResetCount)"
+            "Transport pool reset reason=\(reason) includeStreaming=\(includeStreaming) custom=\(hasCustomURLSessionOverride) count=\(transportPoolResetCount)"
         )
         guard !hasCustomURLSessionOverride else { return }
 
@@ -945,20 +958,23 @@ public actor AntigravityRPCClient {
             resourceTimeout: 300,
             maxConnectionsPerHost: 16
         )
-        let freshStreaming = Self.makeDefaultURLSession(
-            for: endpointURL,
-            pinnedFingerprintSHA256: pinnedFingerprintSHA256,
-            allowLocalSelfSignedTOFU: allowLocalSelfSignedTOFU,
-            requestTimeout: 300,
-            resourceTimeout: 3600,
-            maxConnectionsPerHost: 12
-        )
         self.urlSession = freshUnary
-        self.streamingURLSession = freshStreaming
         self.interactiveStreamURLSession = freshUnary
         oldUnary.finishTasksAndInvalidate()
-        if oldStreaming !== oldUnary {
-            oldStreaming.finishTasksAndInvalidate()
+
+        if includeStreaming {
+            let freshStreaming = Self.makeDefaultURLSession(
+                for: endpointURL,
+                pinnedFingerprintSHA256: pinnedFingerprintSHA256,
+                allowLocalSelfSignedTOFU: allowLocalSelfSignedTOFU,
+                requestTimeout: 300,
+                resourceTimeout: 3600,
+                maxConnectionsPerHost: 12
+            )
+            self.streamingURLSession = freshStreaming
+            if oldStreaming !== oldUnary {
+                oldStreaming.finishTasksAndInvalidate()
+            }
         }
     }
 
@@ -1593,7 +1609,10 @@ public actor AntigravityRPCClient {
                 workingBody["backendType"] = probedBackendType
             }
         }
-        let requestCascadeId = body["cascadeId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let directCascadeId = body["cascadeId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestCascadeId = directCascadeId.isEmpty
+            ? (body["interaction"]?.objectValue?["trajectoryId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : directCascadeId
 
         for attempt in 1...8 {
             let encodedPayload = workingBody.isEmpty ? Data("{}".utf8) : try JSONEncoder().encode(workingBody)
@@ -2001,7 +2020,11 @@ public actor AntigravityRPCClient {
                 self.lastEndToEndVerifiedAtByUuid.removeValue(forKey: initialTargetUuid)
             }
             if isTransportTimeout && !isNonCriticalMetadataRpc {
-                self.resetTransportConnectionPool(reason: "proxy_timeout_\(method)", force: false)
+                self.resetTransportConnectionPool(
+                    reason: "proxy_timeout_\(method)",
+                    force: false,
+                    includeStreaming: false
+                )
             }
             if ignoreCachedOfflineStatus {
                 throw error
@@ -2242,14 +2265,14 @@ public actor AntigravityRPCClient {
             guard var interaction = body["interaction"]?.objectValue else {
                 return body
             }
-            if var rc = interaction["runCommand"]?.objectValue {
-                if rc["confirm"]?.boolValue == true && rc["faceIdVerified"]?.boolValue == false {
-                    throw AntigravityRPCError.unauthorized("Face ID verification required before approving command")
-                }
+            if var rc = interaction["runCommand"]?.objectValue, rc["faceIdVerified"] != nil {
                 rc.removeValue(forKey: "faceIdVerified")
                 interaction["runCommand"] = .object(rc)
+                var clean = body
+                clean["interaction"] = .object(interaction)
+                return clean
             }
-            return ["interaction": .object(interaction)]
+            return body
 
         default:
             return body

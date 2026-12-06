@@ -25,6 +25,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var instanceUuidOverride: String?
     public var isOptimisticDraft: Bool
     public var deliveryStrategy: MessageDeliveryStrategy
+    public var stepIndex: Int?
+    public var retryCount: Int
+    public var nextRetryAt: Date?
+    public var lastErrorMessage: String?
 
     public init(
         id: UUID = UUID(),
@@ -40,7 +44,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         permissionPresetRaw: String? = nil,
         instanceUuidOverride: String? = nil,
         isOptimisticDraft: Bool = false,
-        deliveryStrategy: MessageDeliveryStrategy = .unspecified
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        stepIndex: Int? = nil,
+        retryCount: Int = 0,
+        nextRetryAt: Date? = nil,
+        lastErrorMessage: String? = nil
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -56,12 +64,17 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = instanceUuidOverride
         self.isOptimisticDraft = isOptimisticDraft
         self.deliveryStrategy = deliveryStrategy
+        self.stepIndex = stepIndex
+        self.retryCount = retryCount
+        self.nextRetryAt = nextRetryAt
+        self.lastErrorMessage = lastErrorMessage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, cascadeId, kind, messageText, createdAt
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
         case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
+        case stepIndex, retryCount, nextRetryAt, lastErrorMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +93,61 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
         self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
         self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
+        self.stepIndex = try c.decodeIfPresent(Int.self, forKey: .stepIndex)
+        self.retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
+        self.nextRetryAt = try c.decodeIfPresent(Date.self, forKey: .nextRetryAt)
+        self.lastErrorMessage = try c.decodeIfPresent(String.self, forKey: .lastErrorMessage)
+    }
+}
+
+/// Persisted record of a user message whose send failed (either immediately or after exhausting
+/// exponential-backoff auto-retries), surviving app restarts so the drawer red dot and inline
+/// Retry / Delete controls remain intact until the user resolves it.
+public struct PersistedFailedSendRecord: Codable, Sendable, Equatable {
+    public let cascadeId: String
+    public let stepIndex: Int
+    public let message: String
+    public let attachments: [ComposerAttachmentChip]
+    public let deliveryStrategy: MessageDeliveryStrategy
+    public let errorMessage: String
+    public let attemptCount: Int
+    public let failedAt: Date
+
+    public init(
+        cascadeId: String,
+        stepIndex: Int,
+        message: String,
+        attachments: [ComposerAttachmentChip] = [],
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        errorMessage: String = "Failed to send message",
+        attemptCount: Int = 0,
+        failedAt: Date = Date()
+    ) {
+        self.cascadeId = cascadeId
+        self.stepIndex = stepIndex
+        self.message = message
+        self.attachments = attachments
+        self.deliveryStrategy = deliveryStrategy
+        self.errorMessage = errorMessage
+        self.attemptCount = attemptCount
+        self.failedAt = failedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cascadeId, stepIndex, message, attachments, deliveryStrategy
+        case errorMessage, attemptCount, failedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.cascadeId = try c.decode(String.self, forKey: .cascadeId)
+        self.stepIndex = try c.decode(Int.self, forKey: .stepIndex)
+        self.message = try c.decode(String.self, forKey: .message)
+        self.attachments = try c.decodeIfPresent([ComposerAttachmentChip].self, forKey: .attachments) ?? []
+        self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
+        self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage) ?? "Failed to send message"
+        self.attemptCount = try c.decodeIfPresent(Int.self, forKey: .attemptCount) ?? 0
+        self.failedAt = try c.decodeIfPresent(Date.self, forKey: .failedAt) ?? Date()
     }
 }
 
@@ -179,6 +247,8 @@ public actor LocalProjectionStore {
     private var cachedCustomizations: CustomizationsCatalog?
     private var outboxQueue: [OutboxEntry] = []
     private var hasLoadedOutboxFromDisk: Bool = false
+    private var failedSendsByCascade: [String: PersistedFailedSendRecord] = [:]
+    private var hasLoadedFailedSendsFromDisk: Bool = false
 
     private var didEnsureStorageDirectories: Bool = false
     private var didAttemptLegacyMigration: Bool = false
@@ -818,6 +888,16 @@ public actor LocalProjectionStore {
         }
     }
 
+    public func updateOutboxEntry(_ entry: OutboxEntry) {
+        ensureOutboxLoaded()
+        if let idx = outboxQueue.firstIndex(where: { $0.id == entry.id }) {
+            outboxQueue[idx] = entry
+        } else {
+            outboxQueue.append(entry)
+        }
+        persistOutbox()
+    }
+
     public func removeOutboxEntry(id: UUID) {
         ensureOutboxLoaded()
         let before = outboxQueue.count
@@ -833,6 +913,51 @@ public actor LocalProjectionStore {
         outboxQueue.removeAll()
         persistOutbox()
         return items
+    }
+
+    private func ensureFailedSendsLoaded() {
+        migrateFromLegacyCachesIfNeeded()
+        guard !hasLoadedFailedSendsFromDisk else { return }
+        hasLoadedFailedSendsFromDisk = true
+        let file = storageDirectory.appendingPathComponent("failed_sends.json")
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode([PersistedFailedSendRecord].self, from: data) else {
+            return
+        }
+        var map: [String: PersistedFailedSendRecord] = [:]
+        for item in decoded where !item.cascadeId.isEmpty {
+            map[item.cascadeId] = item
+        }
+        failedSendsByCascade = map
+    }
+
+    private func persistFailedSends() {
+        let file = storageDirectory.appendingPathComponent("failed_sends.json")
+        if failedSendsByCascade.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+        } else if let data = try? JSONEncoder().encode(Array(failedSendsByCascade.values)) {
+            writeAtomically(data, to: file)
+        }
+    }
+
+    public func loadFailedSends() -> [PersistedFailedSendRecord] {
+        ensureFailedSendsLoaded()
+        return Array(failedSendsByCascade.values)
+    }
+
+    public func saveFailedSend(_ record: PersistedFailedSendRecord) {
+        guard !record.cascadeId.isEmpty else { return }
+        ensureFailedSendsLoaded()
+        failedSendsByCascade[record.cascadeId] = record
+        persistFailedSends()
+    }
+
+    public func removeFailedSend(cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        ensureFailedSendsLoaded()
+        if failedSendsByCascade.removeValue(forKey: cascadeId) != nil {
+            persistFailedSends()
+        }
     }
 
     /// Clears persisted conversation summaries, per-host shards, paired host roster, projects,
@@ -851,6 +976,8 @@ public actor LocalProjectionStore {
         persistedStepFileBytesByName = nil
         cachedModelCatalog = nil
         cachedUsageQuota = nil
+        failedSendsByCascade.removeAll()
+        hasLoadedFailedSendsFromDisk = true
 
         let fm = FileManager.default
         let fixedFiles = [
@@ -859,7 +986,8 @@ public actor LocalProjectionStore {
             "hosts_projection.json",
             "automations_projection.json",
             "model_catalog.json",
-            "usage_quota.json"
+            "usage_quota.json",
+            "failed_sends.json"
         ]
         for name in fixedFiles {
             try? fm.removeItem(at: storageDirectory.appendingPathComponent(name))

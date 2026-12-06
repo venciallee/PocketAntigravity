@@ -82,6 +82,40 @@ class AndroidSidebarDrawerGestureTest {
     }
 
     @Test
+    fun sidebarDrawerPartialLeftDragReboundsOpenAndSwipeOverRowClosesWithoutClickingRow() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // Open drawer via top-left button
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
+
+        // Small slow leftward drag (< 28% threshold and low velocity) must rebound back open
+        composeRule.onRoot().performTouchInput {
+            swipeLeft(startX = width * 0.55f, endX = width * 0.43f, durationMillis = 600)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+
+        // Swiping left directly over a clickable conversation row must close the drawer
+        // cleanly without accidentally activating the row click.
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput {
+            swipeLeft(startX = width * 0.85f, endX = width * 0.08f, durationMillis = 160)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-drawer").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-chat-back").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun cascadeChatShowsBackButtonWithoutSidebarDrawerAndReturnsToHome() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -689,5 +723,48 @@ class AndroidSidebarDrawerGestureTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sticky-section-recents").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("sticky-section-projects").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun sidebarDrawerShowsSyncingAndLoadingStateWhenConnectingAndEmpty() {
+        val loadingHost = RemoteHostInstance(
+            instanceId = "inst-loading-1",
+            hostname = "dev-mac",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-loading-1",
+            isOnline = true,
+        )
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = loadingHost,
+            knownHosts = listOf(loadingHost),
+            isCloudOnline = false,
+            isConnecting = true,
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme(darkTheme = false) {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("sidebar-syncing-indicator").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-loading-state").assertIsDisplayed()
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 }

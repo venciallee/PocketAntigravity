@@ -115,6 +115,7 @@ public struct AntigravityApp: App {
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                     guard activeVerifyCase == nil && activeShowcaseCase == nil else { return }
+                    ShortBackgroundGraceCoordinator.shared.cancel(store: store)
                     LiveActivityCoordinator.shared.stopBackgroundLiveSync(
                         markPaused: true,
                         invokeSuspend: true,
@@ -159,8 +160,12 @@ public struct AntigravityApp: App {
             }
             try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
+            activeStore.isAppInForeground = isForegroundAtLaunch
             LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
+            if activeStore.hasPairedBackend {
+                NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: activeStore.appearancePreferences)
+            }
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
         let env = ProcessInfo.processInfo.environment
@@ -209,7 +214,8 @@ public struct AntigravityApp: App {
                     .flatMap { URL(string: $0.relayOrigin)?.host } ?? "antigravity.google.com"
                 if let webKitCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(
                     forHost: targetHost,
-                    allowColdWebKitWakeup: true
+                    allowColdWebKitWakeup: true,
+                    allowEmptyCookieWarmup: true
                 ),
                    SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(webKitCookie),
                    webKitCookie != saved.sessionCookie {
@@ -235,16 +241,21 @@ public struct AntigravityApp: App {
             // Transitioning out of active foreground (Home swipe / app switch / screen lock):
             // request the Dynamic Island Live Activity while SpringBoard still allows foreground requests.
             if oldPhase == .active {
+                store.isAppInForeground = false
                 LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             }
         case .background:
+            store.isAppInForeground = false
             LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             LiveActivityCoordinator.shared.beginBackgroundLiveSyncIfNeeded(store: store) {
-                store.suspendNetworkingForBackground()
+                ShortBackgroundGraceCoordinator.shared.schedule(store: store)
             }
         case .active:
-            // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
+            // User entered/returned to the app: cancel any pending short-background suspension
+            // so quick app switches (<12s) keep warm HTTP/2 connections & streams alive.
+            ShortBackgroundGraceCoordinator.shared.cancel(store: store)
+            store.isAppInForeground = true
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
@@ -383,7 +394,10 @@ public struct AntigravityApp: App {
                     endpointURLString: targetURL
                 )
             } else if let target = RemoteHostInstance.parseRemoteControlTarget(rawURL) {
-                let displayHost = target.instanceId.isEmpty ? "Antigravity Desktop" : target.instanceId
+                let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                    from: target.instanceId,
+                    channel: .cloudRelay
+                )
                 activeStore.beginOptimisticConnectingSession(
                     hostName: displayHost,
                     channel: .cloudRelay,
@@ -539,10 +553,60 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
-            .onChange(of: store.hasPairedBackend) { _, _ in
+            .onChange(of: store.hasPairedBackend) { _, isPaired in
                 guard !isVerifyMode else { return }
+                if isPaired {
+                    NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: store.appearancePreferences)
+                }
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
+    }
+}
+
+/// Manages the brief background-task grant backing `AntigravitySessionStore.scheduleBackgroundSuspensionWithGrace`
+/// so quick app switches (<12s) preserve warm HTTP/2 connections while longer background stays cleanly
+/// suspend networking and end the OS background assertion.
+@MainActor
+private final class ShortBackgroundGraceCoordinator {
+    static let shared = ShortBackgroundGraceCoordinator()
+    #if canImport(UIKit)
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
+    func schedule(store: AntigravitySessionStore) {
+        #if canImport(UIKit)
+        endTaskIfNeeded()
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketAGYShortBackgroundGrace") {
+            Task { @MainActor in
+                store.suspendNetworkingForBackground()
+                ShortBackgroundGraceCoordinator.shared.endTaskIfNeeded()
+            }
+        }
+        guard taskId != .invalid else {
+            store.suspendNetworkingForBackground()
+            return
+        }
+        backgroundTaskId = taskId
+        store.scheduleBackgroundSuspensionWithGrace {
+            ShortBackgroundGraceCoordinator.shared.endTaskIfNeeded()
+        }
+        #else
+        store.suspendNetworkingForBackground()
+        #endif
+    }
+
+    func cancel(store: AntigravitySessionStore) {
+        store.cancelPendingBackgroundSuspension()
+        endTaskIfNeeded()
+    }
+
+    private func endTaskIfNeeded() {
+        #if canImport(UIKit)
+        guard backgroundTaskId != .invalid else { return }
+        let taskId = backgroundTaskId
+        backgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(taskId)
+        #endif
     }
 }

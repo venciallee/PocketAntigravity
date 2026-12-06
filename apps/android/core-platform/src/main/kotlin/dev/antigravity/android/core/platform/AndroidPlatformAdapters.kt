@@ -26,6 +26,7 @@ import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import dev.antigravity.shared.domain.DurableOutboxEntry
+import dev.antigravity.shared.domain.FailedSendRequest
 import dev.antigravity.shared.domain.HostProjectionShard
 import dev.antigravity.shared.domain.ProjectionStoragePort
 import dev.antigravity.shared.model.CascadeStep
@@ -39,6 +40,7 @@ import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
 import dev.antigravity.shared.platform.SilentCookieRenewalResult
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -228,41 +230,84 @@ class AndroidSecretStore(
  */
 class AndroidNetworkReachabilityMonitor(
     context: Context,
+    private val unsatisfiedDebounceMs: Long = ConnectionPowerPolicy.NETWORK_UNSATISFIED_DEBOUNCE_MS,
 ) : NetworkReachabilityMonitoring {
     private val connectivityManager: ConnectivityManager? =
         context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
+    private val debounceHandler = Handler(Looper.getMainLooper())
     private var activeCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastEmittedStatus: NetworkReachabilityStatus? = null
+    private var pendingUnsatisfiedRunnable: Runnable? = null
 
     @SuppressLint("MissingPermission")
     override fun start(onChange: (NetworkReachabilityStatus) -> Unit) {
         synchronized(lock) {
             stopLocked()
             val manager = connectivityManager ?: run {
+                lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
                 onChange(NetworkReachabilityStatus.Unsatisfied)
                 return
             }
 
-            onChange(currentSnapshot(manager))
+            fun dispatchStatus(status: NetworkReachabilityStatus, allowDebounce: Boolean) {
+                var emitImmediately: NetworkReachabilityStatus? = null
+                synchronized(lock) {
+                    if (status.isSatisfied) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (!allowDebounce || lastEmittedStatus == null || unsatisfiedDebounceMs <= 0L) {
+                        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+                        pendingUnsatisfiedRunnable = null
+                        if (lastEmittedStatus != status) {
+                            lastEmittedStatus = status
+                            emitImmediately = status
+                        }
+                    } else if (lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied && pendingUnsatisfiedRunnable == null) {
+                        val runnable = Runnable {
+                            var shouldEmit = false
+                            synchronized(lock) {
+                                pendingUnsatisfiedRunnable = null
+                                if (activeCallback != null && lastEmittedStatus != NetworkReachabilityStatus.Unsatisfied) {
+                                    lastEmittedStatus = NetworkReachabilityStatus.Unsatisfied
+                                    shouldEmit = true
+                                }
+                            }
+                            if (shouldEmit) {
+                                onChange(NetworkReachabilityStatus.Unsatisfied)
+                            }
+                        }
+                        pendingUnsatisfiedRunnable = runnable
+                        debounceHandler.postDelayed(runnable, unsatisfiedDebounceMs)
+                    }
+                }
+                emitImmediately?.let(onChange)
+            }
+
+            dispatchStatus(currentSnapshot(manager), allowDebounce = false)
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onChange(snapshotFor(network, manager.getNetworkCapabilities(network)))
+                    dispatchStatus(snapshotFor(network, manager.getNetworkCapabilities(network)), allowDebounce = true)
                 }
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities,
                 ) {
-                    onChange(snapshotFor(network, networkCapabilities))
+                    dispatchStatus(snapshotFor(network, networkCapabilities), allowDebounce = true)
                 }
 
                 override fun onLost(network: Network) {
-                    onChange(currentSnapshot(manager))
+                    dispatchStatus(currentSnapshot(manager), allowDebounce = true)
                 }
 
                 override fun onUnavailable() {
-                    onChange(NetworkReachabilityStatus.Unsatisfied)
+                    dispatchStatus(NetworkReachabilityStatus.Unsatisfied, allowDebounce = true)
                 }
             }
 
@@ -270,7 +315,7 @@ class AndroidNetworkReachabilityMonitor(
                 manager.registerDefaultNetworkCallback(callback)
                 activeCallback = callback
             }.onFailure {
-                onChange(currentSnapshot(manager))
+                dispatchStatus(currentSnapshot(manager), allowDebounce = false)
             }
         }
     }
@@ -282,6 +327,9 @@ class AndroidNetworkReachabilityMonitor(
     }
 
     private fun stopLocked() {
+        pendingUnsatisfiedRunnable?.let { debounceHandler.removeCallbacks(it) }
+        pendingUnsatisfiedRunnable = null
+        lastEmittedStatus = null
         val callback = activeCallback ?: return
         activeCallback = null
         runCatching {
@@ -607,6 +655,23 @@ class AndroidProjectionStorage(
         }
     }
 
+    override suspend fun updateOutbox(entry: DurableOutboxEntry) {
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_PENDING_OUTBOX).withLock {
+                val existing = readText(FILE_PENDING_OUTBOX)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<DurableOutboxEntry>>(raw) }.getOrNull()
+                }.orEmpty().toMutableList()
+                val idx = existing.indexOfFirst { it.id == entry.id }
+                if (idx >= 0) {
+                    existing[idx] = entry
+                } else {
+                    existing.add(entry)
+                }
+                writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
     override suspend fun removeOutbox(entryId: String) {
         withContext(Dispatchers.IO) {
             lockFor(FILE_PENDING_OUTBOX).withLock {
@@ -615,6 +680,39 @@ class AndroidProjectionStorage(
                 }.orEmpty()
                 val updated = existing.filterNot { it.id == entryId }
                 writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(updated))
+            }
+        }
+    }
+
+    override suspend fun loadFailedSends(): List<FailedSendRequest> = withContext(Dispatchers.IO) {
+        lockFor(FILE_FAILED_SENDS).withLock {
+            val raw = readText(FILE_FAILED_SENDS) ?: return@withLock emptyList()
+            runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    override suspend fun saveFailedSend(request: FailedSendRequest) {
+        if (request.cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty().filterNot { it.cascadeId == request.cascadeId } + request
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
+    override suspend fun removeFailedSend(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty()
+                val updated = existing.filterNot { it.cascadeId == cascadeId }
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(updated))
             }
         }
     }
@@ -656,6 +754,7 @@ class AndroidProjectionStorage(
         private const val FILE_HOST_SHARDS = "host_shards.json"
         private const val FILE_KNOWN_HOSTS = "known_hosts.json"
         private const val FILE_PENDING_OUTBOX = "pending_outbox.json"
+        private const val FILE_FAILED_SENDS = "failed_sends.json"
         private const val MAX_CACHED_CONVERSATIONS = 48
         const val DEFAULT_MAX_PERSISTED_STEP_FILES = 80
         const val DEFAULT_MAX_PERSISTED_STEPS_BYTES = 40L * 1024L * 1024L

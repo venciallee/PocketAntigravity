@@ -459,7 +459,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(convPayload.permission?.grantPatterns, ["write_file(/tmp/*)"])
 
         let alwaysPayload = try XCTUnwrap(InteractionBuilder.buildPayload(step: permStep, decision: .alwaysAllow))
-        XCTAssertEqual(alwaysPayload.permission?.scope, "PERMISSION_SCOPE_ALWAYS")
+        XCTAssertEqual(alwaysPayload.permission?.scope, "PERMISSION_SCOPE_GLOBAL")
 
         // Sensitive v2.33 gates must NEVER auto-accept and browserUpload/workflowScript force ONCE scope
         let dangerousKinds: [RequestedInteraction] = [
@@ -2068,6 +2068,457 @@ final class AntigravityV233Tests: XCTestCase {
         )
     }
 
+    // MARK: - Waiting Flag Decoder Parity & Multi-Transition Local Notification Delivery
+
+    @MainActor
+    func testSwiftSummaryWaitingFlagPrecedenceAndNotificationDelivery() {
+        // 1. waitingForUser / requestedInteraction promotes CASCADE_RUN_STATUS_RUNNING -> .waiting
+        let runningWaitingObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-wait-1"),
+            "summary": .string("Merge release branch"),
+            "status": .string("CASCADE_RUN_STATUS_RUNNING"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(8),
+            "requestedInteraction": .object([
+                "runCommand": .object([
+                    "proposedCommandLine": .string("git push origin release"),
+                    "cwd": .string("/Users/dev/sample-svc")
+                ])
+            ])
+        ]
+        let decodedWaiting = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-wait-1",
+            value: .object(runningWaitingObj)
+        )
+        XCTAssertEqual(decodedWaiting?.status, .waiting)
+        XCTAssertEqual(decodedWaiting?.pendingInteractionTitle, "git push origin release")
+
+        // Terminal ERROR must NOT be overridden back to .waiting by a stale waitingForUser flag
+        let errorObj: [String: JSONValue] = [
+            "cascadeId": .string("cas-swift-err-2"),
+            "summary": .string("Failed build"),
+            "status": .string("CORTEX_STEP_STATUS_ERROR"),
+            "waitingForUser": .bool(true),
+            "stepCount": .int(2)
+        ]
+        let decodedError = AntigravityRPCClient.decodeTrajectorySummaryEntry(
+            cascadeId: "cas-swift-err-2",
+            value: .object(errorObj)
+        )
+        XCTAssertEqual(decodedError?.status, .error)
+
+        // 2. NotificationPolicy clears both bare and conversations/-prefixed Cloud identifiers
+        let cloudDelivered: [NotificationPolicy.DeliveredNotificationMeta] = [
+            .init(identifier: "n-cloud-1", threadIdentifier: "conversations/abc-12345678", userInfoCascadeId: "conversations/abc-12345678"),
+            .init(identifier: "n-other", threadIdentifier: "conversations/xyz-99999999", userInfoCascadeId: "conversations/xyz-99999999")
+        ]
+        let cleared = NotificationPolicy.matchingIdentifiersToClear(
+            forCascadeId: "abc-12345678",
+            delivered: cloudDelivered
+        )
+        XCTAssertEqual(cleared, ["n-cloud-1"])
+
+        // 3. Direct callback fires for every sibling transition in a batch & delivers in background for open chat
+        let store = AntigravitySessionStore.makeLiveStore()
+        var received: [LocalNotificationEvent] = []
+        store.onLocalNotificationEvent = { event in
+            received.append(event)
+        }
+        let sumA = CascadeSummary(
+            cascadeId: "cas-batch-a",
+            title: "Task A",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 2
+        )
+        let sumB = CascadeSummary(
+            cascadeId: "cas-batch-b",
+            title: "Task B",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            status: .inProgress,
+            stepCount: 3
+        )
+        store.summaries = [sumA, sumB]
+        store.activeCascadeId = "cas-batch-a"
+        store.activeRoute = .cascadeChat("cas-batch-a")
+        store.isAppInForeground = true
+
+        // In foreground, open chat A is suppressed while sibling chat B fires
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            )),
+            (previous: sumB, updated: CascadeSummary(
+                cascadeId: sumB.cascadeId,
+                title: sumB.title,
+                projectSlug: sumB.projectSlug,
+                workspaceUri: sumB.workspaceUri,
+                status: .waiting,
+                stepCount: 4,
+                pendingInteractionTitle: "gh pr merge 42"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b"])
+        XCTAssertEqual(received.first?.isApproval, true)
+        XCTAssertEqual(received.first?.pendingActionPreview, "gh pr merge 42")
+
+        // When backgrounded, open chat A MUST deliver its approval alert
+        store.isAppInForeground = false
+        store.processSummaryNotificationTransitions([
+            (previous: sumA, updated: CascadeSummary(
+                cascadeId: sumA.cascadeId,
+                title: sumA.title,
+                projectSlug: sumA.projectSlug,
+                workspaceUri: sumA.workspaceUri,
+                status: .waiting,
+                stepCount: 3,
+                pendingInteractionTitle: "git push"
+            ))
+        ])
+        XCTAssertEqual(received.map(\.cascadeId), ["cas-batch-b", "cas-batch-a"])
+        XCTAssertEqual(received.last?.isApproval, true)
+    }
+
+    @MainActor
+    func testSendDuringHistoryLoadingPreservesDiskProjectionAndBackfillLoadingState() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityLoadingSendTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let cid = "server-conv-loading-send-ios"
+
+        let historicalSteps: [CascadeStep] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "First prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "First reply")),
+            CascadeStep(cascadeId: cid, stepIndex: 2, type: .userInput, status: .done, userInput: "Second prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Second reply"))
+        ]
+        await projection.saveProjectedSteps(historicalSteps, for: cid)
+
+        let host = RemoteHostInstance(
+            instanceId: "inst-loading-send-ios",
+            hostname: "dev-mac",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "Existing long session",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            branchName: "main",
+            status: .done,
+            stepCount: 4,
+            currentStepIndex: 4,
+            totalSteps: 4,
+            updatedAt: Date(),
+            relativeTimeLabel: "now",
+            statusSubtitle: "Idle · 4 steps",
+            isCloud: false,
+            originInstanceUuid: host.instanceId,
+            originHostName: host.hostname
+        )
+        let store = AntigravitySessionStore.makeLiveStore(projectionStore: projection)
+        store.hosts = [host]
+        store.activeHost = host
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.summaries = [summary]
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+        store.isLoadingSteps = true
+        store.composerDraftText = "Follow-up sent while history is still loading"
+
+        // Send before stepsByCascadeId[cid] has loaded from disk/server
+        store.sendCurrentDraft()
+
+        // Allow the background Task to enqueue outbox without overwriting historical disk steps
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.map(\.stepIndex), [4])
+        let persistedAfterSend = await projection.loadProjectedSteps(cascadeId: cid)
+        XCTAssertEqual(
+            persistedAfterSend.count,
+            4,
+            "Sending during loading must not overwrite disk-cached historical steps with only the optimistic step"
+        )
+        XCTAssertEqual(persistedAfterSend.map(\.stepIndex), [0, 1, 2, 3])
+    }
+
+    @MainActor
+    func testSteerRepeatedPhraseSurvivesKmpLiveChatUpdatesAndBlocksPrematureRevert() async {
+        let store = AntigravitySessionStore(
+            activeHost: RemoteHostInstance(
+                instanceId: "host-steer-test",
+                hostname: "Dev MacBook",
+                channel: .directHost,
+                endpointURL: URL(string: "http://127.0.0.1:42424")!,
+                isOnline: true
+            ),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        let cid = "cas-ios-steer-live-persist"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Steer Persistence Test",
+                projectSlug: "demo-repo",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 2,
+                currentStepIndex: 2,
+                totalSteps: 2,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Running",
+                isPinned: false,
+                isArchived: false,
+                isUnread: false,
+                modelLabel: "Gemini 3.1 Pro",
+                lastMessagePreview: "好的"
+            )
+        ]
+        let existingStep0 = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            createdAt: Date().addingTimeInterval(-30),
+            userInput: "好的"
+        )
+        let runningTool = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .runCommand,
+            status: .inProgress,
+            createdAt: Date().addingTimeInterval(-5)
+        )
+        store.stepsByCascadeId[cid] = [existingStep0, runningTool]
+        store.activeCascadeId = cid
+
+        // 1. User sends a repeated short phrase ("好的") via mid-turn Steer
+        store.composerDraftText = "好的"
+        store.steerCurrentDraft()
+
+        let afterSteer = store.stepsByCascadeId[cid] ?? []
+        let optimisticSteer = afterSteer.last(where: { $0.type == .userInput })
+        XCTAssertEqual(optimisticSteer?.userInput, "好的")
+        XCTAssertEqual(optimisticSteer?.deliveryStrategy, .nextInvocation)
+        XCTAssertFalse(
+            store.isStepRevertible(optimisticSteer!, isCloudConversation: false),
+            "Unconfirmed optimistic step must NOT show Undo before server commits it"
+        )
+        XCTAssertTrue(
+            store.isStepRevertible(existingStep0, isCloudConversation: false),
+            "Previously confirmed server step remains revertible"
+        )
+
+        // 2. KMP live stream emits an intermediate tool step past baseline (index 2):
+        //    the optimistic repeated-phrase Steer MUST survive without vanishing!
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [
+                    existingStep0,
+                    CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 2, type: .runCommand, status: .inProgress)
+                ],
+                totalLength: 3,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: true
+            )
+        )
+        let afterLiveTick: [CascadeStep] = store.stepsByCascadeId[cid] ?? []
+        let okStepsDuringTool: [CascadeStep] = afterLiveTick.filter { step in
+            step.type == .userInput && step.userInput == "好的"
+        }
+        XCTAssertEqual(okStepsDuringTool.count, 2, "Repeated short phrase Steer must survive applyKmpLiveChatUpdate")
+        XCTAssertEqual(okStepsDuringTool[0].deliveryStrategy, MessageDeliveryStrategy.unspecified)
+        XCTAssertEqual(okStepsDuringTool[1].deliveryStrategy, MessageDeliveryStrategy.nextInvocation)
+        XCTAssertFalse(
+            store.isStepRevertible(okStepsDuringTool[1], isCloudConversation: false),
+            "Re-indexed optimistic Steer must remain non-revertible until server commits it"
+        )
+
+        // 3. Once the server materializes step 3 ("好的"), it deduplicates cleanly, preserves NEXT_INVOCATION,
+        //    and becomes revertible.
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [
+                    existingStep0,
+                    CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 2, type: .runCommand, status: .done),
+                    CascadeStep(cascadeId: cid, stepIndex: 3, type: .userInput, status: .done, userInput: "好的")
+                ],
+                totalLength: 4,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        let afterServerCommit: [CascadeStep] = store.stepsByCascadeId[cid] ?? []
+        let committedOkSteps: [CascadeStep] = afterServerCommit.filter { step in
+            step.type == .userInput && step.userInput == "好的"
+        }
+        XCTAssertEqual(committedOkSteps.count, 2)
+        XCTAssertEqual(committedOkSteps[0].deliveryStrategy, MessageDeliveryStrategy.unspecified)
+        XCTAssertEqual(committedOkSteps[1].deliveryStrategy, MessageDeliveryStrategy.nextInvocation)
+        XCTAssertTrue(
+            store.isStepRevertible(committedOkSteps[1], isCloudConversation: false),
+            "Server-committed Steer step becomes revertible on Desktop"
+        )
+    }
+
+    @MainActor
+    func testPluginsRefreshSyncsWithConnectingStateRotatedHostFamilyAndRetryProbe() async throws {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _listInstancesCalls = 0
+            private var _pluginTargetUuids: [String] = []
+            func recordList() { lock.lock(); defer { lock.unlock() }; _listInstancesCalls += 1 }
+            func recordPluginTarget(_ uuid: String) { lock.lock(); defer { lock.unlock() }; _pluginTargetUuids.append(uuid) }
+            var listInstancesCalls: Int { lock.lock(); defer { lock.unlock() }; return _listInstancesCalls }
+            var pluginTargetUuids: [String] { lock.lock(); defer { lock.unlock() }; return _pluginTargetUuids }
+        }
+
+        let oldUuid = "uuid-dark-ray-old"
+        let rotatedUuid = "uuid-bright-sky-new"
+        let recorder = Recorder()
+
+        PluginSyncMockURLProtocol.storage.set { req in
+            let urlStr = req.url?.absoluteString ?? ""
+            let body = PluginSyncMockURLProtocol.readBody(req)
+            if urlStr.contains("ApiService/ListInstances") {
+                recorder.recordList()
+                let json = """
+                [[["\(oldUuid)",["mbp01a2b3c-dark-ray","2.36.0",true],2,[1740000000,0]],["\(rotatedUuid)",["mbp01a2b3c-bright-sky","2.36.0",true],1,[1740000010,0]]],5]
+                """
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (resp, Data(json.utf8))
+            }
+            if urlStr.contains("ApiService/ProxyCommand") {
+                let inner: String
+                if body.contains("GetAllPlugins") {
+                    if body.contains(rotatedUuid) { recorder.recordPluginTarget(rotatedUuid) }
+                    if body.contains(oldUuid) { recorder.recordPluginTarget(oldUuid) }
+                    inner = """
+                    {"plugins":[{"name":"github-sync","displayName":"GitHub","description":"Repo tools","path":"/Users/dev/.antigravity/plugins/github-sync","isGlobal":true,"disabled":false}]}
+                    """
+                } else if body.contains("GetAllCustomAgentConfigs") {
+                    inner = #"{"configs":[]}"#
+                } else if body.contains("GetWorkspaceInfos") {
+                    inner = #"{"workspaceInfos":[]}"#
+                } else if body.contains("GetAllCascadeTrajectories") {
+                    inner = #"{"trajectorySummaries":{}}"#
+                } else {
+                    inner = "{}"
+                }
+                let b64 = Data(inner.utf8).base64EncodedString()
+                let wrapped = #"["\#(b64)",[["content-type","application/json"]]]"#
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (resp, Data(wrapped.utf8))
+            }
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/x-protobuf"]
+            )!
+            return (resp, Data())
+        }
+        defer { PluginSyncMockURLProtocol.storage.set(nil) }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [PluginSyncMockURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionConfig)
+
+        let staleHost = RemoteHostInstance(
+            instanceId: oldUuid,
+            hostname: "mbp01a2b3c-dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(oldUuid)")!,
+            isOnline: false
+        )
+        let rpcClient = AntigravityRPCClient(
+            host: staleHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            authUser: "0",
+            resolvedInstanceUuid: oldUuid,
+            relayApiKey: "AI" + "zaSyIOSPLUGINSYNC000000000000000000",
+            urlSession: mockSession
+        )
+
+        let store = AntigravitySessionStore(
+            activeHost: staleHost,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            createInitialRPCClient: false
+        )
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.hosts = [staleHost]
+        store.rpcClient = rpcClient
+        store.selectedHostScope = .localHost(id: oldUuid, name: "mbp01a2b3c-dark-ray")
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: oldUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected)
+        ]
+
+        // 1. While handshaking/connecting, refreshCustomizations shows .loading (never premature .disconnected)
+        store.isLiveBackendConnected = false
+        store.isConnectingToBackend = true
+        let connectingKey = store.customizationsConnectivityKey(for: .global)
+        XCTAssertTrue(connectingKey.contains("connecting:"), "Unexpected connecting key: \(connectingKey)")
+        await store.refreshCustomizations(scope: .global)
+        XCTAssertEqual(store.customizationsLoadPhase, .loading)
+        XCTAssertTrue(store.isRefreshingCustomizations)
+
+        // 2. Once connecting finishes with stale offline cache, Retry (`probeIfOffline: true`) probes
+        //    live ListInstances, resolves rotated same-host-family online host, and loads plugins!
+        store.isConnectingToBackend = false
+        store.connectionLifecyclePhase = .offlineBackoff(attempt: 0, nextRetrySeconds: 5)
+        await store.refreshCustomizations(scope: .global, probeIfOffline: true)
+
+        XCTAssertGreaterThan(recorder.listInstancesCalls, 0, "Retry must probe live ListInstances when cached host is offline")
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: oldUuid, hostname: "mbp01a2b3c-dark-ray"))
+        XCTAssertEqual(store.customizationsLoadPhase, .loaded)
+        XCTAssertEqual(store.customizations.plugins.map(\.name), ["GitHub"])
+        XCTAssertEqual(recorder.pluginTargetUuids, [rotatedUuid])
+        XCTAssertEqual(store.customizationsHostName, "mbp01a2b3c-bright-sky")
+
+        let onlineKey = store.customizationsConnectivityKey(for: .global)
+        XCTAssertEqual(onlineKey, "global|online:\(rotatedUuid)")
+        XCTAssertNotEqual(connectingKey, onlineKey)
+    }
+
     // MARK: - Artifact Preview File Types
 
     func testEmbedPreviewTextDecodeRejectsBinaryPayloads() {
@@ -2080,6 +2531,34 @@ final class AntigravityV233Tests: XCTestCase {
         let binaryDataURI = ResolvedEmbedResource.decodeDataURI("data:text/plain;base64,UEsDBBQABgAIAA==")
         XCTAssertNotNil(binaryDataURI)
         XCTAssertNil(binaryDataURI?.textContent)
+    }
+
+    func testEmbedDisplayPathIsWorkspaceRelativeAndNeverAbsolute() {
+        let ws = "file:///Users/dev/demo-agent"
+        func path(_ src: String, _ root: String? = "file:///Users/dev/demo-agent") -> String {
+            ResolvedEmbedResource.displayPath(for: src, workspaceURI: root)
+        }
+
+        XCTAssertEqual(path("file:///Users/dev/demo-agent/docs/specs/report.docx"), "docs/specs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/specs/report.docx", "\(ws)/"), "docs/specs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/widget.html?v=2#top"), "widget.html")
+        XCTAssertEqual(path("file:///Users/dev/My%20Project/notes.md", "file:///Users/dev/My%20Project"), "notes.md")
+        XCTAssertEqual(path("file:///Users/dev/My%20Project/notes.md", "/Users/dev/My Project"), "notes.md")
+        XCTAssertEqual(path("file:///C:/Users/dev/sample-svc/src/main.py", "file:///C:/Users/dev/sample-svc"), "src/main.py")
+        XCTAssertEqual(path("C:\\Users\\dev\\sample-svc\\README.md", "C:\\Users\\dev\\sample-svc"), "README.md")
+
+        // Outside the workspace, unknown or cloud roots, and sibling folders fall back to `parent/file`.
+        XCTAssertEqual(path("/Users/dev/demo-agent-2/a.txt"), "demo-agent-2/a.txt")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/report.docx", nil), "docs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/docs/report.docx", "cloud://demo-repo"), "docs/report.docx")
+        XCTAssertEqual(path("/Users/dev/demo-agent/"), "demo-agent")
+        XCTAssertEqual(path("report.md", nil), "report.md")
+
+        // Non-local sources keep the last segment, and data URIs show nothing.
+        XCTAssertEqual(path("https://example.com/assets/chart.png?w=2"), "chart.png")
+        XCTAssertEqual(path("sidecar://panel.png"), "panel.png")
+        XCTAssertEqual(path("data:image/png;base64,AAAA"), "")
+        XCTAssertEqual(path("  "), "")
     }
 
     func testEmbedFileTypeTableDrivesPreviewMimeAndLimits() {
@@ -2441,5 +2920,54 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNil(loadedFromDisk.first?.attachedMedia[0].inlineBase64Data)
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[0].thumbnailBase64Data, "thumb1=")
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
+    }
+}
+
+private final class PluginSyncMockURLProtocol: URLProtocol {
+    final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
+        func set(_ h: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?) {
+            lock.lock(); defer { lock.unlock() }
+            handler = h
+        }
+        func get() -> (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? {
+            lock.lock(); defer { lock.unlock() }
+            return handler
+        }
+    }
+    static let storage = Box()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let handler = Self.storage.get() else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
+        do {
+            let (resp, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+    override func stopLoading() {}
+    static func readBody(_ req: URLRequest) -> String {
+        if let body = req.httpBody {
+            return String(data: body, encoding: .utf8) ?? ""
+        }
+        guard let stream = req.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let n = stream.read(&buf, maxLength: buf.count)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+        }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }
