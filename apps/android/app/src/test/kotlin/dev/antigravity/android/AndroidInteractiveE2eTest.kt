@@ -5099,6 +5099,83 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc67_createProjectBrowseRemoteFoldersCreateSubfolderAndAutoFillName() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.applyEsddVerifyScene(EsddVerifySceneCase.CREATE_PROJECT)
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "dev-box-1",
+                        name = "Dev-Workstation",
+                        version = "2.38.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
+                latencyMs = 15,
+                succeededInstanceUuids = listOf("dev-box-1"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open remote folder picker from Desktop workspace card
+        composeRule.onNodeWithTag("btn-browse-folder").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("remote-folder-picker-dialog").assertIsDisplayed()
+
+        // 2. Starts at /Users/dev with non-hidden folders visible and hidden .config hidden by default
+        composeRule.onNodeWithTag("folder-row-workspace").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("folder-row-.config").fetchSemanticsNodes().size)
+
+        // 3. Drill into /Users/dev/workspace
+        composeRule.onNodeWithTag("folder-row-workspace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folder-row-ledger-svc").assertIsDisplayed()
+
+        // 4. Create a new subfolder inside /Users/dev/workspace and enter it automatically
+        composeRule.onNodeWithTag("btn-new-folder").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-new-folder-name").performTextInput("mobile-app")
+        composeRule.onNodeWithTag("btn-confirm-create-folder").performClick()
+        composeRule.waitForIdle()
+
+        // 5. Confirm selection -> populates folder path & auto-fills project name
+        composeRule.onNodeWithTag("btn-confirm-select-folder").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("remote-folder-picker-dialog").fetchSemanticsNodes().size)
+
+        // 6. Submit project -> creates desktop workspace bound to the picked folder
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull {
+            it.workspaceUri == "file:///Users/dev/workspace/mobile-app"
+        }
+        assertNotNull(created)
+        assertEquals("mobile-app", created?.name)
+        assertEquals("Dev-Workstation", created?.hostName)
+        assertEquals("dev-box-1", created?.originInstanceUuid)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
     fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
         val releaseServer = java.util.concurrent.CountDownLatch(1)
         val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))

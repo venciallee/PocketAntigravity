@@ -116,6 +116,7 @@ public final class AntigravitySessionStore {
     public var projects: [ProjectWorkspace]
     public var selectedProjectId: String = "ledger-svc"
     public var newProjectDraft: NewProjectDraft = NewProjectDraft()
+    internal var verificationCreatedDirectories: Set<String> = []
     public var availableGitHubRepos: [GitHubRepoItem] = GitHubRepoItem.sampleCatalog
     public var workspaces: [WorkspaceInfo]
     public var selectedWorkspaceUri: String
