@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -5160,7 +5161,7 @@ private fun ChatComposerCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 13.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Attached Image Thumbnails & Context Chips Row (shown whenever attachments are present)
                 if (chips.isNotEmpty()) {
@@ -5232,13 +5233,22 @@ private fun ChatComposerCard(
                     )
                 }
 
-                // Message Input Field
+                // Message Input Field (generous tap-to-focus zone separating typing from bottom toolbar)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 42.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(editHighlightBg)
-                        .padding(horizontal = 2.dp),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            runCatching { inputFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.TopStart,
                 ) {
                     if (draftText.isEmpty()) {
                         Text(
@@ -5270,6 +5280,7 @@ private fun ChatComposerCard(
                         maxLines = 4,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 38.dp)
                             .focusRequester(inputFocusRequester)
                             .testTag("composer-text-input"),
                     )
@@ -5356,49 +5367,55 @@ private fun ChatComposerCard(
                         }
                     },
                     idleCenterContent = {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
-                                    onOpenModelAndMode()
-                                }
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                .testTag("composer-pill-model"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        // Wrap model pill inside a non-clickable weighted container so trailing empty space
+                        // between the model label and permissions icon never accidentally triggers model selection.
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                text = modelParts.name,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkReading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (!modelParts.effort.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isVoiceToolbarActive) {
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                        onOpenModelAndMode()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("composer-pill-model"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
                                 Text(
-                                    text = modelParts.effort,
+                                    text = modelParts.name,
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Normal,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
                                     ),
-                                    color = colors.inkSecondary,
+                                    color = colors.inkReading,
                                     maxLines = 1,
-                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (!modelParts.effort.isNullOrBlank()) {
+                                    Text(
+                                        text = modelParts.effort,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Normal,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = tr("Select model", "选择模型"),
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = tr("Select model", "选择模型"),
-                                tint = colors.inkSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
                         }
 
                         // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield)
@@ -5406,7 +5423,7 @@ private fun ChatComposerCard(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onOpenPermissionsPreset)
+                                .clickable(enabled = !isVoiceToolbarActive, onClick = onOpenPermissionsPreset)
                                 .semantics { stateDescription = permissionPreset.rawValue }
                                 .testTag("composer-pill-permissions"),
                             contentAlignment = Alignment.Center,

@@ -6026,6 +6026,76 @@ class AndroidInteractiveE2eTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun composerModelSelectorWrapsContentAndSeparatesFromInputZone() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        // Pick a compact effort label so any erroneous weight(1f) hitbox expansion across trailing
+        // empty toolbar space is immediately caught by comparing against the permissions button.
+        coordinator.settingsStore.selectModel("MODEL_GOOGLE_GEMINI_4_NEON")
+        coordinator.settingsStore.selectThinkingEffort(ThinkingEffortLevel.LOW)
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Home composer: generous input tap zone + tight non-stretched model pill hitbox
+        val homeInputBounds = composeRule.onNodeWithTag("home-composer-input").getUnclippedBoundsInRoot()
+        val homeModelBounds = composeRule.onNodeWithTag("btn-model-picker").getUnclippedBoundsInRoot()
+        val homePermBounds = composeRule.onNodeWithTag("btn-permissions-preset").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Home input tap zone should be >= 38dp tall, got ${homeInputBounds.bottom - homeInputBounds.top}",
+            (homeInputBounds.bottom - homeInputBounds.top) >= 38.dp,
+        )
+        assertTrue(
+            "Home model selector must stay cleanly separated below input zone: modelTop=${homeModelBounds.top}, inputBottom=${homeInputBounds.bottom}",
+            homeModelBounds.top >= homeInputBounds.bottom + 6.dp,
+        )
+        assertTrue(
+            "Home model selector must wrap content rather than stretch across empty toolbar space: modelRight=${homeModelBounds.right}, permLeft=${homePermBounds.left}",
+            (homePermBounds.left - homeModelBounds.right) > 20.dp,
+        )
+
+        // Intentional tap on Home model selector still opens the model sheet
+        composeRule.onNodeWithTag("btn-model-picker").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+
+        // 2. Navigate to Chat composer: same generous input tap zone + tight non-stretched model pill hitbox
+        composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
+        composeRule.waitForIdle()
+
+        val chatInputBounds = composeRule.onNodeWithTag("composer-text-input").getUnclippedBoundsInRoot()
+        val chatModelBounds = composeRule.onNodeWithTag("composer-pill-model").getUnclippedBoundsInRoot()
+        val chatPermBounds = composeRule.onNodeWithTag("composer-pill-permissions").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Chat input tap zone should be >= 38dp tall, got ${chatInputBounds.bottom - chatInputBounds.top}",
+            (chatInputBounds.bottom - chatInputBounds.top) >= 38.dp,
+        )
+        assertTrue(
+            "Chat model selector must stay cleanly separated below input zone: modelTop=${chatModelBounds.top}, inputBottom=${chatInputBounds.bottom}",
+            chatModelBounds.top >= chatInputBounds.bottom + 6.dp,
+        )
+        assertTrue(
+            "Chat model selector must wrap content rather than stretch across empty toolbar space: modelRight=${chatModelBounds.right}, permLeft=${chatPermBounds.left}",
+            (chatPermBounds.left - chatModelBounds.right) > 20.dp,
+        )
+
+        // Intentional tap on Chat model selector still opens the model sheet
+        composeRule.onNodeWithTag("composer-pill-model").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 
