@@ -318,5 +318,66 @@ class CoreModelParityTest {
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
     }
+
+    @Test
+    fun testSingleCodeActionCollapsesIntoEvidenceGroupAndFiltersPlaceholderPaths() {
+        val thought1 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 0,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Inspecting file"),
+        )
+        val singleEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "file:///Users/dev/app/Router.kt",
+                description = "Update route matching",
+                additions = 3,
+                deletions = 1,
+            ),
+        )
+        val thought2 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 2,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Done.", thinking = "Verifying"),
+        )
+        val items = CascadeDisplayItem.buildDisplayItems(listOf(thought1, singleEdit, thought2))
+        assertEquals(3, items.size)
+        val group = items[1] as? CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group, "Single non-waiting CODE_ACTION must collapse into an EvidenceGroup row")
+        assertEquals(1, group.steps.size)
+        assertEquals(1, group.steps[0].stepIndex)
+
+        // Legacy placeholder URI `"workspace/file"` or empty URI must not resolve a fake fileName or leak into diffs/revert previews
+        val placeholderEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 3,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "workspace/file",
+                description = "Modified file",
+                additions = 0,
+                deletions = 0,
+            ),
+        )
+        assertFalse(placeholderEdit.codeAction!!.hasResolvedFilePath)
+        assertEquals("", placeholderEdit.codeAction!!.fileName)
+        assertFalse(placeholderEdit.codeAction!!.hasMeaningfulDescription)
+
+        val diffs = FilePatchDiff.synthesizeFromSteps(listOf(singleEdit, placeholderEdit))
+        assertEquals(1, diffs.size)
+        assertEquals("dev/app/Router.kt", diffs[0].filePath)
+
+        val revertPreviews = deriveLocalRevertFilePreviews(listOf(thought1, singleEdit, placeholderEdit), targetStepIndex = 0)
+        assertEquals(1, revertPreviews.size)
+        assertEquals("file:///Users/dev/app/Router.kt", revertPreviews[0].fileUri)
+    }
 }
 

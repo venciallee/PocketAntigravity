@@ -6414,6 +6414,24 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    @Throws(Throwable::class)
+    public suspend fun repairStepDetailIfNeeded(
+        stepIndex: Int,
+        cascadeId: String = chatStore.state.value.activeCascadeId,
+    ): CascadeStep? {
+        if (isVerificationMode || cascadeId.isBlank() || stepIndex < 0) return null
+        val client = connectionStore.activeClient() ?: return null
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        val repaired = client.fetchSingleStepDetailJson(
+            cascadeId = cascadeId,
+            stepIndex = stepIndex,
+            instanceUuidOverride = summary?.originInstanceUuid,
+            allowCrossHostFailover = summary?.isCloud == true,
+        ) ?: return null
+        chatStore.replaceRepairedStep(cascadeId, repaired)
+        return repaired
+    }
+
     private fun parseElapsedSeconds(rawLabel: String?): Int {
         if (rawLabel.isNullOrBlank()) return 0
         var total = 0
