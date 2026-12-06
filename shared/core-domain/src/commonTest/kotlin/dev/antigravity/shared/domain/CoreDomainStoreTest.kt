@@ -6805,10 +6805,10 @@ class CoreDomainStoreTest {
                     )
                     path.endsWith("/SendUserCascadeMessage") -> {
                         lock.withLock { totalSendCount += 1 }
-                        if ("\"clientTypeGroup\"" in bodyText) {
+                        if ("\"modelConfig\"" in bodyText) {
                             lock.withLock { badRequest400Count += 1 }
                             respond(
-                                content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"clientTypeGroup\""}""",
+                                content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"modelConfig\""}""",
                                 status = HttpStatusCode.BadRequest,
                                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
                             )
@@ -6855,7 +6855,7 @@ class CoreDomainStoreTest {
             assertEquals(2, lock.withLock { totalSendCount })
             val savedJson = sharedPrefs.getString("antigravity.kmp.strippedFieldsByHost.v1")
             assertNotNull(savedJson)
-            assertTrue("clientTypeGroup" in savedJson)
+            assertTrue("modelConfig" in savedJson)
             coord1.close()
 
             // Launch 2 (fresh coordinator sharing preferencesStore): seeds stripped fields before first send -> 0 HTTP 400s!

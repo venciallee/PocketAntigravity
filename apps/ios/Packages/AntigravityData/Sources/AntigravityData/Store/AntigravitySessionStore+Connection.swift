@@ -328,7 +328,11 @@ extension AntigravitySessionStore {
             projects = reconciled
             summaries = hydratedSummaries
             if selectedProjectId.isEmpty {
-                let defaultProj = reconciled.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
+                let preferCloudDefault = selectedHostScope == .antigravityCloud
+                let defaultProj = reconciled.first(where: {
+                    projectMatchesHostScope($0) && !$0.isNoProject && (($0.runtime == .cloud) == preferCloudDefault)
+                })
+                    ?? reconciled.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
                     ?? reconciled.first(where: { !$0.isNoProject })
                     ?? reconciled.first
                 selectedProjectId = defaultProj?.id ?? ""
@@ -3275,7 +3279,11 @@ extension AntigravitySessionStore {
         )
         summaries = sortedSummaries
         projects = nextProjects
-        let defaultProject = nextProjects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
+        let preferCloudDefault = selectedHostScope == .antigravityCloud
+        let defaultProject = nextProjects.first(where: {
+            projectMatchesHostScope($0) && !$0.isNoProject && (($0.runtime == .cloud) == preferCloudDefault)
+        })
+            ?? nextProjects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
             ?? nextProjects.first(where: { !$0.isNoProject })
             ?? nextProjects.first
         if selectedProjectId.isEmpty || !nextProjects.contains(where: { $0.id == selectedProjectId }) {

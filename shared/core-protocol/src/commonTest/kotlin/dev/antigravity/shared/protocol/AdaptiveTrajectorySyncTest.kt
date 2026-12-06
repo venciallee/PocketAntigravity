@@ -6071,10 +6071,10 @@ class AdaptiveTrajectorySyncTest {
                 val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
                 if (path.endsWith("/SendUserCascadeMessage")) {
                     lock.withLock { sendCount += 1 }
-                    if ("\"clientTypeGroup\"" in bodyText) {
+                    if ("\"modelConfig\"" in bodyText) {
                         lock.withLock { badRequestCount += 1 }
                         respond(
-                            content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"clientTypeGroup\""}""",
+                            content = """{"code":"invalid_argument","message":"invalid_argument: unknown field \"modelConfig\""}""",
                             status = HttpStatusCode.BadRequest,
                             headers = headersOf(HttpHeaders.ContentType, "application/json"),
                         )
@@ -6099,7 +6099,7 @@ class AdaptiveTrajectorySyncTest {
             client1.sendUserCascadeMessage(cascadeId = "cas-strip-1", message = "First send", isCloud = false)
             assertEquals(1, lock.withLock { badRequestCount })
             assertEquals(2, lock.withLock { sendCount })
-            val firstLearned = assertNotNull(learned.firstOrNull { it.second == "SendUserCascadeMessage" && it.third == "clientTypeGroup" })
+            val firstLearned = assertNotNull(learned.firstOrNull { it.second == "SendUserCascadeMessage" && it.third == "modelConfig" })
 
             // Cold-launch Client #2 seeded with persisted stripped fields succeeds on attempt #1 with 0 HTTP 400s
             lock.withLock {
@@ -6112,7 +6112,7 @@ class AdaptiveTrajectorySyncTest {
                 httpClientOverride = HttpClient(engine),
             )
             client2.seedStrippedFieldsByHost(
-                mapOf(firstLearned.first to mapOf("SendUserCascadeMessage" to setOf("clientTypeGroup")))
+                mapOf(firstLearned.first to mapOf("SendUserCascadeMessage" to setOf("modelConfig")))
             )
             client2.sendUserCascadeMessage(cascadeId = "cas-strip-2", message = "Cold-launch send", isCloud = false)
             assertEquals(0, lock.withLock { badRequestCount }, "Seeded client must strip unknown field proactively with 0 HTTP 400 retries")

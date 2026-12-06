@@ -5612,6 +5612,10 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-end-voice-mode").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sheet-voice-mode").assertDoesNotExist()
+        if (composeRule.onAllNodesWithTag("btn-chat-back").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+        }
 
         coordinator.workspaceStore.addComposerChip(
             dev.antigravity.shared.model.ComposerAttachmentChip(

@@ -878,6 +878,7 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun testRevertToCascadeStepDesktopPreviewConversationOnlySafetyAndCloudDirectProto() = kotlinx.coroutines.test.runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
         // 1. Capability registry tracks verified upstream methods (never legacy RevertConversationToStep)
         assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("RevertToCascadeStep"))
         assertEquals(HostCapability.REVERT_TO_STEP, HostCapability.capabilityForMethod("GetRevertPreview"))
@@ -1110,5 +1111,6 @@ class HostCapabilityRegistryAndCompatTest {
             isCloud = true,
         )
         assertEquals(listOf("RevertCascadeToStep"), cloudMethodsCalled)
+        }
     }
 }
