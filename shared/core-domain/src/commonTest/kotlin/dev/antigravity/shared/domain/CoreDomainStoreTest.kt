@@ -6365,6 +6365,88 @@ class CoreDomainStoreTest {
             store2.disconnectAndClearCredentials()
         }
     }
+
+    @Test
+    fun testCapabilityNoticeRevisionTracksRepeatedErrorsAndRevertFailureUsesNoticeBanner() = runTest {
+        val cid = "cas-revert-notice-test"
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/RevertConversationToStep")) {
+                respond(
+                    content = """{"code":"internal","message":"Unknown Error."}""",
+                    status = HttpStatusCode.InternalServerError,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond(
+                    content = "{}",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val host = RemoteHostInstance(
+            instanceId = "host-revert-notice",
+            hostname = "devstation-mac",
+            version = "2.38.0",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+            endpointUrl = "http://127.0.0.1:18799",
+            isOnline = true,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "test-csrf",
+            httpClientOverride = HttpClient(engine),
+        )
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val originalSteps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "First prompt",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "First reply"),
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(stepsByCascade = mapOf(cid to originalSteps), questions = emptyList())
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        // 1. Live revert failure rolls back steps and reports via global capabilityNotice (not permanent stepLoadErrorText)
+        coordinator.chatStore.revertToStep(client = client, cascadeId = cid, stepIndex = 0)
+        assertEquals(2, coordinator.chatState.value.activeSteps.size, "Failed revert must roll back steps")
+        assertNull(
+            coordinator.chatState.value.stepLoadErrorText,
+            "Revert failure should surface via auto-dismissing top notice rather than permanent stepLoadErrorText",
+        )
+        val firstNotice = assertNotNull(coordinator.capabilityNotice.value)
+        assertEquals(firstNotice.message, coordinator.capabilityErrorBanner.value)
+        assertTrue(firstNotice.revision > 0L)
+
+        // 2. Posting the exact same error again bumps revision so UI auto-dismiss timer resets cleanly
+        coordinator.presentCapabilityNotice(firstNotice.message)
+        val secondNotice = assertNotNull(coordinator.capabilityNotice.value)
+        assertTrue(secondNotice.revision > firstNotice.revision)
+
+        // 3. Stale auto-dismiss from firstNotice must NOT dismiss secondNotice
+        coordinator.dismissCapabilityErrorIfRevision(firstNotice.revision)
+        assertEquals(secondNotice, coordinator.capabilityNotice.value)
+
+        // 4. Matching revision auto-dismiss clears both capabilityNotice and capabilityErrorBanner
+        coordinator.dismissCapabilityErrorIfRevision(secondNotice.revision)
+        assertNull(coordinator.capabilityNotice.value)
+        assertNull(coordinator.capabilityErrorBanner.value)
+
+        coordinator.close()
+    }
 }
 
 

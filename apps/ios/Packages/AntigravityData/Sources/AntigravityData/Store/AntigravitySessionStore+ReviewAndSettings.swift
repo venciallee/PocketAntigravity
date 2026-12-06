@@ -644,7 +644,7 @@ extension AntigravitySessionStore {
                 "已配对的 Mac/PC 当前离线，连接后才能同步修改权限设置。"
             )
             permissionSyncError = offlineMsg
-            compatibilityNoticeText = offlineMsg
+            presentCompatibilityNotice(offlineMsg)
             return false
         }
 
@@ -684,7 +684,7 @@ extension AntigravitySessionStore {
                         isUpdatingLocalPermission = false
                     }
                     permissionSyncError = msg
-                    compatibilityNoticeText = msg
+                    presentCompatibilityNotice(msg)
                     return false
                 }
             } else if let client = rpcClient {
@@ -818,7 +818,7 @@ extension AntigravitySessionStore {
                         "更新当前对话权限失败。"
                     )
                     permissionSyncError = msg
-                    compatibilityNoticeText = msg
+                    presentCompatibilityNotice(msg)
                     return false
                 }
             } else if let client = rpcClient {
