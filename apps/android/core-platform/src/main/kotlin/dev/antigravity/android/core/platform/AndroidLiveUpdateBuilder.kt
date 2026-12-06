@@ -190,8 +190,10 @@ object AndroidLiveUpdateBuilder {
             isChinese = isChinese,
         )
 
+        val staleTaskCount = (waitingCount + runningCount).coerceAtLeast(1)
+
         val subtitle = when {
-            isStale -> if (isChinese) "后台同步已暂停 · 点击刷新" else "Background sync paused · Tap to refresh"
+            isStale -> if (isChinese) "后台未实时同步 · 点击查看最新进度" else "Not live in background · Tap to check"
             !snapshot.actionFeedback.isNullOrBlank() -> snapshot.actionFeedback!!
             snapshot.phase == LiveProgressPhase.RUNNING -> {
                 val action = localizedAction.ifBlank { "${snapshot.workspaceName} · ${snapshot.hostName}" }
@@ -225,7 +227,13 @@ object AndroidLiveUpdateBuilder {
         }
 
         val shortCriticalText = when {
-            isStale -> if (isChinese) "未同步" else "Paused"
+            isStale -> if (isChinese) {
+                "$staleTaskCount 任务"
+            } else if (staleTaskCount == 1) {
+                "1 task"
+            } else {
+                "$staleTaskCount tasks"
+            }
             snapshot.phase == LiveProgressPhase.WAITING_APPROVAL ->
                 if (waitingCount > 1) {
                     if (isChinese) "待确认 $waitingCount" else "$waitingCount Approve"
@@ -313,10 +321,11 @@ object AndroidLiveUpdateBuilder {
         denyIntent: PendingIntent? = null,
         stopIntent: PendingIntent? = null,
         dismissIntent: PendingIntent? = null,
+        isChineseOverride: Boolean? = null,
     ): Notification {
         runCatching { ensureChannels(context) }
 
-        val isChinese = java.util.Locale.getDefault().language.lowercase().startsWith("zh")
+        val isChinese = isChineseOverride ?: java.util.Locale.getDefault().language.lowercase().startsWith("zh")
         val spec = buildRenderSpec(snapshot, isChinese = isChinese)
         val channelId = if (!spec.isStale && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) {
             CHANNEL_WAITING_ALERTS

@@ -1226,10 +1226,20 @@ public final class AntigravitySessionStore {
             if existing != normalizedMergedSteps {
                 self.stepsByCascadeId[cid] = normalizedMergedSteps
                 self.harvestEmbedResources(from: normalizedMergedSteps)
+                let rawRunUpper = update.runStatus?.uppercased() ?? ""
+                let runStatusIndicatesActive = rawRunUpper.contains("RUNNING")
+                    || rawRunUpper.contains("IN_PROGRESS")
+                    || rawRunUpper.contains("PENDING")
+                let tailHasInProgress = normalizedMergedSteps.last.map {
+                    $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox)
+                } ?? false
+                let isActivelyStreamingFrame = runStatusIndicatesActive || tailHasInProgress
                 scheduleDebouncedStepsPersist(
                     normalizedMergedSteps,
                     for: cid,
-                    immediate: update.isSnapshotComplete && !hasPendingOptimisticUserTurn(for: cid)
+                    immediate: update.isSnapshotComplete
+                        && !isActivelyStreamingFrame
+                        && !hasPendingOptimisticUserTurn(for: cid)
                 )
             }
             if !self.syncedConfigCascadeIds.contains(cid),
@@ -1659,7 +1669,7 @@ public final class AntigravitySessionStore {
                     self.syncStepsForCascade(
                         self.activeCascadeId,
                         pollUntilIdle: true,
-                        forceRefresh: true,
+                        forceRefresh: false,
                         cancelInFlight: false
                     )
                 }

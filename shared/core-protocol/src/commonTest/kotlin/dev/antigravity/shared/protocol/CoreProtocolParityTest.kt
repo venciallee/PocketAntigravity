@@ -1218,4 +1218,29 @@ class CoreProtocolParityTest {
         assertEquals(1, jsonCalls)
         client.close()
     }
+
+    @Test
+    fun testArtifactKindInferenceUsesSharedFileTypeTable() {
+        val snapJson = kotlinx.serialization.json.buildJsonObject {
+            put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {
+                for (path in listOf("favicon.ico", "demo.webm", "spec.pdf", "widget.htm", "notes.md")) {
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/brain/$path"))
+                        put("content", kotlinx.serialization.json.JsonPrimitive("x"))
+                    })
+                }
+            })
+        }
+        val kinds = V233RpcPayloadCodec.parseArtifactSnapshots(snapJson).map { it.kind }
+        assertEquals(
+            listOf(
+                dev.antigravity.shared.model.ArtifactKind.IMAGE_ASSET,
+                dev.antigravity.shared.model.ArtifactKind.VIDEO_ASSET,
+                dev.antigravity.shared.model.ArtifactKind.PDF_DOCUMENT,
+                dev.antigravity.shared.model.ArtifactKind.GENERATIVE_UI_HTML,
+                dev.antigravity.shared.model.ArtifactKind.IMPLEMENTATION_PLAN,
+            ),
+            kinds,
+        )
+    }
 }

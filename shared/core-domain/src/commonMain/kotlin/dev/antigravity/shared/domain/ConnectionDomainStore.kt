@@ -38,6 +38,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlin.Throws
 
 public data class ConnectionState(
@@ -600,6 +602,7 @@ public class ConnectionDomainStore(
             bypassProxyForLocalHosts = true,
         )
         val candidate = clientFactory(hostInstance, csrfToken, null, null, null, null, tlsConfig)
+        attachPersistedCapabilities(candidate)
 
         return try {
             val handshake = awaitHandshakeWithHardTimeout(candidate, allowCrossHostFallback = true)
@@ -816,6 +819,7 @@ public class ConnectionDomainStore(
                 null
             }
         val candidate = clientFactory(hostInstance, null, trimmedCookie, effectiveAuth, resolvedInstanceUuid, effectiveApiKey, tlsConfig)
+        attachPersistedCapabilities(candidate)
         if (isRestoringSavedSession) {
             if (isDirectCloudAccountNegativeCached(originPrefix, effectiveAuth)) {
                 candidate.seedDirectCloudAccountUnavailable(true)
@@ -2132,9 +2136,68 @@ public class ConnectionDomainStore(
         recordDirectCloudAccountUnavailable(activeOrigin, stateSnapshot.activeAuthUser)
     }
 
+    private suspend fun attachPersistedCapabilities(client: AntigravityKmpRpcClient) {
+        val persisted = loadPersistedStrippedFieldsByHost()
+        if (persisted.isNotEmpty()) {
+            client.seedStrippedFieldsByHost(persisted)
+        }
+        client.setOnStrippedFieldLearned { hostKey, method, field ->
+            recordPersistedStrippedField(hostKey, method, field)
+        }
+    }
+
+    internal fun loadPersistedStrippedFieldsByHost(): Map<String, Map<String, Set<String>>> {
+        val raw = preferencesStore.getString(KEY_STRIPPED_FIELDS_BY_HOST)?.trim()
+        if (raw.isNullOrEmpty()) return emptyMap()
+        return runCatching {
+            val decoded = strippedFieldsJson.decodeFromString<Map<String, Map<String, List<String>>>>(raw)
+            decoded.mapValues { (_, methods) ->
+                methods.mapValues { (_, fields) -> fields.toSet() }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    internal fun recordPersistedStrippedField(hostKey: String, method: String, field: String) {
+        val cleanHost = hostKey.trim()
+        val cleanMethod = method.trim()
+        val cleanField = field.trim()
+        if (cleanHost.isEmpty() || cleanMethod.isEmpty() || cleanField.isEmpty()) return
+        val current = loadPersistedStrippedFieldsByHost().mapValues { (_, methods) ->
+            methods.mapValues { (_, fields) -> fields.toMutableSet() }.toMutableMap()
+        }.toMutableMap()
+        val methodsMap = current.getOrPut(cleanHost) { linkedMapOf() }
+        val fieldsSet = methodsMap.getOrPut(cleanMethod) { linkedSetOf() }
+        if (!fieldsSet.add(cleanField)) return
+        // Bound persisted cache size to keep preferences compact (< 2 KB).
+        while (current.size > MAX_PERSISTED_CAPABILITY_HOSTS) {
+            val oldestHost = current.keys.firstOrNull { it != cleanHost } ?: break
+            current.remove(oldestHost)
+        }
+        while (methodsMap.size > MAX_PERSISTED_CAPABILITY_METHODS_PER_HOST) {
+            val oldestMethod = methodsMap.keys.firstOrNull { it != cleanMethod } ?: break
+            methodsMap.remove(oldestMethod)
+        }
+        while (fieldsSet.size > MAX_PERSISTED_CAPABILITY_FIELDS_PER_METHOD) {
+            val oldestField = fieldsSet.firstOrNull { it != cleanField } ?: break
+            fieldsSet.remove(oldestField)
+        }
+        val encoded = runCatching {
+            val serializable = current.mapValues { (_, methods) ->
+                methods.mapValues { (_, fields) -> fields.sorted() }
+            }
+            strippedFieldsJson.encodeToString(serializable)
+        }.getOrNull() ?: return
+        preferencesStore.putString(KEY_STRIPPED_FIELDS_BY_HOST, encoded)
+    }
+
     internal companion object {
+        private val strippedFieldsJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         private const val KEY_SELECTED_HOST_SCOPE = "antigravity.kmp.selectedHostScope.v1"
         private const val KEY_USER_DISPLAY_NAME = "antigravity.userDisplayName.v1"
+        internal const val KEY_STRIPPED_FIELDS_BY_HOST = "antigravity.kmp.strippedFieldsByHost.v1"
+        private const val MAX_PERSISTED_CAPABILITY_HOSTS = 16
+        private const val MAX_PERSISTED_CAPABILITY_METHODS_PER_HOST = 16
+        private const val MAX_PERSISTED_CAPABILITY_FIELDS_PER_METHOD = 16
         internal const val KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
         internal const val DIRECT_CLOUD_UNAVAILABLE_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 22_000L
