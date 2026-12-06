@@ -78,6 +78,7 @@ extension AntigravitySessionStore {
         let previousProjects = projects
         let previousSelectedProjectId = selectedProjectId
         let previousSelectedWorkspaceUri = selectedWorkspaceUri
+        let previousSelectedProjectIsFallback = selectedProjectIsFallback
         if let existingIdx = projects.firstIndex(where: { $0.id == slug }) {
             projects[existingIdx] = created
         } else {
@@ -85,6 +86,8 @@ extension AntigravitySessionStore {
         }
         selectedProjectId = created.id
         selectedWorkspaceUri = created.workspaceUri
+        selectedProjectIsFallback = false
+        persistSelectedProjectForCurrentScope(created.id)
         presentedSheet = nil
         selectedTab = .agents
         activeRoute = .tabRoot
@@ -111,6 +114,8 @@ extension AntigravitySessionStore {
                     if self.selectedProjectId == slug {
                         self.selectedProjectId = remoteCreated.id
                         self.selectedWorkspaceUri = remoteCreated.workspaceUri
+                        self.selectedProjectIsFallback = false
+                        self.persistSelectedProjectForCurrentScope(remoteCreated.id)
                     }
                     await storeRef.saveProjects(self.projects)
                 }
@@ -119,6 +124,10 @@ extension AntigravitySessionStore {
                 self.projects = previousProjects
                 self.selectedProjectId = previousSelectedProjectId
                 self.selectedWorkspaceUri = previousSelectedWorkspaceUri
+                self.selectedProjectIsFallback = previousSelectedProjectIsFallback
+                if !previousSelectedProjectIsFallback && !previousSelectedProjectId.isEmpty {
+                    self.persistSelectedProjectForCurrentScope(previousSelectedProjectId)
+                }
                 await storeRef.saveProjects(previousProjects)
                 await self.handleLiveCapabilityWriteError(
                     error,
@@ -495,8 +504,8 @@ extension AntigravitySessionStore {
             locallyCreatedEmptyCascadeIds.insert(optimisticId)
         }
         activeCascadeId = optimisticId
-        selectedProjectId = summaries.first(where: { $0.cascadeId == optimisticId })?.projectSlug ?? effectiveSlug
-        selectedWorkspaceUri = workspaceUri
+        let resolvedProjectSlug = summaries.first(where: { $0.cascadeId == optimisticId })?.projectSlug ?? effectiveSlug
+        selectHomeProject(resolvedProjectSlug, workspaceUri: workspaceUri)
         activeRoute = .cascadeChat(optimisticId)
 
         // When launched with an initial prompt or attachment (e.g. Home composer send), dispatch
@@ -995,6 +1004,7 @@ extension AntigravitySessionStore {
                         ? nil
                         : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
                             ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
+                    copy.localProjectId = copy.isCloud ? nil : (remote.localProjectId ?? existing.localProjectId)
                     copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                     if copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = existing.originInstanceUuid

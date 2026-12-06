@@ -660,16 +660,15 @@ fun AntigravityAppRoot(
     fun openNewConversation(projectId: String = "") {
         coordinator.discardPendingDraftConversation()
         coordinator.discardUnsentEmptyLocalDrafts()
-        val matchedProject = if (projectId.isNotBlank()) {
-            coordinator.workspaceStore.selectProject(projectId)
-            coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
-        } else {
-            null
-        }
-        if (coordinator.isVerificationMode) {
+        if (projectId.isBlank() || coordinator.isVerificationMode) {
+            if (projectId.isNotBlank()) {
+                coordinator.selectProjectForCurrentScope(projectId)
+            }
             navigateTo(AppRoute.NewConversationHome)
             return
         }
+        coordinator.selectProjectForCurrentScope(projectId)
+        val matchedProject = coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
         val matchedIsCloud = matchedProject?.runtime == ProjectRuntimeTarget.CLOUD
         val draftId = coordinator.createLocalDraftConversation(
             workspaceUri = matchedProject?.workspaceUri.orEmpty(),
@@ -1525,12 +1524,11 @@ fun AntigravityAppRoot(
                             },
                             onSelectProject = { projectId ->
                                 closeDrawer(immediate = true)
-                                coordinator.workspaceStore.selectProject(projectId)
+                                coordinator.selectProjectForCurrentScope(projectId)
                                 navigateTo(AppRoute.NewConversationHome)
                             },
                             onOpenProjectCustomizations = { projectId, projectName ->
                                 closeDrawer(immediate = true)
-                                coordinator.workspaceStore.selectProject(projectId)
                                 val matchedProject = (workspaceState.projects + syncState.projects)
                                     .firstOrNull { it.id == projectId || it.name == projectName }
                                 val isCloud = matchedProject?.runtime == ProjectRuntimeTarget.CLOUD ||

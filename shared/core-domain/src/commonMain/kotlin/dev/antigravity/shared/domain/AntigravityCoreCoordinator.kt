@@ -296,6 +296,7 @@ public class AntigravityCoreCoordinator(
         isVerificationMode = false
         conversationSyncStore.clear()
         chatStore.clear()
+        workspaceStore.exitFixtureMode()
         settingsStore.resetLiveCustomizationsCatalog()
         connectionStore.clearDemoState()
     }
@@ -774,15 +775,28 @@ public class AntigravityCoreCoordinator(
             originInstanceUuid = originInstanceUuid,
             originHostName = originHostName,
         )
-        val scopedBlankFallback = if (trimmedSlug.isBlank() && directMatched == null) {
+        val selectedProjectIdInStore = workspaceStore.state.value.selectedProjectId.trim()
+        val isBlankExplicitNoProject = trimmedSlug.isBlank() &&
+            directMatched == null &&
+            AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectIdInStore)
+        val scopedBlankFallback = if (trimmedSlug.isBlank() && directMatched == null && !isBlankExplicitNoProject) {
             val scopedNamed = allProjects.filter { proj ->
                 !proj.isNoProject &&
                     (isCloud == null || (proj.runtime == ProjectRuntimeTarget.CLOUD) == isCloud) &&
                     projectMatchesHostScope(proj, hostScope)
             }
-            scopedNamed.firstOrNull {
-                it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
-            } ?: scopedNamed.firstOrNull()
+            val matchedSelected = selectedProjectIdInStore.takeIf { it.isNotEmpty() }?.let { selId ->
+                scopedNamed.firstOrNull { it.id == selId }
+                    ?: scopedNamed.firstOrNull {
+                        val strippedSel = AntigravityCloudDetector.stripProjectScopePrefix(selId)
+                        it.name.equals(strippedSel, ignoreCase = true)
+                    }
+            }
+            matchedSelected
+                ?: scopedNamed.firstOrNull {
+                    it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+                }
+                ?: scopedNamed.firstOrNull()
         } else {
             null
         }
@@ -3580,23 +3594,39 @@ public class AntigravityCoreCoordinator(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
-        return sendMessage(
-            cascadeId = targetCid,
-            message = queued.text,
-            workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
-            attachments = queued.attachments,
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            agentPersona = agentPersona,
-            isCloud = resolvedCloud,
-            cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
-            permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
-            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
-            isOptimisticDraft = false,
-            deliveryStrategy = strategy,
-            preserveDraftInput = true,
-        )
+        return try {
+            sendMessage(
+                cascadeId = targetCid,
+                message = queued.text,
+                workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
+                attachments = queued.attachments,
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                agentPersona = agentPersona,
+                isCloud = resolvedCloud,
+                cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
+                permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
+                instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+                isOptimisticDraft = false,
+                deliveryStrategy = strategy,
+                preserveDraftInput = true,
+            )
+        } catch (c: CancellationException) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw c
+        } catch (e: Throwable) {
+            orchestrationStore.enqueueFollowUp(
+                cascadeId = targetCid,
+                text = queued.text,
+                attachments = queued.attachments,
+            )
+            throw e
+        }
     }
 
     /**
@@ -4401,11 +4431,35 @@ public class AntigravityCoreCoordinator(
         awaitBackgroundSyncJobsForTesting()
     }
 
-    private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
+    /**
+     * Records an explicit user project selection for the active host scope and persists it across
+     * cold launches, offline restores, and Cloud Relay reconnects.
+     */
+    public fun selectProjectForCurrentScope(projectId: String) {
+        val trimmed = projectId.trim()
+        val normalized = if (AntigravityCloudDetector.isExplicitNoProjectSelection(trimmed)) {
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        } else {
+            trimmed
+        }
+        workspaceStore.selectProject(
+            projectId = normalized,
+            hostScope = connectionStore.state.value.selectedHostScope,
+            persist = true,
+            isFallback = false,
+        )
+    }
+
+    public fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
         val currentId = workspaceStore.state.value.selectedProjectId
         if (AntigravityCloudDetector.isExplicitNoProjectSelection(currentId)) {
             if (currentId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
-                workspaceStore.selectProject(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
             }
             return
         }
@@ -4420,11 +4474,82 @@ public class AntigravityCoreCoordinator(
                 activeHost = connState.activeHost,
             )
         }
-        if (scopedNonEmpty.any { it.id == currentId }) {
+
+        fun findMatchingProject(rawId: String): ProjectWorkspace? {
+            val trimmed = rawId.trim()
+            if (trimmed.isEmpty() || AntigravityCloudDetector.isNoProjectSlug(trimmed)) return null
+            scopedNonEmpty.firstOrNull { it.id == trimmed }?.let { return it }
+            val wantCloud = trimmed.lowercase().startsWith("cloud:")
+            val stripped = AntigravityCloudDetector.stripProjectScopePrefix(trimmed)
+            if (stripped.isEmpty()) return null
+            val runtimeMatches = scopedNonEmpty.filter {
+                (it.runtime == ProjectRuntimeTarget.CLOUD) == wantCloud &&
+                    it.name.equals(stripped, ignoreCase = true)
+            }
+            if (runtimeMatches.size == 1) return runtimeMatches[0]
+            if (!trimmed.lowercase().startsWith("host:") && !wantCloud) {
+                val nameMatches = scopedNonEmpty.filter { it.name.equals(stripped, ignoreCase = true) }
+                if (nameMatches.size == 1) return nameMatches[0]
+            }
+            return null
+        }
+
+        val currentMatched = findMatchingProject(currentId)
+        val isFallback = workspaceStore.isUsingFallbackProjectSelection()
+        if (!isFallback && currentMatched != null) {
+            if (currentMatched.id != currentId) {
+                workspaceStore.selectProject(
+                    projectId = currentMatched.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+            }
             return
         }
+
+        val persistedId = workspaceStore.persistedProjectIdForScope(targetScope)
+        if (!persistedId.isNullOrBlank()) {
+            if (AntigravityCloudDetector.isExplicitNoProjectSelection(persistedId)) {
+                workspaceStore.selectProject(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+                return
+            }
+            val persistedMatch = findMatchingProject(persistedId)
+            if (persistedMatch != null) {
+                workspaceStore.selectProject(
+                    projectId = persistedMatch.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = false,
+                )
+                return
+            }
+        }
+
+        if (currentMatched != null) {
+            if (currentMatched.id != currentId) {
+                workspaceStore.selectProject(
+                    projectId = currentMatched.id,
+                    hostScope = targetScope,
+                    persist = false,
+                    isFallback = isFallback,
+                )
+            }
+            return
+        }
+
         val preferred = scopedNonEmpty.firstOrNull()
-        workspaceStore.selectProject(preferred?.id.orEmpty())
+        workspaceStore.selectProject(
+            projectId = preferred?.id.orEmpty(),
+            hostScope = targetScope,
+            persist = false,
+            isFallback = true,
+        )
     }
 
     public fun markAllConversationsRead() {
@@ -5658,6 +5783,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear(clearPersistedDrafts = true)
+        workspaceStore.clearPersistedSelectedProjects()
         dismissCapabilityError()
         settingsStore.resetModelCatalogForSignOut()
         settingsStore.resetCustomizations()
