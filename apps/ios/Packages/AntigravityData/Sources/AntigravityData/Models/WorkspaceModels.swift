@@ -398,6 +398,258 @@ public enum NewProjectTargetResolver {
     }
 }
 
+/// Remote directory entry returned by `LanguageServerService/ReadDir`.
+public struct RemoteDirectoryEntry: Codable, Sendable, Equatable, Identifiable {
+    public var uri: String
+    public var path: String
+    public var name: String
+    public var isDirectory: Bool
+
+    public var id: String { path }
+    public var isHidden: Bool { name.hasPrefix(".") }
+
+    public init(
+        uri: String,
+        path: String,
+        name: String,
+        isDirectory: Bool = true
+    ) {
+        self.uri = uri
+        self.path = path
+        self.name = name
+        self.isDirectory = isDirectory
+    }
+}
+
+/// Remote filesystem stat result returned by `LanguageServerService/StatUri`.
+public struct RemotePathStat: Codable, Sendable, Equatable {
+    public var exists: Bool
+    public var isDirectory: Bool
+    public var normalizedUri: String
+    public var path: String
+
+    public init(
+        exists: Bool,
+        isDirectory: Bool,
+        normalizedUri: String,
+        path: String
+    ) {
+        self.exists = exists
+        self.isDirectory = isDirectory
+        self.normalizedUri = normalizedUri
+        self.path = path
+    }
+}
+
+/// Breadcrumb segment for remote directory navigation.
+public struct RemotePathBreadcrumb: Sendable, Equatable, Identifiable {
+    public var label: String
+    public var path: String
+
+    public var id: String { path }
+
+    public init(label: String, path: String) {
+        self.label = label
+        self.path = path
+    }
+}
+
+/// Pure Swift 6 path & `file://` URI normalizer for remote desktop folder browsing.
+/// Keeps exact parity with KMP `RemoteFolderPathUtils` and Antigravity Browser's `InteractiveFolderPicker`.
+public enum RemoteFolderPathUtils {
+    private static let allowedPathChars: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "/-_.~:")
+        return set
+    }()
+
+    public static func pathToFileUri(_ rawPathOrUri: String) -> String {
+        let trimmed = rawPathOrUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "file:///" }
+        if trimmed.lowercased().hasPrefix("file://") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("\\\\") {
+            let withoutPrefix = String(trimmed.dropFirst(2))
+            let parts = withoutPrefix.split(separator: "\\", maxSplits: 1, omittingEmptySubsequences: false)
+            let host = parts.first.map(String.init) ?? ""
+            let tail = parts.count > 1 ? "/" + parts[1].replacingOccurrences(of: "\\", with: "/") : "/"
+            let encoded = tail.addingPercentEncoding(withAllowedCharacters: allowedPathChars) ?? tail
+            return "file://\(host)\(encoded)"
+        }
+        if isWindowsDrivePath(trimmed) {
+            let slashes = trimmed.replacingOccurrences(of: "\\", with: "/")
+            let encoded = slashes.addingPercentEncoding(withAllowedCharacters: allowedPathChars) ?? slashes
+            return "file:///\(encoded)"
+        }
+        let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+        let withLeading = normalized.hasPrefix("/") ? normalized : "/\(normalized)"
+        let collapsed = collapseMultipleSlashes(withLeading)
+        let encoded = collapsed.addingPercentEncoding(withAllowedCharacters: allowedPathChars) ?? collapsed
+        return "file://\(encoded)"
+    }
+
+    public static func fileUriToPath(_ rawUriOrPath: String) -> String {
+        let trimmed = rawUriOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "/" }
+        guard trimmed.lowercased().hasPrefix("file://") else {
+            return normalizeDisplayPath(trimmed)
+        }
+        let withoutScheme = String(trimmed.dropFirst(7))
+        let authority: String
+        let rawPath: String
+        if let firstSlash = withoutScheme.firstIndex(of: "/") {
+            authority = String(withoutScheme[..<firstSlash])
+            rawPath = String(withoutScheme[firstSlash...])
+        } else {
+            authority = withoutScheme
+            rawPath = "/"
+        }
+        let decodedPath = (rawPath.removingPercentEncoding ?? rawPath)
+        let effectivePath = decodedPath.isEmpty ? "/" : decodedPath
+        if !authority.isEmpty && authority.caseInsensitiveCompare("localhost") != .orderedSame {
+            return "\\\\\(authority)\(effectivePath.replacingOccurrences(of: "/", with: "\\"))"
+        }
+        if effectivePath.count >= 3,
+           effectivePath.first == "/",
+           let second = effectivePath.dropFirst().first,
+           second.isASCII && second.isLetter,
+           effectivePath.dropFirst(2).first == ":" {
+            let drive = String(second).uppercased()
+            let rest = String(effectivePath.dropFirst(3)).replacingOccurrences(of: "/", with: "\\")
+            return rest.isEmpty ? "\(drive):\\" : "\(drive):\(rest)"
+        }
+        return normalizeDisplayPath(effectivePath)
+    }
+
+    public static func normalizeDisplayPath(_ rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "/" }
+        if trimmed.hasPrefix("\\\\") {
+            let clean = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+            return clean.isEmpty ? trimmed : "\\\\\(clean)"
+        }
+        if isWindowsDrivePath(trimmed) {
+            let win = trimmed.replacingOccurrences(of: "/", with: "\\")
+            let drive = String(win.prefix(1)).uppercased()
+            let rest = String(win.dropFirst(2))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+            return rest.isEmpty ? "\(drive):\\" : "\(drive):\\\(rest)"
+        }
+        let collapsed = collapseMultipleSlashes(trimmed.replacingOccurrences(of: "\\", with: "/"))
+        if collapsed == "/" { return "/" }
+        var stripped = collapsed
+        while stripped.count > 1 && stripped.hasSuffix("/") {
+            stripped.removeLast()
+        }
+        if stripped.isEmpty { return "/" }
+        return (stripped.hasPrefix("/") || stripped.hasPrefix("~")) ? stripped : "/\(stripped)"
+    }
+
+    public static func parentPath(of rawPath: String) -> String? {
+        let path = normalizeDisplayPath(rawPath)
+        if path == "/" { return nil }
+        if isWindowsDrivePath(path) {
+            let rootPrefix = "\(String(path.prefix(1)).uppercased()):\\"
+            if path.caseInsensitiveCompare(rootPrefix) == .orderedSame { return nil }
+            guard let idx = path.lastIndex(of: "\\") else { return rootPrefix }
+            let dist = path.distance(from: path.startIndex, to: idx)
+            if dist <= 2 { return rootPrefix }
+            return String(path[..<idx])
+        }
+        if path.hasPrefix("\\\\") {
+            guard let idx = path.lastIndex(of: "\\") else { return nil }
+            let dist = path.distance(from: path.startIndex, to: idx)
+            return dist <= 2 ? nil : String(path[..<idx])
+        }
+        guard let idx = path.lastIndex(of: "/") else { return nil }
+        if idx == path.startIndex { return "/" }
+        return String(path[..<idx])
+    }
+
+    public static func basename(of rawPathOrUri: String) -> String {
+        let path = fileUriToPath(rawPathOrUri)
+        if path == "/" { return "/" }
+        if isWindowsDrivePath(path) && path.count <= 3 { return path }
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        if let idx = trimmed.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            return String(trimmed[trimmed.index(after: idx)...])
+        }
+        return trimmed
+    }
+
+    public static func validateFolderName(_ rawName: String) -> String? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Folder name cannot be empty." }
+        if trimmed == "." || trimmed == ".." { return "Folder name cannot be '.' or '..'." }
+        if trimmed.count > 255 { return "Folder name is too long." }
+        if trimmed.unicodeScalars.contains(where: { scalar in
+            scalar == "/" || scalar == "\\" || scalar.value < 32 || scalar.value == 127
+        }) {
+            return "Folder name contains invalid characters."
+        }
+        return nil
+    }
+
+    public static func joinChildPath(parent parentRawPath: String, childName: String) -> String {
+        let parent = normalizeDisplayPath(parentRawPath)
+        let cleanChild = childName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanChild.isEmpty { return parent }
+        if isWindowsDrivePath(parent) || parent.hasPrefix("\\\\") {
+            return parent.hasSuffix("\\") ? "\(parent)\(cleanChild)" : "\(parent)\\\(cleanChild)"
+        }
+        return parent == "/" ? "/\(cleanChild)" : "\(parent)/\(cleanChild)"
+    }
+
+    public static func breadcrumbs(for rawPath: String) -> [RemotePathBreadcrumb] {
+        let path = normalizeDisplayPath(rawPath)
+        if isWindowsDrivePath(path) {
+            let root = "\(String(path.prefix(1)).uppercased()):\\"
+            let rest = path.count > 3 ? String(path.dropFirst(3)) : ""
+            let parts = rest.split(separator: "\\").map(String.init).filter { !$0.isEmpty }
+            var result = [RemotePathBreadcrumb(label: root, path: root)]
+            var acc = root
+            for part in parts {
+                acc = acc.hasSuffix("\\") ? "\(acc)\(part)" : "\(acc)\\\(part)"
+                result.append(RemotePathBreadcrumb(label: part, path: acc))
+            }
+            return result
+        }
+        var result = [RemotePathBreadcrumb(label: "/", path: "/")]
+        if path == "/" { return result }
+        let parts = path.dropFirst().split(separator: "/").map(String.init).filter { !$0.isEmpty }
+        var acc = ""
+        for part in parts {
+            acc += "/\(part)"
+            result.append(RemotePathBreadcrumb(label: part, path: acc))
+        }
+        return result
+    }
+
+    private static func isWindowsDrivePath(_ s: String) -> Bool {
+        guard s.count >= 2 else { return false }
+        let first = s[s.startIndex]
+        let second = s[s.index(after: s.startIndex)]
+        return first.isASCII && first.isLetter && second == ":"
+    }
+
+    private static func collapseMultipleSlashes(_ input: String) -> String {
+        var result = ""
+        result.reserveCapacity(input.count)
+        var prevSlash = false
+        for ch in input {
+            if ch == "/" {
+                if !prevSlash { result.append(ch) }
+                prevSlash = true
+            } else {
+                result.append(ch)
+                prevSlash = false
+            }
+        }
+        return result
+    }
+}
+
 /// Pure Swift 6 detector & URI normalizer for Antigravity Cloud VM (`Jetski Remote Agents`),
 /// GitHub Cloud Projects (`cloud://`, `vscode-vfs://`), and Remote-SSH / Tunnel / Devbox workspaces (`vscode-remote://`).
 public enum AntigravityCloudDetector {
