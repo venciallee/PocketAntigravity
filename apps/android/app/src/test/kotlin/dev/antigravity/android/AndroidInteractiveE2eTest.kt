@@ -6033,6 +6033,7 @@ class AndroidInteractiveE2eTest {
         val cid = "live-update-resume-1"
         val stepGate = java.util.concurrent.CountDownLatch(1)
         val fetchStarted = java.util.concurrent.CountDownLatch(1)
+        val seenRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
         val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val port = server.localPort
@@ -6084,6 +6085,7 @@ class AndroidInteractiveE2eTest {
                                     rem -= r
                                 }
                             }
+                            seenRequests.add("$path|$contentType")
                             var statusLine = "HTTP/1.1 200 OK"
                             val responseJson = when {
                                 path.endsWith("/GetWorkspaceInfos") ->
@@ -6128,12 +6130,13 @@ class AndroidInteractiveE2eTest {
         try {
             coordinator.isVerificationMode = false
             kotlinx.coroutines.runBlocking {
-                coordinator.connectDirectLan(
+                val handshake = coordinator.connectDirectLan(
                     endpointUrlString = "http://127.0.0.1:$port",
                     csrfToken = "csrf-tok",
                     hostName = "Dev Mac",
                     startSummaryStream = false,
                 )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
             }
             coordinator.chatStore.seedCachedSteps(
                 cid,
@@ -6170,8 +6173,21 @@ class AndroidInteractiveE2eTest {
                 deepLinkNonceState.intValue += 1
             }
 
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                fetchStarted.count == 0L
+            try {
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    fetchStarted.count == 0L
+                }
+            } catch (err: Throwable) {
+                throw AssertionError(
+                    "Deep link did not reach JSON GetCascadeTrajectorySteps: fetchCount=${fetchStarted.count}, " +
+                        "connected=${coordinator.connectionState.value.isConnected}, " +
+                        "activeCid=${coordinator.chatState.value.activeCascadeId}, " +
+                        "isSyncing=${coordinator.chatState.value.isSyncingLatestSteps}, " +
+                        "isLoading=${coordinator.chatState.value.isLoadingSteps}, " +
+                        "err=${coordinator.chatState.value.stepLoadErrorText}, " +
+                        "seen=$seenRequests",
+                    err,
+                )
             }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("chat-syncing-latest-pill").fetchSemanticsNodes().isNotEmpty()

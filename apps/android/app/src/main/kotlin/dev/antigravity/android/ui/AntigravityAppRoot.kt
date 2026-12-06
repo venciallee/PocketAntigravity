@@ -431,6 +431,9 @@ fun AntigravityAppRoot(
         }
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
+        if (!isManualRetry && !recoveredHostOnline && cid in coordinator.chatState.value.inFlightForegroundSyncCascadeIds) {
+            return@LaunchedEffect
+        }
         if (!isManualRetry && !recoveredHostOnline && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
             return@LaunchedEffect
         }
