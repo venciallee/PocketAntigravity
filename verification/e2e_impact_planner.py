@@ -35,8 +35,8 @@ ALL_XCUITESTS: list[str] = [
     "testAppearanceModeSwitchingLightAndDarkInSettingsAndChat",
     "testDisplayOptionsPopoverDismissAndStoreSync",
     "testComposerSlashAndMentionEndToEndOnHomeAndChat",
-    "testLiveAddContextWebParityEndToEnd",
     "testSingleTapBlankAreaDismissesKeyboardOnHomeAndChat",
+    "testLiveAddContextWebParityEndToEnd",
 ]
 
 ALL_UE_STATES: list[str] = [
