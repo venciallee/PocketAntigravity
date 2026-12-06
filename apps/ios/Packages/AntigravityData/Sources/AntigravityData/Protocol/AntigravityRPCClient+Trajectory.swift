@@ -4779,6 +4779,25 @@ extension AntigravityRPCClient {
             && ca.deletions == 0
     }
 
+    private static func needsInteractionWireRepair(_ step: CascadeStep) -> Bool {
+        guard step.isWaitingForUser else { return false }
+        guard let req = step.requestedInteraction else { return true }
+        if req.isUnrecognizedWireMember { return true }
+        if req.kind == .runCommand {
+            let cmd = [
+                req.runCommand?.proposedCommandLine,
+                step.runCommand?.proposedCommandLine,
+                step.runCommand?.commandLine
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? ""
+            if cmd.isEmpty || cmd == "/workspace" { return true }
+        }
+        if req.kind == .permission {
+            let target = req.permission?.target.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if target.isEmpty || target == "*" { return true }
+        }
+        return false
+    }
+
     private static func hasStepsNeedingWireRepair(
         _ steps: [CascadeStep],
         allowNonCriticalRepair: Bool
@@ -4786,8 +4805,7 @@ extension AntigravityRPCClient {
         let totalStepCount = steps.count
         for idx in steps.indices {
             let step = steps[idx]
-            let needsInteractionRepair = step.isWaitingForUser
-                && step.requestedInteraction?.isUnrecognizedWireMember == true
+            let needsInteractionRepair = needsInteractionWireRepair(step)
             let needsErrorRepair = step.type == .errorMessage
                 && (step.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let tailSpan = totalStepCount - idx
@@ -4868,6 +4886,16 @@ extension AntigravityRPCClient {
             }
             updated.requestedInteraction = mergedInteraction
         }
+        if (updated.sourceTrajectoryId?.isEmpty ?? true), let srcTid = matched.sourceTrajectoryId, !srcTid.isEmpty {
+            updated.sourceTrajectoryId = srcTid
+        }
+        if updated.sourceStepIndex == nil, let srcIdx = matched.sourceStepIndex {
+            updated.sourceStepIndex = srcIdx
+        }
+        if (updated.runCommand == nil || updated.runCommand?.commandLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true),
+           let matchedRc = matched.runCommand {
+            updated.runCommand = matchedRc
+        }
         return updated
     }
 
@@ -4905,8 +4933,7 @@ extension AntigravityRPCClient {
         let totalStepCount = steps.count
         let targets = steps.indices.filter { idx in
             let step = steps[idx]
-            let needsInteractionRepair = step.isWaitingForUser
-                && step.requestedInteraction?.isUnrecognizedWireMember == true
+            let needsInteractionRepair = Self.needsInteractionWireRepair(step)
             let needsErrorRepair = step.type == .errorMessage
                 && (step.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let tailSpan = totalStepCount - idx
@@ -4934,8 +4961,7 @@ extension AntigravityRPCClient {
         for idx in targets {
             let current = repaired[idx]
             let stepIndex = current.stepIndex
-            let needsInteractionRepair = current.isWaitingForUser
-                && current.requestedInteraction?.isUnrecognizedWireMember == true
+            let needsInteractionRepair = Self.needsInteractionWireRepair(current)
             let cacheKey = "\(hostKey)|\(cascadeId)|\(stepIndex)"
             let wireTypeKey = current.rawTypeName.map { "\(hostKey)|\($0)" }
 
@@ -5304,20 +5330,29 @@ extension AntigravityRPCClient {
             }
         }
 
-        let effectiveLocalProjectId: String?
-        if !isCloudRequest,
-           !workspaceUri.isEmpty,
-           !AntigravityCloudDetector.isGenericContainerURI(workspaceUri),
-           !AntigravityCloudDetector.isPlaygroundScratchURI(workspaceUri) {
-            if let explicitLocal = Self.nonEmptyString(localProjectId),
-               explicitLocal.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame {
-                effectiveLocalProjectId = explicitLocal
-            } else {
-                effectiveLocalProjectId = await resolveLocalProjectIdForWorkspace(
-                    workspaceUri,
-                    instanceUuidOverride: instanceUuidOverride
-                )
+        let explicitLocal: String? = {
+            guard !isCloudRequest,
+                  let candidate = Self.nonEmptyString(localProjectId),
+                  candidate.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame,
+                  !AntigravityCloudDetector.isNoProjectSlug(candidate) else {
+                return nil
             }
+            return candidate
+        }()
+        let isScratchOrContainerWorkspace = !workspaceUri.isEmpty && (
+            AntigravityCloudDetector.isGenericContainerURI(workspaceUri)
+                || AntigravityCloudDetector.isPlaygroundScratchURI(workspaceUri)
+        )
+        let effectiveLocalProjectId: String?
+        if isCloudRequest || isScratchOrContainerWorkspace {
+            effectiveLocalProjectId = nil
+        } else if let explicitLocal {
+            effectiveLocalProjectId = explicitLocal
+        } else if !workspaceUri.isEmpty {
+            effectiveLocalProjectId = await resolveLocalProjectIdForWorkspace(
+                workspaceUri,
+                instanceUuidOverride: instanceUuidOverride
+            )
         } else {
             effectiveLocalProjectId = nil
         }
@@ -6147,27 +6182,34 @@ extension AntigravityRPCClient {
         let effectiveInstanceUuid = (channel == .cloudRelay)
             ? (pinnedInstance(for: payload.cascadeId) ?? instanceUuidOverride)
             : instanceUuidOverride
+        let effectiveTrajectoryId = payload.effectiveTrajectoryId
         var interactionObj: [String: JSONValue] = [
-            "trajectoryId": .string(payload.cascadeId),
+            "trajectoryId": .string(effectiveTrajectoryId),
             "stepIndex": .int(payload.stepIndex)
         ]
 
         if let rc = payload.runCommand {
-            interactionObj["runCommand"] = .object([
+            var rcObj: [String: JSONValue] = [
                 "confirm": .bool(rc.confirm),
                 "proposedCommandLine": .string(rc.proposedCommandLine),
-                "submittedCommandLine": .string(rc.submittedCommandLine),
-                "faceIdVerified": .bool(rc.faceIdVerified)
-            ])
+                "submittedCommandLine": .string(rc.submittedCommandLine)
+            ]
+            if channel != .cloudRelay && rc.faceIdVerified {
+                rcObj["faceIdVerified"] = .bool(true)
+            }
+            interactionObj["runCommand"] = .object(rcObj)
         } else if let perm = payload.permission {
-            interactionObj["permission"] = .object([
+            var permObj: [String: JSONValue] = [
                 "allow": .bool(perm.allow),
-                "scope": .string(perm.scope),
-                "turnGrants": .object([
+                "scope": .string(perm.scope)
+            ]
+            if !perm.grantPatterns.isEmpty && perm.scope != "PERMISSION_SCOPE_ONCE" {
+                permObj["persistGrants"] = .object([
                     "allow": .array(perm.grantPatterns.map(JSONValue.string)),
                     "deny": .array([])
                 ])
-            ])
+            }
+            interactionObj["permission"] = .object(permObj)
         } else if let fp = payload.filePermission {
             var fpObj: [String: JSONValue] = [
                 "allow": .bool(fp.allow),
@@ -6178,62 +6220,80 @@ extension AntigravityRPCClient {
             }
             interactionObj["filePermission"] = .object(fpObj)
         } else if let qa = payload.askQuestion {
-            var qaObj: [String: JSONValue] = [
-                "selectedOptions": .array(qa.selectedOptions.map(JSONValue.string))
+            let entryObj: [String: JSONValue] = [
+                "selectedOptionIds": .array(qa.selectedOptions.map(JSONValue.string)),
+                "writeInResponse": .string(qa.customResponse ?? ""),
+                "skipped": .bool(false)
             ]
-            if let custom = qa.customResponse {
-                qaObj["customResponse"] = .string(custom)
-            }
-            interactionObj["askQuestion"] = .object(qaObj)
+            interactionObj["askQuestion"] = .object([
+                "responses": .array([.object(entryObj)]),
+                "cancelled": .bool(false)
+            ])
         } else if let confirm = payload.genericConfirm {
             let memberKey = payload.rawMemberKey ?? payload.kind.rawValue
             if payload.kind == .deploy {
                 interactionObj[memberKey] = .object(["cancel": .bool(!confirm)])
             } else {
                 var genericObj: [String: JSONValue] = ["confirm": .bool(confirm)]
-                if let scope = payload.approvalScope {
+                let kindsWithoutScope: Set<RequestedInteraction.MemberKind> = [
+                    .approvalInteraction, .mcp, .sendCommandInput, .readUrlContent,
+                    .openBrowserUrl, .browserAction, .runExtensionCode
+                ]
+                if !kindsWithoutScope.contains(payload.kind), let scope = payload.approvalScope {
                     genericObj["scope"] = .string(scope)
                 }
                 interactionObj[memberKey] = .object(genericObj)
             }
         }
 
+        let requestBody: [String: JSONValue] = [
+            "cascadeId": .string(payload.cascadeId),
+            "interaction": .object(interactionObj)
+        ]
+
         do {
             _ = try await callUnaryJSON(
                 method: "HandleCascadeUserInteraction",
-                body: ["interaction": .object(interactionObj)],
+                body: requestBody,
                 instanceUuidOverride: effectiveInstanceUuid
             )
         } catch let AntigravityRPCError.httpError(statusCode, errorBody)
             where statusCode == 400
                 || errorBody.lowercased().contains("unknown field")
                 || errorBody.lowercased().contains("invalid_argument") {
-            // Retry with strict upstream-minimal proto3 fields (e.g., Desktop servers whose protojson rejects optional `scope` or expects `allow`)
+            // Retry with strict upstream-minimal proto3 fields matching `cortex.proto`
             var fallbackObj: [String: JSONValue] = [
-                "trajectoryId": .string(payload.cascadeId),
+                "trajectoryId": .string(effectiveTrajectoryId),
                 "stepIndex": .int(payload.stepIndex)
             ]
-            if let perm = payload.permission {
-                var minPerm: [String: JSONValue] = ["allow": .bool(perm.allow)]
-                if !perm.grantPatterns.isEmpty {
-                    minPerm["turnGrants"] = .object([
-                        "allow": .array(perm.grantPatterns.map(JSONValue.string)),
-                        "deny": .array([])
-                    ])
-                }
-                fallbackObj["permission"] = .object(minPerm)
+            if let rc = payload.runCommand {
+                fallbackObj["runCommand"] = .object([
+                    "confirm": .bool(rc.confirm),
+                    "proposedCommandLine": .string(rc.proposedCommandLine),
+                    "submittedCommandLine": .string(rc.submittedCommandLine)
+                ])
+            } else if let perm = payload.permission {
+                fallbackObj["permission"] = .object([
+                    "allow": .bool(perm.allow),
+                    "scope": .string(perm.allow ? "PERMISSION_SCOPE_ONCE" : "PERMISSION_SCOPE_UNSPECIFIED")
+                ])
             } else if let fp = payload.filePermission {
-                let compatScope = (fp.scope == "PERMISSION_SCOPE_CONVERSATION" || fp.scope == "PERMISSION_SCOPE_ALWAYS")
-                    ? "PERMISSION_SCOPE_TURN"
-                    : "PERMISSION_SCOPE_ONCE"
                 var minFp: [String: JSONValue] = [
                     "allow": .bool(fp.allow),
-                    "scope": .string(compatScope)
+                    "scope": .string(fp.allow ? "PERMISSION_SCOPE_ONCE" : "PERMISSION_SCOPE_UNSPECIFIED")
                 ]
                 if let uri = fp.absolutePathUri, !uri.isEmpty {
                     minFp["absolutePathUri"] = .string(uri)
                 }
                 fallbackObj["filePermission"] = .object(minFp)
+            } else if let qa = payload.askQuestion {
+                var qaObj: [String: JSONValue] = [
+                    "selectedOptions": .array(qa.selectedOptions.map(JSONValue.string))
+                ]
+                if let custom = qa.customResponse {
+                    qaObj["customResponse"] = .string(custom)
+                }
+                fallbackObj["askQuestion"] = .object(qaObj)
             } else if let confirm = payload.genericConfirm {
                 let memberKey = payload.rawMemberKey ?? payload.kind.rawValue
                 let useAllowKey = errorBody.lowercased().contains("\"confirm\"")
@@ -6246,7 +6306,10 @@ extension AntigravityRPCClient {
 
             _ = try await callUnaryJSON(
                 method: "HandleCascadeUserInteraction",
-                body: ["interaction": .object(fallbackObj)],
+                body: [
+                    "cascadeId": .string(payload.cascadeId),
+                    "interaction": .object(fallbackObj)
+                ],
                 instanceUuidOverride: effectiveInstanceUuid
             )
         }

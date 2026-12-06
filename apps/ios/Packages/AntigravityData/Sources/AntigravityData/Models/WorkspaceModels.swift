@@ -1328,6 +1328,37 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
         return "https://antigravity.google.com"
     }
 
+    /// Returns `true` when `raw` is empty or looks like an opaque instance UUID (standard hyphenated
+    /// UUID or `<uuid>-v2`) that should not flash as a host display name before `ListInstances` resolves.
+    public static func isRawUuidPlaceholder(_ raw: String?) -> Bool {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty { return true }
+        if AntigravityCloudDetector.isStandardHyphenatedUuid(trimmed) { return true }
+        if trimmed.lowercased().hasSuffix("-v2") {
+            let stripped = String(trimmed.dropLast(3))
+            if AntigravityCloudDetector.isStandardHyphenatedUuid(stripped) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Maps empty, wildcard, or raw-UUID host identifiers to a clean human-friendly placeholder name
+    /// while `ListInstances` resolves the authoritative machine name (~1 RTT).
+    public static func friendlyPlaceholderHostName(
+        from raw: String?,
+        channel: RemoteConnectionChannel
+    ) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare("auto") == .orderedSame
+            || trimmed.caseInsensitiveCompare("unpaired") == .orderedSame
+            || isRawUuidPlaceholder(trimmed) {
+            return channel == .cloudRelay ? "Antigravity Desktop" : "Desktop"
+        }
+        return trimmed
+    }
+
     /// Parses an official Antigravity Remote Control QR URL (`https://antigravity.google.com/r/<id>?p=c%2F<conv>`),
     /// `/u/<authuser>/r/<id>`, Google `AccountChooser`/`ServiceLogin` wrappers, Google shortlinks (`g.co`, `c.gle`),
     /// scheme-less Antigravity links, custom `pocketagy://` / `antigravity://` / `agy://` URIs, JSON payloads, or bare device slugs.

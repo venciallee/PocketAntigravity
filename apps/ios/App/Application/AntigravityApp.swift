@@ -160,8 +160,12 @@ public struct AntigravityApp: App {
             }
             try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
+            activeStore.isAppInForeground = isForegroundAtLaunch
             LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
+            if activeStore.hasPairedBackend {
+                NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: activeStore.appearancePreferences)
+            }
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
         let env = ProcessInfo.processInfo.environment
@@ -210,7 +214,8 @@ public struct AntigravityApp: App {
                     .flatMap { URL(string: $0.relayOrigin)?.host } ?? "antigravity.google.com"
                 if let webKitCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(
                     forHost: targetHost,
-                    allowColdWebKitWakeup: true
+                    allowColdWebKitWakeup: true,
+                    allowEmptyCookieWarmup: true
                 ),
                    SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(webKitCookie),
                    webKitCookie != saved.sessionCookie {
@@ -236,9 +241,11 @@ public struct AntigravityApp: App {
             // Transitioning out of active foreground (Home swipe / app switch / screen lock):
             // request the Dynamic Island Live Activity while SpringBoard still allows foreground requests.
             if oldPhase == .active {
+                store.isAppInForeground = false
                 LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             }
         case .background:
+            store.isAppInForeground = false
             LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             LiveActivityCoordinator.shared.beginBackgroundLiveSyncIfNeeded(store: store) {
@@ -248,6 +255,7 @@ public struct AntigravityApp: App {
             // User entered/returned to the app: cancel any pending short-background suspension
             // so quick app switches (<12s) keep warm HTTP/2 connections & streams alive.
             ShortBackgroundGraceCoordinator.shared.cancel(store: store)
+            store.isAppInForeground = true
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
@@ -386,7 +394,10 @@ public struct AntigravityApp: App {
                     endpointURLString: targetURL
                 )
             } else if let target = RemoteHostInstance.parseRemoteControlTarget(rawURL) {
-                let displayHost = target.instanceId.isEmpty ? "Antigravity Desktop" : target.instanceId
+                let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                    from: target.instanceId,
+                    channel: .cloudRelay
+                )
                 activeStore.beginOptimisticConnectingSession(
                     hostName: displayHost,
                     channel: .cloudRelay,
@@ -542,8 +553,11 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }
-            .onChange(of: store.hasPairedBackend) { _, _ in
+            .onChange(of: store.hasPairedBackend) { _, isPaired in
                 guard !isVerifyMode else { return }
+                if isPaired {
+                    NotificationCoordinator.shared.requestAuthorizationIfNeeded(preferences: store.appearancePreferences)
+                }
                 LiveActivityCoordinator.shared.sync(with: store)
                 WatchConnectivityBridge.shared.sync(with: store)
             }

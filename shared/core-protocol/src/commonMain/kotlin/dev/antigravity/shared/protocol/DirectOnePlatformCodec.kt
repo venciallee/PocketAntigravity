@@ -201,6 +201,7 @@ public object DirectOnePlatformCodec {
     public fun permissionScopeEnumNumber(scope: String): Int {
         val upper = scope.uppercase()
         return when {
+            upper.contains("UNSPECIFIED") -> 0
             upper.contains("ONCE") -> 1
             upper.contains("CONVERSATION") || upper.contains("TURN") -> 2
             upper.contains("WORKSPACE") -> 3
@@ -1355,8 +1356,9 @@ public object DirectOnePlatformCodec {
         conversationId: String,
         payload: CascadeUserInteractionPayload,
     ): ByteArray {
+        val interactionTrajectoryId = payload.trajectoryId?.trim()?.takeIf { it.isNotEmpty() } ?: conversationId
         val interactionBytes = ProtoWriter().apply {
-            writeStringField(1, conversationId)
+            writeStringField(1, interactionTrajectoryId)
             writeInt32Field(2, payload.stepIndex, writeIfZero = true)
             val rc = payload.runCommand
             val perm = payload.permission

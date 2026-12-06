@@ -1,15 +1,20 @@
 package dev.antigravity.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
@@ -19,6 +24,7 @@ import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.ui.AndroidShowcaseScene
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.android.ui.liveprogress.AgentProgressForegroundService
+import dev.antigravity.android.ui.liveprogress.AndroidNotificationDispatcher
 import dev.antigravity.android.ui.liveprogress.defaultLiveProgressSpecSnapshot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.EsddVerifySceneCase
@@ -37,6 +43,12 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
 
     private val biometricController = BiometricApprovalController()
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Permission result is checked dynamically before posting alerts.
+    }
+    private var hasAutoRequestedNotificationPermission: Boolean = false
 
     private var activeCoordinator by mutableStateOf<AntigravityCoreCoordinator?>(null)
     private var activeVerifyScene by mutableStateOf<EsddVerifySceneCase?>(null)
@@ -87,6 +99,9 @@ class MainActivity : FragmentActivity() {
                         onSuccess()
                     }
                 },
+                onRequestNotificationPermission = { forceFromUserToggle ->
+                    requestNotificationPermissionIfNeeded(forceFromUserToggle = forceFromUserToggle)
+                },
             )
         }
         window?.decorView?.post {
@@ -96,6 +111,27 @@ class MainActivity : FragmentActivity() {
             }
         }
         AntigravityPerfTrace.end()
+    }
+
+    private fun requestNotificationPermissionIfNeeded(forceFromUserToggle: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (activeVerifyScene != null || activeShowcaseScene != null) return
+        val coordinator = activeCoordinator ?: AppGraph.coordinator(applicationContext)
+        if (coordinator.isVerificationMode) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (!forceFromUserToggle) {
+            if (hasAutoRequestedNotificationPermission) return
+            hasAutoRequestedNotificationPermission = true
+        }
+        runCatching {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,6 +147,7 @@ class MainActivity : FragmentActivity() {
         pendingBackgroundSuspendJob?.cancel()
         pendingBackgroundSuspendJob = null
         val coordinator = activeCoordinator ?: return
+        coordinator.setAppForeground(true)
         if (!coordinator.isVerificationMode) {
             // Once the user enters the app, clear any redundant background Live Update notification.
             AgentProgressForegroundService.stop(this)
@@ -143,6 +180,7 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         AppGraph.isAppInForeground = false
         val coordinator = activeCoordinator ?: return
+        coordinator.setAppForeground(false)
         if (!coordinator.isVerificationMode) {
             val keepingLiveSyncInService = publishBackgroundLiveUpdateIfNeeded()
             if (!keepingLiveSyncInService) {
@@ -255,6 +293,7 @@ class MainActivity : FragmentActivity() {
         // 4. Notification or Deep Link targeting a specific Cascade conversation or Pairing URI
         val extraCascadeId = incomingIntent?.getStringExtra(AndroidLiveUpdateBuilder.EXTRA_CASCADE_ID)
         if (!extraCascadeId.isNullOrBlank()) {
+            AndroidNotificationDispatcher.clearAlertNotification(this, extraCascadeId)
             val conn = coordinator.connectionState.value
             val shouldMarkRefreshing = !coordinator.isVerificationMode &&
                 (conn.hasPairedBackend || conn.isConnected) &&
@@ -277,6 +316,7 @@ class MainActivity : FragmentActivity() {
             if (host == "cascade" || host == "c") {
                 val cascadeId = dataUri.lastPathSegment.orEmpty()
                 if (cascadeId.isNotEmpty()) {
+                    AndroidNotificationDispatcher.clearAlertNotification(this, cascadeId)
                     val conn = coordinator.connectionState.value
                     val shouldMarkRefreshing = !coordinator.isVerificationMode &&
                         (conn.hasPairedBackend || conn.isConnected) &&

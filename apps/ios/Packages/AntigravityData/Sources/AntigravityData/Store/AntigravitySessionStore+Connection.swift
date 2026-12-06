@@ -332,11 +332,9 @@ extension AntigravitySessionStore {
             projects = reconciled
             summaries = hydratedSummaries
             if selectedProjectId.isEmpty {
-                let defaultProj = reconciled.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
-                    ?? reconciled.first(where: { !$0.isNoProject })
-                selectedProjectId = defaultProj?.id ?? ""
-                selectedWorkspaceUri = defaultProj?.workspaceUri ?? ""
+                selectedProjectIsFallback = true
             }
+            reconcileSelectedProjectForCurrentHostScope()
             if activeCascadeId.isEmpty {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
@@ -546,10 +544,10 @@ extension AntigravitySessionStore {
         isRestoringSaved: Bool = false
     ) {
         guard !isVerificationMode else { return }
-        let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayHost = trimmedHost.isEmpty
-            ? (channel == .cloudRelay ? "Antigravity Desktop" : "Desktop")
-            : trimmedHost
+        let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+            from: hostName,
+            channel: channel
+        )
         let fallbackURL = URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let resolvedURL = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallbackURL
         let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(endpointURLString)
@@ -801,7 +799,10 @@ extension AntigravitySessionStore {
                     savedAuthUser = cached.authUser
                 }
             }
-            let displayHost = target.instanceId.isEmpty ? "Antigravity Desktop" : target.instanceId
+            let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+                from: target.instanceId,
+                channel: .cloudRelay
+            )
             return await connectCloudRelay(
                 relayURLString: trimmed,
                 sessionCookie: effectiveCookie,
@@ -1052,7 +1053,9 @@ extension AntigravitySessionStore {
 
         lastScannedRelayURL = canonicalURLString
         let earlyOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
-        let liveCookieInput: String = skipLiveCookieRead
+        let hasFreshExplicitAuthCookies = !isRestoringSavedSession
+            && SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sessionCookie)
+        let liveCookieInput: String = (skipLiveCookieRead || hasFreshExplicitAuthCookies)
             ? ""
             : ((await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         var trimmedCookie: String = {
@@ -1235,6 +1238,11 @@ extension AntigravitySessionStore {
         Self.logCloudRelayDiagnostic(
             "Handshake start engine=\(engineLabel) origin=\(initialOriginPrefix) target=\(targetBadge) authUser=\(effectiveAuthUser ?? "auto") key=\(keySummary) ck=\(cookieSummary) restore=\(isRestoringSavedSession) strict=\(strictTargetMatch)"
         )
+        if activeEngine != nil {
+            // Subscribe to KMP connectionState before awaiting handshake so `onRelayResolved`
+            // (~1 RTT) immediately updates the top host pill from placeholder to real hostname.
+            startKmpConnectionStateSubscriptionIfNeeded()
+        }
 
         do {
             let handshake: BackendHandshakeResult = try await withThrowingTaskGroup(of: BackendHandshakeResult.self) { group in
@@ -1626,6 +1634,8 @@ extension AntigravitySessionStore {
         syncedStepsMarkerByCascadeId.removeAll()
         pendingOptimisticTurnsByCascadeId.removeAll()
         displayItemsCacheByCascadeId.removeAll()
+        migratedCascadeIdByDraftId.removeAll()
+        selectedProjectIsFallback = false
         networkMonitor.stop()
         hasPairedBackend = false
         isLiveBackendConnected = false
@@ -1638,6 +1648,7 @@ extension AntigravitySessionStore {
         selectedHostScope = .allHosts
         if !isVerificationMode {
             preferencesStore.set(nil, forKey: Self.selectedHostScopeDefaultsKey)
+            clearPersistedSelectedProjects()
             clearPairedHostLaunchHint()
         }
         cloudAgentWarmingUp = false
@@ -2291,15 +2302,21 @@ extension AntigravitySessionStore {
             automations = (await projectionStore.loadAutomations()).filter {
                 !Self.esddFixtureAutomationIds.contains($0.id)
             }
-            let defaultOfflineProj = projects.first(where: { !$0.isNoProject })
-            selectedProjectId = defaultOfflineProj?.id ?? ""
-            selectedWorkspaceUri = defaultOfflineProj?.workspaceUri ?? ""
+            if let savedScope = loadPersistedSelectedHostScope() {
+                selectedHostScope = savedScope
+                reconcileSelectedHostScopeWithHosts()
+            }
+            if wasInESDDDemoState || selectedProjectId.isEmpty {
+                selectedProjectId = ""
+                selectedWorkspaceUri = ""
+                selectedProjectIsFallback = true
+            }
+            reconcileSelectedProjectForCurrentHostScope()
             activeCascadeId = summaries.first?.cascadeId ?? ""
-        }
-
-        if let savedScope = loadPersistedSelectedHostScope() {
+        } else if let savedScope = loadPersistedSelectedHostScope() {
             selectedHostScope = savedScope
             reconcileSelectedHostScopeWithHosts()
+            reconcileSelectedProjectForCurrentHostScope()
         }
 
         if offlineHost.channel == .cloudRelay {
@@ -3429,6 +3446,7 @@ extension AntigravitySessionStore {
                     ? nil
                     : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
                         ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
+                copy.localProjectId = copy.isCloud ? nil : (remote.localProjectId ?? existing.localProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -3502,15 +3520,14 @@ extension AntigravitySessionStore {
         )
         summaries = sortedSummaries
         projects = nextProjects
-        let defaultProject = nextProjects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
-            ?? nextProjects.first(where: { !$0.isNoProject })
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
-            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+        if !wasAlreadyPaired && Self.esddFixtureProjectIds.contains(selectedProjectId) {
+            selectedProjectId = ""
             selectedWorkspaceUri = ""
-        } else if selectedProjectId.isEmpty || !nextProjects.contains(where: { !$0.isNoProject && $0.id == selectedProjectId }) {
-            selectedProjectId = defaultProject?.id ?? ""
-            selectedWorkspaceUri = defaultProject?.workspaceUri ?? ""
+            selectedProjectIsFallback = true
+        } else if selectedProjectId.isEmpty {
+            selectedProjectIsFallback = true
         }
+        reconcileSelectedProjectForCurrentHostScope()
         let isEditingPendingDraft: Bool = {
             guard wasAlreadyPaired, pendingDraftConversation != nil, activeCascadeId.isEmpty else {
                 return false
@@ -3571,34 +3588,66 @@ extension AntigravitySessionStore {
 
         let keysToPersist = refreshedHostKeys
         let isCloudRelay = updatedHost.channel == .cloudRelay
+        let shouldRefreshAutomations = (selectedTab == .automations)
         let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))
             && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
         Task { [weak self] in
-            if !keysToPersist.isEmpty {
-                await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
-            }
-            if isCloudRelay {
-                await self?.backfillNextCloudConversationsPageIfNeeded()
-            }
-            if needsDeferredInitialSync {
-                await self?.refreshWorkspacesAndSummaries(
-                    forceFullSync: true,
-                    includeAutomations: false,
-                    targetScope: hostOnline ? nil : .antigravityCloud
-                )
-            }
-            if hostOnline {
-                await self?.refreshUserProfile()
-                await self?.refreshPermissionSettings()
-                await self?.refreshModelCatalog()
-                await self?.refreshAutomations()
-                await self?.replayPendingOutbox()
-            } else if isCloudRelay && cloudOnline {
-                await self?.refreshModelCatalog()
-                await self?.refreshAutomations()
-                await self?.replayPendingOutbox()
-            } else if isCloudRelay {
-                await self?.refreshAutomations()
+            guard let self else { return }
+            await withTaskGroup(of: Void.self) { group in
+                if !keysToPersist.isEmpty {
+                    group.addTask { [weak self] in
+                        await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
+                    }
+                }
+                if isCloudRelay {
+                    group.addTask { [weak self] in
+                        await self?.backfillNextCloudConversationsPageIfNeeded()
+                    }
+                }
+                if needsDeferredInitialSync {
+                    group.addTask { [weak self] in
+                        await self?.refreshWorkspacesAndSummaries(
+                            forceFullSync: true,
+                            includeAutomations: false,
+                            targetScope: hostOnline ? nil : .antigravityCloud
+                        )
+                    }
+                }
+                if hostOnline {
+                    group.addTask { [weak self] in
+                        await self?.refreshUserProfile()
+                    }
+                    group.addTask { [weak self] in
+                        await self?.refreshPermissionSettings()
+                    }
+                    group.addTask { [weak self] in
+                        await self?.refreshModelCatalog()
+                    }
+                    if shouldRefreshAutomations {
+                        group.addTask { [weak self] in
+                            await self?.refreshAutomations()
+                        }
+                    }
+                    group.addTask { [weak self] in
+                        await self?.replayPendingOutbox()
+                    }
+                } else if isCloudRelay && cloudOnline {
+                    group.addTask { [weak self] in
+                        await self?.refreshModelCatalog()
+                    }
+                    if shouldRefreshAutomations {
+                        group.addTask { [weak self] in
+                            await self?.refreshAutomations()
+                        }
+                    }
+                    group.addTask { [weak self] in
+                        await self?.replayPendingOutbox()
+                    }
+                } else if isCloudRelay && shouldRefreshAutomations {
+                    group.addTask { [weak self] in
+                        await self?.refreshAutomations()
+                    }
+                }
             }
         }
 

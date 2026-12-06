@@ -38,6 +38,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.Throws
 
+public data class SummaryStatusTransition(
+    public val previous: CascadeSummary?,
+    public val updated: CascadeSummary,
+)
+
 public data class ConversationSyncState(
     public val workspaces: List<WorkspaceInfo> = emptyList(),
     public val projects: List<ProjectWorkspace> = emptyList(),
@@ -62,6 +67,7 @@ public data class ConversationSyncState(
 public class ConversationSyncStore(
     private val scope: CoroutineScope,
     private val projectionStorage: ProjectionStoragePort,
+    private val onSummaryTransitions: ((transitions: List<SummaryStatusTransition>, isInitialSync: Boolean) -> Unit)? = null,
 ) {
     private data class RefreshConcurrencyTracker(
         val activeCount: Int = 0,
@@ -211,6 +217,7 @@ public class ConversationSyncStore(
             } else {
                 null
             },
+            isInitialSync = true,
         )
     }
 
@@ -522,10 +529,12 @@ public class ConversationSyncStore(
 
     public fun applyStreamEvent(event: JsonStepAndSummaryDecoder.JetboxDecodedEvent) {
         recordObservedCloudIds(event.summaries)
+        var committedTransitions: List<SummaryStatusTransition> = emptyList()
         _state.update { prev ->
             val byId = prev.summaries.associateBy { it.cascadeId }.toMutableMap()
             val nextHydrating = prev.hydratingCascadeIds.toMutableSet()
             val nextSettled = prev.settledEmptyTitleCascadeIds.toMutableSet()
+            val transitions = mutableListOf<SummaryStatusTransition>()
             for (removedId in event.removedCascadeIds) {
                 byId.remove(removedId)
                 nextHydrating.remove(removedId)
@@ -551,6 +560,9 @@ public class ConversationSyncStore(
                     incoming = if (incoming.cascadeId == preferredCid) incoming else incoming.copy(cascadeId = preferredCid),
                 )
                 byId[preferredCid] = mergedItem
+                if (existing == null || existing.status != mergedItem.status) {
+                    transitions.add(SummaryStatusTransition(previous = existing, updated = mergedItem))
+                }
                 if (mergedItem.hasResolvedTitle) {
                     nextHydrating.remove(preferredCid)
                     nextSettled.remove(preferredCid)
@@ -559,6 +571,7 @@ public class ConversationSyncStore(
             val merged = byId.values.sortedWith(
                 compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId }
             )
+            committedTransitions = transitions
             prev.copy(
                 summaries = merged,
                 isStreamHealthy = true,
@@ -566,6 +579,9 @@ public class ConversationSyncStore(
                 hydratingCascadeIds = nextHydrating,
                 settledEmptyTitleCascadeIds = nextSettled,
             )
+        }
+        if (committedTransitions.isNotEmpty()) {
+            onSummaryTransitions?.invoke(committedTransitions, false)
         }
     }
 
@@ -784,7 +800,11 @@ public class ConversationSyncStore(
             originHostName = resolvedOriginHostName,
             lastUserViewTimeEpochMs = latestViewed,
             permissionPreset = resolvedPermissionPreset,
-            pendingInteractionTitle = incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle,
+            pendingInteractionTitle = when {
+                incoming.status == CortexStepStatus.WAITING || incoming.status == CortexStepStatus.BLOCKED ->
+                    incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle
+                else -> null
+            },
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations,
         )
     }
@@ -1010,12 +1030,16 @@ public class ConversationSyncStore(
         val derivedTitle = if (steps.isNotEmpty()) CascadeSummaryTitleResolver.deriveTitleFromSteps(steps) else null
 
         var isRunning = resolvedStatus == CortexStepStatus.IN_PROGRESS || resolvedStatus == CortexStepStatus.PENDING
+        var committedTransition: SummaryStatusTransition? = null
         _state.update { prev ->
             val idx = prev.summaries.indexOfFirst {
                 it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
             }
             if (idx < 0) {
-                if (steps.isEmpty() && resolvedStatus == null) return@update prev
+                if (steps.isEmpty() && resolvedStatus == null) {
+                    committedTransition = null
+                    return@update prev
+                }
                 val effectiveCount = maxOf(steps.size, totalLengthHint ?: 0)
                 val nextStatus = resolvedStatus
                     ?: if (hasFreshActiveTrailingStep || withinOptimisticSendWindow) {
@@ -1046,6 +1070,7 @@ public class ConversationSyncStore(
                     originHostName = if (resolvedCloud) "Antigravity" else null,
                     hasResolvedTitle = !derivedTitle.isNullOrBlank(),
                 )
+                committedTransition = SummaryStatusTransition(previous = null, updated = synthesized)
                 return@update prev.copy(
                     summaries = listOf(synthesized) + prev.summaries,
                     cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
@@ -1099,6 +1124,7 @@ public class ConversationSyncStore(
                 pendingTitle == current.pendingInteractionTitle &&
                 nextSubtitle == current.statusSubtitle
             ) {
+                committedTransition = null
                 return@update prev
             }
             val updated = current.copy(
@@ -1112,6 +1138,11 @@ public class ConversationSyncStore(
                 statusSubtitle = nextSubtitle,
                 pendingInteractionTitle = pendingTitle,
             )
+            committedTransition = if (current.status != updated.status) {
+                SummaryStatusTransition(previous = current, updated = updated)
+            } else {
+                null
+            }
             val nextList = prev.summaries.toMutableList().apply { this[idx] = updated }
             val nextSettled = when {
                 updated.hasResolvedTitle -> prev.settledEmptyTitleCascadeIds - cascadeId
@@ -1128,6 +1159,9 @@ public class ConversationSyncStore(
                 settledEmptyTitleCascadeIds = nextSettled,
                 cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
             )
+        }
+        committedTransition?.let { transition ->
+            onSummaryTransitions?.invoke(listOf(transition), false)
         }
         return isRunning
     }
@@ -1562,6 +1596,7 @@ public class ConversationSyncStore(
         incomingCloudProjects: List<ProjectWorkspace>,
         refreshedHostKeys: Set<String>,
         preserveOlderCloudTailBeforeMs: Long? = null,
+        isInitialSync: Boolean = false,
     ) {
         fun workspaceCompositeKey(ws: WorkspaceInfo): String {
             val hostKey = HostProjectionKey.compute(
@@ -1579,6 +1614,7 @@ public class ConversationSyncStore(
         var committedMatchedExistingIds: Set<String> = emptySet()
         var committedMergedProjects: List<ProjectWorkspace> = emptyList()
         var committedNormalizedSummaries: List<CascadeSummary> = emptyList()
+        var committedTransitions: List<SummaryStatusTransition> = emptyList()
 
         // Compute the entire merge atomically inside `_state.update` so concurrent mutations
         // (such as outbox draft `replaceCascadeId` / `upsertSummary` racing with `postConnectSyncJob`)
@@ -1586,6 +1622,7 @@ public class ConversationSyncStore(
         _state.update { prev ->
             val existingById = prev.summaries.associateBy { it.cascadeId }
             val matchedExistingIds = HashSet<String>()
+            val transitions = mutableListOf<SummaryStatusTransition>()
             val reconciledIncomingSummaries = incomingSummaries.map { incoming ->
                 val exact = existingById[incoming.cascadeId]
                 val existing = exact ?: if (incoming.isCloud) {
@@ -1604,9 +1641,13 @@ public class ConversationSyncStore(
                     incoming.cascadeId
                 }
                 val normalizedIncoming = if (canonicalId == incoming.cascadeId) incoming else incoming.copy(cascadeId = canonicalId)
-                mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
+                val mergedItem = mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
                     if (merged.cascadeId == canonicalId) merged else merged.copy(cascadeId = canonicalId)
                 }
+                if (existing == null || existing.status != mergedItem.status) {
+                    transitions.add(SummaryStatusTransition(previous = existing, updated = mergedItem))
+                }
+                mergedItem
             }
             val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
             val activeProtectedIds = protectedSummaryExpiryMs.value
@@ -1700,6 +1741,7 @@ public class ConversationSyncStore(
             committedMatchedExistingIds = matchedExistingIds
             committedMergedProjects = mergedProjects
             committedNormalizedSummaries = normalizedSummaries
+            committedTransitions = transitions
 
             prev.copy(
                 workspaces = mergedWorkspaces,
@@ -1707,6 +1749,10 @@ public class ConversationSyncStore(
                 summaries = normalizedSummaries,
                 lastSyncedAtEpochMs = nowMs,
             )
+        }
+
+        if (committedTransitions.isNotEmpty()) {
+            onSummaryTransitions?.invoke(committedTransitions, isInitialSync)
         }
 
         protectedSummaryExpiryMs.update { map ->

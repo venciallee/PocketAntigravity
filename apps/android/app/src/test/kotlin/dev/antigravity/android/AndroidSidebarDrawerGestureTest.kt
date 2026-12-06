@@ -82,6 +82,40 @@ class AndroidSidebarDrawerGestureTest {
     }
 
     @Test
+    fun sidebarDrawerPartialLeftDragReboundsOpenAndSwipeOverRowClosesWithoutClickingRow() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // Open drawer via top-left button
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
+
+        // Small slow leftward drag (< 28% threshold and low velocity) must rebound back open
+        composeRule.onRoot().performTouchInput {
+            swipeLeft(startX = width * 0.55f, endX = width * 0.43f, durationMillis = 600)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+
+        // Swiping left directly over a clickable conversation row must close the drawer
+        // cleanly without accidentally activating the row click.
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput {
+            swipeLeft(startX = width * 0.85f, endX = width * 0.08f, durationMillis = 160)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-drawer").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-chat-back").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun cascadeChatShowsBackButtonWithoutSidebarDrawerAndReturnsToHome() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
