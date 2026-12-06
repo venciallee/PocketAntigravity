@@ -814,8 +814,12 @@ public final class AntigravitySessionStore {
         remoteSteps: [CascadeStep]
     ) -> [CascadeStep] {
         guard !remoteSteps.isEmpty, !cascadeId.isEmpty else { return remoteSteps }
+        let mediaPreservedRemoteSteps = StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous: stepsByCascadeId[cascadeId] ?? [],
+            incoming: remoteSteps
+        )
         guard let pendingList = pendingOptimisticTurnsByCascadeId[cascadeId], !pendingList.isEmpty else {
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         let now = Date()
@@ -825,43 +829,53 @@ public final class AntigravitySessionStore {
         }
         guard !validPending.isEmpty else {
             pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
-            return remoteSteps
+            return mediaPreservedRemoteSteps
         }
 
         var consumedRemoteStepIndices = Set<Int>()
+        var carriedMediaByRemoteStepIndex: [Int: [StepMediaAttachment]] = [:]
         var remainingPending: [PendingOptimisticUserTurn] = []
         for turn in validPending {
             let isConfirmedOnServer: Bool
             if turn.baselineMaxStepIndex >= 0 {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.stepIndex > turn.baselineMaxStepIndex
                         && remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    let remoteStartsAfterBaseline = (remoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
-                    let postSteps = remoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
+                    let remoteStartsAfterBaseline = (mediaPreservedRemoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
+                    let postSteps = mediaPreservedRemoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
                     isConfirmedOnServer = remoteStartsAfterBaseline
                         && postSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else if turn.isBrandNewSession {
-                if let matchingUser = remoteSteps.first(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.first(where: { remote in
                     remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
-                    isConfirmedOnServer = remoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                    isConfirmedOnServer = mediaPreservedRemoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
                 }
             } else {
-                if let matchingUser = remoteSteps.last(where: { remote in
+                if let matchingUser = mediaPreservedRemoteSteps.last(where: { remote in
                     remote.type == .userInput
                         && !consumedRemoteStepIndices.contains(remote.stepIndex)
                         && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
                 }) {
                     consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    if !turn.step.attachedMedia.isEmpty {
+                        carriedMediaByRemoteStepIndex[matchingUser.stepIndex] = turn.step.attachedMedia
+                    }
                     isConfirmedOnServer = true
                 } else {
                     isConfirmedOnServer = false
@@ -873,6 +887,15 @@ public final class AntigravitySessionStore {
             }
         }
 
+        let enrichedRemoteSteps: [CascadeStep] = carriedMediaByRemoteStepIndex.isEmpty
+            ? mediaPreservedRemoteSteps
+            : mediaPreservedRemoteSteps.map { remote in
+                guard let localMedia = carriedMediaByRemoteStepIndex[remote.stepIndex] else { return remote }
+                var copy = remote
+                copy.attachedMedia = StepMediaAttachment.mergeAttachmentLists(remote: remote.attachedMedia, local: localMedia)
+                return copy
+            }
+
         if remainingPending.count != pendingList.count {
             if remainingPending.isEmpty {
                 pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
@@ -881,11 +904,11 @@ public final class AntigravitySessionStore {
             }
         }
         guard !remainingPending.isEmpty else {
-            return remoteSteps
+            return enrichedRemoteSteps
         }
 
-        var nextIdx = (remoteSteps.map(\.stepIndex).max() ?? -1) + 1
-        var merged = remoteSteps
+        var nextIdx = (enrichedRemoteSteps.map(\.stepIndex).max() ?? -1) + 1
+        var merged = enrichedRemoteSteps
         merged.reserveCapacity(remoteSteps.count + remainingPending.count)
         for turn in remainingPending {
             var copy = turn.step

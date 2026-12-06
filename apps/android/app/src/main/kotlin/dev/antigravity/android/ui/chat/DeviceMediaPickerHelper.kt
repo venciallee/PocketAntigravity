@@ -32,7 +32,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog
+import dev.antigravity.android.core.ui.components.ImagePreviewItem
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.ComposerAttachmentChip
@@ -388,6 +393,23 @@ fun ComposerAttachmentsStrip(
 ) {
     if (chips.isEmpty() && !isImporting) return
     val colors = LocalAntigravityColors.current
+    val imageChips = remember(chips) {
+        chips.filter {
+            it.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT && !it.inlinePayload.isNullOrBlank()
+        }
+    }
+    var previewStartIndex by remember { mutableStateOf<Int?>(null) }
+
+    previewStartIndex?.let { startIdx ->
+        val previewItems = remember(imageChips) { imageChips.map(ImagePreviewItem::fromComposerChip) }
+        if (previewItems.isNotEmpty()) {
+            FullScreenImagePreviewDialog(
+                items = previewItems,
+                initialIndex = startIdx.coerceIn(0, previewItems.lastIndex),
+                onDismiss = { previewStartIndex = null },
+            )
+        }
+    }
 
     Row(
         modifier = modifier
@@ -406,13 +428,17 @@ fun ComposerAttachmentsStrip(
                             ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size))?.asImageBitmap()
                     }.getOrNull()
                 }
+                val imageIdx = imageChips.indexOfFirst { it.id == chip.id }.coerceAtLeast(0)
                 Box(
                     modifier = Modifier
                         .padding(top = 4.dp, end = 4.dp)
                         .testTag("composer-image-chip-${chip.id}"),
                 ) {
                     Surface(
-                        modifier = Modifier.size(56.dp),
+                        onClick = { previewStartIndex = imageIdx },
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("composer-image-preview-${chip.id}"),
                         shape = RoundedCornerShape(12.dp),
                         color = colors.surfaceElevated,
                         border = BorderStroke(1.dp, colors.cardBorder),
@@ -420,7 +446,7 @@ fun ComposerAttachmentsStrip(
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap,
-                                contentDescription = chip.label,
+                                contentDescription = "Preview ${chip.label}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -441,7 +467,8 @@ fun ComposerAttachmentsStrip(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 5.dp, y = (-5).dp)
-                            .size(20.dp),
+                            .size(20.dp)
+                            .testTag("composer-image-remove-${chip.id}"),
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.76f),
                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)),

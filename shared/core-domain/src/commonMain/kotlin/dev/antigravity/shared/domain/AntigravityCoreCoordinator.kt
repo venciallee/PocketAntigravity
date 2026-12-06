@@ -32,6 +32,8 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.EmbedResourceSource
+import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SkillSummary
 import dev.antigravity.shared.model.SlashCommandItem
@@ -6661,6 +6663,161 @@ public class AntigravityCoreCoordinator(
         }
         if (startSummaryStream) {
             startForegroundConnectivityLoopIfNeeded()
+        }
+    }
+
+    private val embedResourceCacheMutex = Mutex()
+    private val embedResourceCache = LinkedHashMap<String, ResolvedEmbedResource>()
+
+    /**
+     * Resolves an inline `data:` URI, `http(s)://` URL, or host-local `file://` image/artifact URI
+     * with a bounded in-memory cache and live backend RPC fallback (`ReadFile` / `ReadArtifactFile` /
+     * `GetArtifactSnapshots` / `GetRevisionArtifact`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun resolveEmbedResource(
+        uri: String,
+        cascadeId: String? = null,
+    ): ResolvedEmbedResource? {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return null
+
+        val cacheKey = ResolvedEmbedResource.normalizePath(trimmed).ifEmpty { trimmed }
+        val targetBase = cacheKey.trimEnd('/').substringAfterLast('/').lowercase()
+        embedResourceCacheMutex.withLock {
+            embedResourceCache[cacheKey]?.let { return it }
+            embedResourceCache[trimmed]?.let { return it }
+            if (targetBase.isNotEmpty()) {
+                val baseMatches = embedResourceCache.values.filter {
+                    it.normalizedPath.trimEnd('/').substringAfterLast('/').lowercase() == targetBase
+                }
+                if (baseMatches.size == 1 || (baseMatches.isNotEmpty() && (cacheKey.contains("/brain/") || cacheKey.contains("/.gemini/")))) {
+                    return baseMatches.first()
+                }
+            }
+        }
+
+        // Tier 1b: Harvest directly from active conversation steps & artifact snapshots (works offline & over Cloud Relay)
+        val effectiveCascadeId = cascadeId?.takeIf { it.isNotBlank() } ?: chatStore.state.value.activeCascadeId
+        lookupEmbedInLocalTrajectory(trimmed, cacheKey, targetBase, effectiveCascadeId)?.let { localHit ->
+            cacheResolvedEmbedResource(trimmed, localHit)
+            return localHit
+        }
+
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("data:")) {
+            val decoded = ResolvedEmbedResource.decodeDataUri(trimmed) ?: return null
+            cacheResolvedEmbedResource(trimmed, decoded)
+            return decoded
+        }
+
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            return ResolvedEmbedResource(
+                uri = trimmed,
+                normalizedPath = trimmed,
+                mimeType = ResolvedEmbedResource.inferredMimeType(trimmed),
+                textContent = null,
+                binaryData = null,
+                source = EmbedResourceSource.DIRECT_NETWORK,
+            )
+        }
+
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable) return null
+        val client = connectionStore.activeClient() ?: return null
+        val originUuid = conversationSyncStore.state.value.summaries
+            .firstOrNull { it.cascadeId == effectiveCascadeId }
+            ?.originInstanceUuid
+        val fetched = runCatching {
+            client.fetchRemoteArtifactResource(
+                uri = trimmed,
+                cascadeId = effectiveCascadeId,
+                instanceUuidOverride = originUuid,
+            )
+        }.getOrNull() ?: return null
+        cacheResolvedEmbedResource(trimmed, fetched)
+        return fetched
+    }
+
+    private fun lookupEmbedInLocalTrajectory(
+        rawUri: String,
+        normalizedTarget: String,
+        targetBase: String,
+        cascadeId: String,
+    ): ResolvedEmbedResource? {
+        fun matchesPath(candidateRaw: String): Boolean {
+            val norm = ResolvedEmbedResource.normalizePath(candidateRaw)
+            if (norm == normalizedTarget) return true
+            if (targetBase.isEmpty()) return false
+            val candBase = norm.trimEnd('/').substringAfterLast('/').lowercase()
+            if (candBase != targetBase) return false
+            return !normalizedTarget.startsWith("/") ||
+                normalizedTarget.contains("/brain/") ||
+                normalizedTarget.contains("/.gemini/") ||
+                norm.endsWith("/$normalizedTarget")
+        }
+
+        val matchedArtifact = reviewStore.state.value.artifacts.firstOrNull {
+            it.content.isNotEmpty() && matchesPath(it.artifactPath)
+        }
+        if (matchedArtifact != null) {
+            return ResolvedEmbedResource(
+                uri = rawUri,
+                normalizedPath = normalizedTarget,
+                mimeType = ResolvedEmbedResource.inferredMimeType(rawUri),
+                textContent = matchedArtifact.content,
+                binaryData = matchedArtifact.content.encodeToByteArray(),
+                source = EmbedResourceSource.ARTIFACT_SNAPSHOT,
+            )
+        }
+
+        val chatState = chatStore.state.value
+        val stepLists = buildList {
+            chatState.stepsByCascadeId[cascadeId]?.let { add(it) }
+            val activeCid = chatState.activeCascadeId
+            if (activeCid.isNotEmpty() && activeCid != cascadeId) {
+                chatState.stepsByCascadeId[activeCid]?.let { add(it) }
+            }
+        }
+        for (steps in stepLists) {
+            for (step in steps.asReversed()) {
+                val ca = step.codeAction
+                val caContent = ca?.fileContent
+                if (ca != null && !caContent.isNullOrEmpty() && matchesPath(ca.targetFileUri)) {
+                    return ResolvedEmbedResource(
+                        uri = rawUri,
+                        normalizedPath = normalizedTarget,
+                        mimeType = ResolvedEmbedResource.inferredMimeType(rawUri),
+                        textContent = caContent,
+                        binaryData = caContent.encodeToByteArray(),
+                        source = EmbedResourceSource.TRAJECTORY_STEP,
+                    )
+                }
+                val vf = step.viewFile
+                val vfContent = vf?.fileContent
+                if (vf != null && !vfContent.isNullOrEmpty() && matchesPath(vf.fileUri)) {
+                    return ResolvedEmbedResource(
+                        uri = rawUri,
+                        normalizedPath = normalizedTarget,
+                        mimeType = ResolvedEmbedResource.inferredMimeType(rawUri),
+                        textContent = vfContent,
+                        binaryData = vfContent.encodeToByteArray(),
+                        source = EmbedResourceSource.TRAJECTORY_STEP,
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun cacheResolvedEmbedResource(rawUri: String, resource: ResolvedEmbedResource) {
+        embedResourceCacheMutex.withLock {
+            if (embedResourceCache.size >= 48) {
+                val oldestKey = embedResourceCache.keys.firstOrNull()
+                if (oldestKey != null) embedResourceCache.remove(oldestKey)
+            }
+            val key = resource.normalizedPath.ifEmpty { rawUri }
+            embedResourceCache[key] = resource
         }
     }
 

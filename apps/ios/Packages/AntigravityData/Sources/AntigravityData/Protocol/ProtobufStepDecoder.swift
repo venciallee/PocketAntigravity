@@ -822,6 +822,7 @@ public enum ProtobufStepCodec {
 
         var userInputText: String?
         var attachedMentions: [String] = []
+        var attachedMedia: [StepMediaAttachment] = []
         var recordedMode: CascadeExecutionMode?
         var recordedModelId: String?
 
@@ -885,7 +886,22 @@ public enum ProtobufStepCodec {
             case (14, 2), (22, 2), (58, 2): // view_file (14), view_code_item (22), view_file_outline (58)
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
                     if let uri = nonEmpty(extractStringField(nested, targetField: 1)) {
-                        viewFilePayload = ViewFilePayload(fileUri: uri)
+                        var capturedViewContent: String? = nil
+                        if fieldNumber == 14 && ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri) {
+                            let rawContent = nonEmpty(extractStringField(nested, targetField: 9))
+                                ?? nonEmpty(extractStringField(nested, targetField: 4))
+                            if let rawContent, rawContent.utf8.count <= 524_288 {
+                                capturedViewContent = rawContent
+                            }
+                        }
+                        let startLine = Int(extractVarintField(nested, targetField: 2) ?? 1)
+                        let endLine = Int(extractVarintField(nested, targetField: 3) ?? 120)
+                        viewFilePayload = ViewFilePayload(
+                            fileUri: uri,
+                            startLine: max(1, startLine),
+                            endLine: max(1, endLine),
+                            fileContent: capturedViewContent
+                        )
                         if stepType == .unspecified { stepType = .viewFile }
                     }
                 }
@@ -898,9 +914,10 @@ public enum ProtobufStepCodec {
                 }
             case (19, 2): // CortexStepUserInput
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let parsed = decodeUserInput(nested)
+                    let parsed = decodeUserInput(nested, stepIndex: defaultIndex)
                     userInputText = parsed.text
                     attachedMentions = parsed.mentions
+                    attachedMedia = parsed.media
                     recordedMode = parsed.mode
                     recordedModelId = parsed.modelId
                     if stepType == .unspecified { stepType = .userInput }
@@ -1152,6 +1169,7 @@ public enum ProtobufStepCodec {
             createdAt: createdAt,
             userInput: userInputText,
             attachedMentions: attachedMentions,
+            attachedMedia: attachedMedia,
             plannerResponse: plannerPayload,
             taskBoundary: taskBoundaryPayload,
             runCommand: runCommandPayload,
@@ -1171,9 +1189,10 @@ public enum ProtobufStepCodec {
         )
     }
 
-    private static func decodeUserInput(_ data: Data) -> (
+    private static func decodeUserInput(_ data: Data, stepIndex: Int = 0) -> (
         text: String?,
         mentions: [String],
+        media: [StepMediaAttachment],
         mode: CascadeExecutionMode?,
         modelId: String?
     ) {
@@ -1182,6 +1201,7 @@ public enum ProtobufStepCodec {
         var userResponseText: String?
         var itemTexts: [String] = []
         var mentions: [String] = []
+        var mediaItems: [StepMediaAttachment] = []
         var recordedMode: CascadeExecutionMode?
         var recordedModelId: String?
 
@@ -1241,6 +1261,20 @@ public enum ProtobufStepCodec {
                         }
                     }
                 }
+            case (5, 2): // repeated ImageData images (1=base64_data, 2=mime_type, 3=caption, 4=uri)
+                if let nested = readLengthDelimited(from: data, offset: &offset) {
+                    if let decodedImage = tryDecodeProtoImageData(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                        mediaItems.append(decodedImage)
+                        if !mentions.contains(decodedImage.label) {
+                            mentions.append(decodedImage.label)
+                        }
+                    } else if let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                        mediaItems.append(decodedMedia)
+                        if !mentions.contains(decodedMedia.label) {
+                            mentions.append(decodedMedia.label)
+                        }
+                    }
+                }
             case (12, 2), (13, 2): // user_config (12) or last_user_config (13): CascadeConfig
                 if let cfgData = readLengthDelimited(from: data, offset: &offset) {
                     let parsedCfg = decodeCascadeConfig(cfgData)
@@ -1248,13 +1282,218 @@ public enum ProtobufStepCodec {
                     if let mid = parsedCfg.modelId { recordedModelId = mid }
                 }
             default:
-                skipField(wireType: wireType, data: data, offset: &offset)
+                if wireType == 2 {
+                    if let nested = readLengthDelimited(from: data, offset: &offset),
+                       let decodedMedia = tryDecodeProtoMedia(nested, stepIndex: stepIndex, mediaIndex: mediaItems.count) {
+                        mediaItems.append(decodedMedia)
+                        if !mentions.contains(decodedMedia.label) {
+                            mentions.append(decodedMedia.label)
+                        }
+                    }
+                } else {
+                    skipField(wireType: wireType, data: data, offset: &offset)
+                }
             }
         }
 
         let joinedItems = nonEmpty(itemTexts.joined(separator: "\n"))
         let resolvedText = userResponseText ?? joinedItems ?? queryText
-        return (resolvedText, mentions, recordedMode, recordedModelId)
+        return (resolvedText, mentions, mediaItems, recordedMode, recordedModelId)
+    }
+
+    private static func tryDecodeProtoImageData(
+        _ data: Data,
+        stepIndex: Int,
+        mediaIndex: Int
+    ) -> StepMediaAttachment? {
+        guard data.count >= 6 else { return nil }
+        var offset = 0
+        var base64Data: String?
+        var mimeType: String?
+        var caption: String?
+        var uri: String?
+
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { return nil }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            switch (fieldNumber, wireType) {
+            case (1, 2):
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                base64Data = nonEmpty(String(data: bytes, encoding: .utf8))
+            case (2, 2):
+                guard let bytes = readLengthDelimited(from: data, offset: &offset),
+                      let s = String(data: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      isValidMediaMimeType(s) else {
+                    return nil
+                }
+                mimeType = s
+            case (3, 2):
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                caption = nonEmpty(String(data: bytes, encoding: .utf8))
+            case (4, 2):
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                uri = nonEmpty(String(data: bytes, encoding: .utf8))
+            default:
+                guard wireType <= 5 && fieldNumber > 0 && fieldNumber <= 32 else { return nil }
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+
+        guard let resolvedMime = mimeType,
+              base64Data != nil || uri != nil || caption != nil else {
+            return nil
+        }
+        let label = caption
+            ?? uri.flatMap { raw -> String? in
+                let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+                let last = (clean as NSString).lastPathComponent
+                return last.isEmpty ? nil : last
+            }
+            ?? "image-\(mediaIndex + 1)"
+        return StepMediaAttachment(
+            id: "image-\(stepIndex)-\(mediaIndex)-\(label)",
+            label: label,
+            mimeType: resolvedMime,
+            inlineBase64Data: base64Data,
+            thumbnailBase64Data: nil,
+            uri: uri
+        )
+    }
+
+    private static func tryDecodeProtoMedia(
+        _ data: Data,
+        stepIndex: Int,
+        mediaIndex: Int
+    ) -> StepMediaAttachment? {
+        guard data.count >= 6 else { return nil }
+        var offset = 0
+        var mimeType: String?
+        var inlineBytes: Data?
+        var uri: String?
+        var legacyField3Uri: String?
+        var sourceUri: String?
+        var description: String?
+        var displayName: String?
+        var thumbnailBytes: Data?
+
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { return nil }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            switch (fieldNumber, wireType) {
+            case (1, 2): // mime_type
+                guard let bytes = readLengthDelimited(from: data, offset: &offset),
+                      let s = String(data: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      isValidMediaMimeType(s) else {
+                    return nil
+                }
+                mimeType = s
+            case (2, 2): // inline_data
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                if !bytes.isEmpty { inlineBytes = bytes }
+            case (3, 2): // upstream Blobref message, or legacy plain URI string
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                if let candidate = nonEmpty(String(data: bytes, encoding: .utf8)),
+                   Self.looksLikeMediaUriString(candidate) {
+                    legacyField3Uri = candidate
+                }
+            case (4, 2): // description
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                description = nonEmpty(String(data: bytes, encoding: .utf8))
+            case (5, 2): // upstream Media.uri (string), or legacy raw image thumbnail bytes
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                if !bytes.isEmpty {
+                    if Self.looksLikeBinaryImageHeader(bytes) {
+                        if thumbnailBytes == nil { thumbnailBytes = bytes }
+                    } else if let candidate = nonEmpty(String(data: bytes, encoding: .utf8)),
+                              Self.looksLikeMediaUriString(candidate) {
+                        uri = candidate
+                    }
+                }
+            case (6, 2): // upstream Media.thumbnail (bytes)
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                if !bytes.isEmpty { thumbnailBytes = bytes }
+            case (9, 2): // upstream Media.display_name (string)
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                displayName = nonEmpty(String(data: bytes, encoding: .utf8))
+            case (25, 2): // upstream Media.source_uri (string)
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
+                if let candidate = nonEmpty(String(data: bytes, encoding: .utf8)),
+                   Self.looksLikeMediaUriString(candidate) {
+                    sourceUri = candidate
+                }
+            default:
+                guard wireType <= 5 && fieldNumber > 0 && fieldNumber <= 40 else { return nil }
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+
+        let resolvedUri = uri ?? sourceUri ?? legacyField3Uri
+        guard let resolvedMime = mimeType,
+              inlineBytes != nil || thumbnailBytes != nil || resolvedUri != nil || description != nil || displayName != nil else {
+            return nil
+        }
+        let label = displayName
+            ?? description
+            ?? resolvedUri.flatMap { raw -> String? in
+                let clean = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+                let last = (clean as NSString).lastPathComponent
+                return last.isEmpty ? nil : last
+            }
+            ?? (resolvedMime.lowercased().hasPrefix("image/") ? "image-\(mediaIndex + 1)" : "media-\(mediaIndex + 1)")
+        return StepMediaAttachment(
+            id: "media-\(stepIndex)-\(mediaIndex)-\(label)",
+            label: label,
+            mimeType: resolvedMime,
+            inlineBase64Data: inlineBytes?.base64EncodedString(),
+            thumbnailBase64Data: thumbnailBytes?.base64EncodedString(),
+            uri: resolvedUri
+        )
+    }
+
+    private static func looksLikeBinaryImageHeader(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        let b = [UInt8](data.prefix(12))
+        if b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 { return true } // PNG
+        if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return true } // JPEG
+        if b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38 { return true } // GIF8
+        if b.count >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46
+            && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50 { return true } // WebP
+        if b[0] == 0x42 && b[1] == 0x4D { return true } // BMP
+        return false
+    }
+
+    private static func looksLikeMediaUriString(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
+        if trimmed.unicodeScalars.contains(where: { $0.value < 32 }) { return false }
+        let lower = trimmed.lowercased()
+        return lower.hasPrefix("file://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("http://")
+            || lower.hasPrefix("data:")
+            || trimmed.hasPrefix("/")
+            || trimmed.contains("/")
+    }
+
+    private static func isValidMediaMimeType(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        guard let slash = lower.firstIndex(of: "/"),
+              slash > lower.startIndex,
+              lower.index(after: slash) < lower.endIndex,
+              lower.count <= 64 else {
+            return false
+        }
+        let prefix = String(lower[..<slash])
+        guard prefix == "image" || prefix == "audio" || prefix == "video" || prefix == "application" else {
+            return false
+        }
+        return lower.unicodeScalars.allSatisfy { s in
+            (s.value >= 97 && s.value <= 122) // a-z
+                || (s.value >= 48 && s.value <= 57) // 0-9
+                || s == "/" || s == "-" || s == "." || s == "+"
+        }
     }
 
     private static func decodeCascadeConfig(_ data: Data) -> (mode: CascadeExecutionMode?, modelId: String?) {
