@@ -1292,6 +1292,50 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             && (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
     }
 
+    /// Returns the 0-based array index of the earliest non-outbox step that is still in a
+    /// non-terminal state (`.inProgress`, `.pending`, `.waiting`, or `.blocked`), or `nil` if all
+    /// steps have settled. Incremental delta sync backtracks to this index so async/background
+    /// steps that finish after newer steps are appended never stay stuck at `.inProgress`.
+    public static func earliestNonTerminalStepIndex(in steps: [CascadeStep]) -> Int? {
+        steps.firstIndex(where: { step in
+            !step.isQueuedInOutbox && (
+                step.status == .inProgress
+                    || step.status == .pending
+                    || step.status == .waiting
+                    || step.status == .blocked
+            )
+        })
+    }
+
+    /// Returns `true` when the active trailing segment of the latest turn (non-housekeeping steps
+    /// after the last `.userInput` AND after the last completed assistant reply) still contains an
+    /// `.inProgress` or non-outbox `.pending` step. Superseded earlier/background steps before a
+    /// completed reply return `false` so they do not override an explicit server `IDLE` status.
+    public static func hasTrailingActiveStep(in steps: [CascadeStep]) -> Bool {
+        guard !steps.isEmpty else { return false }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
+                return steps[(lastUserIdx + 1)...]
+            }
+            return steps[...]
+        }()
+        let meaningfulTail = turnTail.filter { !$0.isInternalHousekeepingStep }
+        guard !meaningfulTail.isEmpty else { return false }
+        let activeSegment: ArraySlice<CascadeStep> = {
+            if let lastCompletedReplyIdx = meaningfulTail.lastIndex(where: { step in
+                (step.type == .plannerResponse || step.type == .notifyUser)
+                    && step.status == .done
+                    && !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) {
+                return meaningfulTail[(lastCompletedReplyIdx + 1)...]
+            }
+            return meaningfulTail[...]
+        }()
+        return activeSegment.contains(where: {
+            $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox)
+        })
+    }
+
     /// Returns the terminal status (`.error`, `.cancelled`, or `.done`) of the latest turn
     /// (steps after the last `.userInput`), ignoring trailing internal housekeeping steps.
     /// A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
@@ -1405,6 +1449,28 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
             return "\(step.id)-\(step.type.rawValue)"
         case .evidenceGroup(let groupId, _):
             return groupId
+        }
+    }
+
+    /// Returns `true` when this display item is the trailing item in the chat timeline and is
+    /// already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+    /// so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+    public func isActivelyShowingInlineProgress(
+        isTrailingItem: Bool,
+        isSessionStreaming: Bool
+    ) -> Bool {
+        guard isTrailingItem && isSessionStreaming else { return false }
+        switch self {
+        case .evidenceGroup(_, let steps):
+            return steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+        case .single(let step):
+            guard step.type == .plannerResponse || step.type == .notifyUser,
+                  step.status == .inProgress || step.status == .pending else {
+                return false
+            }
+            let thinking = (step.plannerResponse?.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prose = (step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !thinking.isEmpty && prose.isEmpty
         }
     }
 

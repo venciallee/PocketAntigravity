@@ -852,6 +852,54 @@ public data class CascadeStep(
         }
 
         /**
+         * Returns the 0-based list index of the earliest non-outbox step that is still in a
+         * non-terminal state (`IN_PROGRESS`, `PENDING`, `WAITING`, or `BLOCKED`), or `-1` if all
+         * steps have settled. Incremental delta sync and tail-window stream subscriptions backtrack
+         * to this index so async/background steps that finish after newer steps are appended never
+         * stay stuck at `IN_PROGRESS` in memory or cache.
+         */
+        public fun earliestNonTerminalStepIndex(steps: List<CascadeStep>): Int =
+            steps.indexOfFirst { step ->
+                !step.isQueuedInOutbox && (
+                    step.status == CortexStepStatus.IN_PROGRESS ||
+                        step.status == CortexStepStatus.PENDING ||
+                        step.status == CortexStepStatus.WAITING ||
+                        step.status == CortexStepStatus.BLOCKED
+                    )
+            }
+
+        /**
+         * Returns `true` when the active trailing segment of the latest turn (non-housekeeping
+         * steps after the last `USER_INPUT` AND after the last completed assistant reply) still
+         * contains an `IN_PROGRESS` or non-outbox `PENDING` step.
+         *
+         * Background/daemon or stale earlier steps that were already superseded by a subsequent
+         * completed `PLANNER_RESPONSE` / `NOTIFY_USER` return `false`, so they do not override an
+         * explicit server `CASCADE_RUN_STATUS_IDLE` into a stuck running state.
+         */
+        public fun hasTrailingActiveStep(steps: List<CascadeStep>): Boolean {
+            if (steps.isEmpty()) return false
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
+            if (meaningfulTail.isEmpty()) return false
+            val lastCompletedReplyIdx = meaningfulTail.indexOfLast { step ->
+                (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+                    step.status == CortexStepStatus.DONE &&
+                    !step.plannerResponse?.response.isNullOrBlank()
+            }
+            val activeSegment = if (lastCompletedReplyIdx >= 0) {
+                meaningfulTail.subList(lastCompletedReplyIdx + 1, meaningfulTail.size)
+            } else {
+                meaningfulTail
+            }
+            return activeSegment.any {
+                it.status == CortexStepStatus.IN_PROGRESS ||
+                    (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
+            }
+        }
+
+        /**
          * Returns the terminal status (`.ERROR`, `.CANCELLED`, or `.DONE`) of the latest turn
          * (steps after the last `USER_INPUT`), ignoring trailing internal housekeeping steps.
          * A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
@@ -977,6 +1025,25 @@ public data class CascadeStep(
 
 public sealed interface CascadeDisplayItem {
     public val id: String
+
+    /**
+     * Returns `true` when this display item is the trailing item in the chat timeline and is
+     * already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+     * so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+     */
+    public fun isActivelyShowingInlineProgress(
+        isTrailingItem: Boolean,
+        isSessionStreaming: Boolean,
+    ): Boolean = when (this) {
+        is EvidenceGroup -> isTrailingItem && isSessionStreaming && steps.any {
+            it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
+        }
+        is Single -> isTrailingItem && isSessionStreaming &&
+            (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+            (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING) &&
+            !step.plannerResponse?.thinking.isNullOrBlank() &&
+            step.plannerResponse?.response.isNullOrBlank()
+    }
 
     public data class Single(public val step: CascadeStep) : CascadeDisplayItem {
         override val id: String get() = "${step.id}-${step.type.rawValue}"

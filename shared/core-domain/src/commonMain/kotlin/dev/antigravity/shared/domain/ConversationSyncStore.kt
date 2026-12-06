@@ -903,10 +903,7 @@ public class ConversationSyncStore(
                 it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
             }
         }
-        val hasInProgressStep = turnTail.any {
-            it.status == CortexStepStatus.IN_PROGRESS ||
-                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
-        }
+        val hasInProgressStep = CascadeStep.hasTrailingActiveStep(steps)
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING

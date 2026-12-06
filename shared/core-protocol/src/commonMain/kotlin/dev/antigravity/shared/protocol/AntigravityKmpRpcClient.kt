@@ -4813,7 +4813,12 @@ public class AntigravityKmpRpcClient(
         val offsetIgnored = stateMutex.withLock { hostKey in stepOffsetIgnoredHosts }
         if (offsetIgnored) return null
 
-        val deltaOffset = existingSteps.size - 1
+        val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existingSteps)
+        val deltaOffset = if (earliestNonTerminal >= 0) {
+            minOf(existingSteps.size - 1, earliestNonTerminal)
+        } else {
+            existingSteps.size - 1
+        }
         val deltaSteps = try {
             fetchTrajectoryStepsProtobuf(
                 cascadeId = cascadeId,
@@ -4838,7 +4843,8 @@ public class AntigravityKmpRpcClient(
         val firstDelta = deltaSteps.first()
         val anchorStep = existingSteps[deltaOffset]
         val matchesAnchor = isStepAnchorMatch(anchorStep, firstDelta)
-        val looksLikeFullUnfilteredResponse = deltaSteps.size >= existingSteps.size &&
+        val looksLikeFullUnfilteredResponse = deltaOffset > 0 &&
+            deltaSteps.size >= existingSteps.size &&
             isStepAnchorMatch(existingSteps.first(), firstDelta) &&
             (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.size > knownStepCount + 1))
 
@@ -7892,7 +7898,17 @@ public class AntigravityKmpRpcClient(
         val hasContiguousInitialSteps = initialSteps.size >= 60 &&
             initialSteps.firstOrNull()?.stepIndex == 0 &&
             initialSteps.lastOrNull()?.stepIndex == initialSteps.size - 1
-        val liveTailStartIndex = if (hasContiguousInitialSteps) max(0, initialSteps.size - 16) else null
+        val liveTailStartIndex = if (hasContiguousInitialSteps) {
+            val defaultTailStart = max(0, initialSteps.size - 16)
+            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(initialSteps)
+            when {
+                earliestNonTerminal == 0 -> null
+                earliestNonTerminal in 1 until defaultTailStart -> earliestNonTerminal
+                else -> defaultTailStart
+            }
+        } else {
+            null
+        }
 
         val legacyBackendSequence = mutableListOf<String?>(null)
         if (isRemoteCloud && !isStreamFieldStripped(initialProfile.strippedFieldsByMethod["StreamAgentStateUpdates"].orEmpty(), "backend", "backend")) {
@@ -12218,7 +12234,7 @@ public class AntigravityKmpRpcClient(
     }
 
     @Throws(Throwable::class)
-    public suspend fun listAutomations(): List<AutomationItem> {
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = false): List<AutomationItem> {
         val (cloudProjectsSnapshot, cachedLocalNames) = stateMutex.withLock {
             cachedCloudProjectsById.toMap() to cachedLocalProjectNameById.toMap()
         }
@@ -12228,99 +12244,138 @@ public class AntigravityKmpRpcClient(
         }
         val activeOrigin = currentResolvedInstanceUuid()
         val activeRelayInstance = currentActiveRelayInstance()
-        val hasKnownRelayRoster = stateMutex.withLock { cachedRelayInstances.isNotEmpty() }
-        val shouldQueryLocal = channel != RemoteConnectionChannel.CLOUD_RELAY ||
-            activeRelayInstance != null ||
-            (activeOrigin != null && !hasKnownRelayRoster)
+        val relayRosterSnapshot = stateMutex.withLock { cachedRelayInstances.toList() }
+        val hasKnownRelayRoster = relayRosterSnapshot.isNotEmpty()
+        val localTargetUuids: List<String?> = if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
+            listOf(activeOrigin)
+        } else if (includeAllOnlineLocalHosts && hasKnownRelayRoster) {
+            val reachable = relayRosterSnapshot
+                .filter { it.status.isReachable && it.uuid.isNotBlank() }
+                .distinctBy { it.uuid }
+                .sortedWith(
+                    compareByDescending<RelayInstanceInfo> { it.uuid == activeOrigin }
+                        .thenBy { it.name.lowercase() }
+                )
+                .take(6)
+                .map { it.uuid }
+            reachable
+        } else if (activeRelayInstance != null) {
+            listOf(activeRelayInstance.uuid)
+        } else if (activeOrigin != null && !hasKnownRelayRoster) {
+            listOf(activeOrigin)
+        } else {
+            emptyList()
+        }
 
-        val (cloudResult, localOutcome) = coroutineScope {
-            val cloudDeferred = async { fetchDirectCloudTriggers(projectNames, cloudProjectsSnapshot) }
-            val localDeferred = async {
-                if (!shouldQueryLocal) {
-                    Result.success(emptyList())
-                } else {
-                    try {
-                        ensureLocalProjectIndex()
-                        val mergedNames = stateMutex.withLock {
-                            val m = LinkedHashMap<String, String>(cachedLocalProjectNameById)
-                            for ((pid, proj) in cachedCloudProjectsById) {
-                                if (!m.containsKey(pid)) m[pid] = proj.name
-                            }
-                            m
-                        }
-                        val res = callUnaryJson("GetSidecars", perCallTimeoutMs = 8_000L)
-                        val rawSidecars = res["sidecars"] as? JsonArray
-                        if (rawSidecars != null) {
-                            val decoded = rawSidecars.mapNotNull { el ->
-                                (el as? JsonObject)?.let { decodeLocalSidecarItem(it, mergedNames, activeOrigin) }
-                            }.toMutableList()
-                            if (decoded.isNotEmpty()) {
-                                val eventsResp = runCatching {
-                                    callUnaryJson("GetSidecarEvents", body = JsonObject(emptyMap()), perCallTimeoutMs = 5_000L)
-                                }.getOrNull()
-                                val events = eventsResp?.get("events") as? JsonArray
-                                if (events != null) {
-                                    val latestBySidecar = hashMapOf<String, Pair<String?, String?>>()
-                                    for (ev in events) {
-                                        val evObj = ev as? JsonObject ?: continue
-                                        val sid = ((evObj["sidecarId"] ?: evObj["sidecar_id"]) as? JsonPrimitive)?.contentOrNull
-                                            ?.takeIf { it.isNotBlank() } ?: continue
-                                        val cid = ((evObj["conversationId"] ?: evObj["conversation_id"] ?: evObj["cascadeId"]) as? JsonPrimitive)
-                                            ?.contentOrNull?.takeIf { it.isNotBlank() }
-                                        val err = ((evObj["error"] ?: evObj["errorMessage"]) as? JsonPrimitive)
-                                            ?.contentOrNull?.takeIf { it.isNotBlank() }
-                                        if (!latestBySidecar.containsKey(sid)) {
-                                            latestBySidecar[sid] = cid to err
-                                        }
-                                    }
-                                    for (i in decoded.indices) {
-                                        val ev = latestBySidecar[decoded[i].id] ?: continue
-                                        val (cid, err) = ev
-                                        decoded[i] = decoded[i].copy(
-                                            lastRunCascadeId = cid ?: decoded[i].lastRunCascadeId,
-                                            lastError = err ?: decoded[i].lastError,
-                                            needsReview = decoded[i].needsReview || err != null,
-                                            lastRunText = if (err != null) "Failed · recently" else decoded[i].lastRunText,
-                                        )
-                                    }
+        suspend fun querySingleLocalHost(targetUuid: String?): Result<List<AutomationItem>> {
+            return try {
+                ensureLocalProjectIndex(instanceUuidOverride = targetUuid)
+                val mergedNames = stateMutex.withLock {
+                    val m = LinkedHashMap<String, String>(cachedLocalProjectNameById)
+                    for ((pid, proj) in cachedCloudProjectsById) {
+                        if (!m.containsKey(pid)) m[pid] = proj.name
+                    }
+                    m
+                }
+                val res = callUnaryJson(
+                    method = "GetSidecars",
+                    instanceUuidOverride = targetUuid,
+                    allowCrossHostFailover = false,
+                    perCallTimeoutMs = 8_000L,
+                )
+                val rawSidecars = res["sidecars"] as? JsonArray
+                if (rawSidecars != null) {
+                    val decoded = rawSidecars.mapNotNull { el ->
+                        (el as? JsonObject)?.let { decodeLocalSidecarItem(it, mergedNames, targetUuid ?: activeOrigin) }
+                    }.toMutableList()
+                    if (decoded.isNotEmpty()) {
+                        val eventsResp = runCatching {
+                            callUnaryJson(
+                                method = "GetSidecarEvents",
+                                body = JsonObject(emptyMap()),
+                                instanceUuidOverride = targetUuid,
+                                allowCrossHostFailover = false,
+                                perCallTimeoutMs = 5_000L,
+                            )
+                        }.getOrNull()
+                        val events = eventsResp?.get("events") as? JsonArray
+                        if (events != null) {
+                            val latestBySidecar = hashMapOf<String, Pair<String?, String?>>()
+                            for (ev in events) {
+                                val evObj = ev as? JsonObject ?: continue
+                                val sid = ((evObj["sidecarId"] ?: evObj["sidecar_id"]) as? JsonPrimitive)?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() } ?: continue
+                                val cid = ((evObj["conversationId"] ?: evObj["conversation_id"] ?: evObj["cascadeId"]) as? JsonPrimitive)
+                                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+                                val err = ((evObj["error"] ?: evObj["errorMessage"]) as? JsonPrimitive)
+                                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+                                if (!latestBySidecar.containsKey(sid)) {
+                                    latestBySidecar[sid] = cid to err
                                 }
                             }
-                            Result.success(decoded)
-                        } else if (channel == RemoteConnectionChannel.DIRECT_HOST) {
-                            Result.success(listLegacyAutomations())
-                        } else {
-                            Result.success(emptyList())
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (channel == RemoteConnectionChannel.DIRECT_HOST &&
-                            ProtocolCompatibilityEngine.isMethodUnimplementedError(e)
-                        ) {
-                            runCatching { listLegacyAutomations() }
-                        } else {
-                            Result.failure(e)
+                            for (i in decoded.indices) {
+                                val ev = latestBySidecar[decoded[i].id] ?: continue
+                                val (cid, err) = ev
+                                decoded[i] = decoded[i].copy(
+                                    lastRunCascadeId = cid ?: decoded[i].lastRunCascadeId,
+                                    lastError = err ?: decoded[i].lastError,
+                                    needsReview = decoded[i].needsReview || err != null,
+                                    lastRunText = if (err != null) "Failed · recently" else decoded[i].lastRunText,
+                                )
+                            }
                         }
                     }
+                    Result.success(decoded)
+                } else if (channel == RemoteConnectionChannel.DIRECT_HOST) {
+                    Result.success(listLegacyAutomations())
+                } else {
+                    Result.success(emptyList())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (channel == RemoteConnectionChannel.DIRECT_HOST &&
+                    ProtocolCompatibilityEngine.isMethodUnimplementedError(e)
+                ) {
+                    runCatching { listLegacyAutomations() }
+                } else {
+                    Result.failure(e)
                 }
             }
-            cloudDeferred.await() to localDeferred.await()
+        }
+
+        val (cloudResult, localOutcomes) = coroutineScope {
+            val cloudDeferred = async { fetchDirectCloudTriggers(projectNames, cloudProjectsSnapshot) }
+            val localDeferreds = localTargetUuids.map { targetUuid ->
+                async { querySingleLocalHost(targetUuid) }
+            }
+            cloudDeferred.await() to localDeferreds.map { it.await() }
         }
 
         val (cloudItems, cloudSucceeded) = cloudResult
-        val localItems = localOutcome.getOrNull().orEmpty()
-        val localErr = localOutcome.exceptionOrNull()
-        if (localItems.isEmpty() && !cloudSucceeded && localErr != null) {
-            throw localErr
+        val localItems = mutableListOf<AutomationItem>()
+        var anyLocalSucceeded = false
+        var firstLocalErr: Throwable? = null
+        for (outcome in localOutcomes) {
+            if (outcome.isSuccess) {
+                anyLocalSucceeded = true
+                localItems.addAll(outcome.getOrNull().orEmpty())
+            } else if (firstLocalErr == null) {
+                firstLocalErr = outcome.exceptionOrNull()
+            }
+        }
+        if (localItems.isEmpty() && !anyLocalSucceeded && !cloudSucceeded && firstLocalErr != null) {
+            throw firstLocalErr
         }
 
-        val seenIds = hashSetOf<String>()
+        val seenKeys = hashSetOf<String>()
         val merged = mutableListOf<AutomationItem>()
         for (item in cloudItems) {
-            if (seenIds.add(item.id)) merged.add(item)
+            if (seenKeys.add("cloud:${item.id}")) merged.add(item)
         }
         for (item in localItems) {
-            if (seenIds.add(item.id)) merged.add(item)
+            val key = "${item.originInstanceUuid.orEmpty()}:${item.id}"
+            if (seenKeys.add(key)) merged.add(item)
         }
         return merged.sortedWith(
             compareBy<AutomationItem> {
