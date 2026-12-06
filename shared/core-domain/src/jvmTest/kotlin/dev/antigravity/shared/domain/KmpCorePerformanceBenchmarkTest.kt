@@ -175,10 +175,10 @@ class KmpCorePerformanceBenchmarkTest {
         return out.toByteArray()
     }
 
-    private fun buildSynthetic20KbMarkdown(): String = buildString(22_000) {
+    private fun buildSynthetic20KbMarkdown(): String = buildString(24_000) {
         appendLine("# End-to-End Performance Benchmark Fixture")
         appendLine()
-        for (section in 1..14) {
+        for (section in 1..30) {
             appendLine("## $section. Module `sample-svc-$section` Latency Audit")
             appendLine()
             appendLine("> [!NOTE]")
