@@ -36,7 +36,7 @@
       "y": 294.5,
       "width": 268.7,
       "height": 111,
-      "text": "Welcome back, Alex.\nWhat can I help with?"
+      "text": "Welcome back, Alex."
     },
     "[data-testid='banner-needs-approval']": {
       "exists": true,
