@@ -1315,6 +1315,7 @@ extension AntigravitySessionStore {
                     merged.currentStepIndex = max(1, merged.stepCount)
                     merged.totalSteps = max(1, merged.stepCount)
                     merged.cloudProjectId = decoded.cloudProjectId ?? existing.cloudProjectId
+                    merged.localProjectId = merged.isCloud ? nil : (decoded.localProjectId ?? existing.localProjectId)
 
                     // Prevent a different peer window's stale IDLE snapshot from clobbering an active run at equal stepCount
                     let sameOrigin = (decoded.originInstanceUuid == nil)

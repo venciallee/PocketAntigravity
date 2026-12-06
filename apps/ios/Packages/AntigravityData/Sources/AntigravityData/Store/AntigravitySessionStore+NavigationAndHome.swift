@@ -403,28 +403,91 @@ extension AntigravitySessionStore {
 
     /// Ensures `selectedProjectId` and `selectedWorkspaceUri` point to a repository belonging to
     /// `selectedHostScope` so switching devices immediately updates the composer's selected repository,
-    /// while preserving an explicit "No Project" selection across refreshes and host switches.
+    /// while preserving explicit user selections (including "No Project") across refreshes, host switches,
+    /// cold launches, and Cloud Relay reconnects.
     public func reconcileSelectedProjectForCurrentHostScope() {
         if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
             selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
             selectedWorkspaceUri = ""
+            selectedProjectIsFallback = false
             return
         }
         let scopedNonEmpty = projects.filter { projectMatchesHostScope($0) && !$0.isNoProject }
-        if let current = scopedNonEmpty.first(where: { $0.id == selectedProjectId }) {
-            if selectedWorkspaceUri != current.workspaceUri {
-                selectedWorkspaceUri = current.workspaceUri
+
+        func findMatchingProject(_ rawId: String) -> ProjectWorkspace? {
+            let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(trimmed) else { return nil }
+            if let exact = scopedNonEmpty.first(where: { $0.id == trimmed }) {
+                return exact
+            }
+            let lower = trimmed.lowercased()
+            let wantCloud = lower.hasPrefix("cloud:")
+            let stripped = AntigravityCloudDetector.stripProjectScopePrefix(trimmed)
+            guard !stripped.isEmpty else { return nil }
+            let runtimeMatches = scopedNonEmpty.filter {
+                ($0.runtime == .cloud) == wantCloud
+                    && $0.name.caseInsensitiveCompare(stripped) == .orderedSame
+            }
+            if runtimeMatches.count == 1 {
+                return runtimeMatches[0]
+            }
+            if !lower.hasPrefix("host:") && !wantCloud {
+                let nameMatches = scopedNonEmpty.filter {
+                    $0.name.caseInsensitiveCompare(stripped) == .orderedSame
+                }
+                if nameMatches.count == 1 {
+                    return nameMatches[0]
+                }
+            }
+            return nil
+        }
+
+        let currentMatched = findMatchingProject(selectedProjectId)
+        if !selectedProjectIsFallback, let currentMatched {
+            if selectedProjectId != currentMatched.id {
+                selectedProjectId = currentMatched.id
+            }
+            if selectedWorkspaceUri != currentMatched.workspaceUri {
+                selectedWorkspaceUri = currentMatched.workspaceUri
             }
             return
         }
+
+        if let persistedId = loadPersistedSelectedProjectId(for: selectedHostScope) {
+            if AntigravityCloudDetector.isExplicitNoProjectSelection(persistedId) {
+                selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+                selectedWorkspaceUri = ""
+                selectedProjectIsFallback = false
+                return
+            }
+            if let persistedMatched = findMatchingProject(persistedId) {
+                selectedProjectId = persistedMatched.id
+                selectedWorkspaceUri = persistedMatched.workspaceUri
+                selectedProjectIsFallback = false
+                return
+            }
+        }
+
+        if let currentMatched {
+            if selectedProjectId != currentMatched.id {
+                selectedProjectId = currentMatched.id
+            }
+            if selectedWorkspaceUri != currentMatched.workspaceUri {
+                selectedWorkspaceUri = currentMatched.workspaceUri
+            }
+            return
+        }
+
         if let preferred = scopedNonEmpty.first {
             selectedProjectId = preferred.id
             selectedWorkspaceUri = preferred.workspaceUri
+            selectedProjectIsFallback = true
             return
         }
         if hasPairedBackend || isLiveBackendConnected {
             selectedProjectId = ""
             selectedWorkspaceUri = ""
+            selectedProjectIsFallback = true
         }
     }
 
@@ -517,6 +580,64 @@ extension AntigravitySessionStore {
 
     public var unreadCount: Int {
         unreadCount(for: selectedHostScope)
+    }
+
+    internal static func projectScopePersistenceKey(for scope: AgentsHostFilterScope) -> String {
+        switch scope {
+        case .allHosts:
+            return "all"
+        case .antigravityCloud:
+            return "cloud"
+        case .localHost(let id, let name):
+            let normName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "local:\(normName.isEmpty ? normId : normName)"
+        }
+    }
+
+    internal func loadPersistedSelectedProjectMap() -> [String: String] {
+        guard !isVerificationMode,
+              let raw = preferencesStore.string(forKey: Self.selectedProjectByScopeDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    internal func persistSelectedProjectForCurrentScope(_ projectId: String) {
+        guard !isVerificationMode else { return }
+        let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var map = loadPersistedSelectedProjectMap()
+        let key = Self.projectScopePersistenceKey(for: selectedHostScope)
+        if trimmed.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = trimmed
+            map["__last__"] = trimmed
+        }
+        if let data = try? JSONEncoder().encode(map),
+           let json = String(data: data, encoding: .utf8) {
+            preferencesStore.set(json, forKey: Self.selectedProjectByScopeDefaultsKey)
+        }
+    }
+
+    internal func loadPersistedSelectedProjectId(for scope: AgentsHostFilterScope? = nil) -> String? {
+        guard !isVerificationMode else { return nil }
+        let target = scope ?? selectedHostScope
+        let map = loadPersistedSelectedProjectMap()
+        let key = Self.projectScopePersistenceKey(for: target)
+        if let exact = map[key], !exact.isEmpty {
+            return exact
+        }
+        if target == .allHosts, let last = map["__last__"], !last.isEmpty {
+            return last
+        }
+        return nil
+    }
+
+    internal func clearPersistedSelectedProjects() {
+        guard !isVerificationMode else { return }
+        preferencesStore.set(nil, forKey: Self.selectedProjectByScopeDefaultsKey)
     }
 
     internal func persistSelectedHostScope() {
@@ -1392,6 +1513,7 @@ extension AntigravitySessionStore {
                     ? nil
                     : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
                         ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
+                copy.localProjectId = copy.isCloud ? nil : (remote.localProjectId ?? existing.localProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1827,18 +1949,36 @@ extension AntigravitySessionStore {
         )
     }
 
+    /// Explicitly selects the active Home composer project (or `No Project`) and persists it for
+    /// the current host scope without navigating away from the current screen.
+    public func selectHomeProject(_ projectSlug: String, workspaceUri: String? = nil) {
+        let trimmed = projectSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedProjectIsFallback = false
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(trimmed) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+            persistSelectedProjectForCurrentScope(AntigravityCloudDetector.noProjectDisplayName)
+        } else if let project = projects.first(where: { !$0.isNoProject && $0.id == trimmed })
+            ?? projects.first(where: { !$0.isNoProject && projectMatchesHostScope($0) && $0.name == trimmed })
+            ?? projects.first(where: { !$0.isNoProject && $0.name == trimmed }) {
+            selectedProjectId = project.id
+            selectedWorkspaceUri = workspaceUri ?? project.workspaceUri
+            persistSelectedProjectForCurrentScope(project.id)
+        } else {
+            selectedProjectId = trimmed
+            if let workspaceUri {
+                selectedWorkspaceUri = workspaceUri
+            }
+            if !trimmed.isEmpty {
+                persistSelectedProjectForCurrentScope(trimmed)
+            }
+        }
+    }
+
     public func selectProject(_ projectSlug: String) {
         discardPendingDraftConversation()
         discardUnsentEmptyLocalDrafts()
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(projectSlug) {
-            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
-            selectedWorkspaceUri = ""
-        } else if let project = projects.first(where: { !$0.isNoProject && ($0.id == projectSlug || $0.name == projectSlug) }) {
-            selectedProjectId = project.id
-            selectedWorkspaceUri = project.workspaceUri
-        } else {
-            selectedProjectId = projectSlug
-        }
+        selectHomeProject(projectSlug)
         selectedTab = .agents
         activeRoute = .tabRoot
     }
@@ -1898,8 +2038,6 @@ extension AntigravitySessionStore {
             originUuidForViewSync = summaries[idx].originInstanceUuid
             summaries[idx].isUnread = false
             summaries[idx].lastUserViewTime = viewedNow
-            selectedWorkspaceUri = summaries[idx].workspaceUri
-            selectedProjectId = summaries[idx].projectSlug
             if hasPairedBackend || isLiveBackendConnected {
                 summaries[idx].statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                     status: summaries[idx].status,

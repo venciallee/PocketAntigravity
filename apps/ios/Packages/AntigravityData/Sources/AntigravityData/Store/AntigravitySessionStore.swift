@@ -670,6 +670,7 @@ public final class AntigravitySessionStore {
 
     // MARK: - Dependencies
     internal static let selectedHostScopeDefaultsKey = "antigravity.ios.selectedHostScope.v1"
+    internal static let selectedProjectByScopeDefaultsKey = "antigravity.ios.selectedProjectByScope.v1"
     internal static let pairedHostLaunchHintDefaultsKey = "antigravity.ios.pairedHostLaunchHint.v1"
     internal static let userDisplayNameDefaultsKey = "antigravity.userDisplayName.v1"
     internal struct PendingPinOverride: Sendable {
@@ -734,6 +735,8 @@ public final class AntigravitySessionStore {
     internal var optimisticActiveUntilByCascadeId: [String: Date] = [:]
     internal var recentlyCreatedCascadeExpiryById: [String: Date] = [:]
     internal var knownCloudCascadeIds: Set<String> = []
+    internal var selectedProjectIsFallback: Bool = false
+    @ObservationIgnored internal var migratedCascadeIdByDraftId: [String: String] = [:]
 
     /// Returns `true` when an existing local summary should be preserved across summary refreshes
     /// or initial handshakes even if the server's `GetAllCascadeTrajectories` index has not caught up yet
@@ -1547,6 +1550,7 @@ public final class AntigravitySessionStore {
                         merged.currentStepIndex = max(1, merged.stepCount)
                         merged.totalSteps = max(1, merged.stepCount)
                         merged.cloudProjectId = incoming.cloudProjectId ?? existing.cloudProjectId
+                        merged.localProjectId = merged.isCloud ? nil : (incoming.localProjectId ?? existing.localProjectId)
 
                         if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[preferredCid]
                             ?? self.optimisticActiveUntilByCascadeId[matchedKey],

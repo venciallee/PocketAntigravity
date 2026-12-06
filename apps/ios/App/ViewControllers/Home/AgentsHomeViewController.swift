@@ -26,7 +26,6 @@ public struct AgentsHomeViewController: View {
     public typealias HostFilterTarget = AgentsHostFilterScope
 
     private let initialShowGlobalSearch: Bool
-    @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
@@ -323,18 +322,21 @@ public struct AgentsHomeViewController: View {
     }
 
     private var isExplicitNoProjectSelected: Bool {
-        AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)
+        AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
     }
 
     private var resolvedSelectedProject: ProjectWorkspace? {
         if isExplicitNoProjectSelected {
             return nil
         }
-        if let match = selectableProjects.first(where: { $0.id == selectedProjectSlug }) {
-            return match
-        }
-        if let match = selectableProjects.first(where: { $0.name == selectedProjectSlug }) {
-            return match
+        let currentId = store.selectedProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentId.isEmpty {
+            if let match = selectableProjects.first(where: { $0.id == currentId }) {
+                return match
+            }
+            if let match = selectableProjects.first(where: { $0.name == currentId }) {
+                return match
+            }
         }
         if selectedHost == .antigravityCloud {
             return selectableProjects.first(where: { $0.runtime == .cloud }) ?? selectableProjects.first
@@ -366,12 +368,12 @@ public struct AgentsHomeViewController: View {
     }
 
     private func syncSelectedProjectWithLiveStore() {
-        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
-            || (store.selectedProjectId.isEmpty && AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)) {
+        if usesLiveStoreData {
+            store.reconcileSelectedProjectForCurrentHostScope()
+            return
+        }
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId) {
             let normalized = AntigravityCloudDetector.noProjectDisplayName
-            if selectedProjectSlug != normalized {
-                selectedProjectSlug = normalized
-            }
             if store.selectedProjectId != normalized {
                 store.selectedProjectId = normalized
             }
@@ -380,39 +382,12 @@ public struct AgentsHomeViewController: View {
             }
             return
         }
-        let scoped = selectableProjects
-        guard !scoped.isEmpty else {
-            selectedProjectSlug = ""
-            store.selectedWorkspaceUri = ""
-            return
-        }
-        if let current = scoped.first(where: { $0.id == selectedProjectSlug })
-            ?? scoped.first(where: { $0.name == selectedProjectSlug }) {
-            selectedProjectSlug = current.id
-            if store.selectedProjectId != current.id {
-                store.selectedProjectId = current.id
+        if let resolved = resolvedSelectedProject {
+            if store.selectedProjectId.isEmpty {
+                store.selectedProjectId = resolved.id
             }
-            if store.selectedWorkspaceUri != current.workspaceUri {
-                store.selectedWorkspaceUri = current.workspaceUri
-            }
-            return
-        }
-        let preferred: ProjectWorkspace? = {
-            if let storeMatch = scoped.first(where: { $0.id == store.selectedProjectId }) {
-                return storeMatch
-            }
-            if selectedHost == .antigravityCloud {
-                return scoped.first(where: { $0.runtime == .cloud }) ?? scoped.first
-            }
-            return scoped.first(where: { $0.runtime != .cloud }) ?? scoped.first
-        }()
-        if let preferred {
-            selectedProjectSlug = preferred.id
-            if store.selectedProjectId != preferred.id {
-                store.selectedProjectId = preferred.id
-            }
-            if store.selectedWorkspaceUri != preferred.workspaceUri {
-                store.selectedWorkspaceUri = preferred.workspaceUri
+            if store.selectedWorkspaceUri != resolved.workspaceUri {
+                store.selectedWorkspaceUri = resolved.workspaceUri
             }
         }
     }
@@ -687,14 +662,14 @@ public struct AgentsHomeViewController: View {
         }
         .onChange(of: store.selectedProjectId) { _, newProjectId in
             if AntigravityCloudDetector.isExplicitNoProjectSelection(newProjectId) {
-                selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
                 if !store.selectedWorkspaceUri.isEmpty {
                     store.selectedWorkspaceUri = ""
                 }
             } else if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
-                selectedProjectSlug = matched.id
-            } else {
-                selectedProjectSlug = newProjectId
+                if store.selectedWorkspaceUri != matched.workspaceUri {
+                    store.selectedWorkspaceUri = matched.workspaceUri
+                }
+            } else if newProjectId.isEmpty {
                 syncSelectedProjectWithLiveStore()
             }
         }
@@ -1019,9 +994,10 @@ public struct AgentsHomeViewController: View {
                     || (resolvedSelectedProject == nil && usesLiveStoreData && !store.isSwitchingHost && !store.isRefreshingSelectedHost)
                 Menu {
                     Button {
-                        selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
-                        store.selectedWorkspaceUri = ""
+                        store.selectHomeProject(
+                            AntigravityCloudDetector.noProjectDisplayName,
+                            workspaceUri: ""
+                        )
                     } label: {
                         if isNoProjectActive {
                             Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
@@ -1057,9 +1033,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Local", "本地")) {
                                 ForEach(localProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")
@@ -1074,9 +1048,7 @@ public struct AgentsHomeViewController: View {
                             Section(lang.t("Cloud", "云端")) {
                                 ForEach(cloudProjects) { proj in
                                     Button {
-                                        selectedProjectSlug = proj.id
-                                        store.selectedProjectId = proj.id
-                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
                                     } label: {
                                         if proj.id == resolvedSelectedProject?.id {
                                             Label(proj.name, systemImage: "checkmark")

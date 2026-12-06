@@ -6954,6 +6954,114 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun homeProjectPickerPersistsPerScopeAndSidebarNewConversationReturnsHomePreservingSelectedProject() {
+        val sharedPrefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = sharedPrefs,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val alphaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "alpha-repo",
+            name = "alpha-repo",
+            pathDisplay = "~/code/alpha-repo",
+            workspaceUri = "file:///Users/dev/code/alpha-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-alpha",
+            activeBranch = "main",
+        )
+        val betaProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "beta-repo",
+            name = "beta-repo",
+            pathDisplay = "~/code/beta-repo",
+            workspaceUri = "file:///Users/dev/code/beta-repo",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            localProjectId = "lp-beta",
+            activeBranch = "main",
+        )
+        val alphaSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "conv-alpha-existing",
+            title = "Alpha Existing Thread",
+            projectSlug = alphaProject.id,
+            workspaceUri = alphaProject.workspaceUri,
+            branchName = "main",
+            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+            isCloud = false,
+            localProjectId = "lp-alpha",
+            originInstanceUuid = "uuid-dev-mac",
+            originHostName = "MacBook-Dev",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(alphaProject, betaProject),
+            summaries = listOf(alphaSummary),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // 1. Explicitly select beta-repo from Home project picker -> persisted for current scope
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-beta-repo").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+            assertEquals(
+                "beta-repo",
+                coordinator.workspaceStore.persistedProjectIdForScope(coordinator.connectionState.value.selectedHostScope),
+            )
+
+            // 2. Open existing conversation in alpha-repo -> Home selectedProjectId remains beta-repo
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("conversation-row-conv-alpha-existing").performClick()
+            composeRule.waitForIdle()
+            assertEquals("conv-alpha-existing", coordinator.chatState.value.activeCascadeId)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+
+            // 3. Tapping sidebar "+ New Conversation" returns to Home with beta-repo preserved (never jumps into alpha-repo draft)
+            composeRule.onNodeWithTag("btn-chat-back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-sidebar").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("beta-repo", substring = true)
+            assertEquals("beta-repo", coordinator.workspaceStore.state.value.selectedProjectId)
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
     fun pluginsScreenAutomaticallyReloadsWhenHostTransitionsFromOfflineToOnline() {
         val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)

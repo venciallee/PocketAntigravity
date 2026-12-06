@@ -518,7 +518,8 @@ extension AntigravitySessionStore {
 
             var targetCascadeId = cid
             if !skipUpgradeWait && targetCascadeId.hasPrefix("cas-"),
-               let upgraded = self?.activeCascadeId, !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
+               let upgraded = self?.migratedCascadeIdByDraftId[targetCascadeId],
+               !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
                 targetCascadeId = upgraded
             }
 
@@ -983,6 +984,9 @@ extension AntigravitySessionStore {
 
     internal func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
+        if oldId.hasPrefix("cas-") && !newId.hasPrefix("cas-") {
+            migratedCascadeIdByDraftId[oldId] = newId
+        }
         migratePendingPinOverride(from: oldId, to: newId)
         if let migratedPreset = conversationPermissionPresets.removeValue(forKey: oldId) {
             conversationPermissionPresets[newId] = migratedPreset
