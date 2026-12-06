@@ -153,11 +153,11 @@ public object ProtobufStepCodec {
         122 -> CortexStepType.WORKSPACE_API
         130 -> CortexStepType.SUBAGENT_INVOCATION
         131 -> CortexStepType.DYNAMIC_WORKFLOW
-        132 -> CortexStepType.SWARM_BOARD
+        132 -> CortexStepType.GENERIC // Antigravity 2.0 unified generic tool step; synthetic SwarmBoard on field 132 upgrades explicitly
         133 -> CortexStepType.MCP_TOOL_CALL
         134 -> CortexStepType.BACKGROUND_TASK
         135 -> CortexStepType.SIDE_QUESTION
-        137 -> CortexStepType.UNSPECIFIED // internal-only enum value; upstream GENERIC wire IDs are learned via JSON
+        137 -> CortexStepType.UNSPECIFIED // internal-only enum value; upstream GENERIC wire IDs are decoded via 132 or learned via JSON
         else -> CortexStepType.fromRaw(raw)
     }
 
@@ -1027,16 +1027,50 @@ public object ProtobufStepCodec {
                     readLengthDelimited(data, cursor)?.let { nested ->
                         val swId = extractSingleLineStringField(nested, 1)
                         val title = extractSingleLineStringField(nested, 2)
-                        if ((rawType == 0 || rawType == 132) && swId != null && title != null) {
-                            val memberNames = extractRepeatedStringField(nested, 3)
+                        val memberNames = extractRepeatedStringField(nested, 3)
+                        val isGenuineSwarm = (rawType == 0 || rawType == 132) &&
+                            swId != null &&
+                            title != null &&
+                            (swId.startsWith("swarm", ignoreCase = true) || memberNames.isNotEmpty())
+                        if (isGenuineSwarm) {
                             swarmBoardPayload = SwarmBoardPayload(
-                                swarmId = swId,
-                                title = title,
+                                swarmId = swId!!,
+                                title = title!!,
                                 members = memberNames.map { SwarmMemberItem(name = it, role = "Specialist") },
                             )
                             stepType = CortexStepType.SWARM_BOARD
-                        } else if (fallbackSummary == null) {
-                            fallbackSummary = extractReadableSummaryFromUnknownSubmessage(nested)?.take(240)
+                        } else {
+                            when (
+                                val decodedTool = decodeGenericToolSubmessage(
+                                    nested = nested,
+                                    defaultIndex = defaultIndex,
+                                    strictForKnownToolKeys = rawType != 132 && stepType != CortexStepType.GENERIC,
+                                )
+                            ) {
+                                is DecodedGenericTool.Housekeeping -> {
+                                    stepType = CortexStepType.EPHEMERAL_MESSAGE
+                                    fallbackSummary = null
+                                }
+                                is DecodedGenericTool.RunCommand -> {
+                                    if (runCommandPayload == null) runCommandPayload = decodedTool.payload
+                                    stepType = CortexStepType.RUN_COMMAND
+                                }
+                                is DecodedGenericTool.Search -> {
+                                    if (searchPayload == null) searchPayload = decodedTool.payload
+                                    stepType = CortexStepType.SEARCH
+                                }
+                                is DecodedGenericTool.Generic -> {
+                                    if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.GENERIC
+                                    if (fallbackSummary == null && !decodedTool.summary.isNullOrBlank()) {
+                                        fallbackSummary = decodedTool.summary
+                                    }
+                                }
+                                null -> {
+                                    if (fallbackSummary == null) {
+                                        fallbackSummary = extractReadableSummaryFromUnknownSubmessage(nested)?.take(240)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1074,11 +1108,51 @@ public object ProtobufStepCodec {
                     }
                 }
                 else -> {
-                    if (wireType == 2 && fieldNumber >= 10 && fallbackSummary == null) {
+                    if (wireType == 2 && fieldNumber >= 10) {
                         val nested = readLengthDelimited(data, cursor) ?: break
-                        val extracted = extractReadableSummaryFromUnknownSubmessage(nested)
-                        if (extracted != null) {
-                            fallbackSummary = extracted.take(240)
+                        val isGenericCandidate = rawType == 132 ||
+                            stepType == CortexStepType.GENERIC ||
+                            stepType == CortexStepType.UNSPECIFIED
+                        if (isGenericCandidate && stepType != CortexStepType.EPHEMERAL_MESSAGE) {
+                            when (
+                                val decodedTool = decodeGenericToolSubmessage(
+                                    nested = nested,
+                                    defaultIndex = defaultIndex,
+                                    strictForKnownToolKeys = rawType != 132 && stepType != CortexStepType.GENERIC,
+                                )
+                            ) {
+                                is DecodedGenericTool.Housekeeping -> {
+                                    stepType = CortexStepType.EPHEMERAL_MESSAGE
+                                    fallbackSummary = null
+                                }
+                                is DecodedGenericTool.RunCommand -> {
+                                    if (runCommandPayload == null) runCommandPayload = decodedTool.payload
+                                    stepType = CortexStepType.RUN_COMMAND
+                                }
+                                is DecodedGenericTool.Search -> {
+                                    if (searchPayload == null) searchPayload = decodedTool.payload
+                                    stepType = CortexStepType.SEARCH
+                                }
+                                is DecodedGenericTool.Generic -> {
+                                    if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.GENERIC
+                                    if (fallbackSummary == null && !decodedTool.summary.isNullOrBlank()) {
+                                        fallbackSummary = decodedTool.summary
+                                    }
+                                }
+                                null -> {
+                                    if (fallbackSummary == null) {
+                                        val extracted = extractReadableSummaryFromUnknownSubmessage(nested)
+                                        if (extracted != null) {
+                                            fallbackSummary = extracted.take(240)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (fallbackSummary == null) {
+                            val extracted = extractReadableSummaryFromUnknownSubmessage(nested)
+                            if (extracted != null) {
+                                fallbackSummary = extracted.take(240)
+                            }
                         }
                     } else {
                         skipField(wireType, data, cursor)
@@ -1097,7 +1171,6 @@ public object ProtobufStepCodec {
         }
         if ((rawType == 130 && subagentPayload == null && stepType == CortexStepType.SUBAGENT_INVOCATION) ||
             (rawType == 131 && dynamicWorkflowPayload == null && stepType == CortexStepType.DYNAMIC_WORKFLOW) ||
-            (rawType == 132 && swarmBoardPayload == null && stepType == CortexStepType.SWARM_BOARD) ||
             (rawType == 133 && mcpToolCallPayload == null && stepType == CortexStepType.MCP_TOOL_CALL)
         ) {
             stepType = CortexStepType.UNSPECIFIED
@@ -1560,6 +1633,260 @@ public object ProtobufStepCodec {
         }
         val summary = tokens.take(3).joinToString(" · ").take(240)
         return if (summary.isNotEmpty()) false to summary else null
+    }
+
+    private sealed interface DecodedGenericTool {
+        data object Housekeeping : DecodedGenericTool
+        data class RunCommand(val payload: RunCommandPayload) : DecodedGenericTool
+        data class Search(val payload: SearchPayload) : DecodedGenericTool
+        data class Generic(val summary: String?) : DecodedGenericTool
+    }
+
+    private val KNOWN_GENERIC_TOOL_ARG_KEYS: Set<String> = setOf(
+        "steps", "focus", "commandline", "proposedcommandline", "command", "cwd",
+        "toolsummary", "tool_summary", "waitmsbeforeasync", "bypasssandbox", "isdaemon",
+        "notificationtimeoutseconds", "path", "filepath", "fileuri", "targetfile",
+        "startline", "endline", "byteoffset", "overwrite", "append", "target", "replacement",
+        "edits", "query", "pattern", "domain", "prompt", "role", "typename", "description",
+    )
+
+    private val IGNORED_GENERIC_ARG_KEYS: Set<String> = setOf(
+        "waitmsbeforeasync", "bypasssandbox", "isdaemon", "notificationtimeoutseconds",
+        "startline", "endline", "byteoffset", "overwrite", "append", "exacttiming",
+        "maxiterations", "timercondition", "durationseconds", "model", "workspace",
+        "typename", "taskid", "recipient", "conversationids", "action", "toolcallid",
+        "callid", "id", "status", "type",
+    )
+
+    private fun isProtoArgKey(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > 64) return false
+        val first = raw[0]
+        if (!first.isLetter() && first != '_') return false
+        return raw.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '-' }
+    }
+
+    private fun isTimestampStatusOutput(text: String): Boolean {
+        val lower = text.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.startsWith("created at:") &&
+            (lower.contains("completed at:") || lower.endsWith("ok"))
+    }
+
+    /**
+     * Parses a Protobuf map entry (`map<string, string>` or `map<string, google.protobuf.Value>`):
+     * strictly contains field 1 (identifier key) and optional field 2 (string / Value / varint / double).
+     */
+    private fun tryParseProtobufMapEntry(bytes: ByteArray): Pair<String, String>? {
+        if (bytes.size < 3 || bytes.size > 65_536) return null
+        val cursor = Cursor()
+        var key: String? = null
+        var value = ""
+        var sawField2 = false
+        while (cursor.offset < bytes.size) {
+            val tag = readVarint(bytes, cursor) ?: return null
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            when {
+                fieldNumber == 1 && wireType == 2 -> {
+                    val keyBytes = readLengthDelimited(bytes, cursor) ?: return null
+                    val k = decodeValidatedUtf8String(keyBytes, allowNewlines = false)?.trim() ?: return null
+                    if (!isProtoArgKey(k)) return null
+                    key = k
+                }
+                fieldNumber == 2 && wireType == 2 -> {
+                    sawField2 = true
+                    val valBytes = readLengthDelimited(bytes, cursor) ?: return null
+                    val direct = decodeValidatedUtf8String(valBytes, allowNewlines = true)?.trim()
+                    value = when {
+                        direct != null -> direct
+                        else -> {
+                            extractStringField(valBytes, 3, allowNewlines = true)?.trim()
+                                ?: extractVarintField(valBytes, 4)?.let { if (it != 0UL) "true" else "false" }
+                                ?: extractOrderedReadableStringsDeep(valBytes, maxDepth = 2)
+                                    .joinToString(" · ")
+                                    .take(240)
+                        }
+                    }
+                }
+                fieldNumber == 2 && wireType == 0 -> {
+                    sawField2 = true
+                    val num = readVarint(bytes, cursor) ?: return null
+                    value = num.toString()
+                }
+                fieldNumber == 2 && wireType == 1 -> {
+                    sawField2 = true
+                    if (cursor.offset + 8 > bytes.size) return null
+                    cursor.offset += 8
+                }
+                else -> return null
+            }
+        }
+        val finalKey = key ?: return null
+        if (!sawField2) return null
+        return finalKey to value
+    }
+
+    private fun collectGenericToolWireData(
+        data: ByteArray,
+        kvLower: MutableMap<String, String>,
+        standalone: MutableList<String>,
+        maxDepth: Int = 4,
+    ) {
+        if (data.isEmpty() || data.size > 65_536) return
+        val cursor = Cursor()
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: return
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber <= 0 || fieldNumber > 536_870_911) return
+            when (wireType) {
+                0 -> readVarint(data, cursor) ?: return
+                1 -> {
+                    if (cursor.offset + 8 > data.size) return
+                    cursor.offset += 8
+                }
+                2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return
+                    if (bytes.isEmpty()) continue
+                    val entry = tryParseProtobufMapEntry(bytes)
+                    if (entry != null) {
+                        val lk = entry.first.lowercase()
+                        if (lk !in kvLower || kvLower[lk].isNullOrEmpty()) {
+                            kvLower[lk] = entry.second
+                        }
+                        continue
+                    }
+                    val direct = decodeValidatedUtf8String(bytes, allowNewlines = true)?.trim()
+                    if (direct != null && isHumanReadableText(direct)) {
+                        if (!isTimestampStatusOutput(direct)) {
+                            standalone.add(direct)
+                        }
+                    } else if (maxDepth > 0) {
+                        collectGenericToolWireData(bytes, kvLower, standalone, maxDepth - 1)
+                    }
+                }
+                5 -> {
+                    if (cursor.offset + 4 > data.size) return
+                    cursor.offset += 4
+                }
+                else -> return
+            }
+        }
+    }
+
+    private fun decodeGenericToolSubmessage(
+        nested: ByteArray,
+        defaultIndex: Int,
+        strictForKnownToolKeys: Boolean,
+    ): DecodedGenericTool? {
+        val kvLower = linkedMapOf<String, String>()
+        val standalone = mutableListOf<String>()
+        collectGenericToolWireData(nested, kvLower, standalone, maxDepth = 4)
+        val hasKnownToolKey = kvLower.keys.any { it in KNOWN_GENERIC_TOOL_ARG_KEYS }
+        val normalizedStandalone = standalone.map { it.removePrefix("default_api:").trim() }.filter { it.isNotEmpty() }
+        val explicitToolName = normalizedStandalone.firstOrNull { token ->
+            val lt = token.lowercase()
+            lt == "update_steps" || lt == "update_focus" ||
+                lt == "run_command" || lt == "search_web" || lt == "web_search" ||
+                lt == "grep_search" || lt == "find_by_name" ||
+                lt == "read_file" || lt == "edit_file" || lt == "write_file"
+        }?.lowercase()
+
+        if (strictForKnownToolKeys && !hasKnownToolKey && explicitToolName == null) {
+            return null
+        }
+
+        val cmdLine = nonEmpty(kvLower["commandline"])
+            ?: nonEmpty(kvLower["proposedcommandline"])
+            ?: nonEmpty(kvLower["command"])
+        val pathVal = nonEmpty(kvLower["path"])
+            ?: nonEmpty(kvLower["filepath"])
+            ?: nonEmpty(kvLower["fileuri"])
+            ?: nonEmpty(kvLower["targetfile"])
+        val queryVal = nonEmpty(kvLower["query"]) ?: nonEmpty(kvLower["pattern"])
+
+        // 1. UI-control tools (`update_steps`, `update_focus`) — hidden from chat timeline (matches Antigravity Web)
+        val stepsVal = kvLower["steps"]?.trim().orEmpty()
+        val looksLikeStepsChecklist = kvLower.containsKey("steps") && (
+            (stepsVal.startsWith("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\""))) ||
+                (stepsVal.contains("in_progress") || stepsVal.contains("pending") || stepsVal.contains("done"))
+            )
+        val isUiControlTool = explicitToolName == "update_steps" ||
+            explicitToolName == "update_focus" ||
+            (kvLower.containsKey("focus") && cmdLine == null && pathVal == null && queryVal == null) ||
+            (looksLikeStepsChecklist && cmdLine == null && pathVal == null && queryVal == null)
+        if (isUiControlTool) {
+            return DecodedGenericTool.Housekeeping
+        }
+
+        // 2. Terminal command (`run_command`)
+        if (cmdLine != null) {
+            val cwd = nonEmpty(kvLower["cwd"]) ?: "~"
+            return DecodedGenericTool.RunCommand(
+                RunCommandPayload(
+                    commandId = "cmd-$defaultIndex",
+                    commandLine = cmdLine,
+                    proposedCommandLine = cmdLine,
+                    cwd = cwd,
+                )
+            )
+        }
+
+        // 3. Search (`search_web`, `grep_search`, `find_by_name`)
+        if (queryVal != null) {
+            val scope = nonEmpty(kvLower["domain"])
+                ?: nonEmpty(kvLower["searchpath"])
+                ?: nonEmpty(kvLower["searchdirectory"])
+                ?: if (explicitToolName == "search_web" || explicitToolName == "web_search" || kvLower.containsKey("domain")) {
+                    "web"
+                } else {
+                    "."
+                }
+            return DecodedGenericTool.Search(
+                SearchPayload(query = queryVal, scopeDirectory = scope, matchCount = 0)
+            )
+        }
+
+        // 4. Other generic tools: pick the cleanest human-readable summary, skipping technical arg keys
+        val preferredSummary = nonEmpty(kvLower["toolsummary"])
+            ?: nonEmpty(kvLower["tool_summary"])
+            ?: nonEmpty(kvLower["description"])
+            ?: nonEmpty(kvLower["summary"])
+            ?: nonEmpty(kvLower["title"])
+            ?: pathVal?.let { rawPath ->
+                val clean = ResolvedEmbedResource.normalizePath(rawPath).trimEnd('/')
+                clean.substringAfterLast('/').ifEmpty { clean }
+            }
+            ?: nonEmpty(kvLower["role"])
+            ?: nonEmpty(kvLower["prompt"])
+            ?: nonEmpty(kvLower["url"])
+            ?: nonEmpty(kvLower["question"])
+            ?: nonEmpty(kvLower["message"])
+            ?: nonEmpty(kvLower["reason"])
+            ?: kvLower.entries.firstNotNullOfOrNull { (k, v) ->
+                if (k in IGNORED_GENERIC_ARG_KEYS) return@firstNotNullOfOrNull null
+                val cleanV = nonEmpty(v) ?: return@firstNotNullOfOrNull null
+                val lv = cleanV.lowercase()
+                if (lv == "true" || lv == "false" || cleanV.all { it.isDigit() } || isTimestampStatusOutput(cleanV)) {
+                    null
+                } else {
+                    cleanV
+                }
+            }
+            ?: normalizedStandalone.firstOrNull { token ->
+                val lt = token.lowercase()
+                lt !in IGNORED_GENERIC_ARG_KEYS &&
+                    lt != "true" && lt != "false" &&
+                    !token.all { it.isDigit() } &&
+                    !isTimestampStatusOutput(token)
+            }
+            ?: if (kvLower.containsKey("waitmsbeforeasync") || kvLower.containsKey("bypasssandbox") || kvLower.containsKey("isdaemon")) {
+                "Ran command"
+            } else {
+                null
+            }
+
+        return DecodedGenericTool.Generic(preferredSummary?.take(240))
     }
 
     private fun extractReadableSummaryFromUnknownSubmessage(data: ByteArray, depth: Int = 3): String? {

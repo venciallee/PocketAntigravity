@@ -1454,7 +1454,7 @@ extension AntigravitySessionStore {
             case .runCommand:
                 return lastVisible.runCommand?.exitCode == nil || !hasCompletedAssistantReply
             default:
-                return lastVisible.isGenericToolStep
+                return lastVisible.isGenericToolStep || lastVisible.isUnrecognizedForwardStep
             }
         }()
 

@@ -375,9 +375,10 @@ public data class CascadeStep(
             ) {
                 return true
             }
-            if (type == CortexStepType.UNSPECIFIED) {
+            if (type == CortexStepType.UNSPECIFIED || type == CortexStepType.GENERIC) {
                 if (isInternalHousekeepingRawTypeName(rawTypeName)) return true
                 if (isInternalSystemMessageEnvelope(fallbackSummary)) return true
+                if (isInternalUiControlToolSummary(fallbackSummary)) return true
             }
             return false
         }
@@ -389,19 +390,32 @@ public data class CascadeStep(
             !isGenericToolStep &&
             (!rawTypeName.isNullOrBlank() || !fallbackSummary.isNullOrBlank())
 
+    /**
+     * Clean, human-readable one-line tool summary for `GENERIC` and unrecognized non-waiting
+     * tool steps rendered inside the collapsed `Working` / `Worked for` evidence group.
+     * Strips timestamp boilerplate and self-heals legacy cached raw parameter-key dumps
+     * (e.g. `WaitMsBeforeAsync · 10000 · toolSummary`).
+     */
+    public val displayToolSummary: String?
+        get() = sanitizeToolFallbackSummary(fallbackSummary)
+
     public val hasRenderableChatContent: Boolean
         get() {
             if (isWaitingForUser || requestedInteraction != null) return true
             if (isErrorMessageStep) return true
             if (isInternalHousekeepingStep) return false
-            if (isUnrecognizedForwardStep) return true
+            if (isUnrecognizedForwardStep) {
+                return !displayToolSummary.isNullOrBlank() ||
+                    status == CortexStepStatus.IN_PROGRESS ||
+                    status == CortexStepStatus.PENDING
+            }
             if (voiceSummary != null || subagent != null || dynamicWorkflow != null ||
                 swarmBoard != null || mcpToolCall != null
             ) {
                 return true
             }
             if (isGenericToolStep) {
-                return !fallbackSummary.isNullOrBlank() ||
+                return !displayToolSummary.isNullOrBlank() ||
                     search != null ||
                     runCommand != null ||
                     viewFile != null ||
@@ -840,7 +854,9 @@ public data class CascadeStep(
                 upper.contains("CODE_ACKNOWLEDGEMENT") ||
                 upper.contains("COMMAND_STATUS") ||
                 upper.contains("KNOWLEDGE_ARTIFACTS") ||
-                upper.contains("METADATA")
+                upper.contains("METADATA") ||
+                upper.contains("UPDATE_FOCUS") ||
+                upper.contains("UPDATE_STEPS")
         }
 
         public fun isInternalSystemMessageEnvelope(summary: String?): Boolean {
@@ -897,6 +913,117 @@ public data class CascadeStep(
                 it.status == CortexStepStatus.IN_PROGRESS ||
                     (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
             }
+        }
+
+        /**
+         * Detects Antigravity UI-control tools (`update_focus`, `update_steps`) whose raw payloads
+         * drive live status/checklist state in Antigravity Web and must never render as chat cards
+         * or noise rows (including legacy disk-cached steps).
+         */
+        public fun isInternalUiControlToolSummary(summary: String?): Boolean {
+            val trimmed = summary?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase()
+            if (lower == "update_focus" || lower == "update_steps" ||
+                lower.startsWith("update_focus · ") || lower.startsWith("update_steps · ")
+            ) {
+                return true
+            }
+            if (lower.startsWith("focus · ")) return true
+            if (lower.startsWith("steps · [") && (lower.contains("\"status\"") || lower.contains("\"title\""))) {
+                return true
+            }
+            if (lower.startsWith("[{") && lower.contains("\"status\"") && lower.contains("\"title\"")) {
+                return true
+            }
+            return false
+        }
+
+        private val BOILERPLATE_TOOL_ARG_KEYS: Set<String> = setOf(
+            "waitmsbeforeasync",
+            "toolsummary",
+            "bypasssandbox",
+            "isdaemon",
+            "notificationtimeoutseconds",
+            "commandline",
+            "cwd",
+            "startline",
+            "endline",
+            "byteoffset",
+            "overwrite",
+            "append",
+            "exacttiming",
+            "maxiterations",
+            "timercondition",
+            "durationseconds",
+            "path",
+            "content",
+            "target",
+            "replacement",
+            "edits",
+            "model",
+            "workspace",
+            "typename",
+            "taskid",
+            "recipient",
+            "conversationids",
+            "action",
+        )
+
+        private val COMMAND_ARG_KEYS: Set<String> = setOf(
+            "waitmsbeforeasync",
+            "commandline",
+            "bypasssandbox",
+            "isdaemon",
+            "notificationtimeoutseconds",
+            "toolsummary",
+        )
+
+        private val FILE_ARG_KEYS: Set<String> = setOf(
+            "path",
+            "startline",
+            "endline",
+            "byteoffset",
+            "overwrite",
+            "append",
+            "target",
+            "replacement",
+            "edits",
+        )
+
+        public fun sanitizeToolFallbackSummary(rawSummary: String?): String? {
+            val trimmed = rawSummary?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val withoutTimestampTail = trimmed
+                .substringBefore(" · Created At:")
+                .substringBefore("\nCreated At:")
+                .trim()
+            if (withoutTimestampTail.isEmpty()) return null
+            val lowerHead = withoutTimestampTail.lowercase()
+            if (lowerHead.startsWith("created at:") &&
+                (lowerHead.contains("completed at:") || lowerHead.endsWith("ok"))
+            ) {
+                return null
+            }
+            val parts = withoutTimestampTail.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size >= 2) {
+                val allBoilerplate = parts.all { token ->
+                    val lt = token.lowercase()
+                    lt in BOILERPLATE_TOOL_ARG_KEYS ||
+                        lt == "true" ||
+                        lt == "false" ||
+                        token.all { it.isDigit() }
+                }
+                if (allBoilerplate) {
+                    val lowerParts = parts.map { it.lowercase() }
+                    return when {
+                        lowerParts.any { it in COMMAND_ARG_KEYS } -> "Ran command"
+                        lowerParts.any { it in FILE_ARG_KEYS } -> "File operation"
+                        else -> null
+                    }
+                }
+            }
+            return withoutTimestampTail
         }
 
         /**
@@ -995,7 +1122,7 @@ public data class CascadeStep(
                     CortexStepType.GENERATE_IMAGE,
                     CortexStepType.GENERIC,
                     -> true
-                    else -> step.isGenericToolStep
+                    else -> step.isGenericToolStep || step.isUnrecognizedForwardStep
                 }
             }
             return if (hasSubstantiveProgress) "Continue" else userText
@@ -1074,7 +1201,9 @@ public sealed interface CascadeDisplayItem {
                 if (step.type == CortexStepType.TASK_BOUNDARY) {
                     flushBuffer()
                     result.add(Single(step))
-                } else if ((step.type.isGroupableEvidenceStep || step.isGenericToolStep) &&
+                } else if ((step.type.isGroupableEvidenceStep ||
+                        step.isGenericToolStep ||
+                        step.isUnrecognizedForwardStep) &&
                     !step.isWaitingForUser &&
                     step.requestedInteraction == null
                 ) {
