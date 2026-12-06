@@ -721,7 +721,6 @@ final class AntigravityV233Tests: XCTestCase {
         let projStore = LocalProjectionStore(storageDirectory: tempDir)
         let prefs = AppAppearancePreferences(
             interfaceLayout: .knowledgeWork,
-            theme: .everforestDark,
             fontSizePt: 16,
             collapsedProjectIds: ["ledger-svc"],
             notificationsEnabled: true,
@@ -880,8 +879,7 @@ final class AntigravityV233Tests: XCTestCase {
         for mode in [AppAppearanceMode.system, .dark, .light] {
             let prefs = AppAppearancePreferences(
                 interfaceLayout: .softwareEngineering,
-                appearanceMode: mode,
-                theme: .obsidian
+                appearanceMode: mode
             )
             await projStore.saveAppearancePreferences(prefs)
             let loaded = await projStore.loadAppearancePreferences()
@@ -889,7 +887,8 @@ final class AntigravityV233Tests: XCTestCase {
             XCTAssertEqual(loaded, prefs)
         }
 
-        // 2. Legacy JSON without `appearanceMode` migrates Everforest Light -> .light and Matte Obsidian -> .system
+        // 2. Legacy JSON with removed `theme` field and without `appearanceMode` decodes safely
+        //    and migrates Everforest Light -> .light while other presets migrate -> .system
         let legacyLightJSON = Data("""
         {
           "interfaceLayout": "Software Engineering",
@@ -903,13 +902,12 @@ final class AntigravityV233Tests: XCTestCase {
         }
         """.utf8)
         let migratedLight = try JSONDecoder().decode(AppAppearancePreferences.self, from: legacyLightJSON)
-        XCTAssertEqual(migratedLight.theme, .everforestLight)
         XCTAssertEqual(migratedLight.appearanceMode, .light)
 
         let legacyObsidianJSON = Data("""
         {
           "interfaceLayout": "Software Engineering",
-          "theme": "Matte Obsidian",
+          "theme": "Nord Dark",
           "fontSizePt": 14,
           "collapsedProjectIds": [],
           "notificationsEnabled": true,
@@ -919,7 +917,6 @@ final class AntigravityV233Tests: XCTestCase {
         }
         """.utf8)
         let migratedSystem = try JSONDecoder().decode(AppAppearancePreferences.self, from: legacyObsidianJSON)
-        XCTAssertEqual(migratedSystem.theme, .obsidian)
         XCTAssertEqual(migratedSystem.appearanceMode, .system)
 
         // 3. Synchronous persistence & cold-start anti-flash hydration on frame 1
@@ -1276,7 +1273,6 @@ final class AntigravityV233Tests: XCTestCase {
         // 2. Model localization & formatters
         XCTAssertEqual(PrimaryTab.settings.localizedTitle(for: .zhHans), "设置")
         XCTAssertEqual(AppAppearanceMode.system.localizedTitle(for: .zhHans), "跟随系统")
-        XCTAssertEqual(AppThemePreset.nord.localizedTitle(for: .zhHans), "北欧")
         XCTAssertEqual(DiffCompareMode.uncommitted.localizedTitle(for: .zhHans), "未提交")
         XCTAssertEqual(AgentPermissionPreset.turbo.localizedTitle(for: .zhHans), "极速")
         XCTAssertEqual(CortexStepStatus.inProgress.localizedTitle(for: .zhHans), "运行中")
@@ -1680,10 +1676,13 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(slice.usageQuota?.geminiFiveHourPercent, 85)
 
         // Official App Store & disclosure links
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleOneAppStoreURLString.contains("id1451784328"))
         XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleAppStoreURLString.contains("id284815942"))
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .zhHans).contains("第三方"))
-        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .english).lowercased().contains("third-party"))
+        let zhNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .zhHans)
+        let enNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .english)
+        XCTAssertTrue(zhNotice.contains("第三方"))
+        XCTAssertFalse(zhNotice.contains("Google One"))
+        XCTAssertTrue(enNotice.lowercased().contains("third-party"))
+        XCTAssertFalse(enNotice.contains("Google One"))
 
         // LocalProjectionStore persists and clears live model catalog cleanly
         let tempDir = FileManager.default.temporaryDirectory

@@ -811,14 +811,11 @@ fun MentionAutocompletePopup(
         candidates.filter { it.category == ContextCandidateCategory.PLUGINS }
     }
 
-    Surface(
+    AntigravityMaterialElevatedPopupSurface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("composer-mention-popup"),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfacePopover,
-        border = BorderStroke(1.dp, colors.cardBorder),
-        shadowElevation = 12.dp,
+        cornerRadius = 24.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -974,7 +971,7 @@ fun MentionAutocompletePopup(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 64.dp, max = maxHeight),
+                        .heightIn(max = maxHeight),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {

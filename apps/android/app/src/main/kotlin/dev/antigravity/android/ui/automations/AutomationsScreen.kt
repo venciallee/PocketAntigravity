@@ -64,6 +64,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,6 +105,7 @@ import kotlinx.coroutines.launch
  * hamburger top bar, filter chips, Create with Prompt card, Scheduled/Always on/Paused sections,
  * and anchored overflow action menu.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AutomationsScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -142,6 +146,8 @@ fun AutomationsScreen(
         mutableStateOf(initialExpandedMenuAutomationId)
     }
     var deletingAutomation by remember { mutableStateOf<AutomationItem?>(null) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
 
     val automations = workspaceState.automations
     val scheduledItems = remember(automations) {
@@ -172,21 +178,64 @@ fun AutomationsScreen(
         }
     }
 
+    fun triggerPullRefresh() {
+        if (isPullRefreshing || coordinator.isVerificationMode) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            isPullRefreshing = true
+            try {
+                val canReconnect = connectionState.hasPairedBackend && connectionState.isDeviceNetworkReachable
+                if (canReconnect) {
+                    coordinator.reconnectNow()
+                }
+                val rpcClient = coordinator.connectionStore.activeClient()
+                if (rpcClient != null) {
+                    coordinator.workspaceStore.refreshAutomations(
+                        client = rpcClient,
+                        silent = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Connection and automation refresh errors are surfaced via store state.
+            } finally {
+                isPullRefreshing = false
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvasObsidian),
     ) {
-        Column(
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = ::triggerPullRefresh,
+            state = pullRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = isPullRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = colors.surfaceElevated,
+                    color = colors.accentPeriwinkle,
+                )
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .testTag("automations-pull-refresh"),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             // 1. Top Bar: Hamburger | Automations | Search
             Row(
                 modifier = Modifier
@@ -343,7 +392,7 @@ fun AutomationsScreen(
             }
 
             // Non-blocking background sync indicator & instant live empty-state Create with Prompt card
-            if (!coordinator.isVerificationMode && workspaceState.isLoadingAutomations) {
+            if (!coordinator.isVerificationMode && workspaceState.isLoadingAutomations && !isPullRefreshing) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -614,6 +663,7 @@ fun AutomationsScreen(
                     }
                 }
             }
+        }
         }
 
         val pendingDelete = deletingAutomation

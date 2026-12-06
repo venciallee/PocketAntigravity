@@ -38,6 +38,7 @@ public struct CascadeChatViewController: View {
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
+    @State private var isChatMentionPopupDismissed: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -72,6 +73,34 @@ public struct CascadeChatViewController: View {
             return
         }
         let updated = SlashCommandItem.applySelection(cmd, toDraft: chatDraftText)
+        chatDraftText = updated
+        store.composerDraftText = updated
+    }
+
+    private var activeChatMentionWorkspaceUri: String {
+        if let ws = activeProjectWorkspace?.workspaceUri, !ws.isEmpty {
+            return ws
+        }
+        if let ws = store.activeSummary?.workspaceUri, !ws.isEmpty {
+            return ws
+        }
+        return store.selectedWorkspaceUri
+    }
+
+    private var activeChatMentionContext: MentionMatchContext? {
+        guard !isChatMentionPopupDismissed, activeChatSlashCommands.isEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: chatDraftText)
+    }
+
+    private func handleChatMentionSelection(_ candidate: ContextCandidateItem) {
+        let chip = MentionAutocompleteEngine.toAttachmentChip(
+            candidate: candidate,
+            workspaceUri: activeChatMentionWorkspaceUri
+        )
+        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+            store.composerAttachments.append(chip)
+        }
+        let updated = MentionAutocompleteEngine.applySelection(toDraft: chatDraftText)
         chatDraftText = updated
         store.composerDraftText = updated
     }
@@ -454,6 +483,8 @@ public struct CascadeChatViewController: View {
             : allDisplayItems
         let floatingPill = floatingHistoryLoadingPillState
         let chatSlashMatches = activeChatSlashCommands
+        let chatMentionContext = activeChatMentionContext
+        let chatPopupAnimationKey = "\(chatSlashMatches.map(\.id).joined(separator: ","))|\(chatMentionContext?.query ?? "")"
 
         VStack(spacing: 0) {
             chatTopNavigationBar
@@ -470,9 +501,9 @@ public struct CascadeChatViewController: View {
             }
 
             GeometryReader { chatProxy in
-                let slashPopupMaxHeight = min(
-                    300,
-                    max(168, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
+                let popupMaxHeight = min(
+                    340,
+                    max(120, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
                 )
 
                 ZStack(alignment: .bottom) {
@@ -864,24 +895,27 @@ public struct CascadeChatViewController: View {
                 }
             }
 
-            if let draft = activePendingDraft {
-                draftTargetSelectorBar(draft: draft)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .padding(.bottom, 2)
-            }
+                        // Docked Bottom Composer (optional Draft Project/Host Selector + Composer Card)
+                        VStack(spacing: 0) {
+                            if let draft = activePendingDraft {
+                                draftTargetSelectorBar(draft: draft)
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 6)
+                                    .padding(.bottom, 2)
+                            }
 
-                        // Pinned Composer Card
-                        ChatComposerView(
-                            store: store,
-                            isRemoteSessionOverride: isActiveSessionCloud,
-                            externalDraftText: $chatDraftText,
-                            presentsInlineSlashPopup: false,
-                            isSendBlocked: isPendingDraftSendBlocked
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.top, 4)
-                        .padding(.bottom, 8)
+                            ChatComposerView(
+                                store: store,
+                                isRemoteSessionOverride: isActiveSessionCloud,
+                                externalDraftText: $chatDraftText,
+                                presentsInlineSlashPopup: false,
+                                presentsInlineMentionPopup: false,
+                                isSendBlocked: isPendingDraftSendBlocked
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 8)
+                        }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                             if newHeight > 1, abs(chatComposerHeight - newHeight) > 1 {
                                 chatComposerHeight = newHeight
@@ -893,7 +927,7 @@ public struct CascadeChatViewController: View {
                         SlashCommandAutocompletePopupView(
                             commands: chatSlashMatches,
                             language: lang,
-                            maxHeight: slashPopupMaxHeight,
+                            maxHeight: popupMaxHeight,
                             onSelect: { cmd in
                                 handleChatSlashSelection(cmd)
                             },
@@ -904,13 +938,35 @@ public struct CascadeChatViewController: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, max(chatComposerHeight, 96) + 6)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let mentionContext = chatMentionContext {
+                        ComposerMentionAutocompleteHostView(
+                            store: store,
+                            mentionContext: mentionContext,
+                            isCloudSession: isActiveSessionCloud,
+                            workspaceUri: activeChatMentionWorkspaceUri,
+                            instanceUuidOverride: activePendingDraft?.originInstanceUuid ?? store.activeSummary?.originInstanceUuid,
+                            language: lang,
+                            maxHeight: popupMaxHeight,
+                            onSelectCandidate: { candidate in
+                                handleChatMentionSelection(candidate)
+                            },
+                            onDismiss: {
+                                isChatMentionPopupDismissed = true
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .frame(width: chatProxy.size.width, height: chatProxy.size.height)
-                .animation(.easeOut(duration: 0.16), value: chatSlashMatches.map(\.id))
+                .animation(.easeOut(duration: 0.16), value: chatPopupAnimationKey)
             }
         }
         .background(AntigravityTheme.canvasObsidian)
+        .onChange(of: chatDraftText) { _, _ in
+            isChatMentionPopupDismissed = false
+        }
         .onChange(of: store.composerDraftText) { _, newValue in
             if chatDraftText != newValue {
                 chatDraftText = newValue
@@ -950,6 +1006,7 @@ public struct CascadeChatViewController: View {
         }
         .task(id: store.activeCascadeId) {
             isTurnStopped = false
+            isChatMentionPopupDismissed = false
             pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil

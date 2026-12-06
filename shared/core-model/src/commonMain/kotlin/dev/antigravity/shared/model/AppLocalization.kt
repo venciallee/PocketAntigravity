@@ -122,13 +122,6 @@ public fun AppAppearanceMode.localizedTitle(language: AppLanguage): String = whe
     AppAppearanceMode.LIGHT -> language.t("Light", "浅色")
 }
 
-public fun AppThemePreset.localizedTitle(language: AppLanguage): String = when (this) {
-    AppThemePreset.OBSIDIAN -> language.t("Obsidian", "曜石")
-    AppThemePreset.NORD -> language.t("Nord", "北欧")
-    AppThemePreset.EVERFOREST_DARK -> language.t("Everforest", "森雾")
-    AppThemePreset.EVERFOREST_LIGHT -> language.t("Everforest Light", "森雾浅")
-}
-
 public fun InterfaceLayoutMode.localizedTitle(language: AppLanguage): String = when (this) {
     InterfaceLayoutMode.COMPACT -> language.t("Compact", "紧凑")
     InterfaceLayoutMode.COMFORTABLE -> language.t("Comfortable", "舒适")

@@ -2,7 +2,6 @@ package dev.antigravity.android.ui.pairing
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -70,7 +68,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
@@ -94,7 +91,6 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppLanguage
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
@@ -837,72 +833,6 @@ fun SettingsAndCustomizationsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Theme Preset Split-Swatch Chips (Obsidian, Nord, Everforest)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val presets = listOf(
-                Triple(AppThemePreset.OBSIDIAN, Color(0xFF141519), Color(0xFF8DB8FF)),
-                Triple(AppThemePreset.NORD, Color(0xFF2E3440), Color(0xFF88C0D0)),
-                Triple(AppThemePreset.EVERFOREST_DARK, Color(0xFF2D353B), Color(0xFFA7C080)),
-            )
-            presets.forEach { (preset, bgHex, accentHex) ->
-                val selected = appearance.theme == preset
-                Surface(
-                    onClick = {
-                        coordinator.settingsStore.updateAppearance { it.copy(theme = preset) }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .testTag("theme-preset-${preset.name.lowercase()}"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceObsidian,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) colors.accentPeriwinkle else colors.cardBorder,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        SplitThemeSwatch(
-                            darkHalf = bgHex,
-                            accentHalf = accentHex,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = preset.localizedTitle(lang),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (selected) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = colors.accentPeriwinkle,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(14.dp))
 
         // Dynamic Color Switch Row
@@ -1632,23 +1562,5 @@ private fun NotificationSwitchRow(
                 uncheckedBorderColor = colors.inkMuted,
             ),
         )
-    }
-}
-
-@Composable
-private fun SplitThemeSwatch(
-    darkHalf: Color,
-    accentHalf: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.clip(CircleShape)) {
-        drawCircle(color = darkHalf)
-        val path = Path().apply {
-            moveTo(size.width, 0f)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
-        }
-        drawPath(path = path, color = accentHalf)
     }
 }

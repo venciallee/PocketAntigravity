@@ -32,6 +32,7 @@ public struct AgentsHomeViewController: View {
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String = ""
     @State private var homeComposerHeight: CGFloat = 152
+    @State private var isHomeMentionPopupDismissed: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -411,8 +412,34 @@ public struct AgentsHomeViewController: View {
         homeDraftText = SlashCommandItem.applySelection(cmd, toDraft: homeDraftText)
     }
 
+    private var activeHomeMentionWorkspaceUri: String {
+        if let ws = resolvedSelectedProject?.workspaceUri, !ws.isEmpty {
+            return ws
+        }
+        return store.selectedWorkspaceUri
+    }
+
+    private var activeHomeMentionContext: MentionMatchContext? {
+        guard !isHomeMentionPopupDismissed, activeHomeSlashCommands.isEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: homeDraftText)
+    }
+
+    private func handleHomeMentionSelection(_ candidate: ContextCandidateItem) {
+        let chip = MentionAutocompleteEngine.toAttachmentChip(
+            candidate: candidate,
+            workspaceUri: activeHomeMentionWorkspaceUri
+        )
+        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+            store.composerAttachments.append(chip)
+        }
+        homeDraftText = MentionAutocompleteEngine.applySelection(toDraft: homeDraftText)
+    }
+
     public var body: some View {
         let slashMatches = activeHomeSlashCommands
+        let mentionContext = activeHomeMentionContext
+        let isAutocompleteOpen = !slashMatches.isEmpty || mentionContext != nil
+        let popupAnimationKey = "\(slashMatches.map(\.id).joined(separator: ","))|\(mentionContext?.query ?? "")"
         VStack(spacing: 0) {
             topNavigationBar
                 .padding(.horizontal, 14)
@@ -424,8 +451,8 @@ public struct AgentsHomeViewController: View {
                     168
                 )
                 let popupMaxHeight = min(
-                    300,
-                    max(168, proxy.size.height - max(homeComposerHeight, 148) - 24)
+                    340,
+                    max(120, proxy.size.height - max(homeComposerHeight, 148) - 28)
                 )
 
                 ZStack(alignment: .bottom) {
@@ -506,7 +533,7 @@ public struct AgentsHomeViewController: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, bottomDockReserve)
 
-                    // Foreground Layer: Floating `/` Slash Popup (above composer) + Banner + Docked Composer
+                    // Foreground Layer: Floating `/` Slash or `@` Mention Popup (above composer) + Banner + Docked Composer
                     VStack(spacing: 10) {
                         if !slashMatches.isEmpty {
                             SlashCommandAutocompletePopupView(
@@ -521,9 +548,26 @@ public struct AgentsHomeViewController: View {
                                 }
                             )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if let mentionContext {
+                            ComposerMentionAutocompleteHostView(
+                                store: store,
+                                mentionContext: mentionContext,
+                                isCloudSession: isSelectedProjectCloud,
+                                workspaceUri: activeHomeMentionWorkspaceUri,
+                                instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                                language: lang,
+                                maxHeight: popupMaxHeight,
+                                onSelectCandidate: { candidate in
+                                    handleHomeMentionSelection(candidate)
+                                },
+                                onDismiss: {
+                                    isHomeMentionPopupDismissed = true
+                                }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
-                        if slashMatches.isEmpty, let waiting = waitingApprovalConversation {
+                        if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
                             needsApprovalBanner(waiting)
                         }
 
@@ -536,7 +580,7 @@ public struct AgentsHomeViewController: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
-                    .animation(.easeOut(duration: 0.16), value: slashMatches.map(\.id))
+                    .animation(.easeOut(duration: 0.16), value: popupAnimationKey)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
@@ -553,6 +597,9 @@ public struct AgentsHomeViewController: View {
                     activeHomeSheet = .globalSearch
                 }
             }
+        }
+        .onChange(of: homeDraftText) { _, _ in
+            isHomeMentionPopupDismissed = false
         }
         .onChange(of: store.selectedHostScope) { _, _ in
             syncSelectedProjectWithLiveStore()
@@ -1011,6 +1058,7 @@ public struct AgentsHomeViewController: View {
                 isRemoteSessionOverride: isSelectedProjectCloud,
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
+                presentsInlineMentionPopup: false,
                 onSubmitDraft: { promptText in
                     let slug = resolvedSelectedProject?.id
                         ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
@@ -1134,6 +1182,8 @@ public struct AgentsHomeViewController: View {
 public struct AgentsSidebarDrawerView: View {
     @Bindable public var store: AntigravitySessionStore
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.antigravityDesignProfile) private var designProfile
     public var showWelcomeBackdrop: Bool
     public var presentationProgress: CGFloat
     public var onClose: (() -> Void)?
@@ -1190,7 +1240,11 @@ public struct AgentsSidebarDrawerView: View {
             ZStack(alignment: .leading) {
                 // Dimmed scrim & subtle right-edge peek of Home (`ios-drawer.png`)
                 ZStack(alignment: .trailing) {
-                    Color.black.opacity(showWelcomeBackdrop ? 0.94 : 0.62)
+                    Color.black.opacity(
+                        showWelcomeBackdrop
+                            ? (colorScheme == .dark ? 0.94 : designProfile.drawerScrimOpacity(for: colorScheme))
+                            : designProfile.drawerScrimOpacity(for: colorScheme)
+                    )
                         .ignoresSafeArea()
                     if showWelcomeBackdrop {
                         Text("Wel")
@@ -1208,7 +1262,7 @@ public struct AgentsSidebarDrawerView: View {
                 }
                 .accessibilityIdentifier("sidebar-drawer-scrim")
 
-                // Left Sidebar Drawer Panel (`#101012`)
+                // Left Sidebar Drawer Panel — full-height edge-to-edge straight edge (iOS HIG)
                 AgentsSidebarDrawerPanelView(
                     store: store,
                     isVisible: clampedProgress > 0.05,
@@ -1226,6 +1280,19 @@ public struct AgentsSidebarDrawerView: View {
                 )
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
+                .background {
+                    Rectangle()
+                        .fill(AntigravityTheme.surfaceSheet)
+                        .ignoresSafeArea(edges: [.vertical, .leading])
+                        .shadow(
+                            color: Color.black.opacity(
+                                designProfile.drawerShadowOpacity(for: colorScheme) * clampedProgress
+                            ),
+                            radius: 24,
+                            x: layoutDirection == .rightToLeft ? -6 : 6,
+                            y: 0
+                        )
+                }
                 .offset(x: hiddenOffsetX)
                 .allowsHitTesting(clampedProgress > 0.01)
                 .accessibilityElement(children: .contain)
@@ -1250,6 +1317,8 @@ public struct AgentsSidebarDrawerView: View {
 /// slide-out, and 1:1 interactive swipe transforms never trigger list body re-evaluations.
 public struct AgentsSidebarDrawerPanelView: View {
     @Bindable public var store: AntigravitySessionStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     public var isVisible: Bool
     public var onClose: (() -> Void)?
     public var onNewConversation: (() -> Void)?
@@ -1619,6 +1688,11 @@ public struct AgentsSidebarDrawerPanelView: View {
     }
 
     public var body: some View {
+        let topIconFill = colorScheme == .dark
+            ? Color.white.opacity(0.07)
+            : Color.black.opacity(0.045)
+        let trailingHairlineWidth = 1.0 / max(displayScale, 1.0)
+
         VStack(alignment: .leading, spacing: 0) {
             // Drawer Top Bar
             HStack {
@@ -1626,9 +1700,11 @@ public struct AgentsSidebarDrawerPanelView: View {
                     dismissDrawer()
                 } label: {
                     Image(systemName: "sidebar.left")
-                        .font(.system(size: 19, weight: .regular))
+                        .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textPrimary)
-                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(topIconFill))
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1644,16 +1720,18 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 } label: {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 18, weight: .regular))
+                        .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textPrimary)
-                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(topIconFill))
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(lang.t("Search sidebar", "搜索侧边栏"))
                 .accessibilityIdentifier("btn-drawer-search")
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.top, 8)
 
             if isSearchExpanded {
@@ -1710,6 +1788,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                         .background(
                             RoundedRectangle(cornerRadius: 13, style: .continuous)
                                 .fill(AntigravityTheme.surfaceElevated)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(AntigravityTheme.cardBorder.opacity(0.65), lineWidth: 0.75)
                         )
                     }
                     .buttonStyle(.plain)
@@ -1958,6 +2040,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
                 .padding(.bottom, 16)
             }
+            .antigravitySoftVerticalScrollEdges()
 
             // Bottom Pinned Settings Footer (`ios-drawer.png`)
             Divider()
@@ -1972,7 +2055,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "sun.max")
+                    Image(systemName: "gearshape")
                         .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textSecondary)
                     Text(lang.t("Settings", "设置"))
@@ -1991,8 +2074,8 @@ public struct AgentsSidebarDrawerPanelView: View {
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(AntigravityTheme.cardBorder)
-                .frame(width: 1)
-                .ignoresSafeArea()
+                .frame(width: trailingHairlineWidth)
+                .ignoresSafeArea(edges: .vertical)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .overlay(alignment: .bottom) {

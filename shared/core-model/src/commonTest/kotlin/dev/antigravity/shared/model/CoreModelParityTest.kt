@@ -229,7 +229,6 @@ class CoreModelParityTest {
             val prefs = AppAppearancePreferences(
                 layoutMode = InterfaceLayoutMode.COMPACT,
                 appearanceMode = mode,
-                theme = AppThemePreset.OBSIDIAN,
             )
             val encoded = json.encodeToString(AppAppearancePreferences.serializer(), prefs)
             val decoded = json.decodeFromString(AppAppearancePreferences.serializer(), encoded)
@@ -237,10 +236,10 @@ class CoreModelParityTest {
             assertEquals(mode, decoded.appearanceMode)
         }
 
-        // Decoding legacy payload without `appearanceMode` defaults cleanly to SYSTEM
+        // Decoding legacy payload without `appearanceMode` (and with removed `theme` key) defaults cleanly to SYSTEM
         val legacyDecoded = json.decodeFromString(
             AppAppearancePreferences.serializer(),
-            """{"layoutMode":"COMFORTABLE","theme":"OBSIDIAN"}""",
+            """{"layoutMode":"COMFORTABLE","theme":"NORD"}""",
         )
         assertEquals(AppAppearanceMode.SYSTEM, legacyDecoded.appearanceMode)
     }
@@ -301,6 +300,23 @@ class CoreModelParityTest {
         assertTrue(rawTotal <= InlineMediaBudget.MAX_TOTAL_TURN_IMAGE_BYTES)
         val doubleBase64Estimate = (rawTotal.toLong() * 16L) / 9L
         assertTrue(doubleBase64Estimate < 3_000_000L, "Double Base64 payload must stay well under gRPC 4 MB ceiling")
+    }
+
+    @Test
+    fun testOfficialGoogleSubscriptionLinksUseGoogleAppOnly() {
+        assertTrue(OfficialGoogleSubscriptionLinks.IOS_GOOGLE_APP_STORE_URL.contains("id284815942"))
+        assertEquals("com.google.android.googlequicksearchbox", OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE)
+        assertTrue(
+            OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL.contains(
+                "com.google.android.googlequicksearchbox",
+            ),
+        )
+        val enNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(AppLanguage.ENGLISH)
+        val zhNotice = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(AppLanguage.ZH_HANS)
+        assertTrue(enNotice.lowercase().contains("third-party"))
+        assertFalse(enNotice.contains("Google One"))
+        assertTrue(zhNotice.contains("第三方"))
+        assertFalse(zhNotice.contains("Google One"))
     }
 }
 

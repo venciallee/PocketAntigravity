@@ -117,6 +117,7 @@ public struct AutomationsViewController: View {
             .padding(.top, 6)
             .padding(.bottom, 28)
         }
+        .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable {
             await store.reconnectNow(userInitiated: true, includeAutomations: true)
         }
@@ -269,11 +270,6 @@ public struct AutomationsViewController: View {
                         }
                     }
                     Divider()
-                    Button {
-                        Task { await store.refreshAutomations() }
-                    } label: {
-                        Label(lang.t("Refresh Automations", "刷新自动化"), systemImage: "arrow.clockwise")
-                    }
                     Button {
                         let seed = quickPromptText
                         quickPromptText = ""

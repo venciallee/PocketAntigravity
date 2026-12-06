@@ -36,12 +36,13 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentPermissionPreset
+import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppLanguage
-import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.ConversationSortField
@@ -536,11 +537,11 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithText("Paid Pro").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("third-party-upgrade-notice-card").fetchSemanticsNodes().size)
 
-        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google / Google One guidance dialog
+        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google App guidance dialog
         composeRule.onNodeWithTag("btn-disabled-model-info-MODEL_CARBON_PRO").performScrollTo().performClick()
         assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
         composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-sheet-google-one").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-sheet-google-one").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("btn-sheet-google-app").assertIsDisplayed()
     }
 
@@ -854,6 +855,42 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc21e_homeMentionPopupFloatsAboveBranchSelectorAndHidesNeedsApprovalBanner() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+        val branchBoundsBefore = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+
+        // Typing "@" opens floating mention popup ABOVE home-composer-card (never pushing branch picker up)
+        // and hides the needs-approval banner so the two never overlap.
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
+        composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertDoesNotExist()
+
+        val branchBoundsAfter = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
+        val mentionPopupBounds = composeRule.onNodeWithTag("composer-mention-popup").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Floating @ mention popup (bottom=${mentionPopupBounds.bottom}) must stay above branch selector (top=${branchBoundsAfter.top})",
+            mentionPopupBounds.bottom <= branchBoundsAfter.top + 4f,
+        )
+        assertTrue(
+            "Typing '@' must not push home-branch-picker upward (before=${branchBoundsBefore.top}, after=${branchBoundsAfter.top})",
+            kotlin.math.abs(branchBoundsAfter.top - branchBoundsBefore.top) <= 4f,
+        )
+
+        // Dismiss button closes popup and restores needs-approval banner cleanly
+        composeRule.onNodeWithTag("composer-mention-dismiss").performClick()
+        composeRule.onNodeWithTag("composer-mention-popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+    }
+
+    @Test
     fun atc22_rulesSkillsPluginToggleAndFlattenedSettingsLanguageAndMore() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -960,8 +997,11 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("btn-scan-new-qr").assertIsDisplayed()
         composeRule.onNodeWithTag("settings-host-macbook-pro-local").assertIsDisplayed()
-        composeRule.onNodeWithTag("theme-preset-nord").performClick()
-        assertEquals(AppThemePreset.NORD, coordinator.settingsStore.state.value.appearance.theme)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-obsidian").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-nord").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("theme-preset-everforest_dark").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("appearance-mode-dark").performClick()
+        assertEquals(AppAppearanceMode.DARK, coordinator.settingsStore.state.value.appearance.appearanceMode)
 
         composeRule.onNodeWithTag("row-settings-language").performClick()
         composeRule.onNodeWithTag("language-option-zh_hans").performClick()
@@ -5182,7 +5222,172 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc64_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
+    fun atc64_automationsPullToRefreshReloadsLiveAutomations() {
+        val getSidecarsCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val returnAutomation = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { conn ->
+                        try {
+                            conn.soTimeout = 5_000
+                            val input = java.io.BufferedInputStream(conn.getInputStream())
+                            val headerBytes = java.io.ByteArrayOutputStream()
+                            var prev3 = 0
+                            var prev2 = 0
+                            var prev1 = 0
+                            while (true) {
+                                val b = input.read()
+                                if (b == -1) return@use
+                                headerBytes.write(b)
+                                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                                    break
+                                }
+                                prev3 = prev2
+                                prev2 = prev1
+                                prev1 = b
+                            }
+                            val headerText = headerBytes.toString("UTF-8")
+                            val firstLine = headerText.lineSequence().firstOrNull().orEmpty()
+                            val path = firstLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            var contentLength = 0
+                            for (line in headerText.lineSequence().drop(1)) {
+                                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                    contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                            }
+                            if (contentLength > 0) {
+                                var remaining = contentLength
+                                val sink = ByteArray(minOf(remaining, 4096))
+                                while (remaining > 0) {
+                                    val read = input.read(sink, 0, minOf(remaining, sink.size))
+                                    if (read <= 0) break
+                                    remaining -= read
+                                }
+                            }
+
+                            val bodyText = when {
+                                path.endsWith("/GetSidecars") -> {
+                                    getSidecarsCalls.incrementAndGet()
+                                    if (returnAutomation.get()) {
+                                        """
+                                        {
+                                          "sidecars": [
+                                            {
+                                              "sidecarId": "auto-pull-digest",
+                                              "status": "RUNNING",
+                                              "config": {
+                                                "builtin": "schedule",
+                                                "displayName": "Morning PR digest",
+                                                "description": "Every weekday at 09:00: Summarize open pull requests",
+                                                "args": ["agentapi", "new-conversation", "--cron", "0 9 * * 1-5", "--prompt", "Summarize open pull requests"]
+                                              },
+                                              "userConfig": {
+                                                "enabled": true
+                                              }
+                                            }
+                                          ]
+                                        }
+                                        """.trimIndent()
+                                    } else {
+                                        """{"sidecars":[]}"""
+                                    }
+                                }
+                                path.endsWith("/GetSidecarEvents") -> """{"events":[]}"""
+                                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[]}"""
+                                path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                                path.endsWith("/GetUserStatus") -> """{"serverInfo":{"version":"v2.38.0"}}"""
+                                path.endsWith("/ListProjects") -> """{"projects":[]}"""
+                                else -> """{}"""
+                            }
+                            val bodyBytes = bodyText.toByteArray(Charsets.UTF_8)
+                            val responseHeaders = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bodyBytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(Charsets.UTF_8)
+                            val out = conn.getOutputStream()
+                            out.write(responseHeaders)
+                            out.write(bodyBytes)
+                            out.flush()
+                        } catch (_: Throwable) {
+                            // Ignore transient socket close during test teardown
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.automations.AutomationsScreen(
+                        coordinator = coordinator,
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() >= 1 && !coordinator.workspaceStore.state.value.isLoadingAutomations
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automations-empty-card").assertIsDisplayed()
+            composeRule.onNodeWithText("Refresh Automations", substring = true).assertDoesNotExist()
+
+            val callsBeforePull = getSidecarsCalls.get()
+            returnAutomation.set(true)
+
+            composeRule.onNodeWithTag("automations-pull-refresh").performTouchInput {
+                swipeDown(startY = height * 0.55f, endY = height * 0.95f, durationMillis = 300L)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                getSidecarsCalls.get() > callsBeforePull &&
+                    coordinator.workspaceStore.state.value.automations.any { it.id == "auto-pull-digest" }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("automation-card-auto-pull-digest").assertIsDisplayed()
+            composeRule.onNodeWithText("Morning PR digest", substring = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         coordinator.chatStore.injectDebugSteps(
             listOf(

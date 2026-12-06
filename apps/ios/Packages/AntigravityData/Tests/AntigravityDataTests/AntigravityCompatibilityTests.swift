@@ -686,7 +686,6 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(try decodeUnknown(CapabilitySupportState.self), .unknown)
         XCTAssertEqual(try decodeUnknown(SemanticIcon.self), .embedArtifact)
         XCTAssertEqual(try decodeUnknown(PrimaryTab.self), .agents)
-        XCTAssertEqual(try decodeUnknown(AppThemePreset.self), .obsidian)
         XCTAssertEqual(try decodeUnknown(AppAppearanceMode.self), .system)
     }
 

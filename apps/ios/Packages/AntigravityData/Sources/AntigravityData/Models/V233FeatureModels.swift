@@ -1248,16 +1248,6 @@ public enum InterfaceLayoutMode: String, ResilientStringEnum, CaseIterable, Iden
     public static var unknownFallback: InterfaceLayoutMode { .softwareEngineering }
 }
 
-public enum AppThemePreset: String, ResilientStringEnum, CaseIterable, Identifiable {
-    case obsidian = "Matte Obsidian"
-    case nord = "Nord Dark"
-    case everforestDark = "Everforest Dark"
-    case everforestLight = "Everforest Light"
-
-    public var id: String { rawValue }
-    public static var unknownFallback: AppThemePreset { .obsidian }
-}
-
 /// User-facing color appearance preference (`System` follows iOS Dark/Light setting).
 public enum AppAppearanceMode: String, ResilientStringEnum, CaseIterable, Identifiable {
     case system = "System"
@@ -2080,7 +2070,6 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var interfaceLayout: InterfaceLayoutMode
     public var appearanceMode: AppAppearanceMode
     public var language: AppLanguage
-    public var theme: AppThemePreset
     public var fontSizePt: Int
     public var collapsedProjectIds: Set<String>
     public var pinnedProjectIds: Set<String>
@@ -2095,7 +2084,6 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         interfaceLayout: InterfaceLayoutMode = .softwareEngineering,
         appearanceMode: AppAppearanceMode = .system,
         language: AppLanguage = .english,
-        theme: AppThemePreset = .obsidian,
         fontSizePt: Int = 14,
         collapsedProjectIds: Set<String> = [],
         pinnedProjectIds: Set<String> = [],
@@ -2109,7 +2097,6 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         self.interfaceLayout = interfaceLayout
         self.appearanceMode = appearanceMode
         self.language = language
-        self.theme = theme
         self.fontSizePt = [12, 14, 16].contains(fontSizePt) ? fontSizePt : 14
         self.collapsedProjectIds = collapsedProjectIds
         self.pinnedProjectIds = pinnedProjectIds
@@ -2125,7 +2112,6 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         case interfaceLayout
         case appearanceMode
         case language
-        case theme
         case fontSizePt
         case collapsedProjectIds
         case pinnedProjectIds
@@ -2137,16 +2123,21 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         case queuedMessageDeliveryStrategy
     }
 
+    private enum LegacyCodingKeys: String, CodingKey {
+        case theme
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let decodedLayout = try container.decodeIfPresent(InterfaceLayoutMode.self, forKey: .interfaceLayout) ?? .softwareEngineering
-        let decodedTheme = try container.decodeIfPresent(AppThemePreset.self, forKey: .theme) ?? .obsidian
         let decodedAppearanceMode: AppAppearanceMode
         if let explicitMode = try container.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) {
             decodedAppearanceMode = explicitMode
         } else {
             // Migrate legacy `appearance_prefs.json` snapshots without `appearanceMode`.
-            decodedAppearanceMode = (decodedTheme == .everforestLight) ? .light : .system
+            let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
+            let legacyTheme = try legacyContainer.decodeIfPresent(String.self, forKey: .theme)
+            decodedAppearanceMode = (legacyTheme == "Everforest Light") ? .light : .system
         }
         let decodedLanguage = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .english
         let rawFontSize = try container.decodeIfPresent(Int.self, forKey: .fontSizePt) ?? 14
@@ -2163,7 +2154,6 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
             interfaceLayout: decodedLayout,
             appearanceMode: decodedAppearanceMode,
             language: decodedLanguage,
-            theme: decodedTheme,
             fontSizePt: rawFontSize,
             collapsedProjectIds: decodedCollapsed,
             pinnedProjectIds: decodedPinned,

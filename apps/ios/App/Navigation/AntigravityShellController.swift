@@ -196,6 +196,7 @@ public struct AntigravityRootContainerView: View {
     public var activeShowcaseCase: ShowcaseSceneCase?
 
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.antigravityDesignProfile) private var designProfile
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
@@ -303,13 +304,6 @@ public struct AntigravityRootContainerView: View {
         let slideOriginX: CGFloat = (layoutDirection == .rightToLeft ? drawerWidth : -drawerWidth)
         let dragOffsetX: CGFloat = slideOriginX * (1.0 - clampedProgress)
         let backgroundParallaxX: CGFloat = (layoutDirection == .rightToLeft ? -1.0 : 1.0) * clampedProgress * designProfile.drawerBackgroundParallaxPt
-        let drawerShape = UnevenRoundedRectangle(
-            topLeadingRadius: 0,
-            bottomLeadingRadius: 0,
-            bottomTrailingRadius: designProfile.drawerTrailingCornerRadius,
-            topTrailingRadius: designProfile.drawerTrailingCornerRadius,
-            style: .continuous
-        )
 
         ZStack(alignment: .leading) {
             NavigationStack(path: $navigationPath) {
@@ -330,7 +324,7 @@ public struct AntigravityRootContainerView: View {
 
             // Slide-over Left Sidebar Drawer (`UE01B`) — single continuous progress physics
             if drawerMounted {
-                Color.black.opacity(0.46)
+                Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
                     .ignoresSafeArea()
                     .opacity(clampedProgress)
                     .contentShape(Rectangle())
@@ -391,13 +385,19 @@ public struct AntigravityRootContainerView: View {
                 )
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
-                .clipShape(drawerShape)
-                .shadow(
-                    color: Color.black.opacity(0.24 * clampedProgress),
-                    radius: 24,
-                    x: layoutDirection == .rightToLeft ? -6 : 6,
-                    y: 0
-                )
+                .background {
+                    Rectangle()
+                        .fill(AntigravityTheme.surfaceSheet)
+                        .ignoresSafeArea(edges: [.vertical, .leading])
+                        .shadow(
+                            color: Color.black.opacity(
+                                designProfile.drawerShadowOpacity(for: colorScheme) * clampedProgress
+                            ),
+                            radius: 24,
+                            x: layoutDirection == .rightToLeft ? -6 : 6,
+                            y: 0
+                        )
+                }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .offset(x: dragOffsetX)
                 .allowsHitTesting((store.isSidebarPresented || isDraggingDrawer) && clampedProgress > 0.01)

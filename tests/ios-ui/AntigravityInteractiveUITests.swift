@@ -16,6 +16,13 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var summariesMap: [String: [String: Any]] = [:]
     private var createdCounter = 0
     private var recordedFeedbackEvents: [[String: String]] = []
+    private var automationsRefreshCount = 0
+
+    func automationsRefreshRequestCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return automationsRefreshCount
+    }
 
     func feedbackEventsSnapshot() -> [[String: String]] {
         lock.lock()
@@ -495,8 +502,10 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let slice = startIdx < endIdx ? Array(allSteps[startIdx..<endIdx]) : []
             responseDict = ["steps": slice]
         } else if path.hasSuffix("/ListAutomations") {
+            automationsRefreshCount += 1
             responseDict = ["automations": []]
         } else if path.hasSuffix("/GetSidecars") {
+            automationsRefreshCount += 1
             responseDict = ["sidecars": []]
         } else if path.hasSuffix("/GetSidecarEvents") {
             responseDict = ["events": []]
@@ -1512,6 +1521,45 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "New automation button copy must match PC reference"
         )
 
+        let filterMenuButton = app.buttons["btn-automations-filter"]
+        XCTAssertTrue(
+            filterMenuButton.waitForExistence(timeout: 5),
+            "Automations top-right filter menu button must exist"
+        )
+        filterMenuButton.tap()
+        let scheduledMenuItem = app.buttons["Scheduled"]
+        XCTAssertTrue(
+            scheduledMenuItem.waitForExistence(timeout: 3),
+            "Filter menu must display section filter options"
+        )
+        XCTAssertFalse(
+            app.buttons["Refresh Automations"].exists,
+            "Top-right Automations menu must not contain 'Refresh Automations' (pull-to-refresh replaces it)"
+        )
+        XCTAssertFalse(
+            app.staticTexts["Refresh Automations"].exists,
+            "Top-right Automations menu must not display 'Refresh Automations' label"
+        )
+        // Dismiss the filter menu and verify pull-to-refresh reloads automations even in the empty state.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.85)).tap()
+        let menuDismissDeadline = Date().addingTimeInterval(2.0)
+        while scheduledMenuItem.exists && Date() < menuDismissDeadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        let refreshCountBeforePull = server.automationsRefreshRequestCount()
+        let pullStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        let pullEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullEnd)
+        let pullDeadline = Date().addingTimeInterval(6.0)
+        while server.automationsRefreshRequestCount() <= refreshCountBeforePull && Date() < pullDeadline {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertGreaterThan(
+            server.automationsRefreshRequestCount(),
+            refreshCountBeforePull,
+            "Pull-to-refresh on Automations must reload automations from the host"
+        )
+
         createWithPromptButton.tap()
         let workflowChip = app.buttons["composer-workflow-chip"]
         XCTAssertTrue(
@@ -1719,10 +1767,56 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         attachScreenshot(named: "04a_Live_Composer_Idle_Claude_Style")
 
-        // 3. Typing enables Send button and dispatches StartCascade + SendUserCascadeMessage
+        // 3. Typing `@` on Home must float Mention Context ABOVE the project/branch header without pushing branch info upward
         let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
         XCTAssertTrue(composerInput.waitForExistence(timeout: 5))
+        let branchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        let hostSwitcherPill = app.descendants(matching: .any)["host-switcher-pill"].firstMatch
+        XCTAssertTrue(branchSelector.waitForExistence(timeout: 5))
+        XCTAssertTrue(hostSwitcherPill.waitForExistence(timeout: 5))
+
         composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let branchMinYBeforeMention = branchSelector.frame.minY
+
+        composerInput.typeText("@")
+        let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
+        XCTAssertTrue(
+            mentionPopup.waitForExistence(timeout: 5),
+            "Typing '@' in Home composer must present floating composer-mention-popup"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        let mentionFrame = mentionPopup.frame
+        let branchFrameAfterMention = branchSelector.frame
+        let topBarMaxY = hostSwitcherPill.frame.maxY
+        attachScreenshot(named: "04a3_Live_Home_Mention_Popup_Above_Branch")
+
+        XCTAssertLessThanOrEqual(
+            mentionFrame.maxY,
+            branchFrameAfterMention.minY + 4,
+            "Floating @ mention popup (maxY=\(mentionFrame.maxY)) must sit above home-branch-selector (minY=\(branchFrameAfterMention.minY)) instead of pushing branch info upward"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(branchFrameAfterMention.minY - branchMinYBeforeMention),
+            12,
+            "Typing '@' must not push home-branch-selector upward (before=\(branchMinYBeforeMention), after=\(branchFrameAfterMention.minY))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            mentionFrame.minY,
+            topBarMaxY - 4,
+            "Floating @ mention popup (minY=\(mentionFrame.minY)) must stay below top navigation bar (maxY=\(topBarMaxY))"
+        )
+
+        let mentionDismiss = app.buttons["composer-mention-dismiss"].firstMatch
+        XCTAssertTrue(mentionDismiss.waitForExistence(timeout: 4))
+        mentionDismiss.tap()
+        XCTAssertTrue(
+            waitForNonExistence(mentionPopup, timeout: 4),
+            "Tapping dismiss on @ mention popup must close it cleanly"
+        )
+        composerInput.typeText(XCUIKeyboardKey.delete.rawValue)
+
+        // 4. Typing enables Send button and dispatches StartCascade + SendUserCascadeMessage
         composerInput.typeText("Verify live Simulator tap and send")
 
         XCTAssertTrue(
@@ -1854,6 +1948,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(systemButton.waitForExistence(timeout: 5), "appearance-mode-system must exist in Settings")
         XCTAssertTrue(darkButton.waitForExistence(timeout: 5), "appearance-mode-dark must exist in Settings")
         XCTAssertTrue(lightButton.waitForExistence(timeout: 5), "appearance-mode-light must exist in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-obsidian"].exists, "Theme swatch presets must not render in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-nord"].exists, "Theme swatch presets must not render in Settings")
+        XCTAssertFalse(app.buttons["theme-preset-everforest"].exists, "Theme swatch presets must not render in Settings")
 
         // 2. Switch to Light Mode in Settings
         scrollUntilHittable(lightButton, in: app, avoidBottomInset: 40)

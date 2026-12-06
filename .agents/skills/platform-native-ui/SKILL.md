@@ -41,7 +41,7 @@ Use this skill whenever building or refactoring screens, drawers, sheets, dialog
   - **Color & Surface**: Enable `dynamicDarkColorScheme` / `dynamicLightColorScheme` when user prefers Dynamic Color (`designProfile.supportsDynamicColor`), keeping locked semantic status colors (`statusRunning`, `statusWaiting`, `statusDone`, `statusError`).
   - **Motion**: Use standard near-critically damped springs resolved by `AntigravityMotion`.
 - **Android 10–11 / API 29–30 (`Material 2 Fallback in M3 Theme`)**:
-  - **Color & Surface**: Static semantic color scheme (`Obsidian`, `Nord`, `Everforest` Light/Dark) with crisp 1dp subtle hairline borders and conservative shadows (no dynamic wallpaper color or expensive RenderEffect blur).
+  - **Color & Surface**: Static semantic Obsidian Light/Dark color scheme with crisp 1dp subtle hairline borders and conservative shadows (no dynamic wallpaper color or expensive RenderEffect blur).
 
 ## 3. Shared Modular Primitives (Use These First)
 
@@ -74,5 +74,5 @@ Use this skill whenever building or refactoring screens, drawers, sheets, dialog
 1. **Sidebar Drawer**: Single continuous progress `0...1` driven by velocity-preserving springs; no `.transition(.offset)` mixed with `.offset`; subtle background parallax + trailing corner radius/shadow; smooth close on scrim tap and navigation selection.
 2. **Bottom Sheets (Model, Add Context, Search, Permissions, Display Options)**: Always present via `.antigravityAdaptiveSheet(...)` and `.antigravitySheetContentBackground(...)`; animate filter chips, checkmarks, disclosures, and sub-pages with `AntigravityMotion` + selection haptics.
 3. **Search Experience**: Auto-focus cleanly on live presentation, animate clear button and filtered result changes smoothly.
-4. **Settings & Secondary Pushed Screens**: Animate segmented controls, theme swatches, and radio cards with `AntigravitySegmentedPill` / `AntigravityMotion.selectionPill` + `AntigravityTactileButtonStyle`; preserve `AntigravityFloatingBackBar` + `antigravitySoftTopScrollEdge()` on iOS.
+4. **Settings & Secondary Pushed Screens**: Animate segmented controls and radio cards with `AntigravitySegmentedPill` / `AntigravityMotion.selectionPill` + `AntigravityTactileButtonStyle`; preserve `AntigravityFloatingBackBar` + `antigravitySoftTopScrollEdge()` on iOS.
 5. **Extending to Future OS Versions (e.g. iOS 27 / Android 17 / Material 4)**: Add a new enum case in `AntigravityIOSDesignLanguage` or `AndroidDesignLanguage`, map its capabilities in `AntigravityDesignProfile` and `AntigravityMotion` / `AntigravityAdaptiveSurfaceModifier`, and zero feature screens need structural rewrites.
