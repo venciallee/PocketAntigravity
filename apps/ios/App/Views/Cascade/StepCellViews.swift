@@ -1075,12 +1075,16 @@ public struct CascadeEvidenceGroupCardView: View {
                                 Text(sc.query)
                                     .font(.system(size: 12.5, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                                 Spacer()
                                 if sc.matchCount > 0 {
                                     Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
                                         .font(.system(size: 11))
                                         .foregroundStyle(AntigravityTheme.inkSecondary)
+                                } else if step.status == .inProgress || step.status == .pending {
+                                    Text(step.status.localizedTitle(for: lang))
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                                 }
                             }
                             .frame(minHeight: 24)
@@ -1122,6 +1126,35 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
+                        } else if let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wrench.and.screwdriver")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(summary)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .lineLimit(2)
+                                Spacer()
+                                if step.status == .inProgress || step.status == .pending {
+                                    Text(step.status.localizedTitle(for: lang))
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                }
+                            }
+                            .frame(minHeight: 24)
+                        } else if step.isGenericToolStep && (step.status == .inProgress || step.status == .pending) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wrench.and.screwdriver")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(lang.t("Running tool…", "正在执行工具…"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .frame(minHeight: 24)
                         }
                     }
                 }
@@ -1466,9 +1499,46 @@ public struct CascadeStepCellView: View {
             case .errorMessage:
                 ErrorMessageStepCardView(step: step, store: store)
 
+            case .generic:
+                if !step.isWaitingForUser,
+                   let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !summary.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                        Text(summary)
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(AntigravityTheme.surfaceCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
             default:
                 if step.isErrorMessageStep {
                     ErrorMessageStepCardView(step: step, store: store)
+                } else if step.isGenericToolStep {
+                    if !step.isWaitingForUser,
+                       let summary = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !summary.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Text(summary)
+                                .font(.system(size: 13))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(2)
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(AntigravityTheme.surfaceCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                 } else if let prose = step.plannerResponse?.response, !prose.isEmpty {
                     AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                         .accessibilityElement(children: .contain)

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -5383,6 +5384,81 @@ class AndroidInteractiveE2eTest {
             runCatching { server.close() }
             serverThread.join(1_000L)
         }
+    }
+
+    @Test
+    fun atc65_genericToolStepsCollapseIntoSingleWorkingEvidenceRowAndExpandCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 200,
+                    type = CortexStepType.GENERIC,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    fallbackSummary = "Kotlin multiplatform coroutine cancellation guide",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 201,
+                    type = CortexStepType.GENERIC,
+                    status = CortexStepStatus.PENDING,
+                    fallbackSummary = "Swift 6 structured concurrency best practices",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 202,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
+                    fallbackSummary = "Cached generic tool query",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 203,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Tool summary ready.",
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Generic tool steps must NEVER render as expanded UnknownForwardStepCard ("Generic")
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-200").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-201").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-202").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("CORTEX_STEP_TYPE_GENERIC", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
+        composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
+
+        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+        }
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+        }
+
+        composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 }
 

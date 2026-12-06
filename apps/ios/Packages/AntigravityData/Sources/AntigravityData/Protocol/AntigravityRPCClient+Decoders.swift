@@ -53,6 +53,7 @@ extension AntigravityRPCClient {
             || upper.contains("PROPOSE_CODE") {
             return .codeAction
         }
+        if CascadeStep.isGenericRawTypeName(upper) { return .generic }
         return .unspecified
     }
 
@@ -65,10 +66,13 @@ extension AntigravityRPCClient {
         let preferredKeys = [
             "userErrorMessage", "user_error_message",
             "shortError", "short_error",
+            "toolSummary", "tool_summary",
+            "displayText", "display_text",
+            "displayName", "display_name",
             "proposedCommandLine", "commandLine", "command", "input",
-            "absolutePathUri", "fileUri", "targetFileUri", "path", "target",
-            "url", "domain", "question", "title", "reason", "description",
-            "message", "action", "toolName", "serverName", "summary", "query",
+            "absolutePathUri", "fileUri", "filePath", "targetFileUri", "path", "target",
+            "url", "domain", "question", "title", "reason", "description", "focus",
+            "message", "action", "summary", "query", "toolName", "serverName",
             "fullError", "full_error"
         ]
         for key in preferredKeys {
@@ -721,20 +725,26 @@ extension AntigravityRPCClient {
         }
 
         var searchPayload: SearchPayload?
+        let webSearchCandidate = obj["searchWeb"]?.objectValue
+            ?? obj["search_web"]?.objectValue
+            ?? obj["webSearch"]?.objectValue
+            ?? obj["web_search"]?.objectValue
         let searchCandidate = obj["grepSearch"]?.objectValue
             ?? obj["findByName"]?.objectValue
+            ?? webSearchCandidate
             ?? obj["search"]?.objectValue
         if let sc = searchCandidate {
             let query = nonEmptyString(sc["query"]?.stringValue)
                 ?? nonEmptyString(sc["pattern"]?.stringValue)
                 ?? "workspace"
-            let scope = nonEmptyString(sc["searchPath"]?.stringValue)
+            let scope = nonEmptyString(sc["domain"]?.stringValue)
+                ?? nonEmptyString(sc["searchPath"]?.stringValue)
                 ?? nonEmptyString(sc["searchDirectory"]?.stringValue)
                 ?? nonEmptyString(sc["searchPathUri"]?.stringValue)
-                ?? "."
+                ?? (webSearchCandidate != nil ? "web" : ".")
             let count = sc["results"]?.arrayValue?.count ?? sc["matchCount"]?.intValue ?? 0
             searchPayload = SearchPayload(query: query, scopeDirectory: scope, matchCount: count)
-            if stepType == .unspecified { stepType = .search }
+            if stepType == .unspecified || stepType == .generic { stepType = .search }
         }
 
         var codeActionPayload: CodeActionPayload?
@@ -1000,6 +1010,63 @@ extension AntigravityRPCClient {
             }
         }
 
+        let genericObj = obj["generic"]?.objectValue
+            ?? obj["genericStep"]?.objectValue
+            ?? obj["generic_step"]?.objectValue
+            ?? obj["genericTool"]?.objectValue
+            ?? obj["generic_tool"]?.objectValue
+        if genericObj != nil && stepType == .unspecified {
+            stepType = .generic
+        }
+        if searchPayload == nil, let genericObj {
+            let nestedWebSearch = genericObj["searchWeb"]?.objectValue
+                ?? genericObj["search_web"]?.objectValue
+                ?? genericObj["webSearch"]?.objectValue
+                ?? genericObj["web_search"]?.objectValue
+            let nestedSearch = nestedWebSearch
+                ?? genericObj["grepSearch"]?.objectValue
+                ?? genericObj["findByName"]?.objectValue
+            let genericToolName = (
+                nonEmptyString(genericObj["toolName"]?.stringValue)
+                    ?? nonEmptyString(genericObj["tool_name"]?.stringValue)
+                    ?? nonEmptyString(genericObj["name"]?.stringValue)
+                    ?? nonEmptyString(genericObj["tool"]?.stringValue)
+            )?.lowercased()
+            let genericArgs = genericObj["args"]?.objectValue
+                ?? genericObj["arguments"]?.objectValue
+                ?? genericObj["input"]?.objectValue
+                ?? genericObj["parameters"]?.objectValue
+                ?? genericObj["params"]?.objectValue
+            let isSearchTool = nestedSearch != nil || (
+                genericToolName == "search_web"
+                    || genericToolName == "web_search"
+                    || genericToolName == "grep_search"
+                    || genericToolName == "find_by_name"
+                    || genericToolName == "code_search"
+            )
+            if isSearchTool {
+                let src = nestedSearch ?? genericArgs ?? genericObj
+                if let query = nonEmptyString(src["query"]?.stringValue)
+                    ?? nonEmptyString(src["pattern"]?.stringValue)
+                    ?? nonEmptyString(genericObj["query"]?.stringValue)
+                    ?? nonEmptyString(genericObj["summary"]?.stringValue) {
+                    let isWeb = nestedWebSearch != nil
+                        || genericToolName == "search_web"
+                        || genericToolName == "web_search"
+                    let scope = nonEmptyString(src["domain"]?.stringValue)
+                        ?? nonEmptyString(src["searchPath"]?.stringValue)
+                        ?? nonEmptyString(src["searchDirectory"]?.stringValue)
+                        ?? nonEmptyString(src["searchPathUri"]?.stringValue)
+                        ?? (isWeb ? "web" : ".")
+                    let count = src["results"]?.arrayValue?.count ?? src["matchCount"]?.intValue ?? 0
+                    searchPayload = SearchPayload(query: query, scopeDirectory: scope, matchCount: count)
+                    if stepType == .unspecified || stepType == .generic {
+                        stepType = .search
+                    }
+                }
+            }
+        }
+
         if (stepType == .plannerResponse || stepType == .notifyUser)
             && plannerPayload == nil
             && (stepStatus == .inProgress || stepStatus == .pending) {
@@ -1010,9 +1077,25 @@ extension AntigravityRPCClient {
 
         // Forward compatibility: if a newer Desktop host emits a step type we don't recognize yet,
         // preserve its raw type name & extract a readable fallback summary from any unknown sub-object.
+        // Also extract a concise human-readable summary for unified `CORTEX_STEP_TYPE_GENERIC` tool steps.
         var rawTypeName: String? = nil
         var fallbackSummary: String? = nil
-        if stepType == .unspecified {
+        if stepType == .generic {
+            if let genericObj, let summary = extractReadableSummary(from: .object(genericObj)) {
+                fallbackSummary = summary
+            } else {
+                let ignoredStepKeys: Set<String> = [
+                    "type", "status", "stepIndex", "metadata", "createdAt",
+                    "requestedInteraction", "id", "cascadeId", "trajectoryId"
+                ]
+                for key in obj.keys.sorted() where !ignoredStepKeys.contains(key) {
+                    if let summary = extractReadableSummary(from: obj[key]) {
+                        fallbackSummary = summary
+                        break
+                    }
+                }
+            }
+        } else if stepType == .unspecified {
             let ignoredHousekeeping: Set<String> = [
                 "CORTEX_STEP_TYPE_UNSPECIFIED",
                 "UNSPECIFIED"

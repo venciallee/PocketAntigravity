@@ -157,6 +157,7 @@ public object ProtobufStepCodec {
         133 -> CortexStepType.MCP_TOOL_CALL
         134 -> CortexStepType.BACKGROUND_TASK
         135 -> CortexStepType.SIDE_QUESTION
+        137 -> CortexStepType.UNSPECIFIED // internal-only enum value; upstream GENERIC wire IDs are learned via JSON
         else -> CortexStepType.fromRaw(raw)
     }
 
@@ -1127,7 +1128,9 @@ public object ProtobufStepCodec {
         }
 
         val finalRawTypeName = if (stepType == CortexStepType.UNSPECIFIED) rawTypeName else null
-        val finalFallbackSummary = if (stepType == CortexStepType.UNSPECIFIED && plannerPayload == null) {
+        val finalFallbackSummary = if ((stepType == CortexStepType.UNSPECIFIED || stepType == CortexStepType.GENERIC) &&
+            plannerPayload == null
+        ) {
             fallbackSummary
         } else {
             null

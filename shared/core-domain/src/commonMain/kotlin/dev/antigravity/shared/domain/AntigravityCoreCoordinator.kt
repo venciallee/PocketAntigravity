@@ -2058,6 +2058,7 @@ public class AntigravityCoreCoordinator(
 
     private fun isWatchdogStepAnchorMatch(cached: CascadeStep, remote: CascadeStep): Boolean {
         val typeMatches = cached.type == remote.type ||
+            (cached.isGenericToolStep && remote.isGenericToolStep) ||
             (cached.type == CortexStepType.UNSPECIFIED && cached.rawTypeName != null && cached.rawTypeName == remote.rawTypeName)
         if (!typeMatches) return false
         if (cached.createdAtEpochMs > 1_000L && remote.createdAtEpochMs > 1_000L) {

@@ -100,6 +100,7 @@ public enum ProtobufStepCodec {
         case 133: return .mcpToolCall             // MCP_TOOL_CALL
         case 134: return .backgroundTask          // BACKGROUND_TASK
         case 135: return .sideQuestion            // SIDE_QUESTION
+        case 137: return .unspecified             // internal-only rawValue; upstream GENERIC wire IDs are learned via JSON
         default:
             return CortexStepType(rawValue: raw) ?? .unspecified
         }
@@ -1113,7 +1114,7 @@ public enum ProtobufStepCodec {
         let rawTypeName: String? = (stepType == .unspecified && rawType > 0)
             ? "STEP_TYPE_\(rawType)"
             : nil
-        let fallbackSummary: String? = (stepType == .unspecified && plannerPayload == nil)
+        let fallbackSummary: String? = ((stepType == .unspecified || stepType == .generic) && plannerPayload == nil)
             ? unknownPayloadSummary
             : nil
 
