@@ -6026,6 +6026,111 @@ class AndroidInteractiveE2eTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun atc71_homeProjectPickerSupportsNoProjectSelectionAndHidesBranchPicker() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrlString = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/code/demo-service",
+            workspaceUri = "file:///Users/dev/code/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            activeBranch = "main",
+        )
+        val cloudProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:sample-org/web-app",
+            name = "sample-org/web-app",
+            pathDisplay = "Cloud · sample-org/web-app",
+            workspaceUri = "cloud://sample-org/web-app",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            cloudProjectId = "cloud-web-app",
+            activeBranch = "main",
+        )
+        val seededProjects = listOf(localProject, cloudProject)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = seededProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = localProject.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = seededProjects,
+            summaries = emptyList(),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Initially a named project is selected and branch picker is visible
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+
+            // Open project picker -> "No Project" option is available and selectable
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-no-project")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = false)
+                .performClick()
+            composeRule.waitForIdle()
+
+            // Picker reflects "No Project", store records canonical Recents sentinel, and branch picker hides
+            assertEquals(
+                dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                coordinator.workspaceStore.state.value.selectedProjectId,
+            )
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("No Project", substring = true)
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("home-branch-picker").fetchSemanticsNodes().size,
+            )
+
+            // Re-selecting a named project restores branch picker and project label
+            composeRule.onNodeWithTag("home-project-picker").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home-project-option-demo-service").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals("demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
+            composeRule.onNodeWithTag("home-project-picker")
+                .assertTextContains("demo-service", substring = true)
+            composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
 }
 
 

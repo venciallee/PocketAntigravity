@@ -4897,7 +4897,7 @@ private fun DraftTargetSelectorBar(
 ) {
     val colors = LocalAntigravityColors.current
     val isNoProject = dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(draft.projectId)
-    val localizedNoProject = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近")
+    val localizedNoProject = tr("No Project", "无项目")
     val currentProjectLabel = if (isNoProject) {
         localizedNoProject
     } else {

@@ -330,7 +330,6 @@ extension AntigravitySessionStore {
             if selectedProjectId.isEmpty {
                 let defaultProj = reconciled.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
                     ?? reconciled.first(where: { !$0.isNoProject })
-                    ?? reconciled.first
                 selectedProjectId = defaultProj?.id ?? ""
                 selectedWorkspaceUri = defaultProj?.workspaceUri ?? ""
             }
@@ -2055,8 +2054,9 @@ extension AntigravitySessionStore {
             automations = (await projectionStore.loadAutomations()).filter {
                 !Self.esddFixtureAutomationIds.contains($0.id)
             }
-            selectedProjectId = projects.first?.id ?? ""
-            selectedWorkspaceUri = projects.first?.workspaceUri ?? ""
+            let defaultOfflineProj = projects.first(where: { !$0.isNoProject })
+            selectedProjectId = defaultOfflineProj?.id ?? ""
+            selectedWorkspaceUri = defaultOfflineProj?.workspaceUri ?? ""
             activeCascadeId = summaries.first?.cascadeId ?? ""
         }
 
@@ -3267,8 +3267,10 @@ extension AntigravitySessionStore {
         projects = nextProjects
         let defaultProject = nextProjects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })
             ?? nextProjects.first(where: { !$0.isNoProject })
-            ?? nextProjects.first
-        if selectedProjectId.isEmpty || !nextProjects.contains(where: { $0.id == selectedProjectId }) {
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
+            selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+            selectedWorkspaceUri = ""
+        } else if selectedProjectId.isEmpty || !nextProjects.contains(where: { !$0.isNoProject && $0.id == selectedProjectId }) {
             selectedProjectId = defaultProject?.id ?? ""
             selectedWorkspaceUri = defaultProject?.workspaceUri ?? ""
         }

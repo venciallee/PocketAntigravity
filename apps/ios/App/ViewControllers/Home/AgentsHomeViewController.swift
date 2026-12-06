@@ -320,7 +320,14 @@ public struct AgentsHomeViewController: View {
         return scopedFallback.isEmpty ? fallbackFixtures : scopedFallback
     }
 
+    private var isExplicitNoProjectSelected: Bool {
+        AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)
+    }
+
     private var resolvedSelectedProject: ProjectWorkspace? {
+        if isExplicitNoProjectSelected {
+            return nil
+        }
         if let match = selectableProjects.first(where: { $0.id == selectedProjectSlug }) {
             return match
         }
@@ -334,6 +341,9 @@ public struct AgentsHomeViewController: View {
     }
 
     private var resolvedSelectedProjectTitle: String {
+        if isExplicitNoProjectSelected {
+            return lang.t("No Project", "无项目")
+        }
         if let project = resolvedSelectedProject {
             return project.name
         }
@@ -341,7 +351,7 @@ public struct AgentsHomeViewController: View {
             if store.isSwitchingHost || store.isRefreshingSelectedHost {
                 return lang.t("Loading...", "加载中...")
             }
-            return lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+            return lang.t("No Project", "无项目")
         }
         return "ledger-svc"
     }
@@ -350,10 +360,24 @@ public struct AgentsHomeViewController: View {
         if let project = resolvedSelectedProject {
             return project.runtime == .cloud
         }
-        return selectedHost == .antigravityCloud
+        return selectedHost == .antigravityCloud || (selectedHost == .allHosts && store.isCloudOnlyConnected)
     }
 
     private func syncSelectedProjectWithLiveStore() {
+        if AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
+            || (store.selectedProjectId.isEmpty && AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectSlug)) {
+            let normalized = AntigravityCloudDetector.noProjectDisplayName
+            if selectedProjectSlug != normalized {
+                selectedProjectSlug = normalized
+            }
+            if store.selectedProjectId != normalized {
+                store.selectedProjectId = normalized
+            }
+            if !store.selectedWorkspaceUri.isEmpty {
+                store.selectedWorkspaceUri = ""
+            }
+            return
+        }
         let scoped = selectableProjects
         guard !scoped.isEmpty else {
             selectedProjectSlug = ""
@@ -413,6 +437,9 @@ public struct AgentsHomeViewController: View {
     }
 
     private var activeHomeMentionWorkspaceUri: String {
+        if isExplicitNoProjectSelected {
+            return ""
+        }
         if let ws = resolvedSelectedProject?.workspaceUri, !ws.isEmpty {
             return ws
         }
@@ -612,9 +639,15 @@ public struct AgentsHomeViewController: View {
             syncSelectedProjectWithLiveStore()
         }
         .onChange(of: store.selectedProjectId) { _, newProjectId in
-            if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
+            if AntigravityCloudDetector.isExplicitNoProjectSelection(newProjectId) {
+                selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
+                if !store.selectedWorkspaceUri.isEmpty {
+                    store.selectedWorkspaceUri = ""
+                }
+            } else if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
                 selectedProjectSlug = matched.id
             } else {
+                selectedProjectSlug = newProjectId
                 syncSelectedProjectWithLiveStore()
             }
         }
@@ -926,7 +959,24 @@ public struct AgentsHomeViewController: View {
     private var homeComposerContainer: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
+                let isNoProjectActive = isExplicitNoProjectSelected
+                    || (resolvedSelectedProject == nil && usesLiveStoreData && !store.isSwitchingHost && !store.isRefreshingSelectedHost)
                 Menu {
+                    Button {
+                        selectedProjectSlug = AntigravityCloudDetector.noProjectDisplayName
+                        store.selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
+                        store.selectedWorkspaceUri = ""
+                    } label: {
+                        if isNoProjectActive {
+                            Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
+                        } else {
+                            Label(lang.t("No Project", "无项目"), systemImage: "folder.badge.minus")
+                        }
+                    }
+                    .accessibilityIdentifier("home-project-option-no-project")
+
+                    Divider()
+
                     if selectableProjects.isEmpty && usesLiveStoreData {
                         Button {} label: {
                             Text(
@@ -994,9 +1044,17 @@ public struct AgentsHomeViewController: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: isSelectedProjectCloud ? "cloud.fill" : "folder")
+                        Image(
+                            systemName: resolvedSelectedProject == nil
+                                ? "folder.badge.minus"
+                                : (isSelectedProjectCloud ? "cloud.fill" : "folder")
+                        )
                             .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(isSelectedProjectCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.textSecondary)
+                            .foregroundStyle(
+                                (resolvedSelectedProject != nil && isSelectedProjectCloud)
+                                    ? AntigravityTheme.accentPeriwinkle
+                                    : AntigravityTheme.textSecondary
+                            )
                             .fixedSize()
                         Text(resolvedSelectedProjectTitle)
                             .font(.system(size: 14, weight: .medium))
@@ -1015,37 +1073,39 @@ public struct AgentsHomeViewController: View {
                 .accessibilityValue(isSelectedProjectCloud ? "cloud" : "local")
                 .accessibilityIdentifier("home-project-selector")
 
-                Menu {
-                    ForEach(["Repo default", "main", "New worktree"], id: \.self) { opt in
-                        Button {
-                            selectedBranchOption = opt
-                        } label: {
-                            if opt == selectedBranchOption {
-                                Label(localizedBranchOptionLabel(opt), systemImage: "checkmark")
-                            } else {
-                                Text(localizedBranchOptionLabel(opt))
+                if resolvedSelectedProject != nil {
+                    Menu {
+                        ForEach(["Repo default", "main", "New worktree"], id: \.self) { opt in
+                            Button {
+                                selectedBranchOption = opt
+                            } label: {
+                                if opt == selectedBranchOption {
+                                    Label(localizedBranchOptionLabel(opt), systemImage: "checkmark")
+                                } else {
+                                    Text(localizedBranchOptionLabel(opt))
+                                }
                             }
                         }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                            Text(localizedBranchOptionLabel(selectedBranchOption))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textBody)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                        }
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                        Text(localizedBranchOptionLabel(selectedBranchOption))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.textBody)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                    }
-                    .frame(minHeight: 34)
-                    .contentShape(Rectangle())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                    .accessibilityIdentifier("home-branch-selector")
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
-                .accessibilityIdentifier("home-branch-selector")
 
                 Spacer(minLength: 0)
             }
@@ -1061,8 +1121,13 @@ public struct AgentsHomeViewController: View {
                 presentsInlineSlashPopup: false,
                 presentsInlineMentionPopup: false,
                 onSubmitDraft: { promptText in
-                    let slug = resolvedSelectedProject?.id
-                        ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
+                    let slug: String = {
+                        if isExplicitNoProjectSelected {
+                            return AntigravityCloudDetector.noProjectDisplayName
+                        }
+                        return resolvedSelectedProject?.id
+                            ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
+                    }()
                     let attachments = store.composerAttachments
                     let cleanTitle = String(promptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
                     let fallbackTitle = attachments.first?.label ?? lang.t("New Conversation", "新建对话")
