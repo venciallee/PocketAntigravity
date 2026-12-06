@@ -1031,9 +1031,9 @@ public struct SevenSegmentTaskProgressCardView: View {
     }
 }
 
-/// **Inline `Run this command?` Amber Approval Card** (`card-command-approval`):
+/// **Inline `Run this command?` Neutral Approval Card** (`card-command-approval`):
 /// Displays monospaced command with left `Deny` (`btn-command-deny`)
-/// and right warm amber `#EBB365` Face ID `Allow` (`btn-command-allow-faceid`).
+/// and right brand cobalt `Allow` (`btn-command-allow-faceid`).
 public struct InlineCommandApprovalCardView: View {
     private enum ResolutionOutcome {
         case denied
@@ -1083,25 +1083,29 @@ public struct InlineCommandApprovalCardView: View {
             HStack(spacing: 8) {
                 Image(systemName: "terminal")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
                 Text(headerTitle)
                     .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .foregroundStyle(AntigravityTheme.inkReading)
                 Spacer()
             }
 
-            Text(displayCommandLine)
-                .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .lineSpacing(2)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AntigravityTheme.surfaceCodeBlock)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            ScrollView {
+                Text(displayCommandLine)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 112)
+            .background(AntigravityTheme.surfaceCodeBlock)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             HStack(spacing: 10) {
                 Button {
@@ -1117,7 +1121,7 @@ public struct InlineCommandApprovalCardView: View {
                         .background(AntigravityTheme.surfaceElevated)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                 .accessibilityIdentifier("btn-command-deny")
 
                 Button {
@@ -1131,31 +1135,23 @@ public struct InlineCommandApprovalCardView: View {
                         Image(systemName: store.isVerificationMode ? "faceid" : "checkmark")
                             .font(.system(size: store.isVerificationMode ? 15 : 13.5, weight: .bold))
                         Text(lang.t("Allow", "允许"))
-                            .font(.system(size: 14.5, weight: .bold))
+                            .font(.system(size: 14.5, weight: .semibold))
                     }
-                    .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                    .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(AntigravityTheme.statusWaiting)
+                    .background(AntigravityTheme.accentCobaltCTA)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                 .accessibilityIdentifier("btn-command-allow-faceid")
             }
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(AntigravityTheme.surfaceCard)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(AntigravityTheme.surfaceAmberTint)
-                )
-        )
+        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(AntigravityTheme.statusWaiting.opacity(0.30), lineWidth: 1)
+                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-command-approval")
     }
@@ -1636,8 +1632,8 @@ public struct CascadeStepCellView: View {
                 }
 
             case .runCommand:
-                if let cmd = step.runCommand,
-                   !(step.isWaitingForUser && effectiveWaitingReq?.kind == .runCommand) {
+                let suppressRunCommandForWaitingGate = step.isWaitingForUser && effectiveWaitingReq != nil
+                if let cmd = step.runCommand, !suppressRunCommandForWaitingGate {
                     let isExpanded = store.expandedTerminalStepIds.contains(step.id)
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
