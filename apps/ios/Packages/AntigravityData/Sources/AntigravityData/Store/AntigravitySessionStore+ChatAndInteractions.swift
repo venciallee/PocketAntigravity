@@ -481,9 +481,14 @@ extension AntigravitySessionStore {
             deliveryStrategy: resolvedDeliveryStrategy
         )
 
+        let hasMissingHistoricalPrefix = !isBrandNewOptimisticSession
+            && knownStepCountBeforeSend > 0
+            && (currentSteps.first?.stepIndex ?? 0) > 0
         Task { [weak self] in
             // Every branch below persists `currentSteps` for `cid` (concurrently with dispatch on the
             // live path), so record the checkpoint up front without waiting on disk I/O.
+            // When history is still loading (`hasMissingHistoricalPrefix`), the optimistic-only list is
+            // deliberately not written so it cannot overwrite the disk-cached historical prefix.
             if let self {
                 self.markStepsPersistedToDisk(currentSteps, for: cid)
                 if !isOptimisticCid, let sum = self.summaries.first(where: { $0.cascadeId == cid }) {
@@ -492,7 +497,9 @@ extension AntigravitySessionStore {
             }
 
             guard shouldSendLive, (engineRef != nil || clientRef != nil) else {
-                await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                if !hasMissingHistoricalPrefix {
+                    await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                }
                 return
             }
 
@@ -514,7 +521,9 @@ extension AntigravitySessionStore {
             // Persist outbox + optimistic step concurrently so network dispatch starts with 0ms disk wait.
             let preSendPersistTask = Task {
                 await storeRef.enqueueOutbox(outboxEntry)
-                await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                if !hasMissingHistoricalPrefix {
+                    await storeRef.saveProjectedSteps(currentSteps, for: cid)
+                }
             }
 
             var targetCascadeId = cid
@@ -697,7 +706,12 @@ extension AntigravitySessionStore {
                             ? Task { @MainActor [weak self] in
                                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                                 guard !Task.isCancelled, let self else { return }
-                                self.syncStepsForCascade(readyCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                self.syncStepsForCascade(
+                                    readyCascadeId,
+                                    pollUntilIdle: true,
+                                    forceRefresh: true,
+                                    cancelInFlight: false
+                                )
                             }
                             : nil
                         defer {
@@ -812,10 +826,12 @@ extension AntigravitySessionStore {
                         // When KMP engine is active, prefer incremental binary delta + native live stream
                         // (`forceRefresh: false`) instead of discarding 0..N cached history. Never force a
                         // full refresh for a mid-turn Steer, which would drop the optimistic steered message.
+                        // Never cancel an in-flight history load (sending while the conversation is loading).
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: engineRef == nil && !resolvedDeliveryStrategy.isSteer
+                            forceRefresh: engineRef == nil && !resolvedDeliveryStrategy.isSteer,
+                            cancelInFlight: false
                         )
                     }
                     if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
@@ -848,7 +864,8 @@ extension AntigravitySessionStore {
                         self.syncStepsForCascade(
                             targetCascadeId,
                             pollUntilIdle: true,
-                            forceRefresh: !resolvedDeliveryStrategy.isSteer
+                            forceRefresh: !resolvedDeliveryStrategy.isSteer,
+                            cancelInFlight: false
                         )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
                         && Self.shouldQueueSendFailureInOutbox(

@@ -1134,13 +1134,15 @@ public class CascadeChatDomainStore(
             gen
         }
         var existingSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        if (existingSteps.isEmpty()) {
+        val needsDiskHydration = existingSteps.isEmpty() ||
+            ((existingSteps.firstOrNull()?.stepIndex ?: 0) > 0 && knownStepCount > existingSteps.size)
+        if (needsDiskHydration) {
             val cached = projectionStorage.loadSteps(cascadeId)
-            if (cached.isNotEmpty()) {
+            if (cached.isNotEmpty() && (existingSteps.isEmpty() || cached.size > existingSteps.size)) {
                 val mergedCached = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, cached)
                 putSteps(cascadeId, mergedCached)
                 existingSteps = mergedCached
-            } else {
+            } else if (existingSteps.isEmpty()) {
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
@@ -1207,7 +1209,12 @@ public class CascadeChatDomainStore(
             }
         }
 
+        val hasMissingHistoryPrefix = existingSteps.isNotEmpty() && (
+            (existingSteps.firstOrNull()?.stepIndex ?: 0) > 0 ||
+                (knownStepCount > existingSteps.size && existingSteps.all { it.type == CortexStepType.USER_INPUT })
+            )
         val needsHistoryBackfillIndicator = existingSteps.isEmpty() ||
+            hasMissingHistoryPrefix ||
             ((forceRefresh || knownStepCount > existingSteps.size || hasUnansweredUserTurn) &&
                 !isActiveSummary &&
                 !hasActiveOrPendingSteps(existingSteps) &&
@@ -1506,8 +1513,17 @@ public class CascadeChatDomainStore(
         // verification return, the outbox/offline return, and (for the live path) the
         // concurrent preSendPersistJob — so a blocking pre-send write would only re-introduce
         // the disk-serialization latency this change removes.
+        // When sending while history is still loading (no steps in memory yet but the server
+        // reports earlier steps), none of those paths may persist the optimistic-only list:
+        // it would later hydrate as the whole conversation and hide the historical prefix.
+        val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
+            knownStepCount > 0 &&
+            !isOptimisticDraft &&
+            !isOptimisticLocalDraftId(targetCascadeId)
         if (isOfflineVerification) {
-            projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+            if (!hasMissingHistoricalPrefix) {
+                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+            }
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
         }
 
@@ -1530,7 +1546,9 @@ public class CascadeChatDomainStore(
             deliveryStrategy = deliveryStrategy,
         )
         if (client == null || !isDeviceNetworkReachable) {
-            projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+            if (!hasMissingHistoricalPrefix) {
+                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+            }
             projectionStorage.enqueueOutbox(currentOutboxEntry)
             refreshOutboxCount()
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = true)
@@ -1544,7 +1562,9 @@ public class CascadeChatDomainStore(
             // Run optimistic step + durable outbox persistence concurrently with live RPC dispatch
             // so disk serialization/I/O never delays sending the message over the wire.
             val preSendPersistJob = launch {
-                projectionStorage.saveSteps(initialTargetCascadeId, updatedSteps)
+                if (!hasMissingHistoricalPrefix) {
+                    projectionStorage.saveSteps(initialTargetCascadeId, updatedSteps)
+                }
                 projectionStorage.enqueueOutbox(initialOutboxEntry)
                 refreshOutboxCount()
             }

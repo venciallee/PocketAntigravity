@@ -1818,11 +1818,19 @@ extension AntigravitySessionStore {
         let existingStepsAtEntry = stepsByCascadeId[cascadeId] ?? []
         let isLocallyEmptyOrUnanswered = existingStepsAtEntry.isEmpty
             || CascadeStep.hasUnansweredLatestUserTurn(in: existingStepsAtEntry)
+        let knownCountForSync = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })?.stepCount ?? 0
+        let hasMissingPrefixInMemory = !existingStepsAtEntry.isEmpty && (
+            (existingStepsAtEntry.first?.stepIndex ?? 0) > 0
+                || (knownCountForSync > existingStepsAtEntry.count
+                    && existingStepsAtEntry.allSatisfy { $0.type == .userInput })
+        )
         if !cascadeId.isEmpty,
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
             if !forceRefresh {
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -1839,7 +1847,7 @@ extension AntigravitySessionStore {
                 // (e.g. KMP `applyHydratedStepsMetadata` emitting right before returning steps).
                 // Record a deferred re-check once the active iteration finishes.
                 pendingStreamResyncCascadeId = cascadeId
-                if isLocallyEmptyOrUnanswered && !isUnsentLocalNewConversation(cascadeId) {
+                if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if showLatestSyncIndicator && !isUnsentLocalNewConversation(cascadeId) {
@@ -2034,9 +2042,17 @@ extension AntigravitySessionStore {
             || initialSummary?.status == .waiting
             || initialSummary?.status == .blocked
         let hasInitialOptimisticTurn = withinInitialOptimisticSend || hasPendingOptimisticUserTurn(for: cascadeId)
+        let hasMissingHistoryPrefix = !initialInMemorySteps.isEmpty
+            && !isBrandNewEmptySession
+            && (
+                (initialInMemorySteps.first?.stepIndex ?? 0) > 0
+                    || (initialKnownCount > initialInMemorySteps.count
+                        && initialInMemorySteps.allSatisfy { $0.type == .userInput })
+            )
         let hasInitialUnansweredUserTurn = CascadeStep.hasUnansweredLatestUserTurn(in: initialInMemorySteps)
         let needsHistoryBackfill = !isBrandNewEmptySession && (
-            (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
+            hasMissingHistoryPrefix
+                || (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
                 || (!initialInMemorySteps.isEmpty
                     && (initialKnownCount > initialInMemorySteps.count || hasInitialUnansweredUserTurn)
                     && !isActiveRunSummary
@@ -2092,22 +2108,28 @@ extension AntigravitySessionStore {
                     }
                 }
             }
-            if (self?.stepsByCascadeId[cascadeId] ?? []).isEmpty {
+            let currentForDisk = self?.stepsByCascadeId[cascadeId] ?? []
+            let needsDiskHydration = currentForDisk.isEmpty
+                || ((currentForDisk.first?.stepIndex ?? 0) > 0 && initialKnownCount > currentForDisk.count)
+            if needsDiskHydration {
                 let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
-                if !cached.isEmpty, let self, (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
-                    let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
-                        cascadeId: cascadeId,
-                        remoteSteps: cached
-                    )
-                    self.stepsByCascadeId[cascadeId] = mergedCached
-                    self.harvestEmbedResources(from: mergedCached)
-                    self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
-                    let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
-                        || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
-                            && !isActiveRunSummary
-                            && !hasInitialOptimisticTurn)
-                    if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
-                        self.isLoadingSteps = false
+                if !cached.isEmpty, let self {
+                    let latestNow = self.stepsByCascadeId[cascadeId] ?? []
+                    if latestNow.isEmpty || cached.count > latestNow.count {
+                        let mergedCached = self.mergeRemoteStepsPreservingOptimisticTurn(
+                            cascadeId: cascadeId,
+                            remoteSteps: cached
+                        )
+                        self.stepsByCascadeId[cascadeId] = mergedCached
+                        self.harvestEmbedResources(from: mergedCached)
+                        self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
+                        let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
+                            || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
+                                && !isActiveRunSummary
+                                && !hasInitialOptimisticTurn)
+                        if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
+                            self.isLoadingSteps = false
+                        }
                     }
                 }
             }
