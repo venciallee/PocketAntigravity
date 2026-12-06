@@ -6919,6 +6919,129 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(store.selectedProjectId, repoB.id)
         XCTAssertEqual(store.selectedWorkspaceUri, repoB.workspaceUri)
     }
+
+    @MainActor
+    func testUnsentEmptyNewConversationDraftIsHiddenFromProjectionsWatchAndDiscardedOnLeave() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pa-unsent-draft-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let host = RemoteHostInstance(
+            instanceId: "inst-draft-ios-1",
+            hostname: "dev-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-draft-ios-1")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            projectionStore: projection
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.projects = [
+            ProjectWorkspace(
+                id: "sample-svc",
+                name: "sample-svc",
+                pathDisplay: "/Users/dev/sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                runtime: .macBookPro,
+                hostName: "dev-mac",
+                activeBranch: "main",
+                originInstanceUuid: "inst-draft-ios-1"
+            )
+        ]
+        let existing = CascadeSummary(
+            cascadeId: "server-conv-existing-ios-1",
+            title: "Existing Server Chat",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            branchName: "main",
+            status: .done,
+            stepCount: 3,
+            currentStepIndex: 3,
+            totalSteps: 3,
+            updatedAt: Date().addingTimeInterval(-300),
+            relativeTimeLabel: "5m",
+            statusSubtitle: "Idle · 3 steps",
+            isPinned: false,
+            isArchived: false,
+            isUnread: false,
+            modelLabel: "Gemini",
+            lastMessagePreview: "Done",
+            isCloud: false,
+            originInstanceUuid: "inst-draft-ios-1",
+            originHostName: "dev-mac"
+        )
+        store.summaries = [existing]
+
+        // 1. Creating an empty draft in a project stays unsent locally
+        let draftId = store.createConversationInProject("sample-svc")
+        XCTAssertTrue(store.isUnsentLocalNewConversation(draftId))
+
+        // 2. Unsent draft is excluded from @ mention candidates, Watch snapshot, and disk host projections
+        let mentionCandidates = store.filteredMentionCandidates(
+            for: "",
+            isCloudSession: false,
+            workspaceUri: "file:///Users/dev/sample-svc"
+        )
+        XCTAssertFalse(
+            mentionCandidates.contains(where: { $0.id == "conv:\(draftId)" || $0.title == "New Conversation" }),
+            "Unsent empty draft must not appear in @ mention conversation candidates"
+        )
+        let watchSnapshot = WatchCompanionProjector.project(from: store)
+        XCTAssertFalse(
+            watchSnapshot.sessions.contains(where: { $0.id == draftId }),
+            "Unsent empty draft must not appear in Watch snapshot"
+        )
+        await store.persistHostProjections()
+        let savedShards = await projection.loadAllHostProjections()
+        let savedSummaries = savedShards.flatMap { $0.summaries }
+        XCTAssertFalse(
+            savedSummaries.contains(where: { $0.cascadeId == draftId }),
+            "Unsent empty draft must never be persisted to host projection cache"
+        )
+        XCTAssertTrue(
+            savedSummaries.contains(where: { $0.cascadeId == existing.cascadeId }),
+            "Real server summary must remain persisted"
+        )
+
+        // 3. Opening a second empty draft replaces the first abandoned one without accumulation
+        let secondDraftId = store.createConversationInProject("sample-svc")
+        XCTAssertNotEqual(draftId, secondDraftId)
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == draftId }))
+        XCTAssertTrue(store.isUnsentLocalNewConversation(secondDraftId))
+
+        // 4. Selecting an existing conversation discards the abandoned unsent draft cleanly
+        store.selectCascade(existing.cascadeId)
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == secondDraftId }))
+        XCTAssertEqual(store.activeCascadeId, existing.cascadeId)
+
+        // 5. Creating a third empty draft and discarding via selectProject / Back cleans it up
+        let thirdDraftId = store.createConversationInProject("sample-svc")
+        XCTAssertTrue(store.isUnsentLocalNewConversation(thirdDraftId))
+        store.selectProject("sample-svc")
+        XCTAssertFalse(store.summaries.contains(where: { $0.cascadeId == thirdDraftId }))
+        XCTAssertTrue(store.activeCascadeId.isEmpty)
+
+        // 6. Once a draft has a user message sent (step appended), it is no longer unsent and survives discard
+        let sentDraftId = store.createConversationInProject("sample-svc")
+        store.stepsByCascadeId[sentDraftId] = [
+            CascadeStep(
+                cascadeId: sentDraftId,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Check build pipeline"
+            )
+        ]
+        store.locallyCreatedEmptyCascadeIds.remove(sentDraftId)
+        XCTAssertFalse(store.isUnsentLocalNewConversation(sentDraftId))
+        store.discardUnsentEmptyLocalDrafts()
+        XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == sentDraftId }))
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

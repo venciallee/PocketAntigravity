@@ -154,6 +154,8 @@ import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -182,15 +184,18 @@ fun AgentsHomeScreen(
     showSearchAction: Boolean = true,
     showHostChevron: Boolean = true,
     initialSearchOpen: Boolean = false,
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     var hostMenuExpanded by remember { mutableStateOf(false) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
@@ -337,11 +342,15 @@ fun AgentsHomeScreen(
 
     val scopedSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         hostScope,
         connectionState.knownHosts,
         connectionState.activeHost,
     ) {
-        syncState.summaries.filter { coordinator.summaryMatchesHostScope(it, hostScope) }
+        syncState.summaries.filter {
+            !coordinator.isUnsentLocalNewConversation(it.cascadeId) &&
+                coordinator.summaryMatchesHostScope(it, hostScope)
+        }
     }
 
     val needsApprovalSummary = remember(scopedSummaries, coordinator.isVerificationMode) {
@@ -430,19 +439,25 @@ fun AgentsHomeScreen(
         }
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
-            scope.launch {
-                coordinator.sendMessage(
-                    cascadeId = "cas-rate-limiter",
-                    message = text,
-                    attachments = attachments,
-                    modelId = settingsState.selectedModelId,
-                    effort = settingsState.selectedEffort,
-                    mode = settingsState.selectedMode,
-                    agentPersona = settingsState.selectedAgentPersona,
-                    isCloud = isSelectedProjectCloud,
-                    permissionPreset = activePermissionPreset,
-                    isOptimisticDraft = false,
-                )
+            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    coordinator.sendMessage(
+                        cascadeId = "cas-rate-limiter",
+                        message = text,
+                        attachments = attachments,
+                        modelId = settingsState.selectedModelId,
+                        effort = settingsState.selectedEffort,
+                        mode = settingsState.selectedMode,
+                        agentPersona = settingsState.selectedAgentPersona,
+                        isCloud = isSelectedProjectCloud,
+                        permissionPreset = activePermissionPreset,
+                        isOptimisticDraft = false,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Surfaced via chatStore.stepLoadErrorText
+                }
             }
             draftText = ""
             coordinator.workspaceStore.clearComposerChips()
@@ -480,8 +495,8 @@ fun AgentsHomeScreen(
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
-        scope.launch {
-            runCatching {
+        effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
                 coordinator.sendMessage(
                     cascadeId = draftId,
                     message = text,
@@ -498,6 +513,10 @@ fun AgentsHomeScreen(
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Surfaced via chatStore.stepLoadErrorText / Durable Outbox
             }
         }
         draftText = ""
@@ -1686,9 +1705,9 @@ fun AgentsHomeScreen(
                         val ctx = homeMentionContext
                         if (ctx == null || isSelectedProjectCloud) {
                             isSearchingMentionHostFiles = false
-                            if (ctx == null) {
+                            mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                            if (ctx == null || mentionBrowseFilter == dev.antigravity.shared.model.MentionBrowseCategory.PLUGINS) {
                                 mentionBrowseFilter = null
-                                mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
                             }
                             return@LaunchedEffect
                         }
@@ -1705,8 +1724,10 @@ fun AgentsHomeScreen(
                             )
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Throwable) {
-                            dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                        } catch (err: Throwable) {
+                            dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                                errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                            )
                         }
                         isSearchingMentionHostFiles = false
                     }
@@ -1760,6 +1781,7 @@ fun AgentsHomeScreen(
                             isCloudSession = isSelectedProjectCloud,
                             isSearchingHostFiles = isSearchingMentionHostFiles,
                             hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                            hostSearchErrorMessage = mentionHostSearchResult.errorMessage,
                             activeBrowseFilter = mentionBrowseFilter,
                             onSelectBrowseFilter = { mentionBrowseFilter = it },
                             onSelectCandidate = { candidate ->
@@ -1816,7 +1838,7 @@ private fun GlobalSearchModalSheet(
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
-        val nonArchived = summaries.filter { !it.isArchived }
+        val nonArchived = summaries.filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
         if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
@@ -2082,6 +2104,7 @@ fun AgentsSidebarDrawerContent(
     val colors = MaterialTheme.antigravityColors
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
@@ -2100,6 +2123,7 @@ fun AgentsSidebarDrawerContent(
 
     val visibleSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         displayOptions,
         hostScope,
         connectionState.knownHosts,
@@ -2108,6 +2132,7 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
+                if (coordinator.isUnsentLocalNewConversation(s.cascadeId)) return@filter false
                 val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
                 val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
                     s.status == CortexStepStatus.IN_PROGRESS ||
