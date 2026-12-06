@@ -4553,7 +4553,13 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("home-demo-mode-banner").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts
+        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts.
+        //    Credential teardown runs on the coordinator's background work dispatcher, so wait for the
+        //    Pairing route (which is only shown once exitInteractiveDemoMode() completes).
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            !coordinator.isInteractiveDemoMode &&
+                composeRule.onAllNodesWithTag("welcome-pairing-screen").fetchSemanticsNodes().isNotEmpty()
+        }
         assertFalse(coordinator.isInteractiveDemoMode)
         assertFalse(coordinator.isVerificationMode)
         assertFalse(coordinator.connectionState.value.hasPairedBackend)
