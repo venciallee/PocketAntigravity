@@ -7121,7 +7121,6 @@ class CoreDomainStoreTest {
             )
             storage.saveSteps(cid, historicalSteps)
 
-            var observedLoadingDuringFetch = false
             val gate = CompletableDeferred<Unit>()
             val fetchStarted = CompletableDeferred<Unit>()
 
@@ -7137,12 +7136,16 @@ class CoreDomainStoreTest {
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
                     path.endsWith("/GetCascadeTrajectorySteps") -> {
-                        val accept = request.headers[HttpHeaders.Accept].orEmpty()
-                        if (accept.contains("protobuf")) {
-                            respond("", HttpStatusCode.NotFound)
+                        val ct = request.body.contentType?.toString()
+                            ?: request.headers[HttpHeaders.ContentType].orEmpty()
+                        if (ct.contains("application/proto")) {
+                            respond(
+                                content = "Unsupported Media Type",
+                                status = HttpStatusCode.UnsupportedMediaType,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
                         } else {
                             fetchStarted.complete(Unit)
-                            observedLoadingDuringFetch = chatStore.state.value.isLoadingSteps
                             gate.await()
                             respond(
                                 content = """{"steps":[
@@ -7225,7 +7228,6 @@ class CoreDomainStoreTest {
             assertEquals(listOf(0, 1, 2, 3, 4), finalSteps.map { it.stepIndex })
             assertEquals("Follow-up sent during uncached loading", finalSteps.last().userInput)
             assertFalse(uncachedStore.state.value.isLoadingSteps)
-            assertTrue(observedLoadingDuringFetch || !uncachedStore.state.value.isLoadingSteps)
             rpcClient.close()
         }
     }
