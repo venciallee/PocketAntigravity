@@ -1939,4 +1939,71 @@ final class AntigravityV233Tests: XCTestCase {
             10.0
         )
     }
+
+    @MainActor
+    func testSendDuringHistoryLoadingPreservesDiskProjectionAndBackfillLoadingState() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityLoadingSendTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let cid = "server-conv-loading-send-ios"
+
+        let historicalSteps: [CascadeStep] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "First prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "First reply")),
+            CascadeStep(cascadeId: cid, stepIndex: 2, type: .userInput, status: .done, userInput: "Second prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Second reply"))
+        ]
+        await projection.saveProjectedSteps(historicalSteps, for: cid)
+
+        let host = RemoteHostInstance(
+            instanceId: "inst-loading-send-ios",
+            hostname: "dev-mac",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "Existing long session",
+            projectSlug: "sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            branchName: "main",
+            status: .done,
+            stepCount: 4,
+            currentStepIndex: 4,
+            totalSteps: 4,
+            updatedAt: Date(),
+            relativeTimeLabel: "now",
+            statusSubtitle: "Idle · 4 steps",
+            isCloud: false,
+            originInstanceUuid: host.instanceId,
+            originHostName: host.hostname
+        )
+        let store = AntigravitySessionStore.makeLiveStore(projectionStore: projection)
+        store.hosts = [host]
+        store.activeHost = host
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.summaries = [summary]
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+        store.isLoadingSteps = true
+        store.composerDraftText = "Follow-up sent while history is still loading"
+
+        // Send before stepsByCascadeId[cid] has loaded from disk/server
+        store.sendCurrentDraft()
+
+        // Allow the background Task to enqueue outbox without overwriting historical disk steps
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.map(\.stepIndex), [4])
+        let persistedAfterSend = await projection.loadProjectedSteps(cascadeId: cid)
+        XCTAssertEqual(
+            persistedAfterSend.count,
+            4,
+            "Sending during loading must not overwrite disk-cached historical steps with only the optimistic step"
+        )
+        XCTAssertEqual(persistedAfterSend.map(\.stepIndex), [0, 1, 2, 3])
+    }
 }

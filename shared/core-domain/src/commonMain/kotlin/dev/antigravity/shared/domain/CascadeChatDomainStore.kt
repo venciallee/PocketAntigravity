@@ -908,13 +908,15 @@ public class CascadeChatDomainStore(
             gen
         }
         var existingSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        if (existingSteps.isEmpty()) {
+        val needsDiskHydration = existingSteps.isEmpty() ||
+            ((existingSteps.firstOrNull()?.stepIndex ?: 0) > 0 && knownStepCount > existingSteps.size)
+        if (needsDiskHydration) {
             val cached = projectionStorage.loadSteps(cascadeId)
-            if (cached.isNotEmpty()) {
+            if (cached.isNotEmpty() && (existingSteps.isEmpty() || cached.size > existingSteps.size)) {
                 val mergedCached = mergeRemoteStepsPreservingOptimisticTurn(cascadeId, cached)
                 putSteps(cascadeId, mergedCached)
                 existingSteps = mergedCached
-            } else {
+            } else if (existingSteps.isEmpty()) {
                 _state.update {
                     if (it.activeCascadeId == cascadeId) {
                         val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId)
@@ -976,7 +978,12 @@ public class CascadeChatDomainStore(
             }
         }
 
+        val hasMissingHistoryPrefix = existingSteps.isNotEmpty() && (
+            (existingSteps.firstOrNull()?.stepIndex ?: 0) > 0 ||
+                (knownStepCount > existingSteps.size && existingSteps.all { it.type == CortexStepType.USER_INPUT })
+            )
         val needsHistoryBackfillIndicator = existingSteps.isEmpty() ||
+            hasMissingHistoryPrefix ||
             ((forceRefresh || knownStepCount > existingSteps.size) &&
                 !isActiveSummary &&
                 !hasActiveOrPendingSteps(existingSteps) &&
@@ -1230,7 +1237,13 @@ public class CascadeChatDomainStore(
                 lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
             )
         }
-        projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+        val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
+            knownStepCount > 0 &&
+            !isOptimisticDraft &&
+            !isOptimisticLocalDraftId(targetCascadeId)
+        if (!hasMissingHistoricalPrefix) {
+            projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+        }
 
         if (isOfflineVerification) {
             return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)

@@ -476,9 +476,14 @@ extension AntigravitySessionStore {
             deliveryStrategy: resolvedDeliveryStrategy
         )
 
+        let hasMissingHistoricalPrefix = !isBrandNewOptimisticSession
+            && knownStepCountBeforeSend > 0
+            && (currentSteps.first?.stepIndex ?? 0) > 0
         Task { [weak self] in
             await storeRef.enqueueOutbox(outboxEntry)
-            await storeRef.saveProjectedSteps(currentSteps, for: cid)
+            if !hasMissingHistoricalPrefix {
+                await storeRef.saveProjectedSteps(currentSteps, for: cid)
+            }
 
             guard shouldSendLive, (engineRef != nil || clientRef != nil) else {
                 await storeRef.removeOutboxEntry(id: outboxEntry.id)
@@ -594,7 +599,12 @@ extension AntigravitySessionStore {
                         if summaryIsCloud {
                             self.knownCloudCascadeIds.insert(targetCascadeId)
                         }
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: true,
+                            cancelInFlight: false
+                        )
                     }
                 } else if let clientRef {
                     var didStartCascade = false
@@ -674,7 +684,12 @@ extension AntigravitySessionStore {
                             ? Task { @MainActor [weak self] in
                                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                                 guard !Task.isCancelled, let self else { return }
-                                self.syncStepsForCascade(readyCascadeId, pollUntilIdle: true, forceRefresh: true)
+                                self.syncStepsForCascade(
+                                    readyCascadeId,
+                                    pollUntilIdle: true,
+                                    forceRefresh: true,
+                                    cancelInFlight: false
+                                )
                             }
                             : nil
                         defer {
@@ -794,7 +809,12 @@ extension AntigravitySessionStore {
                     }
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: true,
+                            cancelInFlight: false
+                        )
                     }
                 }
             } catch {
@@ -805,7 +825,12 @@ extension AntigravitySessionStore {
                         self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         // Turn already started streaming on backend despite unary HTTP timeout; keep polling steps
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        self.syncStepsForCascade(
+                            targetCascadeId,
+                            pollUntilIdle: true,
+                            forceRefresh: true,
+                            cancelInFlight: false
+                        )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
                         && Self.shouldQueueSendFailureInOutbox(
                             error,

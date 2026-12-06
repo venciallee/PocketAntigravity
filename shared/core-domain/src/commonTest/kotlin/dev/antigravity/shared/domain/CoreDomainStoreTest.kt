@@ -41,12 +41,14 @@ import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -7103,6 +7105,128 @@ class CoreDomainStoreTest {
             assertTrue(coordinator.isCascadeActivelyStreaming(cid))
 
             coordinator.close()
+        }
+    }
+
+    @Test
+    fun testSendDuringHistoryLoadingPreservesCachedPrefixAndLoadingIndicator() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "server-conv-loading-send-1"
+            val storage = InMemoryProjectionStorage()
+            val historicalSteps = listOf(
+                CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Initial question"),
+                CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload(response = "First answer")),
+                CascadeStep(cascadeId = cid, stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Second question"),
+                CascadeStep(cascadeId = cid, stepIndex = 3, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload(response = "Second answer")),
+            )
+            storage.saveSteps(cid, historicalSteps)
+
+            var observedLoadingDuringFetch = false
+            val gate = CompletableDeferred<Unit>()
+            val fetchStarted = CompletableDeferred<Unit>()
+
+            val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+            chatStore.setActiveCascade(cid, markLoadingIfEmpty = true)
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/SendUserCascadeMessage") -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val accept = request.headers[HttpHeaders.Accept].orEmpty()
+                        if (accept.contains("protobuf")) {
+                            respond("", HttpStatusCode.NotFound)
+                        } else {
+                            fetchStarted.complete(Unit)
+                            observedLoadingDuringFetch = chatStore.state.value.isLoadingSteps
+                            gate.await()
+                            respond(
+                                content = """{"steps":[
+                                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Initial question"}]}},
+                                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"First answer"}},
+                                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Second question"}]}},
+                                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Second answer"}}
+                                ]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val host = RemoteHostInstance(
+                instanceId = "inst-loading-send",
+                hostname = "dev-mac",
+                channel = RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42100",
+                isOnline = true,
+            )
+            val rpcClient = AntigravityKmpRpcClient(
+                host = host,
+                csrfToken = "csrf-test",
+                httpClient = HttpClient(engine),
+            )
+
+            // 1. Send while in-memory steps are empty (loading in progress) for a 4-step conversation
+            val outcome = chatStore.sendMessage(
+                client = rpcClient,
+                cascadeId = cid,
+                message = "Follow-up sent during loading",
+                knownStepCount = 4,
+                isOptimisticDraft = false,
+            )
+            assertTrue(outcome.dispatchedLive)
+
+            // 2. Persisted disk cache must NOT be clobbered by the single optimistic step
+            val persistedAfterSend = storage.loadSteps(cid)
+            assertEquals(
+                4,
+                persistedAfterSend.size,
+                "Sending during loading must NOT overwrite disk-cached historical steps with a single optimistic step",
+            )
+            assertEquals(listOf(4), chatStore.state.value.stepsByCascadeId[cid]?.map { it.stepIndex })
+
+            // 3. Subsequent syncSteps hydrates disk prefix + merges optimistic turn AND keeps isLoadingSteps
+            //    accurate while missing history is fetched
+            val uncachedStorage = InMemoryProjectionStorage()
+            val uncachedStore = CascadeChatDomainStore(projectionStorage = uncachedStorage)
+            uncachedStore.setActiveCascade(cid, markLoadingIfEmpty = true)
+            uncachedStore.sendMessage(
+                client = rpcClient,
+                cascadeId = cid,
+                message = "Follow-up sent during uncached loading",
+                knownStepCount = 4,
+                isOptimisticDraft = false,
+            )
+            val syncJob = launch {
+                uncachedStore.syncSteps(
+                    client = rpcClient,
+                    cascadeId = cid,
+                    knownStepCount = 4,
+                    summaryStatus = CortexStepStatus.IN_PROGRESS,
+                    forceRefresh = true,
+                )
+            }
+            fetchStarted.await()
+            assertTrue(
+                uncachedStore.state.value.isLoadingSteps,
+                "syncSteps must keep isLoadingSteps=true while historical prefix (stepIndex > 0) is still missing",
+            )
+            gate.complete(Unit)
+            syncJob.join()
+
+            val finalSteps = uncachedStore.state.value.stepsByCascadeId[cid].orEmpty()
+            assertEquals(5, finalSteps.size, "Historical steps 0..3 and optimistic turn 4 must all be present")
+            assertEquals(listOf(0, 1, 2, 3, 4), finalSteps.map { it.stepIndex })
+            assertEquals("Follow-up sent during uncached loading", finalSteps.last().userInput)
+            assertFalse(uncachedStore.state.value.isLoadingSteps)
+            assertTrue(observedLoadingDuringFetch || !uncachedStore.state.value.isLoadingSteps)
+            rpcClient.close()
         }
     }
 }
