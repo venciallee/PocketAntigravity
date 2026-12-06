@@ -7,6 +7,7 @@ import dev.antigravity.shared.model.AppLocalizationFormatter
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CodeActionPayload
 import dev.antigravity.shared.model.ConversationSortField
 import dev.antigravity.shared.model.CortexStepStatus
@@ -16,9 +17,13 @@ import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.NewProjectDraft
+import dev.antigravity.shared.model.PermissionInteractionSpec
 import dev.antigravity.shared.model.PrimaryTab
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectSourceKind
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
@@ -2177,13 +2182,14 @@ class ExtendedDomainStoresTest {
     @Test
     fun backgroundStepHydrationPromotesWaitingStatusAndProtectsAgainstStaleIdleMerge() = runTest {
         val syncStore = ConversationSyncStore(
-            projectionStorage = InMemoryLocalProjectionStorage(),
+            scope = this,
+            projectionStorage = InMemoryProjectionStorage(),
         )
         val host = RemoteHostInstance(
             instanceId = "host-local-1",
             hostname = "dev-mac",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
-            endpointUrlString = "https://antigravity.google.com/r/host-local-1",
+            endpointUrl = "https://antigravity.google.com/r/host-local-1",
             isOnline = true,
         )
         val initialSummary = CascadeSummary(

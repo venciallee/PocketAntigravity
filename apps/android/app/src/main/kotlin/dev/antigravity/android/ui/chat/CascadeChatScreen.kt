@@ -5117,7 +5117,7 @@ private fun GenericFallbackInteractionCard(
     onRefresh: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isZh = LocalAppLanguage.current == AppLanguage.CHINESE_SIMPLIFIED
+    val isZh = LocalAppLanguage.current.isChinese
 
     if (requested.isUnrecognizedWireMember && requested.rawMemberKey.isNullOrBlank()) {
         AntigravitySurfaceCard(
