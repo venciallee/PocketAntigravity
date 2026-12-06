@@ -2983,8 +2983,12 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
 
-        // 3. Tapping primary Send (Queue by default) enqueues message #1 and shows single breathable queued row
-        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        // 3. Switching default mid-turn strategy to Steer flips the inline alternate pill to Queue; tapping Queue enqueues #1
+        coordinator.settingsStore.updateAppearance {
+            it.copy(queuedMessageDeliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
         val firstQueuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
@@ -2995,7 +2999,7 @@ class AndroidInteractiveE2eTest {
         // 4. Enqueuing a second message collapses into a single summary bar (no stacked multi-cards)
         coordinator.chatStore.setDraftInputText("第二条排队消息")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
         composeRule.waitForIdle()
         assertEquals(2, coordinator.orchestrationStore.state.value.queuedMessages.size)
         val secondQueuedId = coordinator.orchestrationStore.state.value.queuedMessages[1].id
