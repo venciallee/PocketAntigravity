@@ -247,6 +247,7 @@ fun ComposerMorphingToolbar(
     onDirectSendVoice: () -> Unit,
     idleCenterContent: @Composable RowScope.() -> Unit,
     voiceLanguageMenuContent: @Composable BoxScope.() -> Unit,
+    trailingBeforeSendContent: (@Composable RowScope.() -> Unit)? = null,
     sendDropdownMenuContent: (@Composable BoxScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
     isVoiceRecording: Boolean = false,
@@ -509,6 +510,11 @@ fun ComposerMorphingToolbar(
                 }
             }
             voiceLanguageMenuContent()
+        }
+
+        // 3.5. Optional compact action slot right before Primary Send (e.g., inline mid-turn Steer / Queue pill)
+        if (!isVoiceActive && trailingBeforeSendContent != null) {
+            trailingBeforeSendContent()
         }
 
         // 4. Right-2 Shared Anchor: `→` / `⚡` / Streaming `■` stays 100% physically pinned (zero flicker!)

@@ -2587,7 +2587,7 @@ private struct CascadeComposerDockSection<Header: View>: View {
                 }
             )
             .padding(.horizontal, 12)
-            .padding(.top, 4)
+            .padding(.top, 6)
             .padding(.bottom, 8)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
