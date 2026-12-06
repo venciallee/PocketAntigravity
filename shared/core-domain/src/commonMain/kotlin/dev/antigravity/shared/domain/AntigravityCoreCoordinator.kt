@@ -2520,8 +2520,14 @@ public class AntigravityCoreCoordinator(
     ): List<CascadeStep> {
         chatStore.setActiveCascade(cascadeId, markSyncingLatest = showLatestSyncIndicator)
         if (cascadeId.isBlank() || isOptimisticLocalDraftId(cascadeId)) {
+            val localSteps = if (cascadeId.isBlank()) {
+                emptyList()
+            } else {
+                chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                    .ifEmpty { chatStore.loadCachedSteps(cascadeId) }
+            }
             chatStore.clearLoadingState(cascadeId)
-            return chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+            return localSteps
         }
         val client = connectionStore.activeClient()
         if (client == null) {
