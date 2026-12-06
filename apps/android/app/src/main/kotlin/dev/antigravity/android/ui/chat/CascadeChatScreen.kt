@@ -284,6 +284,104 @@ internal fun evaluateChatPullToRefreshPolicy(
     )
 }
 
+internal const val CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE: Int = 60
+
+internal data class ChatTailWindowResolution(
+    val hiddenPrefixCount: Int,
+    val nextAnchoredTopItemId: String?,
+    val nextAnchoredHiddenPrefixCount: Int,
+    val didBackfillHistoryPrepend: Boolean,
+)
+
+/**
+ * Mirrors iOS `ChatTailWindowPolicy`: pins the top boundary of the rendered slice by
+ * [anchoredTopItemId] so appending new messages or streaming steps at the tail never evicts
+ * items from the top of `LazyColumn`, while re-anchoring cleanly on history backfill prepends.
+ */
+internal fun resolveChatTailWindow(
+    itemIds: List<String>,
+    anchoredTopItemId: String?,
+    anchoredHiddenPrefixCount: Int,
+    previousTotalCount: Int,
+    pageSize: Int = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+    disableWindowing: Boolean = false,
+): ChatTailWindowResolution {
+    val safePageSize = pageSize.coerceAtLeast(1)
+    if (itemIds.isEmpty()) {
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = 0,
+            nextAnchoredTopItemId = null,
+            nextAnchoredHiddenPrefixCount = 0,
+            didBackfillHistoryPrepend = false,
+        )
+    }
+    if (disableWindowing) {
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = 0,
+            nextAnchoredTopItemId = itemIds[0],
+            nextAnchoredHiddenPrefixCount = 0,
+            didBackfillHistoryPrepend = false,
+        )
+    }
+    if (anchoredTopItemId != null) {
+        val foundIdx = itemIds.indexOf(anchoredTopItemId)
+        if (foundIdx >= 0) {
+            val prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
+            if (prependedAboveAnchor >= 3) {
+                val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount = startIdx,
+                    nextAnchoredTopItemId = itemIds[startIdx],
+                    nextAnchoredHiddenPrefixCount = startIdx,
+                    didBackfillHistoryPrepend = true,
+                )
+            }
+            val remainingVisible = itemIds.size - foundIdx
+            if (foundIdx > 0 && remainingVisible < minOf(safePageSize, 15) && itemIds.size < previousTotalCount) {
+                val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+                return ChatTailWindowResolution(
+                    hiddenPrefixCount = startIdx,
+                    nextAnchoredTopItemId = itemIds[startIdx],
+                    nextAnchoredHiddenPrefixCount = startIdx,
+                    didBackfillHistoryPrepend = false,
+                )
+            }
+            return ChatTailWindowResolution(
+                hiddenPrefixCount = foundIdx,
+                nextAnchoredTopItemId = anchoredTopItemId,
+                nextAnchoredHiddenPrefixCount = foundIdx,
+                didBackfillHistoryPrepend = false,
+            )
+        }
+        val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+        val didPrepend = (itemIds.size - previousTotalCount >= 3) && itemIds[0] != anchoredTopItemId
+        return ChatTailWindowResolution(
+            hiddenPrefixCount = startIdx,
+            nextAnchoredTopItemId = itemIds[startIdx],
+            nextAnchoredHiddenPrefixCount = startIdx,
+            didBackfillHistoryPrepend = didPrepend,
+        )
+    }
+    val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
+    return ChatTailWindowResolution(
+        hiddenPrefixCount = startIdx,
+        nextAnchoredTopItemId = itemIds[startIdx],
+        nextAnchoredHiddenPrefixCount = startIdx,
+        didBackfillHistoryPrepend = false,
+    )
+}
+
+internal fun expandOlderChatTailWindow(
+    itemIds: List<String>,
+    currentHiddenPrefixCount: Int,
+    pageSize: Int = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+): Pair<Int, String?> {
+    if (itemIds.isEmpty()) return 0 to null
+    val clampedCurrent = currentHiddenPrefixCount.coerceIn(0, itemIds.lastIndex)
+    val nextStartIdx = (clampedCurrent - pageSize.coerceAtLeast(1)).coerceAtLeast(0)
+    return nextStartIdx to itemIds[nextStartIdx]
+}
+
 /**
  * UE07_CHAT_AND_COMPOSER: Primary Cascade Chat screen featuring Material 3 TopAppBar with diff
  * pill & Overview trigger, trajectory `LazyColumn` (collapsible thinking, Markdown prose,
@@ -1448,20 +1546,35 @@ fun CascadeChatScreen(
             }
         },
     ) { innerPadding ->
-        var visibleTailLimit by remember(activeCascadeId) { mutableIntStateOf(60) }
+        var anchoredTopItemId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
+        var anchoredHiddenPrefixCount by remember(activeCascadeId) { mutableIntStateOf(0) }
+        var lastTotalDisplayItemCount by remember(activeCascadeId) { mutableIntStateOf(0) }
         var isLoadingOlderMessages by remember(activeCascadeId) { mutableStateOf(false) }
         var isPullRefreshing by remember(activeCascadeId) { mutableStateOf(false) }
         var hasSettledInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }
         var olderMessagesLoadNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
         val pullRefreshState = rememberPullToRefreshState()
 
-        val hiddenPrefixCount = if (coordinator.isVerificationMode) {
-            0
-        } else {
-            (displayItems.size - visibleTailLimit).coerceAtLeast(0)
+        val allItemIds = remember(displayItems) { displayItems.map { it.id } }
+        val tailWindow = remember(
+            allItemIds,
+            anchoredTopItemId,
+            anchoredHiddenPrefixCount,
+            lastTotalDisplayItemCount,
+            coordinator.isVerificationMode,
+        ) {
+            resolveChatTailWindow(
+                itemIds = allItemIds,
+                anchoredTopItemId = anchoredTopItemId,
+                anchoredHiddenPrefixCount = anchoredHiddenPrefixCount,
+                previousTotalCount = lastTotalDisplayItemCount,
+                pageSize = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+                disableWindowing = coordinator.isVerificationMode,
+            )
         }
-        val renderedItems = remember(displayItems, visibleTailLimit, coordinator.isVerificationMode) {
-            if (hiddenPrefixCount > 0) displayItems.takeLast(visibleTailLimit) else displayItems
+        val hiddenPrefixCount = tailWindow.hiddenPrefixCount
+        val renderedItems = remember(displayItems, hiddenPrefixCount) {
+            if (hiddenPrefixCount > 0) displayItems.drop(hiddenPrefixCount) else displayItems
         }
 
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
@@ -2446,17 +2559,11 @@ fun CascadeChatScreen(
                         }
                 }
 
-                var previousRenderedCount by remember(activeCascadeId) { mutableIntStateOf(0) }
-                var previousFirstRenderedId by remember(activeCascadeId) { mutableStateOf<String?>(null) }
-
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
-                    val currentCount = renderedItems.size
-                    val currentFirstId = renderedItems.firstOrNull()?.id
-                    val didBackfillHistoryPrepend = (currentCount - previousRenderedCount >= 3) &&
-                        previousFirstRenderedId != null &&
-                        currentFirstId != previousFirstRenderedId
-                    previousRenderedCount = currentCount
-                    previousFirstRenderedId = currentFirstId
+                    val didBackfillHistoryPrepend = tailWindow.didBackfillHistoryPrepend
+                    anchoredTopItemId = tailWindow.nextAnchoredTopItemId
+                    anchoredHiddenPrefixCount = tailWindow.nextAnchoredHiddenPrefixCount
+                    lastTotalDisplayItemCount = displayItems.size
 
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
@@ -2477,19 +2584,23 @@ fun CascadeChatScreen(
 
                 LaunchedEffect(activeCascadeId, olderMessagesLoadNonce) {
                     if (olderMessagesLoadNonce <= 0 || isPullRefreshing) return@LaunchedEffect
-                    val currentHidden = (displayItems.size - visibleTailLimit).coerceAtLeast(0)
+                    val currentHidden = hiddenPrefixCount
                     if (currentHidden <= 0) return@LaunchedEffect
                     isLoadingOlderMessages = true
                     isAutoScrollPinnedToBottom = false
-                    val prevRenderedCount = renderedItems.size
                     val anchorIndex = listState.firstVisibleItemIndex
                     val anchorOffset = listState.firstVisibleItemScrollOffset
                     try {
-                        val nextLimit = visibleTailLimit + 60
-                        val nextRenderedCount = displayItems.size.coerceAtMost(nextLimit)
-                        val addedCount = (nextRenderedCount - prevRenderedCount).coerceAtLeast(0)
-                        val sentinelRemoved = nextLimit >= displayItems.size
-                        visibleTailLimit = nextLimit
+                        val (nextHidden, nextAnchorId) = expandOlderChatTailWindow(
+                            itemIds = allItemIds,
+                            currentHiddenPrefixCount = currentHidden,
+                            pageSize = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
+                        )
+                        val addedCount = (currentHidden - nextHidden).coerceAtLeast(0)
+                        val sentinelRemoved = nextHidden == 0
+                        anchoredTopItemId = nextAnchorId
+                        anchoredHiddenPrefixCount = nextHidden
+                        lastTotalDisplayItemCount = displayItems.size
                         if (addedCount > 0) {
                             val adjustedIndex = (anchorIndex + addedCount - if (sentinelRemoved) 1 else 0)
                                 .coerceAtLeast(0)
@@ -2524,7 +2635,7 @@ fun CascadeChatScreen(
                                 !isPullRefreshing &&
                                 !isAutoScrollPinnedToBottom &&
                                 programmaticScrollDepth == 0 &&
-                                (displayItems.size - visibleTailLimit) > 0
+                                hiddenPrefixCount > 0
                             ) {
                                 olderMessagesLoadNonce += 1
                             }

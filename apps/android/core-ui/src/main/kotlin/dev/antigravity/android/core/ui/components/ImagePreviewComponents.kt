@@ -145,6 +145,16 @@ object AntigravityAndroidImageCache {
         return decodeBytesSync(cacheKey = key, bytes = bytes, isThumbnail = isThumbnail, maxSidePx = maxSidePx)
     }
 
+    fun peekCachedUri(
+        rawUri: String?,
+        isThumbnail: Boolean,
+        maxSidePx: Int = if (isThumbnail) 420 else 2048,
+    ): ImageBitmap? {
+        val trimmed = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cache = if (isThumbnail) thumbnailCache else fullCache
+        return cache.get("uri:$trimmed:$maxSidePx")
+    }
+
     fun decodeBytesSync(
         cacheKey: String,
         bytes: ByteArray?,
@@ -272,11 +282,14 @@ fun StepMediaThumbnailTile(
     val colors = LocalAntigravityColors.current
     val resolveEmbed = LocalEmbedResourceResolver.current
     val previewItem = remember(media) { ImagePreviewItem.fromStepMedia(media) }
-    val syncBitmap = remember(media.id, media.thumbnailBase64Data, media.inlineBase64Data) {
+    val syncBitmap = remember(media.id, media.thumbnailBase64Data, media.inlineBase64Data, media.uri) {
         val b64 = media.thumbnailBase64Data?.takeIf { it.isNotBlank() } ?: media.inlineBase64Data
         AntigravityAndroidImageCache.decodeBase64Sync(
             cacheKey = "b64:${media.id}:${b64?.length ?: 0}",
             base64Data = b64,
+            isThumbnail = true,
+        ) ?: AntigravityAndroidImageCache.peekCachedUri(
+            rawUri = media.uri,
             isThumbnail = true,
         )
     }
@@ -370,7 +383,10 @@ internal fun MarkdownInlineImageCard(
         )
     }
     var loadedBitmap by remember(src) {
-        val initial = if (src.startsWith("data:", ignoreCase = true)) {
+        val initial = AntigravityAndroidImageCache.peekCachedUri(
+            rawUri = src,
+            isThumbnail = true,
+        ) ?: if (src.startsWith("data:", ignoreCase = true)) {
             ResolvedEmbedResource.decodeDataUri(src)?.binaryData?.let { bytes ->
                 AntigravityAndroidImageCache.decodeBytesSync(
                     cacheKey = "uri:$src:420",

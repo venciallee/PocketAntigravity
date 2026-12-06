@@ -105,6 +105,25 @@ internal enum AntigravityImageCache {
 
     static func thumbnail(
         cacheKey: String,
+        binaryData: Data?,
+        maxPixelSide: CGFloat = 360
+    ) -> UIImage? {
+        let nsKey = "\(cacheKey):\(Int(maxPixelSide))" as NSString
+        if let cached = thumbnailCache.object(forKey: nsKey) {
+            return cached
+        }
+        guard let data = binaryData,
+              !data.isEmpty,
+              let fullImage = UIImage(data: data) else {
+            return nil
+        }
+        let thumb = downsampled(fullImage, maxPixelSide: maxPixelSide)
+        thumbnailCache.setObject(thumb, forKey: nsKey)
+        return thumb
+    }
+
+    static func thumbnail(
+        cacheKey: String,
         base64Data: String?,
         maxPixelSide: CGFloat = 360
     ) -> UIImage? {
@@ -177,8 +196,42 @@ internal struct StepMediaThumbnailView: View {
     let onTap: () -> Void
 
     @Environment(\.appLanguage) private var lang
-    @State private var resolved: ResolvedEmbedResource? = nil
-    @State private var isLoading: Bool = false
+    @State private var resolved: ResolvedEmbedResource?
+    @State private var isLoading: Bool
+
+    init(
+        media: StepMediaAttachment,
+        store: AntigravitySessionStore?,
+        width: CGFloat,
+        height: CGFloat,
+        cornerRadius: CGFloat,
+        onTap: @escaping () -> Void
+    ) {
+        self.media = media
+        self.store = store
+        self.width = width
+        self.height = height
+        self.cornerRadius = cornerRadius
+        self.onTap = onTap
+
+        let hasInlineB64 = !(media.thumbnailBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !(media.inlineBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let rawUri = media.uri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lowerUri = rawUri.lowercased()
+        let isHttpUri = lowerUri.hasPrefix("https://") || lowerUri.hasPrefix("http://")
+        let initialResolved: ResolvedEmbedResource? = {
+            guard !hasInlineB64, !isHttpUri, !rawUri.isEmpty else { return nil }
+            if let cached = store?.cachedEmbedResource(for: rawUri) {
+                return cached
+            }
+            if lowerUri.hasPrefix("data:") {
+                return ResolvedEmbedResource.decodeDataURI(rawUri)
+            }
+            return nil
+        }()
+        self._resolved = State(initialValue: initialResolved)
+        self._isLoading = State(initialValue: !hasInlineB64 && !isHttpUri && !rawUri.isEmpty && initialResolved == nil)
+    }
 
     private var inlineBase64Candidate: String? {
         if let thumb = media.thumbnailBase64Data, !thumb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -229,8 +282,21 @@ internal struct StepMediaThumbnailView: View {
                 return inlineBase64Candidate != nil
                 #endif
             }()
-            guard !hasDecodableInline, remoteURL == nil else { return }
+            guard !hasDecodableInline, remoteURL == nil else {
+                isLoading = false
+                return
+            }
             guard let rawUri = media.uri?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUri.isEmpty else {
+                isLoading = false
+                return
+            }
+            if let cached = store?.cachedEmbedResource(for: rawUri) {
+                resolved = cached
+                isLoading = false
+                return
+            }
+            if resolved?.binaryData != nil {
+                isLoading = false
                 return
             }
             isLoading = true
@@ -256,7 +322,11 @@ internal struct StepMediaThumbnailView: View {
                 .resizable()
                 .scaledToFill()
         } else if let data = resolved?.binaryData,
-                  let uiImg = AntigravityImageCache.fullImage(cacheKey: "res:\(media.id):\(data.count)", binaryData: data) {
+                  let uiImg = AntigravityImageCache.thumbnail(
+                      cacheKey: "res:\(media.id):\(data.count)",
+                      binaryData: data,
+                      maxPixelSide: max(width, height) * 2.5
+                  ) {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFill()
