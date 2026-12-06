@@ -212,6 +212,11 @@ public enum class HostCapability(
         displayTitle = "Workspace File Search (@ Mentions)",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
         rpcMethods = listOf("SearchWorkspaceFiles"),
+    ),
+    REMOTE_DIRECTORY_BROWSER(
+        displayTitle = "Remote Folder Browser",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"),
     );
 
     public companion object {
@@ -256,6 +261,7 @@ public enum class HostCapability(
             "OpenWorkspaceInFinder",
             "ProjectUpdatesStream",
             "ReadArtifactFile",
+            "ReadFile",
             "ReadProject",
             "SendPlanReviewComments",
             "SendUserCascadeMessage",

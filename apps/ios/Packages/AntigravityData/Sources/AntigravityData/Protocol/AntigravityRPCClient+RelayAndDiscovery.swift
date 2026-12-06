@@ -1101,12 +1101,21 @@ extension AntigravityRPCClient {
                     of: (String, RelayLivenessOutcome).self
                 ) { group in
                     for inst in instancesToVerify {
+                        let wasRecentlyVerified = recentlyVerifiedIds.contains(inst.uuid)
                         group.addTask {
                             var outcome = try await self.probeRelayInstanceLiveness(
                                 instanceUuid: inst.uuid,
                                 timeoutInterval: perHostTimeout
                             )
-                            if outcome == .transientFailure && verifyEndToEnd {
+                            if outcome == .definitelyOffline && wasRecentlyVerified {
+                                // Ride out Desktop's ~1.2-1.5s WebChannel drain/reconnect window before
+                                // downgrading a host that was just verified online.
+                                try await Task.sleep(nanoseconds: self.transientTunnelRetryDelayNanoseconds)
+                                outcome = try await self.probeRelayInstanceLiveness(
+                                    instanceUuid: inst.uuid,
+                                    timeoutInterval: perHostTimeout
+                                )
+                            } else if outcome == .transientFailure && verifyEndToEnd {
                                 try await Task.sleep(nanoseconds: Self.explicitVerifyRetryDelayNanoseconds)
                                 outcome = try await self.probeRelayInstanceLiveness(
                                     instanceUuid: inst.uuid,

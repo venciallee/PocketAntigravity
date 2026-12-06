@@ -17,11 +17,15 @@ extension AntigravityRPCClient {
             ?? []
         return arr.compactMap { item -> ArtifactSnapshot? in
             guard let obj = item.objectValue else { return nil }
-            let path = obj["artifactPath"]?.stringValue
-                ?? obj["path"]?.stringValue
-                ?? obj["fileUri"]?.stringValue
-                ?? obj["uri"]?.stringValue
+            let path = Self.nonEmptyString(obj["artifactAbsoluteUri"]?.stringValue)
+                ?? Self.nonEmptyString(obj["artifactPath"]?.stringValue)
+                ?? Self.nonEmptyString(obj["path"]?.stringValue)
+                ?? Self.nonEmptyString(obj["fileUri"]?.stringValue)
+                ?? Self.nonEmptyString(obj["uri"]?.stringValue)
+                ?? Self.nonEmptyString(obj["artifactName"]?.stringValue)
             guard let path, !path.isEmpty else { return nil }
+            let metadata = obj["artifactMetadata"]?.objectValue
+            let urlPayload = obj["urlArtifactPayload"]?.objectValue
             let rawKindStr = Self.nonEmptyString(obj["kind"]?.stringValue)
             let resolvedKind: (kind: ArtifactKind, rawKindName: String?) = {
                 if let rawKindStr {
@@ -30,17 +34,15 @@ extension AntigravityRPCClient {
                     }
                     return (.unsupportedAsset, rawKindStr)
                 }
+                if urlPayload != nil { return (.urlBookmark, nil) }
                 let lower = path.lowercased()
                 let ext = (path as NSString).pathExtension.lowercased()
-                if lower.hasSuffix(".pdf") { return (.pdfDocument, nil) }
+                let category = ResolvedEmbedResource.fileCategory(for: path)
+                if category == .pdf { return (.pdfDocument, nil) }
                 if lower.hasSuffix(".ipynb") { return (.jupyterNotebook, nil) }
-                if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".webp") || lower.hasSuffix(".gif") {
-                    return (.imageAsset, nil)
-                }
-                if lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".webm") {
-                    return (.videoAsset, nil)
-                }
-                if lower.hasSuffix(".html") || lower.hasSuffix(".htm") { return (.generativeUIHTML, nil) }
+                if category == .image { return (.imageAsset, nil) }
+                if category == .video { return (.videoAsset, nil) }
+                if category == .html { return (.generativeUIHTML, nil) }
                 if lower.hasSuffix(".url.json") { return (.urlBookmark, nil) }
                 if lower.contains("walkthrough") && (ext.isEmpty || ext == "md" || ext == "markdown" || ext == "txt") {
                     return (.walkthrough, nil)
@@ -56,24 +58,179 @@ extension AntigravityRPCClient {
             let content = obj["content"]?.stringValue
                 ?? obj["textContent"]?.stringValue
                 ?? obj["body"]?.stringValue
+                ?? urlPayload?["url"]?.stringValue
                 ?? ""
+            let title = Self.nonEmptyString(obj["title"]?.stringValue)
+                ?? Self.nonEmptyString(urlPayload?["title"]?.stringValue)
+                ?? Self.nonEmptyString(obj["artifactName"]?.stringValue)
+                ?? (path as NSString).lastPathComponent
+            let summary = Self.nonEmptyString(obj["summary"]?.stringValue)
+                ?? Self.nonEmptyString(metadata?["summary"]?.stringValue)
+                ?? ""
+            let requestFeedback = obj["requestFeedback"]?.boolValue
+                ?? metadata?["requestFeedback"]?.boolValue
+                ?? false
+            let userFacing = obj["userFacing"]?.boolValue
+                ?? metadata?["userFacing"]?.boolValue
+                ?? true
+            let version = obj["version"]?.intValue
+                ?? metadata?["version"]?.intValue
+                ?? 1
             return ArtifactSnapshot(
                 artifactPath: path,
-                title: obj["title"]?.stringValue ?? (path as NSString).lastPathComponent,
-                summary: obj["summary"]?.stringValue ?? "",
+                title: title,
+                summary: summary,
                 kind: resolvedKind.kind,
                 content: content,
-                requestFeedback: obj["requestFeedback"]?.boolValue ?? false,
-                userFacing: obj["userFacing"]?.boolValue ?? true,
-                version: obj["version"]?.intValue ?? 1,
+                requestFeedback: requestFeedback,
+                userFacing: userFacing,
+                version: version,
                 rawKindName: resolvedKind.rawKindName
             )
         }
     }
 
-    /// Resolves a host-local `file:///...` artifact (such as an `<agent-embed src="file:///.../fig4.html">`
-    /// widget or generated image) through Companion Bridge `ReadArtifactFile`, `GetArtifactSnapshots`,
-    /// or `GetRevisionArtifact` across both Direct LAN and Cloud Relay channels.
+    private static func isTextualEmbedMime(_ mime: String) -> Bool {
+        let lower = mime.lowercased()
+        return lower.hasPrefix("text/")
+            || lower.contains("svg")
+            || lower.contains("json")
+            || lower.contains("javascript")
+            // `application/xml` & `+xml`, but not Office `vnd.openxmlformats-*` binaries.
+            || lower.hasSuffix("/xml")
+            || lower.hasSuffix("+xml")
+    }
+
+    private static func buildResolvedEmbedResource(
+        uri: String,
+        normalizedTarget: String,
+        mime: String,
+        bytes: Data,
+        source: EmbedResourceSource
+    ) -> ResolvedEmbedResource {
+        let text: String? = isTextualEmbedMime(mime) ? ResolvedEmbedResource.decodePreviewText(bytes) : nil
+        return ResolvedEmbedResource(
+            uri: uri,
+            normalizedPath: normalizedTarget,
+            mimeType: mime,
+            textContent: text,
+            binaryData: bytes,
+            source: source
+        )
+    }
+
+    private func readDesktopFileViaReadFileRPC(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int,
+        instanceUuidOverride: String?
+    ) async -> Data? {
+        var accumulated = Data()
+        var offset: Int64 = 0
+        for _ in 0..<16 {
+            if Task.isCancelled { return nil }
+            var body: [String: JSONValue] = [
+                "uri": .string(fileUri),
+                "userInitiated": .bool(true)
+            ]
+            if !cascadeId.isEmpty {
+                body["conversationId"] = .string(cascadeId)
+            }
+            if offset > 0 {
+                body["offset"] = .int(Int(offset))
+            }
+            guard let res = try? await callUnaryJSON(
+                method: "ReadFile",
+                body: body,
+                instanceUuidOverride: instanceUuidOverride,
+                timeoutInterval: 15.0
+            ) else {
+                return accumulated.isEmpty ? nil : accumulated
+            }
+            guard let rawContent = res["content"]?.stringValue, !rawContent.isEmpty else {
+                return accumulated.isEmpty ? nil : accumulated
+            }
+            let chunk: Data
+            if let decoded = Data(base64Encoded: rawContent, options: .ignoreUnknownCharacters), !decoded.isEmpty {
+                chunk = decoded
+            } else if res["encoding"]?.stringValue?.lowercased() == "utf-8" {
+                chunk = Data(rawContent.utf8)
+            } else {
+                return accumulated.isEmpty ? nil : accumulated
+            }
+            accumulated.append(chunk)
+            let truncated = res["truncated"]?.boolValue ?? false
+            if !truncated || accumulated.count >= maxBytes {
+                break
+            }
+            offset = Int64(accumulated.count)
+        }
+        return accumulated.isEmpty ? nil : accumulated
+    }
+
+    private func readDirectCloudFileViaOnePlatform(
+        fileUri: String,
+        cascadeId: String,
+        maxBytes: Int
+    ) async -> Data? {
+        guard channel == .cloudRelay, !directOnePlatformCloudUnsupported else { return nil }
+        let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = trimmedCid.isEmpty ? [""] : buildDirectCloudConversationCandidates(for: trimmedCid)
+        guard !candidates.isEmpty else { return nil }
+
+        for candidate in candidates {
+            var accumulated = Data()
+            var offset: Int64 = 0
+            var foundMatch = false
+            for _ in 0..<16 {
+                if Task.isCancelled { return nil }
+                let reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
+                    uri: fileUri,
+                    conversationId: candidate,
+                    userInitiated: true,
+                    offset: offset
+                )
+                guard let res = try? await callDirectOnePlatformUnary(
+                    rpcMethod: "ReadFile",
+                    requestBody: reqBytes,
+                    timeoutInterval: 15.0,
+                    allowNotFoundOn400: true
+                ) else {
+                    break
+                }
+                switch res {
+                case .ok(let data):
+                    foundMatch = true
+                    if !trimmedCid.isEmpty && !candidate.isEmpty {
+                        recordDirectCloudConversationMatch(bareOrRawId: trimmedCid, matchedId: candidate)
+                    }
+                    let decoded = DirectOnePlatformCodec.decodeReadFileResponse(data)
+                    if decoded.content.isEmpty {
+                        return accumulated.isEmpty ? nil : accumulated
+                    }
+                    accumulated.append(decoded.content)
+                    if !decoded.truncated || accumulated.count >= maxBytes {
+                        return accumulated
+                    }
+                    offset = Int64(accumulated.count)
+                case .notFound:
+                    break
+                case .unavailable:
+                    return accumulated.isEmpty ? nil : accumulated
+                }
+                if !foundMatch { break }
+            }
+            if !accumulated.isEmpty {
+                return accumulated
+            }
+        }
+        return nil
+    }
+
+    /// Resolves a host-local `file:///...` artifact (HTML widget, SVG, image, video, PDF, or Markdown)
+    /// through upstream `ReadFile` (Desktop `LanguageServerService` & Cloud Direct
+    /// `JetskiRemoteAgentProxyService`), Companion Bridge `ReadArtifactFile`, `GetArtifactSnapshots`,
+    /// or legacy `GetRevisionArtifact` across both Direct LAN and Cloud Relay channels.
     public func fetchRemoteArtifactResource(
         uri: String,
         cascadeId: String,
@@ -82,13 +239,54 @@ extension AntigravityRPCClient {
         let normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         let targetBaseName = (normalizedTarget as NSString).lastPathComponent.lowercased()
         guard !normalizedTarget.isEmpty else { return nil }
+        let fileUri = ResolvedEmbedResource.toFileURIIfLocalPath(uri)
+        let mime = ResolvedEmbedResource.inferredMimeType(for: uri)
+        let maxBytes = ResolvedEmbedResource.maxPreviewBytes(for: uri)
+        let isKnownCloud = channel == .cloudRelay
+            && !cascadeId.isEmpty
+            && isKnownCloudCascade(cascadeId, isCloudHint: false)
 
-        // 1. Companion Bridge / Direct LAN `ReadArtifactFile` (supports HTML, SVG, MD, PNG/JPG/WebP/GIF)
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/ReadFile` for known Cloud conversations
+        var triedDirectCloud = false
+        if isKnownCloud {
+            triedDirectCloud = true
+            if let bytes = await readDirectCloudFileViaOnePlatform(
+                fileUri: fileUri,
+                cascadeId: cascadeId,
+                maxBytes: maxBytes
+            ) {
+                return Self.buildResolvedEmbedResource(
+                    uri: uri,
+                    normalizedTarget: normalizedTarget,
+                    mime: mime,
+                    bytes: bytes,
+                    source: .remoteHost
+                )
+            }
+        }
+
+        // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
+        if let bytes = await readDesktopFileViaReadFileRPC(
+            fileUri: fileUri,
+            cascadeId: cascadeId,
+            maxBytes: maxBytes,
+            instanceUuidOverride: instanceUuidOverride
+        ) {
+            return Self.buildResolvedEmbedResource(
+                uri: uri,
+                normalizedTarget: normalizedTarget,
+                mime: mime,
+                bytes: bytes,
+                source: .remoteHost
+            )
+        }
+
+        // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback (older bridge versions)
         if channel == .directHost {
             if let res = try? await callUnaryJSON(
                 method: "ReadArtifactFile",
                 body: [
-                    "uri": .string(uri),
+                    "uri": .string(fileUri),
                     "path": .string(normalizedTarget),
                     "cascadeId": .string(cascadeId)
                 ],
@@ -96,25 +294,21 @@ extension AntigravityRPCClient {
             ), res["ok"]?.boolValue != false,
                let rawContent = res["content"]?.stringValue,
                !rawContent.isEmpty {
-                let mime = res["mimeType"]?.stringValue ?? ResolvedEmbedResource.inferredMimeType(for: uri)
+                let respMime = res["mimeType"]?.stringValue ?? mime
                 let encoding = (res["encoding"]?.stringValue ?? "utf-8").lowercased()
                 if encoding == "base64", let data = Data(base64Encoded: rawContent, options: .ignoreUnknownCharacters) {
-                    let text = mime.lowercased().hasPrefix("text/") || mime.lowercased().contains("svg")
-                        ? String(data: data, encoding: .utf8)
-                        : nil
-                    return ResolvedEmbedResource(
+                    return Self.buildResolvedEmbedResource(
                         uri: uri,
-                        normalizedPath: normalizedTarget,
-                        mimeType: mime,
-                        textContent: text,
-                        binaryData: data,
+                        normalizedTarget: normalizedTarget,
+                        mime: respMime,
+                        bytes: data,
                         source: .remoteHost
                     )
                 } else {
                     return ResolvedEmbedResource(
                         uri: uri,
                         normalizedPath: normalizedTarget,
-                        mimeType: mime,
+                        mimeType: respMime,
                         textContent: rawContent,
                         binaryData: Data(rawContent.utf8),
                         source: .remoteHost
@@ -123,7 +317,7 @@ extension AntigravityRPCClient {
             }
         }
 
-        // 2. Upstream `LanguageServerService/GetArtifactSnapshots` (works over Direct LAN & Official Cloud Relay!)
+        // 4. Upstream `LanguageServerService/GetArtifactSnapshots` (works over Direct LAN & Official Cloud Relay!)
         if !cascadeId.isEmpty,
            let snapshots = try? await getArtifactSnapshots(cascadeId: cascadeId, instanceUuidOverride: instanceUuidOverride) {
             if let matched = snapshots.first(where: { snap in
@@ -137,7 +331,7 @@ extension AntigravityRPCClient {
                 return ResolvedEmbedResource(
                     uri: uri,
                     normalizedPath: normalizedTarget,
-                    mimeType: ResolvedEmbedResource.inferredMimeType(for: uri),
+                    mimeType: mime,
                     textContent: matched.content,
                     binaryData: Data(matched.content.utf8),
                     source: .artifactSnapshot
@@ -145,11 +339,28 @@ extension AntigravityRPCClient {
             }
         }
 
-        // 3. Upstream `LanguageServerService/GetRevisionArtifact` fallback
+        // 5. Fallback Direct Cloud `ReadFile` if conversation may be hosted in Cloud Relay
+        if channel == .cloudRelay && !triedDirectCloud && !cascadeId.isEmpty {
+            if let bytes = await readDirectCloudFileViaOnePlatform(
+                fileUri: fileUri,
+                cascadeId: cascadeId,
+                maxBytes: maxBytes
+            ) {
+                return Self.buildResolvedEmbedResource(
+                    uri: uri,
+                    normalizedTarget: normalizedTarget,
+                    mime: mime,
+                    bytes: bytes,
+                    source: .remoteHost
+                )
+            }
+        }
+
+        // 6. Legacy `LanguageServerService/GetRevisionArtifact` fallback
         if !cascadeId.isEmpty {
             let revBodies: [[String: JSONValue]] = [
                 ["cascadeId": .string(cascadeId), "artifactPath": .string(normalizedTarget)],
-                ["trajectoryId": .string(cascadeId), "fileUri": .string(uri)]
+                ["trajectoryId": .string(cascadeId), "fileUri": .string(fileUri)]
             ]
             for reqBody in revBodies {
                 if let res = try? await callUnaryJSON(
@@ -165,7 +376,7 @@ extension AntigravityRPCClient {
                         return ResolvedEmbedResource(
                             uri: uri,
                             normalizedPath: normalizedTarget,
-                            mimeType: ResolvedEmbedResource.inferredMimeType(for: uri),
+                            mimeType: mime,
                             textContent: content,
                             binaryData: Data(content.utf8),
                             source: .artifactSnapshot

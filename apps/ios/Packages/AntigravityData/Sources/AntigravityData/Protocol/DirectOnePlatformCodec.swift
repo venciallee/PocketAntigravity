@@ -1512,6 +1512,55 @@ public enum DirectOnePlatformCodec: Sendable {
         return w.data
     }
 
+    /// Encodes `ReadFileRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+    /// - field 1 (`string`): `uri`
+    /// - field 2 (`string`): `conversation_id`
+    /// - field 3 (`bool`): `user_initiated`
+    /// - field 4 (`int64`): `offset`
+    public static func encodeReadFileRequest(
+        uri: String,
+        conversationId: String = "",
+        userInitiated: Bool = true,
+        offset: Int64 = 0
+    ) -> Data {
+        var w = ProtoWriter()
+        w.writeStringField(1, uri)
+        w.writeStringField(2, conversationId)
+        w.writeBoolField(3, userInitiated)
+        if offset > 0 {
+            w.writeInt64Field(4, offset)
+        }
+        return w.data
+    }
+
+    public struct DecodedReadFileResponse: Sendable, Equatable {
+        public let content: Data
+        public let truncated: Bool
+    }
+
+    /// Decodes `ReadFileResponse`:
+    /// - field 1 (`bytes`): `content`
+    /// - field 3 (`bool`): `truncated`
+    public static func decodeReadFileResponse(_ data: Data) -> DecodedReadFileResponse {
+        var r = Reader(data: data)
+        var content = Data()
+        var truncated = false
+        while r.hasRemaining {
+            guard let (field, wire) = r.readTag() else { break }
+            switch (field, wire) {
+            case (1, 2):
+                if let bytes = r.readLengthDelimited() {
+                    content.append(bytes)
+                }
+            case (3, 0):
+                truncated = (r.readVarint() ?? 0) != 0
+            default:
+                r.skipField(wireType: wire)
+            }
+        }
+        return DecodedReadFileResponse(content: content, truncated: truncated)
+    }
+
     // MARK: - 5. Direct Cloud Streaming (`StreamAgentStateUpdates`) & `PbStreamFrameParser`
 
     public static func encodeStreamAgentStateUpdatesRequest(

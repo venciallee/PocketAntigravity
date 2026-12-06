@@ -341,24 +341,38 @@ extension AntigravitySessionStore {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
 
-            // Warm persisted trajectory steps only for recent & unhydrated conversations (up to 8)
-            // so launch remains instant (<10ms) without blocking the projection actor with mass decodes.
+            // Warm persisted trajectory steps for recent & active conversations (up to 24)
+            // so tapping recent/running/pinned conversations renders immediately on Frame 0.
+            let maxWarmCount = 24
             var idsToWarm: [String] = []
             var seenWarm = Set<String>()
             if !activeCascadeId.isEmpty, seenWarm.insert(activeCascadeId).inserted {
                 idsToWarm.append(activeCascadeId)
             }
+            for s in hydratedSummaries where !s.isArchived
+                && (s.status == .inProgress || s.status == .pending || s.status == .waiting || s.status == .blocked) {
+                if seenWarm.insert(s.cascadeId).inserted {
+                    idsToWarm.append(s.cascadeId)
+                }
+                if idsToWarm.count >= maxWarmCount { break }
+            }
+            for s in hydratedSummaries where !s.isArchived && s.isPinned {
+                if seenWarm.insert(s.cascadeId).inserted {
+                    idsToWarm.append(s.cascadeId)
+                }
+                if idsToWarm.count >= maxWarmCount { break }
+            }
             for s in hydratedSummaries where s.needsTitleHydration {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 8 { break }
+                if idsToWarm.count >= maxWarmCount { break }
             }
             for s in hydratedSummaries where !s.isArchived {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 8 { break }
+                if idsToWarm.count >= maxWarmCount { break }
             }
             if !idsToWarm.isEmpty {
                 if deferStepWarmup {
@@ -841,6 +855,7 @@ extension AntigravitySessionStore {
             isConnectingToBackend = false
             if !isLiveBackendConnected && stepPollingTask == nil {
                 isLoadingSteps = false
+                isSyncingLatestSteps = false
             }
         }
 
@@ -1121,6 +1136,7 @@ extension AntigravitySessionStore {
                 self.isSwitchingHost = false
                 if !self.isLiveBackendConnected && self.stepPollingTask == nil {
                     self.isLoadingSteps = false
+                    self.isSyncingLatestSteps = false
                 }
                 if !self.isLiveBackendConnected && self.connectionLifecyclePhase == .connecting {
                     self.connectionLifecyclePhase = self.hasPairedBackend
@@ -1496,6 +1512,7 @@ extension AntigravitySessionStore {
         isSwitchingHost = false
         if stepPollingTask == nil {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
         }
         if isOptimisticInitialPairing && !isLiveBackendConnected {
             isOptimisticInitialPairing = false
@@ -1544,11 +1561,10 @@ extension AntigravitySessionStore {
         customizationsScopeKey = "global"
         isRefreshingCustomizations = false
         hasLiveCustomizationsCatalog = false
-        composerAttachments = []
-        composerDraftText = ""
-
         isVerificationMode = true
         isInteractiveDemoMode = true
+        composerAttachments = []
+        clearAllComposerDrafts(clearPersisted: false)
         isInitialSessionCheckComplete = true
         hasPairedBackend = true
         isLiveBackendConnected = true
@@ -1602,6 +1618,7 @@ extension AntigravitySessionStore {
         isSleepingBetweenStepPolls = false
         pendingStreamResyncCascadeId = nil
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         for task in inFlightPreloadTasksByCascadeId.values {
             task.cancel()
         }
@@ -1631,6 +1648,8 @@ extension AntigravitySessionStore {
         lastBackendActivityAt = .distantPast
         lastRelayTopologyProbeAt = .distantPast
         lastFullSyncAt = .distantPast
+        lastCloudActiveSyncAt = .distantPast
+        lastBackgroundedAt = nil
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
         connectionLifecyclePhase = .disconnected
@@ -1683,7 +1702,7 @@ extension AntigravitySessionStore {
             planChanges = []
             planComments = []
             composerAttachments = []
-            composerDraftText = ""
+            clearAllComposerDrafts(clearPersisted: !wasInteractiveDemo)
             selectedProjectId = ""
             selectedWorkspaceUri = ""
             activeCascadeId = ""
@@ -1719,6 +1738,8 @@ extension AntigravitySessionStore {
     public func suspendNetworkingForBackground() {
         guard !isVerificationMode else { return }
         guard !isNetworkingSuspended else { return }
+        lastBackgroundedAt = Date()
+        flushPendingStepsPersistence()
         isNetworkingSuspended = true
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
@@ -1735,6 +1756,8 @@ extension AntigravitySessionStore {
         summaryPollingTask = nil
         stepPollingTask?.cancel()
         stepPollingTask = nil
+        isLoadingSteps = false
+        isSyncingLatestSteps = false
         networkMonitor.stop()
         kmpEngine?.onBackground()
         if hasPairedBackend || isLiveBackendConnected {
@@ -1747,24 +1770,64 @@ extension AntigravitySessionStore {
     public func resumeNetworkingFromForeground() async {
         guard !isVerificationMode else { return }
         let wasSuspended = isNetworkingSuspended
+        let backgroundElapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+        lastBackgroundedAt = nil
         isNetworkingSuspended = false
         startNetworkPathMonitoringIfNeeded()
 
         if isPresentingCloudReauthSheet {
+            isSyncingLatestSteps = false
             return
         }
 
-        // If user was actively viewing a conversation, resume step sync immediately in parallel
-        // so loading or live updates resume on Frame 0 without blocking behind full workspace sync.
+        // If user was actively viewing a conversation (or arrived via Dynamic Island / notification),
+        // show an immediate syncing indicator on Frame 0, reset any stale post-background HTTP/2
+        // transport pool first so the first RPC does not stall on a zombie socket, and kick off step
+        // sync in parallel without waiting behind full workspace/summary reconciliation.
+        var foregroundChatCascadeId: String? = nil
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
             if isUnsentLocalNewConversation(cid) {
                 isLoadingSteps = false
+                isSyncingLatestSteps = false
             } else {
+                foregroundChatCascadeId = cid
                 if (stepsByCascadeId[cid] ?? []).isEmpty {
                     isLoadingSteps = true
                 }
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                if hasPairedBackend && isDeviceNetworkReachable {
+                    isSyncingLatestSteps = true
+                }
             }
+        }
+
+        // A brief (< 25s) resume that was still online keeps the warm pool, unless the user returns
+        // straight into a conversation, where the first step sync must not stall on a zombie socket.
+        let keepsWarmPoolOnBriefResume = wasSuspended
+            && backgroundElapsed < briefBackgroundResumeWindowSeconds
+            && isLiveBackendConnected
+            && activeHost.isOnline
+            && foregroundChatCascadeId == nil
+        let didResetPoolEarly = wasSuspended && hasPairedBackend && isDeviceNetworkReachable
+            && !keepsWarmPoolOnBriefResume
+        if didResetPoolEarly {
+            await kmpEngine?.resetTransportConnectionPool(reason: "foreground", force: true)
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: true)
+        }
+
+        // Only resume step sync here when a live client is already active. When a full session restore
+        // is needed, wait for restore to finish (below) so we don't fire a doomed sync only to cancel and
+        // restart it immediately.
+        let needsSessionRestore = hasPairedBackend
+            && !isConnectingToBackend
+            && (rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false))
+        if let cid = foregroundChatCascadeId, !needsSessionRestore {
+            let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
+            syncStepsForCascade(
+                cid,
+                pollUntilIdle: true,
+                forceRefresh: isEmpty,
+                showLatestSyncIndicator: isSyncingLatestSteps
+            )
         }
 
         await kmpEngine?.onForeground()
@@ -1774,13 +1837,24 @@ extension AntigravitySessionStore {
             startKmpSummarySubscriptionIfNeeded()
         }
 
-        guard hasPairedBackend else { return }
+        guard hasPairedBackend else {
+            isSyncingLatestSteps = false
+            return
+        }
         guard !isConnectingToBackend else { return }
 
         if rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false) {
             _ = await restoreSavedBackendSession()
-            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty, !isUnsentLocalNewConversation(cid) {
+                let isEmpty = (stepsByCascadeId[cid] ?? []).isEmpty
+                syncStepsForCascade(
+                    cid,
+                    pollUntilIdle: true,
+                    forceRefresh: isEmpty,
+                    showLatestSyncIndicator: isSyncingLatestSteps
+                )
+            } else {
+                isSyncingLatestSteps = false
             }
             return
         }
@@ -1788,15 +1862,21 @@ extension AntigravitySessionStore {
         guard isDeviceNetworkReachable else {
             connectionLifecyclePhase = .noNetwork
             connectionStatusText = "No Internet Connection"
+            isSyncingLatestSteps = false
             return
         }
 
         reconnectAttemptCount = 0
         nextReconnectAt = nil
-        if wasSuspended {
+        let isBriefOnlineResume = wasSuspended
+            && backgroundElapsed < briefBackgroundResumeWindowSeconds
+            && isLiveBackendConnected
+            && activeHost.isOnline
+            && isDeviceNetworkReachable
+        if wasSuspended && !isBriefOnlineResume {
             connectionLifecyclePhase = .connecting
         }
-        if wasSuspended || !isLiveBackendConnected {
+        if !didResetPoolEarly && ((wasSuspended && !isBriefOnlineResume) || !isLiveBackendConnected) {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
         }
         if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
@@ -1805,11 +1885,16 @@ extension AntigravitySessionStore {
             }
         }
 
-        await refreshWorkspacesAndSummaries(
-            forceFullSync: true,
-            includeAutomations: selectedTab == .automations,
-            verifyRelayEndToEnd: true
-        )
+        let shouldSkipBriefFullSync = isBriefOnlineResume
+            && selectedTab != .automations
+            && Date().timeIntervalSince(lastFullSyncAt) < briefResumeSkipFullSyncSeconds
+        if !shouldSkipBriefFullSync {
+            await refreshWorkspacesAndSummaries(
+                forceFullSync: !isBriefOnlineResume,
+                includeAutomations: selectedTab == .automations,
+                verifyRelayEndToEnd: !isBriefOnlineResume
+            )
+        }
         if userDisplayName == nil &&
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
@@ -1825,7 +1910,13 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+            syncStepsForCascade(
+                cid,
+                pollUntilIdle: true,
+                forceRefresh: true,
+                cancelInFlight: false,
+                showLatestSyncIndicator: isSyncingLatestSteps
+            )
         }
     }
 
@@ -1951,6 +2042,7 @@ extension AntigravitySessionStore {
         let wasInESDDDemoState = !hasPairedBackend
         isOptimisticInitialPairing = false
         isLoadingSteps = false
+        isSyncingLatestSteps = false
         hasPairedBackend = true
         isLiveBackendConnected = false
         isCloudOnline = false
@@ -3318,8 +3410,14 @@ extension AntigravitySessionStore {
         if !isEditingPendingDraft {
             pendingDraftConversation = nil
             composerWorkflowCommand = nil
-            composerDraftText = ""
             composerAttachments = []
+            if !wasAlreadyPaired {
+                hydratePersistedComposerDrafts()
+            } else {
+                withSuppressedDraftPersistence {
+                    composerDraftText = savedDraft(forCascadeId: activeCascadeId)
+                }
+            }
         }
         if lastFailedSendByCascadeId[activeCascadeId] == nil {
             stepLoadErrorText = nil
@@ -3372,10 +3470,12 @@ extension AntigravitySessionStore {
             syncStepsForCascade(
                 activeCascadeId,
                 pollUntilIdle: true,
-                forceRefresh: true
+                forceRefresh: true,
+                showLatestSyncIndicator: isSyncingLatestSteps
             )
         } else {
             isLoadingSteps = false
+            isSyncingLatestSteps = false
         }
         if hostOnline {
             scheduleConversationPreload()

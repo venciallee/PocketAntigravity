@@ -239,7 +239,7 @@ class CoreProtocolParityTest {
         assertNull(ConnectionPowerPolicy.idleChatFallbackStepPollIntervalSeconds(isStreamHealthy = true, isLowPowerMode = false))
         assertEquals(15.0, ConnectionPowerPolicy.idleChatFallbackStepPollIntervalSeconds(isStreamHealthy = false, isLowPowerMode = false))
         assertEquals(
-            listOf(3.0, 6.0, 12.0, 24.0, 45.0, 60.0),
+            listOf(2.0, 4.0, 8.0, 16.0, 32.0, 60.0),
             (0..5).map { ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = false) },
         )
         assertEquals(
@@ -306,7 +306,7 @@ class CoreProtocolParityTest {
         assertEquals("photo-1.jpg", (mediaObj["description"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertNull(mediaObj["uri"], "Device-local file:// URI must not leak to Cloud Relay media entry")
 
-        // Verify JSON step decoder extracts userInput.media labels into attachedMentions
+        // Verify JSON step decoder extracts userInput.media labels into attachedMentions & attachedMedia
         val stepJson = kotlinx.serialization.json.buildJsonObject {
             put("stepIndex", kotlinx.serialization.json.JsonPrimitive(0))
             put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_USER_INPUT"))
@@ -316,6 +316,7 @@ class CoreProtocolParityTest {
                 put("media", kotlinx.serialization.json.buildJsonArray {
                     add(kotlinx.serialization.json.buildJsonObject {
                         put("mimeType", kotlinx.serialization.json.JsonPrimitive("image/jpeg"))
+                        put("inlineData", kotlinx.serialization.json.JsonPrimitive("iVBORw0KGgo="))
                         put("description", kotlinx.serialization.json.JsonPrimitive("photo-1.jpg"))
                     })
                 })
@@ -324,6 +325,113 @@ class CoreProtocolParityTest {
         val decoded = JsonStepAndSummaryDecoder.decodeJsonStep(stepJson, "cas-media", 0)
         assertNotNull(decoded)
         assertTrue("photo-1.jpg" in decoded.attachedMentions)
+        assertEquals(1, decoded.attachedMedia.size)
+        assertEquals("photo-1.jpg", decoded.attachedMedia.first().label)
+        assertEquals("image/jpeg", decoded.attachedMedia.first().mimeType)
+        assertEquals("iVBORw0KGgo=", decoded.attachedMedia.first().inlineBase64Data)
+        assertTrue(decoded.attachedMedia.first().isImage)
+
+        // Verify Protobuf step decoder extracts CortexStepUserInput field 6 media with inline bytes
+        fun pbTag(field: Int, wire: Int): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or wire.toULong()))
+        fun pbVarint(field: Int, value: ULong): ByteArray =
+            pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value)
+        fun pbLd(field: Int, payload: ByteArray): ByteArray =
+            pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val mediaMsg = pbLd(1, "image/png".encodeToByteArray()) +
+            pbLd(2, pngBytes) +
+            pbLd(4, "proto-shot.png".encodeToByteArray())
+        val userInputMsg = pbLd(2, "Inspect proto shot".encodeToByteArray()) +
+            pbLd(6, mediaMsg)
+        val protoStepBytes = pbVarint(1, 14UL) +
+            pbVarint(4, 3UL) +
+            pbLd(19, userInputMsg)
+        val decodedProto = ProtobufStepCodec.decodeStepsResponse(
+            pbLd(1, protoStepBytes),
+            cascadeId = "cas-proto-media",
+        )
+        assertEquals(1, decodedProto.size)
+        assertEquals("proto-shot.png", decodedProto.first().attachedMedia.firstOrNull()?.label)
+        assertEquals("image/png", decodedProto.first().attachedMedia.firstOrNull()?.mimeType)
+        assertEquals("iVBORw0KGgo=", decodedProto.first().attachedMedia.firstOrNull()?.inlineBase64Data)
+        assertTrue("proto-shot.png" in decodedProto.first().attachedMentions)
+
+        // Verify preserveLocalMediaAcrossSync retains inline image bytes when remote strips inlineData
+        val remoteStripped = decoded.copy(
+            attachedMedia = listOf(
+                dev.antigravity.shared.model.StepMediaAttachment(
+                    id = "remote-0",
+                    label = "photo-1.jpg",
+                    mimeType = "image/jpeg",
+                    inlineBase64Data = null,
+                )
+            )
+        )
+        val preserved = dev.antigravity.shared.model.StepMediaAttachment.preserveLocalMediaAcrossSync(
+            previous = listOf(decoded),
+            incoming = listOf(remoteStripped),
+        )
+        assertEquals("iVBORw0KGgo=", preserved.first().attachedMedia.first().inlineBase64Data)
+
+        // Verify upstream CortexStepUserInput field 9 Media (`5 = uri`, `6 = thumbnail`, `9 = display_name`)
+        val upstreamMediaMsg = pbLd(1, "image/jpeg".encodeToByteArray()) +
+            pbLd(3, pbLd(1, "blob-123".encodeToByteArray())) +
+            pbLd(5, "file:///Users/dev/brain/uploaded_media.jpg".encodeToByteArray()) +
+            pbLd(6, pngBytes) +
+            pbLd(9, "model-picker.jpg".encodeToByteArray())
+        val upstreamUiMsg = pbLd(2, "Check attachment".encodeToByteArray()) +
+            pbLd(9, upstreamMediaMsg)
+        val upstreamStepBytes = pbVarint(1, 14UL) +
+            pbVarint(4, 3UL) +
+            pbLd(19, upstreamUiMsg)
+        val decodedUpstream = ProtobufStepCodec.decodeStepsResponse(
+            pbLd(1, upstreamStepBytes),
+            cascadeId = "cas-upstream-media",
+        )
+        assertEquals(1, decodedUpstream.size)
+        val upstreamMedia = decodedUpstream.first().attachedMedia.firstOrNull()
+        assertNotNull(upstreamMedia)
+        assertEquals("model-picker.jpg", upstreamMedia.label)
+        assertEquals("file:///Users/dev/brain/uploaded_media.jpg", upstreamMedia.uri)
+        assertEquals("iVBORw0KGgo=", upstreamMedia.thumbnailBase64Data)
+
+        // Verify ReadFile protobuf codec & GetArtifactSnapshots `artifactAbsoluteUri` parsing
+        val encodedReadReq = DirectOnePlatformCodec.encodeReadFileRequest(
+            uri = "file:///Users/dev/brain/model_picker_redesign.html",
+            conversationId = "cas-html-1",
+            userInitiated = true,
+            offset = 1024L,
+        )
+        assertTrue(encodedReadReq.isNotEmpty())
+        val htmlBytes = "<html><body><h1>Model Picker</h1></body></html>".encodeToByteArray()
+        val encodedReadResp = pbLd(1, htmlBytes) + pbVarint(3, 1UL)
+        val decodedReadResp = DirectOnePlatformCodec.decodeReadFileResponse(encodedReadResp)
+        assertEquals("<html><body><h1>Model Picker</h1></body></html>", decodedReadResp.content.decodeToString())
+        assertTrue(decodedReadResp.truncated)
+
+        val snapJson = kotlinx.serialization.json.buildJsonObject {
+            put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("artifactName", kotlinx.serialization.json.JsonPrimitive("model_picker_redesign.html"))
+                    put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/brain/model_picker_redesign.html"))
+                    put("content", kotlinx.serialization.json.JsonPrimitive("<html><body>OK</body></html>"))
+                })
+            })
+        }
+        val parsedSnaps = V233RpcPayloadCodec.parseArtifactSnapshots(snapJson)
+        assertEquals(1, parsedSnaps.size)
+        assertEquals("file:///Users/dev/brain/model_picker_redesign.html", parsedSnaps.first().artifactPath)
+        assertEquals(dev.antigravity.shared.model.ArtifactKind.GENERATIVE_UI_HTML, parsedSnaps.first().kind)
+        assertTrue(dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/demo.mp4"))
+        assertTrue(dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath("/Users/dev/spec.pdf"))
+        assertEquals("video/mp4", dev.antigravity.shared.model.ResolvedEmbedResource.inferredMimeType("/Users/dev/demo.mp4"))
+        assertEquals("application/pdf", dev.antigravity.shared.model.ResolvedEmbedResource.inferredMimeType("/Users/dev/spec.pdf"))
+        assertEquals(
+            "file:///Users/dev/brain/model_picker_redesign.html",
+            dev.antigravity.shared.model.ResolvedEmbedResource.toFileUriIfLocalPath("/Users/dev/brain/model_picker_redesign.html"),
+        )
     }
 
     @Test
@@ -1220,5 +1328,30 @@ class CoreProtocolParityTest {
         assertTrue(rcWire.contains("\"submittedCommandLine\":\"gradle test\""), rcWire)
         assertFalse(rcWire.contains("faceIdVerified"), rcWire)
         client.close()
+    }
+
+    @Test
+    fun testArtifactKindInferenceUsesSharedFileTypeTable() {
+        val snapJson = kotlinx.serialization.json.buildJsonObject {
+            put("artifactSnapshots", kotlinx.serialization.json.buildJsonArray {
+                for (path in listOf("favicon.ico", "demo.webm", "spec.pdf", "widget.htm", "notes.md")) {
+                    add(kotlinx.serialization.json.buildJsonObject {
+                        put("artifactAbsoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///Users/dev/brain/$path"))
+                        put("content", kotlinx.serialization.json.JsonPrimitive("x"))
+                    })
+                }
+            })
+        }
+        val kinds = V233RpcPayloadCodec.parseArtifactSnapshots(snapJson).map { it.kind }
+        assertEquals(
+            listOf(
+                dev.antigravity.shared.model.ArtifactKind.IMAGE_ASSET,
+                dev.antigravity.shared.model.ArtifactKind.VIDEO_ASSET,
+                dev.antigravity.shared.model.ArtifactKind.PDF_DOCUMENT,
+                dev.antigravity.shared.model.ArtifactKind.GENERATIVE_UI_HTML,
+                dev.antigravity.shared.model.ArtifactKind.IMPLEMENTATION_PLAN,
+            ),
+            kinds,
+        )
     }
 }

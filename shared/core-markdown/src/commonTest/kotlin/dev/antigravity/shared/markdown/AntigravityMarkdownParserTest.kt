@@ -242,4 +242,19 @@ class AntigravityMarkdownParserTest {
         assertTrue(row0Desc.contains("| 管道符"), "Escaped pipe inside table cell must stay inside cell: $row0Desc")
         assertTrue(row0Desc.contains("AntigravityScrollToBottom"))
     }
+
+    @Test
+    fun testEmbedKindDetectionUsesSharedFileTypeTable() {
+        assertEquals(MarkdownEmbedKind.AUDIO, MarkdownEmbedKind.detect("file:///Users/dev/voice-note.mp3"))
+        assertEquals(MarkdownEmbedKind.AUDIO, MarkdownEmbedKind.detect("data:audio/mpeg;base64,AAAA"))
+        assertEquals(MarkdownEmbedKind.IMAGE, MarkdownEmbedKind.detect("data:image/svg+xml;base64,AAAA"))
+        assertEquals(MarkdownEmbedKind.HTML_WIDGET, MarkdownEmbedKind.detect("/Users/dev/widget.html?v=2#top"))
+        assertEquals(MarkdownEmbedKind.MARKDOWN, MarkdownEmbedKind.detect("file:///Users/dev/walkthrough.md"))
+        assertEquals(MarkdownEmbedKind.GENERIC, MarkdownEmbedKind.detect("file:///Users/dev/demo-agent/main.py"))
+        assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com/demo-agent/main.py"))
+        assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com"))
+        assertEquals(MarkdownEmbedKind.SIDECAR, MarkdownEmbedKind.detect("sidecar://panel.png"))
+        assertEquals(MarkdownEmbedKind.DOCUMENT, MarkdownEmbedKind.detect("file:///Users/dev/report.docx"))
+        assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com/report.docx"))
+    }
 }

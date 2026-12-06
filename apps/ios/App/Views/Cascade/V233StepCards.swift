@@ -847,9 +847,8 @@ internal struct ReferencedFilePillsRow: View {
                     Button {
                         onTap(rawPath)
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: iconName(for: rawPath))
-                                .font(.system(size: 11, weight: .semibold))
+                        HStack(spacing: 6) {
+                            AntigravityFileIconView(path: rawPath, size: 16)
                             Text(MarkdownLinkFormatting.shortFileBadge(rawPath))
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .lineLimit(1)
@@ -868,13 +867,5 @@ internal struct ReferencedFilePillsRow: View {
                 }
             }
         }
-    }
-
-    private func iconName(for rawPath: String) -> String {
-        let lower = rawPath.lowercased()
-        if lower.hasSuffix(".html") || lower.hasSuffix(".htm") { return "sparkles.rectangle.stack" }
-        if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".webp") || lower.hasSuffix(".svg") { return "photo" }
-        if lower.hasSuffix(".md") { return "doc.richtext" }
-        return "doc.text"
     }
 }

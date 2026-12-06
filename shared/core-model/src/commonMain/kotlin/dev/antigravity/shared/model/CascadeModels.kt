@@ -315,6 +315,123 @@ public data class ErrorMessagePresentation(
 }
 
 @Serializable
+public data class StepMediaAttachment(
+    public val id: String,
+    public val label: String,
+    public val mimeType: String = "image/jpeg",
+    public val inlineBase64Data: String? = null,
+    public val thumbnailBase64Data: String? = null,
+    public val uri: String? = null,
+) {
+    public val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true) ||
+            hasImageExtension(label) ||
+            hasImageExtension(uri)
+
+    public val hasInlineVisualData: Boolean
+        get() = !inlineBase64Data.isNullOrBlank() || !thumbnailBase64Data.isNullOrBlank()
+
+    public companion object {
+        private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg")
+
+        public fun hasImageExtension(pathOrName: String?): Boolean {
+            if (pathOrName.isNullOrBlank()) return false
+            val clean = pathOrName.substringBefore('?').substringBefore('#').trim()
+            val dot = clean.lastIndexOf('.')
+            if (dot < 0 || dot >= clean.length - 1) return false
+            return clean.substring(dot + 1).lowercase() in IMAGE_EXTENSIONS
+        }
+
+        public fun fromComposerChip(chip: ComposerAttachmentChip, index: Int = 0): StepMediaAttachment? {
+            val isImageChip = chip.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT ||
+                chip.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                hasImageExtension(chip.label)
+            if (!isImageChip && chip.inlinePayload.isNullOrBlank()) return null
+            val mime = chip.mimeType?.takeIf { it.isNotBlank() } ?: when (chip.kind) {
+                ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT -> "image/jpeg"
+                ComposerAttachmentChip.Kind.PDF_DOCUMENT -> "application/pdf"
+                ComposerAttachmentChip.Kind.AUDIO_CLIP -> "audio/m4a"
+                ComposerAttachmentChip.Kind.VIDEO_CLIP -> "video/mp4"
+                else -> "application/octet-stream"
+            }
+            val safeUri = chip.targetUri?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true) ||
+                    it.startsWith("file://", ignoreCase = true) ||
+                    it.startsWith("data:", ignoreCase = true)
+            }
+            return StepMediaAttachment(
+                id = chip.id.ifBlank { "media-$index-${chip.label}" },
+                label = chip.label.ifBlank { "image-${index + 1}" },
+                mimeType = mime,
+                inlineBase64Data = chip.inlinePayload?.takeIf { it.isNotBlank() },
+                thumbnailBase64Data = null,
+                uri = safeUri,
+            )
+        }
+
+        /**
+         * Preserves inline image payloads from local/optimistic [USER_INPUT] steps when remote
+         * trajectory snapshots omit `inlineData` or `media` bytes on the confirmed server step.
+         */
+        public fun mergeAttachmentLists(
+            remote: List<StepMediaAttachment>,
+            local: List<StepMediaAttachment>,
+        ): List<StepMediaAttachment> {
+            if (local.isEmpty()) return remote
+            if (remote.isEmpty()) return local
+            return remote.mapIndexed { idx, r ->
+                if (r.hasInlineVisualData) return@mapIndexed r
+                val matchedLocal = local.firstOrNull { l ->
+                    l.hasInlineVisualData && l.label.equals(r.label, ignoreCase = true)
+                } ?: local.getOrNull(idx)?.takeIf { it.hasInlineVisualData }
+                if (matchedLocal != null) {
+                    r.copy(
+                        inlineBase64Data = r.inlineBase64Data ?: matchedLocal.inlineBase64Data,
+                        thumbnailBase64Data = r.thumbnailBase64Data ?: matchedLocal.thumbnailBase64Data,
+                        mimeType = r.mimeType.ifBlank { matchedLocal.mimeType },
+                    )
+                } else {
+                    r
+                }
+            }
+        }
+
+        public fun preserveLocalMediaAcrossSync(
+            previous: List<CascadeStep>,
+            incoming: List<CascadeStep>,
+        ): List<CascadeStep> {
+            if (previous.isEmpty() || incoming.isEmpty()) return incoming
+            val prevMediaSteps = previous.filter { step ->
+                step.type == CortexStepType.USER_INPUT && step.attachedMedia.any { it.hasInlineVisualData }
+            }
+            if (prevMediaSteps.isEmpty()) return incoming
+            val prevByIndex = prevMediaSteps.associateBy { it.stepIndex }
+            return incoming.map { step ->
+                if (step.type != CortexStepType.USER_INPUT) return@map step
+                val alreadyHasInline = step.attachedMedia.isNotEmpty() && step.attachedMedia.all { it.hasInlineVisualData }
+                if (alreadyHasInline) return@map step
+                val matchedLocal = prevByIndex[step.stepIndex]
+                    ?: prevMediaSteps.firstOrNull { local ->
+                        val localText = local.userInput?.trim().orEmpty()
+                        val remoteText = step.userInput?.trim().orEmpty()
+                        val textMatches = localText.isNotEmpty() && localText == remoteText
+                        val mentionMatches = local.attachedMedia.any { m ->
+                            step.attachedMentions.any { it.equals(m.label, ignoreCase = true) }
+                        }
+                        textMatches || mentionMatches
+                    }
+                if (matchedLocal != null) {
+                    step.copy(attachedMedia = mergeAttachmentLists(step.attachedMedia, matchedLocal.attachedMedia))
+                } else {
+                    step
+                }
+            }
+        }
+    }
+}
+
+@Serializable
 public data class CascadeStep(
     public val cascadeId: String,
     public val stepIndex: Int,
@@ -323,6 +440,7 @@ public data class CascadeStep(
     public val createdAtEpochMs: Long = 0L,
     public val userInput: String? = null,
     public val attachedMentions: List<String> = emptyList(),
+    public val attachedMedia: List<StepMediaAttachment> = emptyList(),
     public val isQueuedInOutbox: Boolean = false,
     public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
     public val plannerResponse: PlannerResponsePayload? = null,
@@ -471,9 +589,10 @@ public data class CascadeStep(
             ) {
                 return true
             }
-            if (type == CortexStepType.UNSPECIFIED) {
+            if (type == CortexStepType.UNSPECIFIED || type == CortexStepType.GENERIC) {
                 if (isInternalHousekeepingRawTypeName(rawTypeName)) return true
                 if (isInternalSystemMessageEnvelope(fallbackSummary)) return true
+                if (isInternalUiControlToolSummary(fallbackSummary)) return true
             }
             return false
         }
@@ -485,19 +604,32 @@ public data class CascadeStep(
             !isGenericToolStep &&
             (!rawTypeName.isNullOrBlank() || !fallbackSummary.isNullOrBlank())
 
+    /**
+     * Clean, human-readable one-line tool summary for `GENERIC` and unrecognized non-waiting
+     * tool steps rendered inside the collapsed `Working` / `Worked for` evidence group.
+     * Strips timestamp boilerplate and self-heals legacy cached raw parameter-key dumps
+     * (e.g. `WaitMsBeforeAsync · 10000 · toolSummary`).
+     */
+    public val displayToolSummary: String?
+        get() = sanitizeToolFallbackSummary(fallbackSummary)
+
     public val hasRenderableChatContent: Boolean
         get() {
             if (isWaitingForUser || requestedInteraction != null) return true
             if (isErrorMessageStep) return true
             if (isInternalHousekeepingStep) return false
-            if (isUnrecognizedForwardStep) return true
+            if (isUnrecognizedForwardStep) {
+                return !displayToolSummary.isNullOrBlank() ||
+                    status == CortexStepStatus.IN_PROGRESS ||
+                    status == CortexStepStatus.PENDING
+            }
             if (voiceSummary != null || subagent != null || dynamicWorkflow != null ||
                 swarmBoard != null || mcpToolCall != null
             ) {
                 return true
             }
             if (isGenericToolStep) {
-                return !fallbackSummary.isNullOrBlank() ||
+                return !displayToolSummary.isNullOrBlank() ||
                     search != null ||
                     runCommand != null ||
                     viewFile != null ||
@@ -507,7 +639,7 @@ public data class CascadeStep(
             }
             return when (type) {
                 CortexStepType.USER_INPUT ->
-                    !userInput.isNullOrBlank() || attachedMentions.isNotEmpty()
+                    !userInput.isNullOrBlank() || attachedMentions.isNotEmpty() || attachedMedia.isNotEmpty()
                 CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER ->
                     !plannerResponse?.response.isNullOrBlank() ||
                         !plannerResponse?.thinking.isNullOrBlank() ||
@@ -936,7 +1068,9 @@ public data class CascadeStep(
                 upper.contains("CODE_ACKNOWLEDGEMENT") ||
                 upper.contains("COMMAND_STATUS") ||
                 upper.contains("KNOWLEDGE_ARTIFACTS") ||
-                upper.contains("METADATA")
+                upper.contains("METADATA") ||
+                upper.contains("UPDATE_FOCUS") ||
+                upper.contains("UPDATE_STEPS")
         }
 
         public fun isInternalSystemMessageEnvelope(summary: String?): Boolean {
@@ -945,6 +1079,131 @@ public data class CascadeStep(
             val lower = trimmed.lowercase()
             return lower.startsWith("[message]") &&
                 (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
+        }
+
+        /**
+         * Canonicalizes a trajectory step list by deduplicating by `stepIndex` (preserving valid
+         * timestamps when a newer update omits `createdAtEpochMs`) and sorting strictly ascending
+         * by `stepIndex`. Guarantees deterministic message order and prevents duplicate-key crashes
+         * or view reuse glitches in Compose/SwiftUI lists.
+         */
+        public fun canonicalizeSteps(steps: List<CascadeStep>): List<CascadeStep> {
+            if (steps.size <= 1) return steps
+            var alreadyCanonical = true
+            for (i in 1 until steps.size) {
+                if (steps[i].stepIndex <= steps[i - 1].stepIndex) {
+                    alreadyCanonical = false
+                    break
+                }
+            }
+            if (alreadyCanonical) return steps
+            val byIndex = LinkedHashMap<Int, CascadeStep>(steps.size)
+            for (step in steps) {
+                val prev = byIndex[step.stepIndex]
+                byIndex[step.stepIndex] = if (step.createdAtEpochMs <= 0L && prev != null && prev.createdAtEpochMs > 0L) {
+                    step.copy(createdAtEpochMs = prev.createdAtEpochMs)
+                } else {
+                    step
+                }
+            }
+            return byIndex.values.sortedBy { it.stepIndex }
+        }
+
+        /**
+         * Detects corrupted/mis-indexed cached trajectories (duplicate or non-ascending `stepIndex`,
+         * or a >5-minute backward timestamp jump between consecutive user/assistant turns) so the
+         * sync layer can automatically self-heal with a clean full fetch instead of trusting stale cache.
+         */
+        public fun hasSuspiciousStepOrdering(steps: List<CascadeStep>): Boolean {
+            if (steps.size <= 1) return false
+            for (i in 1 until steps.size) {
+                if (steps[i].stepIndex <= steps[i - 1].stepIndex) return true
+            }
+            var maxSeenTurnTs = 0L
+            for (step in steps) {
+                val ts = step.createdAtEpochMs
+                if (ts <= 1_000_000_000_000L) continue
+                val isMajorTurnStep = step.type == CortexStepType.USER_INPUT ||
+                    ((step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+                        !step.plannerResponse?.response.isNullOrBlank())
+                if (!isMajorTurnStep) continue
+                if (maxSeenTurnTs > 0L && ts + 300_000L < maxSeenTurnTs) {
+                    return true
+                }
+                if (ts > maxSeenTurnTs) {
+                    maxSeenTurnTs = ts
+                }
+            }
+            return false
+        }
+
+        /**
+         * Returns the genuinely active trailing step in the latest turn, if any.
+         *
+         * Historical mid-turn steps occasionally retain `IN_PROGRESS` / `PENDING` on Desktop even
+         * after subsequent tool calls or a completed assistant reply have landed. This helper inspects
+         * ONLY the trailing edge (the final meaningful step, or the trailing contiguous groupable
+         * evidence block when tools execute in parallel) so buried zombie steps never hijack UI state.
+         */
+        public fun activeTrailingStep(steps: List<CascadeStep>): CascadeStep? {
+            if (steps.isEmpty()) return null
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
+            val lastMeaningful = meaningfulTail.lastOrNull() ?: return null
+            if (lastMeaningful.isErrorMessageStep ||
+                lastMeaningful.status == CortexStepStatus.ERROR ||
+                lastMeaningful.status == CortexStepStatus.CANCELLED
+            ) {
+                return null
+            }
+            if ((lastMeaningful.type == CortexStepType.PLANNER_RESPONSE ||
+                    lastMeaningful.type == CortexStepType.NOTIFY_USER) &&
+                lastMeaningful.status == CortexStepStatus.DONE &&
+                !lastMeaningful.plannerResponse?.response.isNullOrBlank()
+            ) {
+                return null
+            }
+            fun isStepActive(step: CascadeStep): Boolean =
+                step.status == CortexStepStatus.IN_PROGRESS ||
+                    (step.status == CortexStepStatus.PENDING && !step.isQueuedInOutbox)
+
+            if (isStepActive(lastMeaningful)) {
+                return lastMeaningful
+            }
+            val isTrailingEvidence = (lastMeaningful.type.isGroupableEvidenceStep || lastMeaningful.isGenericToolStep) &&
+                !lastMeaningful.isWaitingForUser &&
+                lastMeaningful.requestedInteraction == null
+            if (!isTrailingEvidence) return null
+            for (idx in meaningfulTail.lastIndex - 1 downTo 0) {
+                val candidate = meaningfulTail[idx]
+                val sameEvidenceBlock = (candidate.type.isGroupableEvidenceStep || candidate.isGenericToolStep) &&
+                    !candidate.isWaitingForUser &&
+                    candidate.requestedInteraction == null
+                if (!sameEvidenceBlock) break
+                if (isStepActive(candidate)) return candidate
+            }
+            return null
+        }
+
+        public fun hasActiveTrailingStep(steps: List<CascadeStep>): Boolean =
+            activeTrailingStep(steps) != null
+
+        /**
+         * Returns `true` when [steps] has an active trailing step that is NOT obviously stale
+         * compared to [nowEpochMs] (default threshold 120s). Used when an authoritative server
+         * summary already reports `IDLE`/`DONE` so a 90-minute-old zombie step cannot flip an
+         * idle conversation back into `Running`.
+         */
+        public fun hasFreshActiveTrailingStep(
+            steps: List<CascadeStep>,
+            nowEpochMs: Long,
+            maxStaleAgeMs: Long = 120_000L,
+        ): Boolean {
+            val active = activeTrailingStep(steps) ?: return false
+            val ts = active.createdAtEpochMs
+            if (ts <= 1_000_000_000_000L) return true
+            return (nowEpochMs - ts) <= maxStaleAgeMs
         }
 
         /**
@@ -968,38 +1227,127 @@ public data class CascadeStep(
          * Returns `true` when the active trailing segment of the latest turn (non-housekeeping
          * steps after the last `USER_INPUT` AND after the last completed assistant reply) still
          * contains an `IN_PROGRESS` or non-outbox `PENDING` step.
-         *
-         * Background/daemon or stale earlier steps that were already superseded by a subsequent
-         * completed `PLANNER_RESPONSE` / `NOTIFY_USER` return `false`, so they do not override an
-         * explicit server `CASCADE_RUN_STATUS_IDLE` into a stuck running state.
          */
-        public fun hasTrailingActiveStep(steps: List<CascadeStep>): Boolean {
-            if (steps.isEmpty()) return false
-            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
-            if (meaningfulTail.isEmpty()) return false
-            val lastCompletedReplyIdx = meaningfulTail.indexOfLast { step ->
-                (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
-                    step.status == CortexStepStatus.DONE &&
-                    !step.plannerResponse?.response.isNullOrBlank()
+        public fun hasTrailingActiveStep(steps: List<CascadeStep>): Boolean =
+            hasActiveTrailingStep(steps)
+
+        /**
+         * Detects Antigravity UI-control tools (`update_focus`, `update_steps`) whose raw payloads
+         * drive live status/checklist state in Antigravity Web and must never render as chat cards
+         * or noise rows (including legacy disk-cached steps).
+         */
+        public fun isInternalUiControlToolSummary(summary: String?): Boolean {
+            val trimmed = summary?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase()
+            if (lower == "update_focus" || lower == "update_steps" ||
+                lower.startsWith("update_focus · ") || lower.startsWith("update_steps · ")
+            ) {
+                return true
             }
-            val activeSegment = if (lastCompletedReplyIdx >= 0) {
-                meaningfulTail.subList(lastCompletedReplyIdx + 1, meaningfulTail.size)
-            } else {
-                meaningfulTail
+            if (lower.startsWith("focus · ")) return true
+            if (lower.startsWith("steps · [") && (lower.contains("\"status\"") || lower.contains("\"title\""))) {
+                return true
             }
-            return activeSegment.any {
-                it.status == CortexStepStatus.IN_PROGRESS ||
-                    (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
+            if (lower.startsWith("[{") && lower.contains("\"status\"") && lower.contains("\"title\"")) {
+                return true
             }
+            return false
+        }
+
+        private val BOILERPLATE_TOOL_ARG_KEYS: Set<String> = setOf(
+            "waitmsbeforeasync",
+            "toolsummary",
+            "bypasssandbox",
+            "isdaemon",
+            "notificationtimeoutseconds",
+            "commandline",
+            "cwd",
+            "startline",
+            "endline",
+            "byteoffset",
+            "overwrite",
+            "append",
+            "exacttiming",
+            "maxiterations",
+            "timercondition",
+            "durationseconds",
+            "path",
+            "content",
+            "target",
+            "replacement",
+            "edits",
+            "model",
+            "workspace",
+            "typename",
+            "taskid",
+            "recipient",
+            "conversationids",
+            "action",
+        )
+
+        private val COMMAND_ARG_KEYS: Set<String> = setOf(
+            "waitmsbeforeasync",
+            "commandline",
+            "bypasssandbox",
+            "isdaemon",
+            "notificationtimeoutseconds",
+            "toolsummary",
+        )
+
+        private val FILE_ARG_KEYS: Set<String> = setOf(
+            "path",
+            "startline",
+            "endline",
+            "byteoffset",
+            "overwrite",
+            "append",
+            "target",
+            "replacement",
+            "edits",
+        )
+
+        public fun sanitizeToolFallbackSummary(rawSummary: String?): String? {
+            val trimmed = rawSummary?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val withoutTimestampTail = trimmed
+                .substringBefore(" · Created At:")
+                .substringBefore("\nCreated At:")
+                .trim()
+            if (withoutTimestampTail.isEmpty()) return null
+            val lowerHead = withoutTimestampTail.lowercase()
+            if (lowerHead.startsWith("created at:") &&
+                (lowerHead.contains("completed at:") || lowerHead.endsWith("ok"))
+            ) {
+                return null
+            }
+            val parts = withoutTimestampTail.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size >= 2) {
+                val allBoilerplate = parts.all { token ->
+                    val lt = token.lowercase()
+                    lt in BOILERPLATE_TOOL_ARG_KEYS ||
+                        lt == "true" ||
+                        lt == "false" ||
+                        token.all { it.isDigit() }
+                }
+                if (allBoilerplate) {
+                    val lowerParts = parts.map { it.lowercase() }
+                    return when {
+                        lowerParts.any { it in COMMAND_ARG_KEYS } -> "Ran command"
+                        lowerParts.any { it in FILE_ARG_KEYS } -> "File operation"
+                        else -> null
+                    }
+                }
+            }
+            return withoutTimestampTail
         }
 
         /**
          * Returns the terminal status (`.ERROR`, `.CANCELLED`, or `.DONE`) of the latest turn
          * (steps after the last `USER_INPUT`), ignoring trailing internal housekeeping steps.
-         * A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
-         * step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `IN_PROGRESS`.
+         * A trailing `ERROR_MESSAGE`, `CANCELLED`, or completed assistant reply terminates execution
+         * even if an earlier buried step (such as a `TASK_BOUNDARY`, thinking step, or pre-restart
+         * tool step) still carries `IN_PROGRESS`.
          */
         public fun latestTurnTerminalStatus(steps: List<CascadeStep>): CortexStepStatus? {
             if (steps.isEmpty()) return null
@@ -1014,9 +1362,7 @@ public data class CascadeStep(
                 return CortexStepStatus.CANCELLED
             }
             if (meaningfulTail.any {
-                    it.status == CortexStepStatus.IN_PROGRESS ||
-                        (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) ||
-                        it.status == CortexStepStatus.WAITING ||
+                    it.status == CortexStepStatus.WAITING ||
                         it.status == CortexStepStatus.BLOCKED
                 }
             ) {
@@ -1029,11 +1375,34 @@ public data class CascadeStep(
             ) {
                 return CortexStepStatus.DONE
             }
+            if (hasActiveTrailingStep(steps)) {
+                return null
+            }
             return null
         }
 
         public fun hasTerminalTurnOutcome(steps: List<CascadeStep>): Boolean =
             latestTurnTerminalStatus(steps) != null
+
+        /**
+         * Returns `true` when [steps] contains a non-queued `USER_INPUT` step with no subsequent
+         * non-housekeeping step (such as a reply, tool call, error, or cancellation).
+         * Cached trajectories ending on an unanswered user prompt must never skip remote refresh
+         * via the 0-RTT idle cache fast-path and must keep the loading indicator visible while
+         * fetching the missing assistant turn.
+         */
+        public fun hasUnansweredLatestUserTurn(steps: List<CascadeStep>): Boolean {
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            if (lastUserIdx < 0) return false
+            val lastUser = steps[lastUserIdx]
+            if (lastUser.isQueuedInOutbox ||
+                lastUser.status == CortexStepStatus.ERROR ||
+                lastUser.status == CortexStepStatus.CANCELLED
+            ) {
+                return false
+            }
+            return steps.subList(lastUserIdx + 1, steps.size).none { !it.isInternalHousekeepingStep }
+        }
 
         /**
          * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
@@ -1091,7 +1460,7 @@ public data class CascadeStep(
                     CortexStepType.GENERATE_IMAGE,
                     CortexStepType.GENERIC,
                     -> true
-                    else -> step.isGenericToolStep
+                    else -> step.isGenericToolStep || step.isUnrecognizedForwardStep
                 }
             }
             return if (hasSubstantiveProgress) "Continue" else userText
@@ -1170,7 +1539,9 @@ public sealed interface CascadeDisplayItem {
                 if (step.type == CortexStepType.TASK_BOUNDARY) {
                     flushBuffer()
                     result.add(Single(step))
-                } else if ((step.type.isGroupableEvidenceStep || step.isGenericToolStep) &&
+                } else if ((step.type.isGroupableEvidenceStep ||
+                        step.isGenericToolStep ||
+                        step.isUnrecognizedForwardStep) &&
                     !step.isWaitingForUser &&
                     step.requestedInteraction == null
                 ) {

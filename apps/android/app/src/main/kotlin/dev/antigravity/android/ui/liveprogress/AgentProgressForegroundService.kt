@@ -102,6 +102,7 @@ class AgentProgressForegroundService : Service() {
                     snapshot = staleSnapshot,
                     requestCode = REQUEST_CODE_DISMISS,
                 ),
+                isChineseOverride = resolvePreferredIsChinese(),
             )
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(NOTIFICATION_ID, notification)
@@ -267,6 +268,11 @@ class AgentProgressForegroundService : Service() {
         scheduleStaleTransition(snapshot)
     }
 
+    private fun resolvePreferredIsChinese(): Boolean? =
+        runCatching {
+            AppGraph.coordinator(applicationContext).settingsStore.state.value.appearance.language.isChinese
+        }.getOrNull()
+
     private fun renderKeyFor(snapshot: LiveProgressSnapshot): String =
         listOf(
             snapshot.cascadeId,
@@ -279,6 +285,7 @@ class AgentProgressForegroundService : Service() {
             snapshot.activeToolAction,
             snapshot.pendingApprovalCommand.orEmpty(),
             snapshot.isStale,
+            resolvePreferredIsChinese(),
         ).joinToString("|")
 
     private fun buildNotificationFor(snapshot: LiveProgressSnapshot) =
@@ -302,6 +309,7 @@ class AgentProgressForegroundService : Service() {
                 snapshot = snapshot,
                 requestCode = REQUEST_CODE_DISMISS,
             ),
+            isChineseOverride = resolvePreferredIsChinese(),
         )
 
     private fun buildContentPendingIntent(snapshot: LiveProgressSnapshot): PendingIntent {
