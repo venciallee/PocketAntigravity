@@ -7139,29 +7139,42 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             // 1. Drawer renders glowing red dot exclusively for the failed conversation
-            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid").assertIsDisplayed()
-            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid").fetchSemanticsNodes().size)
+            //    (`DrawerConversationRow` uses combinedClickable which merges descendants).
+            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
 
             // 2. Opening the failed conversation shows the unsent user bubble with inline !, reason, Retry, and Delete
             composeRule.onNodeWithTag("conversation-row-$failedCid").performClick()
             composeRule.waitForIdle()
 
-            composeRule.onNodeWithTag("btn-user-failed-exclamation").assertIsDisplayed()
-            composeRule.onNodeWithTag("step-user-failed-reason").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-user-failed-retry").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-user-failed-dismiss").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-exclamation", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("step-user-failed-reason", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-retry", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-dismiss", useUnmergedTree = true).assertIsDisplayed()
             assertEquals(
                 "Inline failed user bubble must suppress duplicate bottom error banner",
                 0,
-                composeRule.onAllNodesWithTag("chat-step-load-error-banner").fetchSemanticsNodes().size,
+                composeRule.onAllNodesWithTag("chat-step-load-error-banner", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
             )
 
             // 3. Tapping Delete dismisses the failed send, removes the orphan draft, and returns to drawer with red dot cleared
             composeRule.onNodeWithTag("btn-user-failed-dismiss").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastFailedSendByCascadeId[failedCid] == null
+            }
             composeRule.waitForIdle()
 
             assertEquals(null, coordinator.chatState.value.lastFailedSendByCascadeId[failedCid])
-            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid").fetchSemanticsNodes().size)
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
