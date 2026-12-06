@@ -110,6 +110,7 @@ public data class SendMessageOutcome(
 
 public data class OutboxReplayResult(
     public val replayedCount: Int,
+    public val migratedCascadeIds: Map<String, String> = emptyMap(),
 )
 
 /**

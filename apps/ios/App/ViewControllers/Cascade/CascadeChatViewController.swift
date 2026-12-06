@@ -1075,6 +1075,16 @@ public struct CascadeChatViewController: View {
             if !store.isCascadeStreaming && isActiveSessionHostOnline {
                 store.flushNextQueuedMessageIfIdle()
             }
+            if activePendingDraft != nil,
+               !store.isVerificationMode,
+               store.hasPairedBackend,
+               store.isDeviceNetworkReachable,
+               store.activeHost.channel == .cloudRelay {
+                await store.refreshAvailableRelayHostsIfStale(
+                    minIntervalSeconds: 3.0,
+                    verifyEndToEnd: false
+                )
+            }
         }
         .onDisappear {
             pendingRevertStep = nil

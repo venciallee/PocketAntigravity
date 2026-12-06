@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
 import dev.antigravity.shared.model.AntigravityCloudDetector
+import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
@@ -3978,6 +3979,7 @@ public class AntigravityCoreCoordinator(
         val resolvedIsAlias = matchedModel?.resolvedIsModelAlias(effort) ?: !resolvedModelId.startsWith("MODEL_")
         val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
         var migratedWasOfflineDraft = false
+        val migratedCascadeIds = LinkedHashMap<String, String>()
         val replayed = chatStore.replayPendingOutbox(
             client = client,
             modelId = resolvedModelId,
@@ -3994,16 +3996,17 @@ public class AntigravityCoreCoordinator(
                 } else {
                     if (!liveConn.hasPairedBackend) {
                         true
-                    } else if (!liveConn.isConnected) {
-                        false
-                    } else if (entry.instanceUuidOverride.isNullOrBlank()) {
-                        liveConn.activeHost?.isOnline != false
-                    } else {
+                    } else if (!entry.instanceUuidOverride.isNullOrBlank()) {
                         liveConn.isLocalHostOnline(instanceId = entry.instanceUuidOverride, hostname = null)
+                    } else {
+                        liveConn.isConnected && liveConn.activeHost?.isOnline != false
                     }
                 }
             },
             onCascadeMigrated = { oldId, newId, isCloud ->
+                if (oldId.isNotBlank() && newId.isNotBlank() && oldId != newId) {
+                    migratedCascadeIds[oldId] = newId
+                }
                 if (oldId.startsWith("cas-") || oldId.startsWith("cascade-new-")) {
                     migratedWasOfflineDraft = true
                 }
@@ -4064,7 +4067,31 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
-        return OutboxReplayResult(replayed)
+        return OutboxReplayResult(
+            replayedCount = replayed,
+            migratedCascadeIds = migratedCascadeIds.toMap(),
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = true): List<AutomationItem>? {
+        val client = awaitActiveClientIfConnecting() ?: return null
+        return client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshAutomations(
+        silent: Boolean = false,
+        includeAllOnlineLocalHosts: Boolean? = null,
+    ): List<AutomationItem> {
+        val client = awaitActiveClientIfConnecting() ?: return workspaceStore.state.value.automations
+        val effectiveAllHosts = includeAllOnlineLocalHosts
+            ?: (connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost)
+        return workspaceStore.refreshAutomations(
+            client = client,
+            silent = silent,
+            includeAllOnlineLocalHosts = effectiveAllHosts,
+        )
     }
 
     @Throws(Throwable::class)
@@ -4683,7 +4710,7 @@ public class AntigravityCoreCoordinator(
             }
         }
         try {
-            workspaceStore.refreshAutomations(client = rpc, silent = true)
+            refreshAutomations(silent = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

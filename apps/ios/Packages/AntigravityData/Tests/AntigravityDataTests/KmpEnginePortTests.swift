@@ -2719,6 +2719,135 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(recentsSummary.originHostName, "online-mac")
     }
 
+    @MainActor
+    func testOfflineAutomationDraftSendReturnsFalsePreservesDraftAndKmpAutomationsAndOutboxMigrate() async throws {
+        let engine = AutomationAndOutboxMigrationKmpEngineDouble()
+        let offlineHost = RemoteHostInstance(
+            instanceId: "inst-offline-1",
+            hostname: "workstation-alpha",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-offline-1")!,
+            isOnline: false
+        )
+        let onlinePeer = RemoteHostInstance(
+            instanceId: "inst-online-2",
+            hostname: "laptop-beta",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-online-2")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [offlineHost, onlinePeer],
+            activeHost: offlineHost,
+            kmpEngine: engine,
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = false
+        store.isCloudOnline = true
+        store.isDeviceNetworkReachable = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "inst-offline-1", name: "workstation-alpha", status: .disconnected),
+            RelayInstanceInfo(uuid: "inst-online-2", name: "laptop-beta", status: .connected)
+        ]
+
+        // 1. Offline Automation draft send must return false, preserve draft text + workflow chip, and surface error
+        store.selectedHostScope = .localHost(id: "inst-offline-1", name: "workstation-alpha")
+        store.openAutomationPromptDraft(prompt: "Summarize daily PRs at 9am")
+        let dispatchedOffline = store.sendCurrentDraft()
+        XCTAssertFalse(dispatchedOffline)
+        XCTAssertEqual(store.composerDraftText, "Summarize daily PRs at 9am")
+        XCTAssertEqual(store.composerWorkflowCommand, "/automation")
+        XCTAssertNotNil(store.pendingDraftConversation)
+        XCTAssertTrue(store.stepLoadErrorText?.contains("offline") == true)
+
+        // 2. Background reconnect (`applyVerifiedLiveConnection`) must preserve an active unsent draft
+        let reconnectClient = AntigravityRPCClient(
+            host: offlineHost,
+            sessionCookie: "SAPISID=test; SID=test",
+            resolvedInstanceUuid: "inst-offline-1"
+        )
+        let handshake = BackendHandshakeResult(
+            latencyMs: 12,
+            workspaces: [],
+            summaries: [
+                CascadeSummary(
+                    cascadeId: "existing-hist-1",
+                    title: "Old chat",
+                    projectSlug: "Recents",
+                    workspaceUri: "",
+                    branchName: "",
+                    status: .done,
+                    stepCount: 2,
+                    updatedAt: Date()
+                )
+            ],
+            availableRelayInstances: store.availableRelayInstances,
+            isSelectedHostOnline: false,
+            isCloudReachable: true
+        )
+        store.applyVerifiedLiveConnection(host: offlineHost, client: reconnectClient, handshake: handshake)
+        XCTAssertNotNil(store.pendingDraftConversation, "Reconnect must not wipe active Create with Prompt draft")
+        XCTAssertEqual(store.composerWorkflowCommand, "/automation")
+        XCTAssertEqual(store.composerDraftText, "Summarize daily PRs at 9am")
+        XCTAssertEqual(store.activeCascadeId, "")
+
+        // 3. `refreshAutomations()` uses KMP `listAutomations(includeAllOnlineLocalHosts:)` matching scope
+        store.selectedHostScope = .allHosts
+        await store.refreshAutomations()
+        let recordedAllHostsFlags = await engine.listAutomationsIncludeAllFlags
+        XCTAssertEqual(recordedAllHostsFlags, [true])
+        XCTAssertEqual(store.automations.map(\.id), ["auto-peer-1"])
+
+        store.selectedHostScope = .localHost(id: "inst-offline-1", name: "workstation-alpha")
+        await store.refreshAutomations()
+        let recordedAfterLocal = await engine.listAutomationsIncludeAllFlags
+        XCTAssertEqual(recordedAfterLocal, [true, false])
+
+        // 4. `replayPendingOutbox()` migrates an active optimistic `cas-*` session using KMP's migration map
+        let optimisticId = "cas-draft77"
+        let serverId = "srv-migrated-77"
+        store.discardPendingDraftConversation()
+        store.summaries.insert(
+            CascadeSummary(
+                cascadeId: optimisticId,
+                title: "New Automation",
+                projectSlug: "Recents",
+                workspaceUri: "",
+                branchName: "",
+                status: .pending,
+                stepCount: 1,
+                updatedAt: Date(),
+                isCloud: false,
+                originInstanceUuid: "inst-online-2",
+                originHostName: "laptop-beta"
+            ),
+            at: 0
+        )
+        store.stepsByCascadeId[optimisticId] = [
+            CascadeStep(
+                cascadeId: optimisticId,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "/automation Summarize daily PRs",
+                isQueuedInOutbox: true
+            )
+        ]
+        store.activeCascadeId = optimisticId
+        store.activeRoute = .cascadeChat(optimisticId)
+        await engine.setReplayResult(
+            KmpOutboxReplayResult(replayedCount: 1, migratedCascadeIds: [optimisticId: serverId])
+        )
+
+        await store.replayPendingOutbox()
+        XCTAssertEqual(store.activeCascadeId, serverId)
+        XCTAssertEqual(store.activeRoute, .cascadeChat(serverId))
+        XCTAssertNil(store.stepsByCascadeId[optimisticId])
+        XCTAssertEqual(store.stepsByCascadeId[serverId]?.first?.isQueuedInOutbox, false)
+    }
+
     /// Regression: Tapping Dynamic Island (`selectCascade(..., prioritizeLatestRefresh: true)`) or
     /// resuming from background suspension onto a cached `.inProgress` ("Working") conversation must:
     /// 1. Immediately expose `isSyncingLatestSteps = true` even when cached steps exist & `isCascadeStreaming == true`.
@@ -2839,6 +2968,56 @@ final class KmpEnginePortTests: XCTestCase {
     }
 }
 
+private actor AutomationAndOutboxMigrationKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "AutomationAndOutboxMigrationKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=AutomationAndOutboxMigrationKmpEngineDouble" }
+    var listAutomationsIncludeAllFlags: [Bool] = []
+    var replayResult = KmpOutboxReplayResult(replayedCount: 0)
+
+    func setReplayResult(_ result: KmpOutboxReplayResult) {
+        replayResult = result
+    }
+
+    func connectDirectLan(endpointURLString: String, csrfToken: String, certSHA256: String?, hostName: String, isRestoringSavedSession: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+    func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult { HostReachabilityProbeResult(latencyMs: 10) }
+    func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult { KmpFederatedSyncResult(workspaces: [], summaries: []) }
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload { throw AntigravityRPCError.interactionRejected }
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { replayResult.replayedCount }
+    func replayPendingOutboxWithMigrations(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> KmpOutboxReplayResult { replayResult }
+    func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]? {
+        listAutomationsIncludeAllFlags.append(includeAllOnlineLocalHosts)
+        guard includeAllOnlineLocalHosts else { return [] }
+        return [
+            AutomationItem(
+                id: "auto-peer-1",
+                title: "Morning PR Summary",
+                projectSlug: "sample-svc",
+                scheduleSummary: "sample-svc · Weekdays 09:00 · Flash",
+                section: .scheduled,
+                nextRunText: "Tomorrow, 09:00",
+                lastRunText: "Succeeded · 1h ago",
+                originInstanceUuid: "inst-online-2"
+            )
+        ]
+    }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+    func fetchUserDisplayName() async -> String? { nil }
+    func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
+    func resolveGitHubPullRequests(_ pullRequests: [GitHubPullRequestInfo], forceRefresh: Bool) async -> [GitHubPullRequestInfo] { [] }
+    nonisolated func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
+}
+
 private actor GatedResumeSyncKmpEngineDouble: AntigravityKmpEnginePort {
     nonisolated var engineName: String { "GatedResumeSyncKmpEngineDouble" }
     nonisolated var lastHandshakeDiagnostic: String { "engine=GatedResumeSyncKmpEngineDouble" }
@@ -2947,6 +3126,10 @@ private actor GatedResumeSyncKmpEngineDouble: AntigravityKmpEnginePort {
     nonisolated func onBackground() {}
     func onForeground() async {}
     func disconnectAndClearCredentials() async {}
+    func fetchUserDisplayName() async -> String? { nil }
+    func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
+    func resolveGitHubPullRequests(_ pullRequests: [GitHubPullRequestInfo], forceRefresh: Bool) async -> [GitHubPullRequestInfo] { [] }
+    nonisolated func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
 }
 
 private actor ModelCatalogKmpEngineDouble: AntigravityKmpEnginePort {
