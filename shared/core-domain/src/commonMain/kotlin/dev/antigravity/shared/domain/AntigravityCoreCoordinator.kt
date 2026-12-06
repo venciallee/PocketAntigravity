@@ -1384,6 +1384,7 @@ public class AntigravityCoreCoordinator(
         deferOfflineTransition: Boolean = false,
     ): HostReachabilityProbeResult {
         val hadClientBefore = connectionStore.hasActiveBackendClient()
+        val previousHostId = connectionStore.state.value.activeHost?.instanceId
         relayTopologyEpoch.update { it + 1L }
         val result = connectionStore.probeHostReachabilityInternal(
             allowCrossHostFallback = allowCrossHostFallback,
@@ -1398,15 +1399,16 @@ public class AntigravityCoreCoordinator(
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
             lastBackendActivityAtMs = nowMs
-            val streamMissingOrRotated = !hadClientBefore ||
+            val client = connectionStore.activeClient()
+            val host = connectionStore.state.value.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
+            val streamNeedsStart = !hadClientBefore ||
                 !conversationSyncStore.hasActiveSummaryStream() ||
-                result.relayTopologyChanged
-            if (summaryStreamEnabled && streamMissingOrRotated) {
-                val client = connectionStore.activeClient()
-                val host = connectionStore.state.value.activeHost
-                if (client != null && host != null && host.isOnline) {
-                    startManagedSummaryStream(client, host)
-                }
+                selectedHostChanged
+            if (summaryStreamEnabled && streamNeedsStart && client != null && host != null && host.isOnline) {
+                startManagedSummaryStream(client, host)
             }
         }
         return result
@@ -1471,6 +1473,7 @@ public class AntigravityCoreCoordinator(
         if (conn.isRefreshingRelayHosts) return null
         connectionStore.setRefreshingRelayHosts(true)
         return try {
+            val previousHostId = conn.activeHost?.instanceId
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
             val shouldDeferOffline = !verifyEndToEnd &&
                 conn.isConnected &&
@@ -1503,8 +1506,11 @@ public class AntigravityCoreCoordinator(
             val updatedConn = connectionStore.state.value
             val client = connectionStore.activeClient()
             val host = updatedConn.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
             if (summaryStreamEnabled && probe.isSelectedHostOnline && client != null && host != null && host.isOnline) {
-                if (!conversationSyncStore.hasActiveSummaryStream() || probe.relayTopologyChanged) {
+                if (!conversationSyncStore.hasActiveSummaryStream() || selectedHostChanged) {
                     startManagedSummaryStream(client, host)
                 }
             } else if (!probe.isSelectedHostOnline) {
