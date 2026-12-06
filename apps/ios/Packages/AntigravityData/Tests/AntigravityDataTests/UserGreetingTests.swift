@@ -181,6 +181,41 @@ final class UserGreetingTests: XCTestCase {
         XCTAssertTrue(store.projects.isEmpty)
         XCTAssertNil(store.userDisplayName)
     }
+
+    func testHostVersionBadgeNormalizationAndLocalization() {
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("2.38.0-2"), "2.38.0-2")
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("v2.38.0"), "2.38.0")
+        XCTAssertEqual(RemoteHostInstance.normalizeHostVersionNumber("  V2.38.0-dev  "), "2.38.0-dev")
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber(nil))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber(""))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("   "))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("unknown"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("N/A"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("none"))
+        XCTAssertNil(RemoteHostInstance.normalizeHostVersionNumber("v"))
+
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("2.38.0-2", language: .english),
+            "Ver 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-2", language: .zhHans),
+            "版本 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionBadge("v2.38.0-dev", language: .english),
+            "Ver 2.38.0-dev"
+        )
+        XCTAssertNil(RemoteHostInstance.formatHostVersionBadge("", language: .english))
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("2.38.0-2", language: .english),
+            "Antigravity Desktop version 2.38.0-2"
+        )
+        XCTAssertEqual(
+            RemoteHostInstance.formatHostVersionAccessibilityLabel("v2.38.0-2", language: .zhHans),
+            "Antigravity 桌面端版本 2.38.0-2"
+        )
+    }
 }
 
 private final class StubUserProfileKmpEngine: AntigravityKmpEnginePort, @unchecked Sendable {

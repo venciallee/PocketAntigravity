@@ -1,7 +1,7 @@
 package dev.antigravity.android.ui
 
 import android.util.Log
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -56,6 +56,7 @@ import dev.antigravity.android.core.ui.components.AntigravityTopNoticeBanner
 import dev.antigravity.android.core.ui.components.DEFAULT_TOP_NOTICE_AUTO_DISMISS_MS
 import dev.antigravity.android.core.ui.components.DefaultTopBarNoticeClearance
 import dev.antigravity.android.core.ui.motion.AntigravityMotion
+import dev.antigravity.android.core.ui.motion.rememberInteractiveImeScrubber
 import dev.antigravity.android.core.ui.theme.AntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.AntigravityTheme
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -102,6 +103,7 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private sealed interface AppRoute {
@@ -197,6 +199,7 @@ fun AntigravityAppRoot(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val interactiveImeScrubber = rememberInteractiveImeScrubber()
 
     val appearance = settingsState.appearance
     val resolvedDark = darkThemeOverride ?: when (appearance.appearanceMode) {
@@ -712,6 +715,7 @@ fun AntigravityAppRoot(
     val isPairedOrVerifyMode = connectionState.hasPairedBackend || coordinator.isVerificationMode
 
     fun navigateBack() {
+        dismissKeyboard()
         if (isDrawerOpen) {
             closeDrawer()
             return
@@ -769,13 +773,33 @@ fun AntigravityAppRoot(
         }
     }
 
-    BackHandler(
+    PredictiveBackHandler(
         enabled = isDrawerOpen ||
             (currentRoute != AppRoute.NewConversationHome && !(currentRoute == AppRoute.Pairing && !isPairedOrVerifyMode)) ||
             activeChatOverlay != ChatOverlaySheet.NONE ||
             previewFileDiffTarget != null,
-    ) {
-        navigateBack()
+    ) { backEvents ->
+        var startedImeScrub = false
+        try {
+            backEvents.collect { backEvent ->
+                val progress = backEvent.progress.coerceIn(0f, 1f)
+                if (!startedImeScrub && progress > 0f) {
+                    startedImeScrub = interactiveImeScrubber.beginInteractiveDismissIfVisible()
+                }
+                if (startedImeScrub) {
+                    interactiveImeScrubber.updateDismissProgress(progress)
+                }
+            }
+            if (startedImeScrub) {
+                interactiveImeScrubber.finishInteractiveDismiss(dismiss = true)
+            }
+            navigateBack()
+        } catch (e: CancellationException) {
+            if (startedImeScrub) {
+                interactiveImeScrubber.finishInteractiveDismiss(dismiss = false)
+            }
+            throw e
+        }
     }
 
     val canSwipeOpenDrawer = !isDrawerOpen && isPairedOrVerifyMode && when (currentRoute) {
