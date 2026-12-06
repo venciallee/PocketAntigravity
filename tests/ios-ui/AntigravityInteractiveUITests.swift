@@ -2325,7 +2325,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
 
         func clearComposerText(_ input: XCUIElement) {
-            input.tap()
+            input.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
             let current = (input.value as? String) ?? ""
             let deleteCount = min(max(current.count + 4, 24), 96)
             let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
@@ -2334,30 +2334,41 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
 
         let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
-        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         let branchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
         let sendButton = app.buttons["composer-btn-send"].firstMatch
         let slashPopup = app.descendants(matching: .any)["composer-slash-popup"].firstMatch
         let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
         XCTAssertTrue(composerInput.waitForExistence(timeout: 6))
-        XCTAssertTrue(projectSelector.waitForExistence(timeout: 6))
         XCTAssertTrue(branchSelector.waitForExistence(timeout: 6))
 
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        // Ensure a local Desktop project (`sample_app_ai`) is selected before verifying local-only
-        // `@` mention browsing (`Plugins` filter pill + live `SearchWorkspaceFiles`).
-        if (projectSelector.value as? String) != "local" {
-            projectSelector.tap()
-            let localProjectOption = app.buttons["sample_app_ai"].firstMatch
-            XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
-            localProjectOption.tap()
-            XCTAssertTrue(
-                waitForAccessibilityValue(projectSelector, equals: "local", timeout: 4),
-                "Home project selector must switch to local runtime before testing Desktop @ mentions"
-            )
-        }
+        // 0. EmbeddedDesktopMockServer's newest session is Cloud (`cid-arch-research`), so Home initially selects
+        //    the Cloud project: verify Home Cloud Guard hides Plugins and skips SearchWorkspaceFiles, then switch
+        //    Home to local Desktop project `sample_app_ai` for full Local `/` & `@` E2E verification.
+        let searchCountOnCloudHomeBefore = server.searchWorkspaceFilesCount()
+        composerInput.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        composerInput.typeText("@")
+        XCTAssertTrue(mentionPopup.waitForExistence(timeout: 5), "Typing '@' on Cloud Home must open mention popup")
+        XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["mention-filter-conversations"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["mention-filter-plugins"].exists, "Cloud Home project must hide Plugins filter pill")
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountOnCloudHomeBefore,
+            "Cloud Home project must make zero SearchWorkspaceFiles calls"
+        )
+        clearComposerText(composerInput)
+
+        let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+        XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
+        localProjectOption.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
@@ -2491,7 +2502,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         ruleRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4), "Selecting rule must attach @rule:AGENTS.md chip")
 
+        // Attach Plugin via `@Git`, then tap chip to verify removal while immediately visible onscreen
+        composerInput.typeText("@Git")
+        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
+        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
+        pluginRow.tap()
+        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
+        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
+        pluginChip.tap()
+        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
+
         // Attach File via `@man`
+        composerInput.tap()
         composerInput.typeText("@man")
         XCTAssertTrue(fileRow.waitForExistence(timeout: 6), "Typing '@man' must return manager.go via SearchWorkspaceFiles")
         fileRow.tap()
@@ -2503,16 +2525,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(convRow.waitForExistence(timeout: 4))
         convRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
-
-        // Attach Plugin via `@Git`, then tap chip to verify removal
-        composerInput.typeText("@Git")
-        let pluginRow = app.buttons["mention-row-plugin:plugin-github"].firstMatch
-        XCTAssertTrue(pluginRow.waitForExistence(timeout: 4))
-        pluginRow.tap()
-        let pluginChip = app.buttons["composer-chip-@GitHub"].firstMatch
-        XCTAssertTrue(pluginChip.waitForExistence(timeout: 4))
-        pluginChip.tap()
-        XCTAssertTrue(waitForNonExistence(pluginChip, timeout: 4), "Tapping an attached @ chip must remove it")
 
         // Complete prompt & send -> verify server received `/plan /grill-me audit auth` + all 3 typed mention items
         composerInput.typeText("audit auth")
@@ -2527,9 +2539,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
             server.sentMessageBodiesSnapshot().contains { body in
                 body.contains("/plan /grill-me audit auth")
                     && body.contains("manager.go")
-                    && body.contains("rule_mention")
-                    && body.contains("conversation_mention")
-                    && !body.contains("plugin_mention")
+                    && (body.contains("rule_mention") || body.contains("ruleMention"))
+                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+                    && !(body.contains("plugin_mention") || body.contains("pluginMention"))
             }
         }
         XCTAssertTrue(
@@ -2622,7 +2634,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
-        // Clear the active '@' draft while chatInput is still focused so navigating into Step 6 starts clean.
         clearComposerText(chatInput)
 
         // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
@@ -2645,8 +2656,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Unsupported Desktop SearchWorkspaceFiles must display explicit mention-host-unsupported-banner"
         )
         XCTAssertTrue(
+            app.buttons["mention-filter-rules"].waitForExistence(timeout: 4),
+            "Bare '@' on unsupported host must preserve Rules browse filter pill (input=\(String(describing: chatInput.value)))"
+        )
+        XCTAssertTrue(
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
-            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (draft='\(String(describing: chatInput.value))')"
+            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
         attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
     }

@@ -31,11 +31,27 @@ public struct SingleFileDiffSheetView: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
+    private var effectiveFilePath: String {
+        if let ca = matchedStep?.codeAction, ca.hasResolvedFilePath {
+            return ca.targetFileUri
+        }
+        if let vf = matchedStep?.viewFile, !CodeActionPayload.isPlaceholderUri(vf.fileUri) {
+            return vf.fileUri
+        }
+        return filePath
+    }
+
+    private var hasValidFilePath: Bool {
+        !CodeActionPayload.isPlaceholderUri(effectiveFilePath)
+    }
+
     private var displayPath: String {
-        FilePatchDiff.cleanDisplayFilePath(filePath)
+        guard hasValidFilePath else { return "" }
+        return FilePatchDiff.cleanDisplayFilePath(effectiveFilePath)
     }
 
     private var fileName: String {
+        guard hasValidFilePath else { return lang.t("File change", "文件变更") }
         let base = (displayPath as NSString).lastPathComponent
         return base.isEmpty ? displayPath : base
     }
@@ -45,8 +61,9 @@ public struct SingleFileDiffSheetView: View {
            let exact = store.activeSteps.first(where: { $0.stepIndex == idx }) {
             return exact
         }
+        guard !CodeActionPayload.isPlaceholderUri(filePath) else { return nil }
         return store.activeSteps.last(where: { step in
-            if let ca = step.codeAction, FilePatchDiff.matchesFilePath(ca.targetFileUri, filePath) {
+            if let ca = step.codeAction, ca.hasResolvedFilePath, FilePatchDiff.matchesFilePath(ca.targetFileUri, filePath) {
                 return true
             }
             if let vf = step.viewFile, FilePatchDiff.matchesFilePath(vf.fileUri, filePath) {
@@ -60,8 +77,9 @@ public struct SingleFileDiffSheetView: View {
         if let ca = matchedStep?.codeAction {
             return ca
         }
+        guard hasValidFilePath else { return nil }
         return store.activeSteps.reversed().compactMap(\.codeAction).first(where: {
-            FilePatchDiff.matchesFilePath($0.targetFileUri, filePath)
+            $0.hasResolvedFilePath && FilePatchDiff.matchesFilePath($0.targetFileUri, effectiveFilePath)
         })
     }
 
@@ -69,14 +87,16 @@ public struct SingleFileDiffSheetView: View {
         if let vf = matchedStep?.viewFile {
             return vf
         }
+        guard hasValidFilePath else { return nil }
         return store.activeSteps.reversed().compactMap(\.viewFile).first(where: {
-            FilePatchDiff.matchesFilePath($0.fileUri, filePath)
+            FilePatchDiff.matchesFilePath($0.fileUri, effectiveFilePath)
         })
     }
 
     private var matchedLivePatch: FilePatchDiff? {
+        guard hasValidFilePath else { return nil }
         let candidates = store.isVerificationMode ? store.activeTurnDiffs : store.effectiveLiveTurnDiffs
-        return candidates.first(where: { FilePatchDiff.matchesFilePath($0.filePath, filePath) })
+        return candidates.first(where: { FilePatchDiff.matchesFilePath($0.filePath, effectiveFilePath) })
     }
 
     private var stepParsedDiffLines: [DiffLine] {
@@ -101,7 +121,9 @@ public struct SingleFileDiffSheetView: View {
         if let content = matchedViewFile?.fileContent, !content.isEmpty {
             return content
         }
-        if let cached = store.cachedEmbedResource(for: filePath)?.textContent, !cached.isEmpty {
+        if hasValidFilePath,
+           let cached = store.cachedEmbedResource(for: effectiveFilePath)?.textContent,
+           !cached.isEmpty {
             return cached
         }
         if let remoteContent, !remoteContent.isEmpty {
@@ -168,10 +190,12 @@ public struct SingleFileDiffSheetView: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                compactPathStrip
+                if hasValidFilePath || additionsCount > 0 || deletionsCount > 0 || canToggleDiffAndContent {
+                    compactPathStrip
 
-                Divider()
-                    .overlay(AntigravityTheme.subtleDivider)
+                    Divider()
+                        .overlay(AntigravityTheme.subtleDivider)
+                }
 
                 contentBody
 
@@ -187,21 +211,23 @@ public struct SingleFileDiffSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        copyText(copyablePayload)
-                        withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
-                        Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
-                            withAnimation(.easeInOut(duration: 0.16)) { didCopy = false }
+                if !copyablePayload.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            copyText(copyablePayload)
+                            withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                withAnimation(.easeInOut(duration: 0.16)) { didCopy = false }
+                            }
+                        } label: {
+                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
                         }
-                    } label: {
-                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
+                        .accessibilityLabel(lang.t("Copy", "复制"))
+                        .accessibilityIdentifier("btn-single-file-copy")
                     }
-                    .accessibilityLabel(lang.t("Copy", "复制"))
-                    .accessibilityIdentifier("btn-single-file-copy")
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -214,16 +240,22 @@ public struct SingleFileDiffSheetView: View {
                     .accessibilityIdentifier("btn-single-file-done")
                 }
             }
-            .task(id: filePath) {
+            .task(id: "\(filePath)#\(stepIndex ?? -1)") {
                 guard !store.isVerificationMode else { return }
+                if let idx = stepIndex,
+                   (!hasValidFilePath || (resolvedDiffLines.isEmpty && resolvedTextContent == nil)) {
+                    isLoadingRemote = true
+                    _ = await store.repairStepDetailIfNeeded(stepIndex: idx)
+                    isLoadingRemote = false
+                }
                 if resolvedDiffLines.isEmpty && store.activeTurnDiffs.isEmpty {
                     isLoadingRemote = true
                     await store.loadLiveArtifactsAndDiffs()
                     isLoadingRemote = false
                 }
-                if resolvedDiffLines.isEmpty && resolvedTextContent == nil {
+                if resolvedDiffLines.isEmpty && resolvedTextContent == nil && hasValidFilePath {
                     isLoadingRemote = true
-                    if let fetched = await store.resolveEmbedResource(uri: filePath),
+                    if let fetched = await store.resolveEmbedResource(uri: effectiveFilePath),
                        let text = fetched.textContent, !text.isEmpty {
                         remoteContent = text
                     }
@@ -403,8 +435,8 @@ public struct SingleFileDiffSheetView: View {
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .foregroundStyle(AntigravityTheme.inkReading)
 
-            if let desc = matchedCodeAction?.description, !desc.isEmpty {
-                Text(desc)
+            if let ca = matchedCodeAction, ca.hasMeaningfulDescription {
+                Text(ca.description)
                     .font(.system(size: 13.5))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
                     .multilineTextAlignment(.center)
@@ -422,21 +454,40 @@ public struct SingleFileDiffSheetView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 28)
 
-            Button {
-                copyText(displayPath)
-                withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
-            } label: {
-                Label(
-                    didCopy ? lang.t("Copied path", "已复制路径") : lang.t("Copy file path", "复制文件路径"),
-                    systemImage: didCopy ? "checkmark" : "doc.on.doc"
-                )
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(AntigravityTheme.surfacePill, in: Capsule())
+            if hasValidFilePath {
+                Button {
+                    copyText(displayPath)
+                    withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
+                } label: {
+                    Label(
+                        didCopy ? lang.t("Copied path", "已复制路径") : lang.t("Copy file path", "复制文件路径"),
+                        systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(AntigravityTheme.surfacePill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            } else if totalChangedFilesCount > 0 {
+                Button {
+                    store.presentedSheet = nil
+                    dismiss()
+                    store.currentRoute = .turnDiffReview
+                } label: {
+                    Label(
+                        lang.t("Review changed files", "查看变更文件"),
+                        systemImage: "rectangle.stack"
+                    )
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(AntigravityTheme.surfacePill, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
