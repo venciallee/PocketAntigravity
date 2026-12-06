@@ -761,6 +761,15 @@ public struct AgentsHomeViewController: View {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(AntigravityTheme.textPrimary)
+                    .overlay(alignment: .topTrailing) {
+                        if !store.lastFailedSendByCascadeId.isEmpty {
+                            Circle()
+                                .fill(AntigravityTheme.statusError)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 3, y: -2)
+                                .accessibilityIdentifier("sidebar-trigger-failed-dot")
+                        }
+                    }
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -889,7 +898,7 @@ public struct AgentsHomeViewController: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if isConnectingToHost || store.isRefreshingSelectedHost || store.isSwitchingHost {
+                    if isConnectingToHost || store.isDrawerSyncing {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(AntigravityTheme.accentPeriwinkle)
@@ -1518,6 +1527,8 @@ public struct AgentsSidebarDrawerPanelView: View {
         let isArchived: Bool
         let timestampLabel: String
         let isSelected: Bool
+        var hasFailedSend: Bool = false
+        var isRetryingSend: Bool = false
 
         var isActive: Bool {
             status == .inProgress || status == .pending || status == .waiting
@@ -1733,7 +1744,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 isPinned: summary.isPinned,
                 isArchived: summary.isArchived,
                 timestampLabel: AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: currentLang),
-                isSelected: isCascadeChatRoute && summary.cascadeId == activeCascadeId
+                isSelected: isCascadeChatRoute && summary.cascadeId == activeCascadeId,
+                hasFailedSend: store.hasFailedSend(for: summary.cascadeId),
+                isRetryingSend: store.isRetryingSend(for: summary.cascadeId)
             )
         }
 
@@ -1764,7 +1777,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 guard summary.status == .inProgress
                     || summary.status == .pending
                     || summary.status == .waiting
-                    || summary.status == .blocked else { continue }
+                    || summary.status == .blocked
+                    || store.hasFailedSend(for: summary.cascadeId)
+                    || store.isRetryingSend(for: summary.cascadeId) else { continue }
             }
             mainSummaries.append((summary, summaryIsCloud))
         }
@@ -2206,8 +2221,35 @@ public struct AgentsSidebarDrawerPanelView: View {
                             stickyTracker.removeSection(.recents)
                         }
                     }
+                    let hasAnyVisibleDrawerContent = !pinnedConversations.isEmpty
+                        || !pinnedProjectGroups.isEmpty
+                        || (groupBy == .none
+                            ? !sections.flat.isEmpty
+                            : (!unpinnedProjects.isEmpty || !sections.recents.isEmpty))
+
+                    if store.isDrawerSyncing && !hasAnyVisibleDrawerContent && searchQuery.isEmpty {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(AntigravityTheme.accentPeriwinkle)
+                            Text(lang.t("Loading conversations...", "正在加载对话..."))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("sidebar-loading-state")
+                    }
                 }
                 .padding(.bottom, 16)
+            }
+            .refreshable {
+                guard usesLiveData, store.hasPairedBackend else { return }
+                if store.isLiveBackendConnected || store.isCloudOnline {
+                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                } else {
+                    await store.reconnectNow(userInitiated: true)
+                }
             }
             .coordinateSpace(name: Self.drawerScrollCoordinateSpace)
             .overlay(alignment: .top) {
@@ -2382,12 +2424,19 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
         .onAppear {
             store.scheduleConversationPreload()
+            if isVisible {
+                Task {
+                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+                }
+            }
         }
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
                 store.scheduleConversationPreload()
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
                 }
             } else {
                 stickyTracker.reset()
@@ -2464,6 +2513,19 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
+
+            if store.isDrawerSyncing {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.textSecondary)
+                    Text(lang.t("Syncing", "同步中"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
+            }
 
             Spacer()
 
@@ -3017,7 +3079,29 @@ public struct AgentsSidebarDrawerPanelView: View {
 
     @ViewBuilder
     private func trailingIndicator(for row: DrawerConversationRow) -> some View {
-        if row.status == .waiting {
+        if row.hasFailedSend {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 18, height: 18)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("drawer-failed-dot-\(row.id)")
+        } else if row.isRetryingSend {
+            AntigravityThinSpinnerView(
+                isAnimated: isVisible && (!store.isVerificationMode || store.isLiveBackendConnected),
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Retrying send", "正在重试发送"))
+            .accessibilityIdentifier("drawer-retrying-\(row.id)")
+        } else if row.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)
@@ -3210,7 +3294,26 @@ private struct GlobalConversationSearchSheet: View {
 
     @ViewBuilder
     private func searchStatusIndicator(for summary: CascadeSummary) -> some View {
-        if summary.status == .waiting {
+        if store.hasFailedSend(for: summary.cascadeId) {
+            ZStack {
+                Circle()
+                    .fill(AntigravityTheme.statusError.opacity(0.22))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(AntigravityTheme.statusError)
+                    .frame(width: 8, height: 8)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lang.t("Send failed", "发送失败"))
+            .accessibilityIdentifier("search-failed-dot-\(summary.cascadeId)")
+        } else if store.isRetryingSend(for: summary.cascadeId) {
+            AntigravityThinSpinnerView(
+                isAnimated: !store.isVerificationMode || store.isLiveBackendConnected,
+                size: 14,
+                lineWidth: 2.0,
+                tint: AntigravityTheme.statusWaiting
+            )
+        } else if summary.status == .waiting {
             Circle()
                 .fill(AntigravityTheme.statusWaiting)
                 .frame(width: 8, height: 8)

@@ -335,6 +335,23 @@ fun AntigravityAppRoot(
     LaunchedEffect(isDrawerOpen) {
         if (isDrawerOpen && !coordinator.isVerificationMode) {
             coordinator.scheduleConversationPreload()
+            try {
+                coordinator.refreshAvailableRelayHostsIfStale(
+                    minIntervalMs = 5_000L,
+                    verifyEndToEnd = false,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort live host status refresh on drawer open.
+            }
+            try {
+                coordinator.refreshConversationsForDrawerIfNeeded(minIntervalMs = 8_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort conversation list refresh on drawer open.
+            }
         }
     }
 
@@ -418,16 +435,21 @@ fun AntigravityAppRoot(
         }
     }
 
-    LaunchedEffect(chatState.activeCascadeId, currentRoute) {
+    LaunchedEffect(chatState.activeCascadeId, chatState.lastMigratedCascadeIds, currentRoute) {
         val route = currentRoute
-        val activeCid = chatState.activeCascadeId
-        if (!coordinator.isVerificationMode &&
-            route is AppRoute.CascadeChat &&
-            activeCid.isNotBlank() &&
-            activeCid != route.cascadeId &&
-            !chatState.stepsByCascadeId.containsKey(route.cascadeId)
-        ) {
-            currentRoute = AppRoute.CascadeChat(activeCid)
+        if (!coordinator.isVerificationMode && route is AppRoute.CascadeChat) {
+            val migratedTarget = chatState.lastMigratedCascadeIds[route.cascadeId]
+            if (!migratedTarget.isNullOrBlank() && migratedTarget != route.cascadeId) {
+                currentRoute = AppRoute.CascadeChat(migratedTarget)
+                return@LaunchedEffect
+            }
+            val activeCid = chatState.activeCascadeId
+            if (activeCid.isNotBlank() &&
+                activeCid != route.cascadeId &&
+                !chatState.stepsByCascadeId.containsKey(route.cascadeId)
+            ) {
+                currentRoute = AppRoute.CascadeChat(activeCid)
+            }
         }
     }
 

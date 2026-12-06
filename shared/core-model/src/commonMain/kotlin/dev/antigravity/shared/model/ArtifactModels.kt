@@ -209,6 +209,34 @@ public data class ResolvedEmbedResource(
             return s
         }
 
+        /**
+         * Short path for preview headers. A local file under [workspaceUri] shows its workspace-relative
+         * path (`docs/specs/report.docx`), and any other local file shows `parent/file`, so absolute host
+         * paths never appear. Web and sidecar URLs show their last segment. `data:` URIs show nothing.
+         */
+        public fun displayPath(rawPathOrUri: String, workspaceUri: String? = null): String {
+            val trimmed = rawPathOrUri.trim()
+            if (trimmed.startsWith("data:", ignoreCase = true)) return ""
+            val path = slashPath(trimmed)
+            val segments = path.split('/').filter { it.isNotEmpty() }
+            if (segments.isEmpty()) return ""
+            if (!isLocalPathOrFileUri(trimmed)) return segments.last()
+            val root = workspaceUri?.trim()
+                ?.takeIf { it.isNotEmpty() && isLocalPathOrFileUri(it) }
+                ?.let { slashPath(it) }
+                .orEmpty()
+            if (root.isNotEmpty()) {
+                if (path == root) return segments.last()
+                if (path.startsWith("$root/")) return path.removePrefix("$root/")
+            }
+            return segments.takeLast(2).joinToString("/")
+        }
+
+        private fun isLocalPathOrFileUri(raw: String): Boolean =
+            raw.startsWith("file://", ignoreCase = true) || !raw.contains("://")
+
+        private fun slashPath(raw: String): String = normalizePath(raw).replace('\\', '/').trimEnd('/')
+
         public fun toFileUriIfLocalPath(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return trimmed

@@ -26,6 +26,7 @@ import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import dev.antigravity.shared.domain.DurableOutboxEntry
+import dev.antigravity.shared.domain.FailedSendRequest
 import dev.antigravity.shared.domain.HostProjectionShard
 import dev.antigravity.shared.domain.ProjectionStoragePort
 import dev.antigravity.shared.model.CascadeStep
@@ -607,6 +608,23 @@ class AndroidProjectionStorage(
         }
     }
 
+    override suspend fun updateOutbox(entry: DurableOutboxEntry) {
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_PENDING_OUTBOX).withLock {
+                val existing = readText(FILE_PENDING_OUTBOX)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<DurableOutboxEntry>>(raw) }.getOrNull()
+                }.orEmpty().toMutableList()
+                val idx = existing.indexOfFirst { it.id == entry.id }
+                if (idx >= 0) {
+                    existing[idx] = entry
+                } else {
+                    existing.add(entry)
+                }
+                writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
     override suspend fun removeOutbox(entryId: String) {
         withContext(Dispatchers.IO) {
             lockFor(FILE_PENDING_OUTBOX).withLock {
@@ -615,6 +633,39 @@ class AndroidProjectionStorage(
                 }.orEmpty()
                 val updated = existing.filterNot { it.id == entryId }
                 writeText(FILE_PENDING_OUTBOX, PlatformJson.encodeToString(updated))
+            }
+        }
+    }
+
+    override suspend fun loadFailedSends(): List<FailedSendRequest> = withContext(Dispatchers.IO) {
+        lockFor(FILE_FAILED_SENDS).withLock {
+            val raw = readText(FILE_FAILED_SENDS) ?: return@withLock emptyList()
+            runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }
+                .getOrDefault(emptyList())
+        }
+    }
+
+    override suspend fun saveFailedSend(request: FailedSendRequest) {
+        if (request.cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty().filterNot { it.cascadeId == request.cascadeId } + request
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(existing))
+            }
+        }
+    }
+
+    override suspend fun removeFailedSend(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        withContext(Dispatchers.IO) {
+            lockFor(FILE_FAILED_SENDS).withLock {
+                val existing = readText(FILE_FAILED_SENDS)?.let { raw ->
+                    runCatching { PlatformJson.decodeFromString<List<FailedSendRequest>>(raw) }.getOrNull()
+                }.orEmpty()
+                val updated = existing.filterNot { it.cascadeId == cascadeId }
+                writeText(FILE_FAILED_SENDS, PlatformJson.encodeToString(updated))
             }
         }
     }
@@ -656,6 +707,7 @@ class AndroidProjectionStorage(
         private const val FILE_HOST_SHARDS = "host_shards.json"
         private const val FILE_KNOWN_HOSTS = "known_hosts.json"
         private const val FILE_PENDING_OUTBOX = "pending_outbox.json"
+        private const val FILE_FAILED_SENDS = "failed_sends.json"
         private const val MAX_CACHED_CONVERSATIONS = 48
         const val DEFAULT_MAX_PERSISTED_STEP_FILES = 80
         const val DEFAULT_MAX_PERSISTED_STEPS_BYTES = 40L * 1024L * 1024L
