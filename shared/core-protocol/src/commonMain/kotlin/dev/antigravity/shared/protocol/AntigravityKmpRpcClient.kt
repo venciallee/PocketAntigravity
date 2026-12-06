@@ -214,6 +214,7 @@ public class AntigravityKmpRpcClient(
         internal val IDEMPOTENT_READ_ONLY_PROXY_METHODS: Set<String> = setOf(
             "GetWorkspaceInfos",
             "GetAllCascadeTrajectories",
+            "GetWorkingDirectories",
             "GetCascadeTrajectorySteps",
             "GetCascadeTrajectory",
             "GetUserStatus",
@@ -221,6 +222,14 @@ public class AntigravityKmpRpcClient(
             "GetCascadeModelConfigs",
             "GetAvailableModels",
             "GetAllCustomAgentConfigs",
+        )
+        // Only lightweight liveness/sync probe RPCs self-heal client-side timeouts via a 1-shot
+        // unary pool reset + retry; heavy trajectory reads short-circuit timeouts and non-critical
+        // metadata RPCs avoid double-firing.
+        internal val TIMEOUT_RETRYABLE_PROXY_METHODS: Set<String> = setOf(
+            "GetWorkspaceInfos",
+            "GetAllCascadeTrajectories",
+            "GetWorkingDirectories",
         )
         internal val NON_CRITICAL_METADATA_RPC_METHODS: Set<String> = setOf(
             "GetUserStatus",
@@ -942,11 +951,12 @@ public class AntigravityKmpRpcClient(
     private var httpClient: HttpClient = httpClientOverride ?: managedHttpClient!!.client
     @kotlin.concurrent.Volatile
     private var streamingHttpClient: HttpClient = httpClientOverride ?: managedStreamingHttpClient!!.client
-    // Reuse the handshake-warmed HTTP/2 + TLS 1.3 connection pool for foreground
-    // StreamAgentStateUpdates instead of paying a cold handshake on first tap, while permanent
-    // background JetboxSubscribeToSummaries streams stay isolated on streamingHttpClient.
+    // Route interactive chat streams (`StreamAgentStateUpdates`) onto `streamingHttpClient`
+    // (which configures long-lived streaming timeouts: 600s/3600s on Darwin, infinite read/call +
+    // 30s HTTP/2 ping on OkHttp) so active turns never self-abort at 95s/180s and are never torn
+    // down when a unary RPC timeout resets `httpClient` (`includeStreaming = false`).
     @kotlin.concurrent.Volatile
-    private var interactiveStreamHttpClient: HttpClient = httpClient
+    private var interactiveStreamHttpClient: HttpClient = streamingHttpClient
     private val retiredUnaryHttpClients = mutableListOf<HttpClient>()
     private val retiredStreamingHttpClients = mutableListOf<HttpClient>()
     private var lastTransportPoolResetAtMs: Long = 0L
@@ -1013,7 +1023,6 @@ public class AntigravityKmpRpcClient(
                 )
                 managedHttpClient = nextUnary
                 httpClient = nextUnary.client
-                interactiveStreamHttpClient = nextUnary.client
 
                 if (includeStreaming) {
                     clientsToClose.addAll(retiredStreamingHttpClients)
@@ -1030,6 +1039,7 @@ public class AntigravityKmpRpcClient(
                     )
                     managedStreamingHttpClient = nextStream
                     streamingHttpClient = nextStream.client
+                    interactiveStreamHttpClient = nextStream.client
                 }
             }
         }
@@ -3089,7 +3099,7 @@ public class AntigravityKmpRpcClient(
         suspend fun sendOnce(targetUuid: String, authUserOverride: String? = null): Pair<DecodedProxyCommandResponse, String> {
             val activeAuth = authUserOverride ?: currentAuthUser()
 
-            suspend fun postWithKey(apiKey: String?, timeoutMs: Long = effectiveTimeoutMs): Pair<HttpResponse, ByteArray> {
+            suspend fun postWithKeyRaw(apiKey: String?, timeoutMs: Long = effectiveTimeoutMs): Pair<HttpResponse, ByteArray>? {
                 val headers = SapisidHashGenerator.buildApiServiceHeaders(
                     cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = relayOrigin,
@@ -3115,15 +3125,37 @@ public class AntigravityKmpRpcClient(
                     val bytes = response.bodyAsBytes()
                     recordResponseSetCookies(relayOrigin, response)
                     response to bytes
-                } ?: throw AntigravityRpcError.HttpError(504, "ProxyCommand/$method timed out")
+                }
+            }
+
+            suspend fun postWithKey(apiKey: String?, timeoutMs: Long = effectiveTimeoutMs): Pair<HttpResponse, ByteArray> {
+                return postWithKeyRaw(apiKey, timeoutMs)
+                    ?: throw AntigravityRpcError.HttpError(504, "ProxyCommand/$method timed out")
             }
 
             var activeApiKey = ensureRelayWebApiKey()
             val triedKeys = mutableSetOf<String>()
             triedKeys.add(activeApiKey.orEmpty())
 
+            // Self-heal half-open 5G/VPN/CG-NAT HTTP/2 sockets on transport drops (any idempotent read)
+            // and client-side timeouts (lightweight core sync/liveness probes) by resetting ONLY the
+            // unary pool and retrying once on a fresh TCP/TLS connection. Server-returned HTTP responses
+            // (including server 504) are returned directly by `postWithKeyRaw` without triggering this retry.
             var (response, rawBytes) = try {
-                postWithKey(activeApiKey)
+                val firstAttempt = postWithKeyRaw(activeApiKey)
+                if (firstAttempt != null) {
+                    firstAttempt
+                } else if (method in TIMEOUT_RETRYABLE_PROXY_METHODS) {
+                    resetTransportConnectionPool(
+                        reason = "proxy_timeout_retry_$method",
+                        force = true,
+                        includeStreaming = false,
+                    )
+                    if (transportRetryDelayMs > 0L) delay(transportRetryDelayMs)
+                    postWithKey(activeApiKey, timeoutMs = minOf(effectiveTimeoutMs, 8_000L))
+                } else {
+                    throw AntigravityRpcError.HttpError(504, "ProxyCommand/$method timed out")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AntigravityRpcError) {
@@ -3693,8 +3725,11 @@ public class AntigravityKmpRpcClient(
         val boundedRelayCallTimeoutMs = minOf(perCallTimeoutMs ?: 8_000L, 8_000L)
         val secondaryPeerHandshakeBudgetMs = minOf(boundedRelayCallTimeoutMs, 2_500L)
         val boundedTrajectoriesTimeoutMs = minOf(perCallTimeoutMs ?: 14_000L, 14_000L)
+        val isMixedLocalAndCloudSync = includeLocal && includeCloud && targets.isNotEmpty()
         val cloudProjectsBudgetMs = if (isInitialHandshake) {
             minOf(boundedRelayCallTimeoutMs, 3_500L)
+        } else if (isMixedLocalAndCloudSync) {
+            minOf(perCallTimeoutMs ?: 12_000L, 12_000L)
         } else if (perCallTimeoutMs != null) {
             minOf(28_000L, maxOf(perCallTimeoutMs, 12_000L))
         } else {
@@ -3702,12 +3737,18 @@ public class AntigravityKmpRpcClient(
         }
         val cloudSummariesBudgetMs = if (isInitialHandshake) {
             minOf(boundedRelayCallTimeoutMs, 4_000L)
+        } else if (isMixedLocalAndCloudSync) {
+            minOf(perCallTimeoutMs ?: 15_000L, 15_000L)
         } else if (perCallTimeoutMs != null) {
             minOf(45_000L, maxOf(perCallTimeoutMs, 18_000L))
         } else {
             45_000L
         }
-        val cloudMaxRetries = if (isInitialHandshake) 0 else 3
+        val cloudMaxRetries = when {
+            isInitialHandshake -> 0
+            isMixedLocalAndCloudSync -> 1
+            else -> 3
+        }
         val primaryLocalUuid = preferredUuid ?: targets.firstOrNull()?.uuid
         val cachedCloudProjects = stateMutex.withLock { cachedCloudProjectsById.values.toList() }
         val canDirectCloud = !stateMutex.withLock { directOnePlatformCloudUnsupported }
@@ -14417,7 +14458,7 @@ public class AntigravityKmpRpcClient(
         if (ownsHttpClients) {
             runCatching { httpClient.close() }
             runCatching { streamingHttpClient.close() }
-            if (interactiveStreamHttpClient !== httpClient) {
+            if (interactiveStreamHttpClient !== httpClient && interactiveStreamHttpClient !== streamingHttpClient) {
                 runCatching { interactiveStreamHttpClient.close() }
             }
             for (retired in retiredUnaryHttpClients) {

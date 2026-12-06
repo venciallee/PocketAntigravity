@@ -568,6 +568,8 @@ public class ConversationSyncStore(
         }
     }
 
+    public fun hasActiveSummaryStream(): Boolean = summaryStreamJob?.isActive == true
+
     public fun stopSummarySubscriptionStream() {
         summaryStreamJob?.cancel()
         summaryStreamJob = null

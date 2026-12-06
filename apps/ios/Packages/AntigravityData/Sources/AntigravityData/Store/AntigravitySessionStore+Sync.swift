@@ -349,8 +349,10 @@ extension AntigravitySessionStore {
     /// - iPhone no network (`!isDeviceNetworkReachable`): zero requests until `NWPathMonitor` reports recovery.
     /// - Online idle: relies on push stream + lightweight single-RPC heartbeat (`30s–60s` Relay / `15s–30s` LAN).
     /// - Host offline: exponential backoff with jitter (`3s → 6s → 12s → 24s → 45s → 60s`, ×2 in Low Power Mode).
-    public func startSummarySubscriptionStream() {
-        cancelAllSummaryStreams()
+    public func startSummarySubscriptionStream(preserveKmpStream: Bool = false) {
+        if !preserveKmpStream || kmpEngine == nil {
+            cancelAllSummaryStreams()
+        }
         summaryPollingTask?.cancel()
         summaryPollingTask = nil
 
@@ -989,11 +991,14 @@ extension AntigravitySessionStore {
         let allowCrossHost = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
 
         do {
+            let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
+            let shouldDeferKmpOffline = isRelay && !wasOfflineBeforeProbe && isDeviceNetworkReachable
             let probe: HostReachabilityProbeResult
             if let kmpEngine {
                 probe = try await kmpEngine.probeHostReachability(
                     allowCrossHostFallback: allowCrossHost,
-                    verifyEndToEnd: false
+                    verifyEndToEnd: false,
+                    deferOfflineTransition: shouldDeferKmpOffline
                 )
             } else if let client = rpcClient {
                 probe = try await client.probeHostReachability(
@@ -1004,7 +1009,6 @@ extension AntigravitySessionStore {
                 return
             }
             guard self.hostSwitchGeneration == generation else { return }
-            let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
             var effectiveProbe = probe
 
             // Soft-offline protection: absorb single transient Cloud Relay DISCONNECTED blips
@@ -1027,7 +1031,8 @@ extension AntigravitySessionStore {
                 if let kmpEngine {
                     effectiveProbe = try await kmpEngine.probeHostReachability(
                         allowCrossHostFallback: allowCrossHost,
-                        verifyEndToEnd: false
+                        verifyEndToEnd: false,
+                        deferOfflineTransition: false
                     )
                 } else if let client = rpcClient {
                     effectiveProbe = try await client.probeHostReachability(
@@ -1085,11 +1090,14 @@ extension AntigravitySessionStore {
                     skipRelayMetadataProbe: true
                 )
             } else {
-                if kmpEngine != nil {
+                if let engine = kmpEngine {
                     if kmpSummaryStreamTask == nil {
                         startKmpSummarySubscriptionIfNeeded()
                     } else if kmpConnectionStateTask == nil {
                         startKmpConnectionStateSubscriptionIfNeeded()
+                    }
+                    if !engine.isSummaryStreamHealthy && !engine.isUsingShortPollingFallback {
+                        _ = await engine.ensureSummaryStreamRunning(forceRestart: false)
                     }
                 } else {
                     let missingLocalStream: Bool = {
@@ -1197,9 +1205,12 @@ extension AntigravitySessionStore {
     }
 
     internal func ensureActiveSummaryStreamRunning() {
-        if kmpEngine != nil {
+        if let engine = kmpEngine {
             if kmpSummaryStreamTask == nil {
                 startKmpSummarySubscriptionIfNeeded()
+            }
+            Task {
+                _ = await engine.ensureSummaryStreamRunning(forceRestart: false)
             }
         } else {
             ensureSummaryEnvelopeStreamRunning()

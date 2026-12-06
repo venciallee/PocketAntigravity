@@ -9539,13 +9539,49 @@ class CoreDomainStoreTest {
 
             // Confirmed second DISCONNECTED probe commits offline transition cleanly
             relayStatusCode.value = 2
-            val confirmedOffline = coordinator.probeHostReachabilityInternal(
+            val confirmedOffline = coordinator.probeHostReachability(
                 allowCrossHostFallback = false,
                 verifyEndToEnd = false,
                 deferOfflineTransition = false,
             )
             assertFalse(confirmedOffline.isSelectedHostOnline)
             assertFalse(coordinator.connectionState.value.isConnected)
+
+            // 2b. Stopping the summary stream while offline (e.g. iOS mode with enableForegroundHeartbeatLoop=false)
+            //     must automatically restart KMP's managed summary stream once the host recovers via probeHostReachability,
+            //     and passive refreshAvailableRelayHosts(verifyEndToEnd=false) must absorb a 1-shot DISCONNECTED blip.
+            coordinator.stopSummaryStream()
+            assertFalse(coordinator.hasActiveSummaryStream())
+            relayStatusCode.value = 1
+            val recoveredAfterStop = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = false,
+            )
+            assertTrue(recoveredAfterStop.isSelectedHostOnline)
+            assertTrue(
+                coordinator.hasActiveSummaryStream(),
+                "Recovering online via probeHostReachability must restart a stopped KMP summary stream even when client was retained",
+            )
+
+            // Passive refreshAvailableRelayHosts(verifyEndToEnd=false) with soft-offline deferral
+            relayStatusCode.value = 2
+            val deferredPublicProbe = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = true,
+            )
+            assertFalse(deferredPublicProbe.isSelectedHostOnline)
+            assertTrue(
+                coordinator.connectionState.value.isConnected,
+                "Public probeHostReachability(deferOfflineTransition=true) must keep ConnectionState online until confirmation",
+            )
+            relayStatusCode.value = 1
+            val passiveRefresh = coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertNotNull(passiveRefresh)
+            assertTrue(passiveRefresh.isSelectedHostOnline)
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertTrue(coordinator.hasActiveSummaryStream())
 
             // 3. Connection diagnostics report includes transport state & redacts secrets strictly
             coordinator.connectionStore.recordDiagnosticEvent(

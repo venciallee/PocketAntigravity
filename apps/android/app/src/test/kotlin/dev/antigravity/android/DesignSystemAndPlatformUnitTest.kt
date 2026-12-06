@@ -965,7 +965,7 @@ class DesignSystemAndPlatformUnitTest {
             listOf(4.0, 8.0, 16.0, 32.0, 64.0, 120.0),
             (0..5).map { policy.offlineBackoffBaseDelaySeconds(it, isLowPowerMode = true) },
         )
-        assertEquals(1_500L, policy.NETWORK_UNSATISFIED_DEBOUNCE_MS)
+        assertEquals(3_000L, policy.NETWORK_UNSATISFIED_DEBOUNCE_MS)
         assertEquals(12_000L, policy.SHORT_BACKGROUND_GRACE_MS)
         assertEquals(2_500L, policy.SOFT_OFFLINE_RECHECK_DELAY_MS)
         assertEquals(3, policy.STREAM_SHORT_POLL_DEGRADATION_THRESHOLD)

@@ -7236,6 +7236,10 @@ final class AntigravityProtocolTests: XCTestCase {
             var probeResponses: [Result<HostReachabilityProbeResult, Error>] = []
             var refreshCalls: Int = 0
             var probeCalls: Int = 0
+            var deferFlags: [Bool] = []
+            var ensureStreamCalls: Int = 0
+            var stopStreamCalls: Int = 0
+            var streamHealthyFlag: Bool = true
 
             nonisolated var engineName: String { "SoftOfflineEngineDouble" }
             nonisolated var lastHandshakeDiagnostic: String { "" }
@@ -7247,16 +7251,46 @@ final class AntigravityProtocolTests: XCTestCase {
                 self.probeResponses = responses
             }
 
-            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+            func probeHostReachability(
+                allowCrossHostFallback: Bool,
+                verifyEndToEnd: Bool,
+                deferOfflineTransition: Bool
+            ) async throws -> HostReachabilityProbeResult {
                 probeCalls += 1
+                deferFlags.append(deferOfflineTransition)
                 guard !probeResponses.isEmpty else {
                     return HostReachabilityProbeResult(latencyMs: 25, isSelectedHostOnline: true, isCloudReachable: true)
                 }
                 return try probeResponses.removeFirst().get()
             }
 
+            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+                try await probeHostReachability(
+                    allowCrossHostFallback: allowCrossHostFallback,
+                    verifyEndToEnd: verifyEndToEnd,
+                    deferOfflineTransition: false
+                )
+            }
+
             func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
-                try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+                try await probeHostReachability(
+                    allowCrossHostFallback: allowCrossHostFallback,
+                    verifyEndToEnd: false,
+                    deferOfflineTransition: false
+                )
+            }
+
+            func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool {
+                ensureStreamCalls += 1
+                return true
+            }
+
+            nonisolated func stopSummaryStream() {
+                Task { await self.recordStopStream() }
+            }
+
+            private func recordStopStream() {
+                stopStreamCalls += 1
             }
 
             func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult {
@@ -7316,13 +7350,29 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertTrue(store.activeHost.isOnline)
         let probeCallsAfterAbsorb = await engine.probeCalls
         XCTAssertEqual(probeCallsAfterAbsorb, 2)
+        let deferFlagsAfterAbsorb = await engine.deferFlags
+        XCTAssertEqual(
+            deferFlagsAfterAbsorb,
+            [true, false],
+            "First heartbeat probe on an online Relay host must pass deferOfflineTransition=true so KMP does not flash UI offline before confirmation"
+        )
 
         // 2. Transient probe timeout in refreshWorkspacesAndSummaries counts ONCE (does NOT call refreshWorkspacesAndSummaries)
+        //    and does not leave connectionLifecyclePhase stranded in .connecting.
+        store.connectionLifecyclePhase = .connecting
         await engine.setProbeResponses([.failure(URLError(.timedOut))])
         await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
         let refreshCallsAfterProbeErr = await engine.refreshCalls
         XCTAssertEqual(refreshCallsAfterProbeErr, 0, "Transient probe error must return early instead of double-counting via sync")
         XCTAssertTrue(store.isLiveBackendConnected, "Single transient timeout must stay below Cloud Relay 2-strike threshold")
+        XCTAssertEqual(store.connectionLifecyclePhase, .onlineIdle, "Transient 1st-strike probe error must restore onlineIdle instead of sticking in .connecting")
+
+        // 2b. Cloud Relay URLError failure threshold: transient DNS/host errors require 2 strikes (only notConnectedToInternet is 1)
+        XCTAssertEqual(ConnectionPowerPolicy.networkUnsatisfiedDebounceSeconds, 3.0)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.cannotConnectToHost)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.dnsLookupFailed)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.cannotFindHost)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.notConnectedToInternet)), 1)
 
         // 3. Confirmed two consecutive DISCONNECTED probes mark host offline cleanly
         await engine.setProbeResponses([

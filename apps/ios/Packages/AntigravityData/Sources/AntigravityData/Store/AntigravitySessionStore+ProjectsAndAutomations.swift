@@ -625,11 +625,14 @@ extension AntigravitySessionStore {
         var didRefreshRelayList = skipRelayMetadataProbe
         if isRelay && !skipRelayMetadataProbe {
             do {
-                let probe: HostReachabilityProbeResult
+                let wasOnlineBeforeProbe = isLiveBackendConnected && activeHost.isOnline
+                let shouldDeferSoftOffline = !verifyRelayEndToEnd && wasOnlineBeforeProbe && isDeviceNetworkReachable
+                var probe: HostReachabilityProbeResult
                 if let kmpEngine {
                     probe = try await kmpEngine.probeHostReachability(
                         allowCrossHostFallback: allowCrossHostFallback,
-                        verifyEndToEnd: verifyRelayEndToEnd
+                        verifyEndToEnd: verifyRelayEndToEnd,
+                        deferOfflineTransition: shouldDeferSoftOffline
                     )
                 } else {
                     probe = try await client.probeHostReachability(
@@ -639,6 +642,42 @@ extension AntigravitySessionStore {
                     )
                 }
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+                if !probe.isSelectedHostOnline && shouldDeferSoftOffline {
+                    recordConnectionDiagnostic(
+                        code: "soft-offline-pending",
+                        detail: "Sync probe reported offline; rechecking before UI flip"
+                    )
+                    let confirmDelay = softOfflineConfirmDelaySeconds
+                    if confirmDelay > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(confirmDelay * 1_000_000_000))
+                    }
+                    guard !Task.isCancelled,
+                          self.hostSwitchGeneration == generation,
+                          !self.isNetworkingSuspended,
+                          self.isDeviceNetworkReachable else {
+                        return
+                    }
+                    if let kmpEngine {
+                        probe = try await kmpEngine.probeHostReachability(
+                            allowCrossHostFallback: allowCrossHostFallback,
+                            verifyEndToEnd: false,
+                            deferOfflineTransition: false
+                        )
+                    } else {
+                        probe = try await client.probeHostReachability(
+                            timeoutInterval: min(syncTimeout, 10.0),
+                            allowCrossHostFallback: allowCrossHostFallback,
+                            verifyEndToEnd: false
+                        )
+                    }
+                    guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+                    if probe.isSelectedHostOnline {
+                        recordConnectionDiagnostic(
+                            code: "soft-offline-absorbed",
+                            detail: "Transient sync probe DISCONNECTED blip absorbed on recheck"
+                        )
+                    }
+                }
                 applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHostFallback)
                 didRefreshRelayList = true
             } catch is CancellationError {
@@ -670,6 +709,8 @@ extension AntigravitySessionStore {
                     )
                     if consecutiveSyncFailures >= threshold {
                         markBackendOffline(error: authErr)
+                    } else if connectionLifecyclePhase == .connecting && isLiveBackendConnected && activeHost.isOnline {
+                        connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
                     }
                     return
                 }
@@ -693,6 +734,8 @@ extension AntigravitySessionStore {
                     )
                     if consecutiveSyncFailures >= threshold {
                         markBackendOffline(error: error)
+                    } else if connectionLifecyclePhase == .connecting && isLiveBackendConnected && activeHost.isOnline {
+                        connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
                     }
                     return
                 }
