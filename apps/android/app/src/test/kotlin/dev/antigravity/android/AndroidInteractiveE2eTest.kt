@@ -6015,13 +6015,17 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn-home-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
+            }
             val firstPayload = sentPayloads.first()
             assertTrue("/plan audit auth" in firstPayload)
             assertTrue("ratelimit.go" in firstPayload)
             assertTrue("rule_mention" in firstPayload)
             assertTrue("conversation_mention" in firstPayload)
 
-            // 5. In active Chat, send attachment-only message (empty text + `@README.md` chip)
+            // 5. In an idle active Chat, send attachment-only message (empty text + `@README.md` chip)
+            coordinator.chatStore.setActiveCascade("cas-prev-local")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
             coordinator.chatStore.setDraftInputText("@README")

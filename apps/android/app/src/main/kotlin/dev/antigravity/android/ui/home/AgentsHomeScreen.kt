@@ -153,6 +153,8 @@ import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -181,6 +183,7 @@ fun AgentsHomeScreen(
     showSearchAction: Boolean = true,
     showHostChevron: Boolean = true,
     initialSearchOpen: Boolean = false,
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
@@ -190,6 +193,7 @@ fun AgentsHomeScreen(
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     var hostMenuExpanded by remember { mutableStateOf(false) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
@@ -414,19 +418,25 @@ fun AgentsHomeScreen(
         }
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
-            scope.launch {
-                coordinator.sendMessage(
-                    cascadeId = "cas-rate-limiter",
-                    message = text,
-                    attachments = attachments,
-                    modelId = settingsState.selectedModelId,
-                    effort = settingsState.selectedEffort,
-                    mode = settingsState.selectedMode,
-                    agentPersona = settingsState.selectedAgentPersona,
-                    isCloud = isSelectedProjectCloud,
-                    permissionPreset = activePermissionPreset,
-                    isOptimisticDraft = false,
-                )
+            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    coordinator.sendMessage(
+                        cascadeId = "cas-rate-limiter",
+                        message = text,
+                        attachments = attachments,
+                        modelId = settingsState.selectedModelId,
+                        effort = settingsState.selectedEffort,
+                        mode = settingsState.selectedMode,
+                        agentPersona = settingsState.selectedAgentPersona,
+                        isCloud = isSelectedProjectCloud,
+                        permissionPreset = activePermissionPreset,
+                        isOptimisticDraft = false,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Surfaced via chatStore.stepLoadErrorText
+                }
             }
             draftText = ""
             coordinator.workspaceStore.clearComposerChips()
@@ -464,8 +474,8 @@ fun AgentsHomeScreen(
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
-        scope.launch {
-            runCatching {
+        effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
                 coordinator.sendMessage(
                     cascadeId = draftId,
                     message = text,
@@ -482,6 +492,10 @@ fun AgentsHomeScreen(
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Surfaced via chatStore.stepLoadErrorText / Durable Outbox
             }
         }
         draftText = ""
@@ -1624,9 +1638,9 @@ fun AgentsHomeScreen(
                         val ctx = homeMentionContext
                         if (ctx == null || isSelectedProjectCloud) {
                             isSearchingMentionHostFiles = false
-                            if (ctx == null) {
+                            mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                            if (ctx == null || mentionBrowseFilter == dev.antigravity.shared.model.MentionBrowseCategory.PLUGINS) {
                                 mentionBrowseFilter = null
-                                mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
                             }
                             return@LaunchedEffect
                         }

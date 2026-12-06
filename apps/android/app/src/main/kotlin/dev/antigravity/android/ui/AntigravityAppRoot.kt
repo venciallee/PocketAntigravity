@@ -632,6 +632,10 @@ fun AntigravityAppRoot(
         val didChangeCascade = cascadeId != chatState.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
+            if (!cascadeId.startsWith("cascade-new-")) {
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
+            }
         }
         previewFileDiffTarget = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
@@ -866,6 +870,7 @@ fun AntigravityAppRoot(
                             },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
                             initialSearchOpen = initialShowcaseScene == AndroidShowcaseScene.GLOBAL_SEARCH,
+                            sendScope = scope,
                         )
                     }
 
@@ -993,6 +998,7 @@ fun AntigravityAppRoot(
                                         stepSyncRetryNonce += 1
                                     }
                                 },
+                                sendScope = scope,
                             )
 
                             when (activeChatOverlay) {
@@ -1151,6 +1157,7 @@ fun AntigravityAppRoot(
                         TurnDiffReviewScreen(
                             coordinator = coordinator,
                             onBack = { navigateBack() },
+                            sendScope = scope,
                         )
                     }
 

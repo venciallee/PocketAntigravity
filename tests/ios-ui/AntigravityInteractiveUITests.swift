@@ -2325,7 +2325,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
 
         func clearComposerText(_ input: XCUIElement) {
-            input.tap()
+            input.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
             let current = (input.value as? String) ?? ""
             let deleteCount = min(max(current.count + 4, 24), 96)
             let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
@@ -2621,6 +2621,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
+        clearComposerText(chatInput)
 
         // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
         server.setSearchWorkspaceFilesUnsupported(true)
@@ -2634,7 +2635,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         localConvRow.tap()
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
-        clearComposerText(chatInput)
+        chatInput.tap()
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
@@ -2642,8 +2643,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Unsupported Desktop SearchWorkspaceFiles must display explicit mention-host-unsupported-banner"
         )
         XCTAssertTrue(
+            app.buttons["mention-filter-rules"].waitForExistence(timeout: 4),
+            "Bare '@' on unsupported host must preserve Rules browse filter pill (input=\(String(describing: chatInput.value)))"
+        )
+        XCTAssertTrue(
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
-            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported"
+            "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
         attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
     }

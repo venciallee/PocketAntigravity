@@ -1797,6 +1797,11 @@ extension AntigravitySessionStore {
             selectedDiffFileIndex = 0
             selectedDiffTurn = 0
             pendingSelectedDiffFilePath = nil
+            if !isUnsentLocalNewConversation(cascadeId) {
+                composerDraftText = ""
+                composerAttachments = []
+                isSlashPopupDismissedManually = false
+            }
         }
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
