@@ -237,6 +237,9 @@ fun AntigravityAppRoot(
             },
         )
     }
+    var chatMentionTriggerNonce by remember { mutableStateOf(0) }
+    var chatSlashTriggerNonce by remember { mutableStateOf(0) }
+    var chatForceSlashPopupNonce by remember { mutableStateOf(0) }
     var previewFileDiffTarget by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Pair<String, Int?>?>(null) }
     var isDrawerOpen by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(startsWithSidebarOpen) }
     val drawerProgress = remember(initialVerifyScene, initialShowcaseScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
@@ -942,6 +945,14 @@ fun AntigravityAppRoot(
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
                             onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
+                            onOpenCustomizations = {
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = "",
+                                        isGlobalCustomizations = true,
+                                    ),
+                                )
+                            },
                             onOpenReSignIn = {
                                 val relayUrl = connectionState.activeHost?.endpointUrl
                                     ?.takeIf { it.startsWith("https://") }
@@ -1063,6 +1074,19 @@ fun AntigravityAppRoot(
                                     dismissKeyboard()
                                     activeChatOverlay = ChatOverlaySheet.VOICE_MODE
                                 },
+                                onOpenCustomizations = {
+                                    dismissKeyboard()
+                                    activeChatOverlay = ChatOverlaySheet.NONE
+                                    navigateTo(
+                                        AppRoute.RulesAndSkills(
+                                            projectName = "",
+                                            isGlobalCustomizations = true,
+                                        ),
+                                    )
+                                },
+                                mentionTriggerNonce = chatMentionTriggerNonce,
+                                slashTriggerNonce = chatSlashTriggerNonce,
+                                forceSlashPopupNonce = chatForceSlashPopupNonce,
                                 onBiometricPrompt = onBiometricPrompt,
                                 onRetryLoadSteps = {
                                     if (coordinator.chatState.value.pendingDraftConversation != null &&
@@ -1091,10 +1115,45 @@ fun AntigravityAppRoot(
                             when (activeChatOverlay) {
                                 ChatOverlaySheet.NONE -> Unit
                                 ChatOverlaySheet.ADD_CONTEXT -> {
+                                    val chatIsCloud = isCloudConversation(route.cascadeId, activeChatSummary)
                                     AddContextSheetScreen(
                                         coordinator = coordinator,
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         showHomeBackdrop = false,
+                                        isCloudSessionOverride = chatIsCloud,
+                                        workspaceUriOverride = activeChatSummary?.workspaceUri,
+                                        instanceUuidOverride = activeChatSummary?.originInstanceUuid,
+                                        onTriggerMentions = { token ->
+                                            val updated = dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                                coordinator.chatState.value.draftInputText,
+                                                token = token,
+                                            )
+                                            coordinator.chatStore.setDraftInputText(updated)
+                                            chatMentionTriggerNonce += 1
+                                        },
+                                        onTriggerActions = {
+                                            val prepared = dev.antigravity.shared.model.MentionContextEngine.prepareSlashTriggerDraft(
+                                                coordinator.chatState.value.draftInputText,
+                                            )
+                                            if (prepared != null) {
+                                                coordinator.chatStore.setDraftInputText(prepared)
+                                                chatSlashTriggerNonce += 1
+                                            } else {
+                                                chatForceSlashPopupNonce += 1
+                                            }
+                                        },
+                                        onActivateBrowserWorkflow = {
+                                            coordinator.chatStore.setComposerWorkflowCommand("/browser")
+                                        },
+                                        onOpenDriveSetup = {
+                                            dismissKeyboard()
+                                            navigateTo(
+                                                AppRoute.RulesAndSkills(
+                                                    projectName = "",
+                                                    isGlobalCustomizations = true,
+                                                ),
+                                            )
+                                        },
                                     )
                                 }
 
@@ -1193,6 +1252,14 @@ fun AntigravityAppRoot(
                             coordinator = coordinator,
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                             showHomeBackdrop = true,
+                            onOpenDriveSetup = {
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = "",
+                                        isGlobalCustomizations = true,
+                                    ),
+                                )
+                            },
                         )
                     }
 

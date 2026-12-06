@@ -30,11 +30,13 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +45,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,21 +74,41 @@ import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ContextCandidateCategory
+import dev.antigravity.shared.model.ContextCandidateItem
+import dev.antigravity.shared.model.MentionContextEngine
+import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.WorkspaceFileSearchResult
 import dev.antigravity.shared.model.localizedTitle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * UE08_ADD_CONTEXT (`and-add-context.png`): Anchored Material 3 Add Context menu above the `+` button
- * (`Photos`, `Device Files`, `Files >`, `Folder >`, `Mentions >`, `Actions >`, `Drive [Set up]`),
- * with permissionless Android Photo Picker (`PickMultipleVisualMedia`) and interactive drill-down
- * into the multi-select file/folder/mention/skill picker.
+ * UE08_ADD_CONTEXT (`and-add-context.png`): Anchored Material 3 Add Context menu above the `+` button,
+ * aligned with Antigravity Web across both Cloud (`Remote Conversations`) and Remote Control (`Desktop`):
+ *
+ * - **ESDD Verification mode** (`coordinator.isVerificationMode == true`): preserves canonical screenshot
+ *   parity (`Files`, `Folder`, `Mentions`, `Actions`, `Drive [Set up]`) and verification drill-down picker.
+ * - **Live mode** (`!coordinator.isVerificationMode`):
+ *   - `Photos` (`PickMultipleVisualMedia`) + `Device Files` (`OpenMultipleDocuments`) on both Cloud & Desktop
+ *   - `Files` & `Folder` (Desktop/Remote Control only) drill into live `SearchWorkspaceFiles` + `indexedFiles`
+ *   - `Mentions` (`@`) & `Actions` (`/`) directly trigger the composer's live floating autocomplete popups
+ *   - `Browser` activates the `/browser` workflow pill
+ *   - `Drive` (Desktop/Remote Control only): shows `Set up` -> Global Customizations when the Google Drive
+ *     plugin is not enabled, or triggers `@drive:` directly once enabled. Hidden on Cloud sessions.
  */
 @Composable
 fun AddContextSheetScreen(
     coordinator: AntigravityCoreCoordinator,
     onDismiss: () -> Unit,
     showHomeBackdrop: Boolean = true,
+    isCloudSessionOverride: Boolean? = null,
+    workspaceUriOverride: String? = null,
+    instanceUuidOverride: String? = null,
+    onTriggerMentions: ((String) -> Unit)? = null,
+    onTriggerActions: (() -> Unit)? = null,
+    onActivateBrowserWorkflow: (() -> Unit)? = null,
+    onOpenDriveSetup: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -95,7 +118,32 @@ fun AddContextSheetScreen(
     val scope = rememberCoroutineScope()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
+    val syncState by coordinator.syncState.collectAsState()
+    val settingsState by coordinator.settingsStore.state.collectAsState()
+    val chatState by coordinator.chatState.collectAsState()
+
+    val activeCascadeId = chatState.activeCascadeId
+    val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
+    val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
+        null
+    } else {
+        workspaceState.projects.firstOrNull { !it.isNoProject && it.id == workspaceState.selectedProjectId }
+    }
+    val activeWorkspaceUri = workspaceUriOverride?.takeIf { it.isNotBlank() }
+        ?: activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
+        ?: selectedNamedProject?.workspaceUri
+        ?: ""
+    val isCloudSession = isCloudSessionOverride
+        ?: activeSummary?.isCloud
+        ?: selectedNamedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
+        ?: (connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+    val resolvedInstanceUuid = instanceUuidOverride
+        ?: activeSummary?.originInstanceUuid
+        ?: selectedNamedProject?.originInstanceUuid
     val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
+    val isGoogleDriveEnabled = remember(settingsState.customizations.plugins) {
+        MentionContextEngine.hasGoogleDrivePluginEnabled(settingsState.customizations.plugins)
+    }
 
     var drilldownCategory by remember { mutableStateOf<ContextCandidateCategory?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -128,7 +176,7 @@ fun AddContextSheetScreen(
                     }
                 }
                 val rebalanced = rebalanceInlineImageChipsIfNeeded(
-                    coordinator.workspaceStore.state.value.attachedComposerChips
+                    coordinator.workspaceStore.state.value.attachedComposerChips,
                 )
                 coordinator.workspaceStore.setComposerChips(rebalanced)
             } catch (e: CancellationException) {
@@ -167,7 +215,7 @@ fun AddContextSheetScreen(
                     }
                 }
                 val rebalanced = rebalanceInlineImageChipsIfNeeded(
-                    coordinator.workspaceStore.state.value.attachedComposerChips
+                    coordinator.workspaceStore.state.value.attachedComposerChips,
                 )
                 coordinator.workspaceStore.setComposerChips(rebalanced)
             } catch (e: CancellationException) {
@@ -213,7 +261,7 @@ fun AddContextSheetScreen(
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
                     .padding(start = 16.dp, bottom = 140.dp)
-                    .width(264.dp)
+                    .width(268.dp)
                     .testTag("add-context-popover"),
                 cornerRadius = 24.dp,
             ) {
@@ -254,119 +302,209 @@ fun AddContextSheetScreen(
                         )
                     }
 
-                    AddContextMenuRow(
-                        icon = Icons.Rounded.Description,
-                        label = tr("Files", "文件"),
-                        onClick = { drilldownCategory = ContextCandidateCategory.FILES },
-                        modifier = Modifier.testTag("ctx-menu-files"),
-                    )
-                    AddContextMenuRow(
-                        icon = Icons.Rounded.Folder,
-                        label = tr("Folder", "文件夹"),
-                        onClick = { drilldownCategory = ContextCandidateCategory.FOLDER },
-                        modifier = Modifier.testTag("ctx-menu-folder"),
-                    )
+                    if (coordinator.isVerificationMode || !isCloudSession) {
+                        AddContextMenuRow(
+                            icon = Icons.Rounded.Description,
+                            label = tr("Files", "文件"),
+                            onClick = {
+                                searchQuery = ""
+                                drilldownCategory = ContextCandidateCategory.FILES
+                            },
+                            modifier = Modifier.testTag("ctx-menu-files"),
+                        )
+                        AddContextMenuRow(
+                            icon = Icons.Rounded.Folder,
+                            label = tr("Folder", "文件夹"),
+                            onClick = {
+                                searchQuery = ""
+                                drilldownCategory = ContextCandidateCategory.FOLDER
+                            },
+                            modifier = Modifier.testTag("ctx-menu-folder"),
+                        )
+                    }
+
                     AddContextMenuRow(
                         icon = Icons.Rounded.AlternateEmail,
                         label = tr("Mentions", "引用"),
-                        onClick = { drilldownCategory = ContextCandidateCategory.MENTIONS },
+                        onClick = {
+                            if (coordinator.isVerificationMode) {
+                                drilldownCategory = ContextCandidateCategory.MENTIONS
+                            } else {
+                                if (onTriggerMentions != null) {
+                                    onTriggerMentions("@")
+                                } else {
+                                    coordinator.chatStore.setDraftInputText(
+                                        MentionContextEngine.appendMentionTrigger(
+                                            coordinator.chatState.value.draftInputText,
+                                            token = "@",
+                                        ),
+                                    )
+                                }
+                                onDismiss()
+                            }
+                        },
                         modifier = Modifier.testTag("ctx-menu-mentions"),
                     )
                     AddContextMenuRow(
                         icon = Icons.Rounded.Terminal,
                         label = tr("Actions", "操作"),
-                        onClick = { drilldownCategory = ContextCandidateCategory.ACTIONS },
+                        onClick = {
+                            if (coordinator.isVerificationMode) {
+                                drilldownCategory = ContextCandidateCategory.ACTIONS
+                            } else {
+                                if (onTriggerActions != null) {
+                                    onTriggerActions()
+                                } else {
+                                    val prepared = MentionContextEngine.prepareSlashTriggerDraft(
+                                        coordinator.chatState.value.draftInputText,
+                                    )
+                                    if (prepared != null) {
+                                        coordinator.chatStore.setDraftInputText(prepared)
+                                    }
+                                }
+                                onDismiss()
+                            }
+                        },
                         modifier = Modifier.testTag("ctx-menu-actions"),
                     )
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        color = colors.subtleDivider,
-                    )
-
-                    // Drive row with `Set up` trailing CTA
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { drilldownCategory = ContextCandidateCategory.DRIVE }
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
-                            .testTag("ctx-menu-drive"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudQueue,
-                            contentDescription = null,
-                            tint = colors.inkLabel,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = tr("Drive", "云端硬盘"),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                            color = colors.inkReading,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = tr("Set up", "去配置"),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.accentPeriwinkle,
+                    if (!coordinator.isVerificationMode) {
+                        AddContextMenuRow(
+                            icon = Icons.Rounded.Public,
+                            label = tr("Browser", "浏览器"),
+                            showsChevron = false,
+                            onClick = {
+                                if (onActivateBrowserWorkflow != null) {
+                                    onActivateBrowserWorkflow()
+                                } else {
+                                    coordinator.chatStore.setComposerWorkflowCommand("/browser")
+                                }
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("ctx-menu-browser"),
                         )
                     }
 
-                    Text(
-                        text = tr(
-                            "Files and folders come from $hostName",
-                            "文件和文件夹来自 $hostName",
-                        ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                        color = colors.inkMuted,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    )
+                    if (coordinator.isVerificationMode || !isCloudSession) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 6.dp),
+                            color = colors.subtleDivider,
+                        )
+
+                        // Drive row: shows `Set up` -> Global Customizations until the Google Drive plugin is enabled
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (coordinator.isVerificationMode) {
+                                        if (onOpenDriveSetup != null) {
+                                            onOpenDriveSetup()
+                                            onDismiss()
+                                        } else {
+                                            drilldownCategory = ContextCandidateCategory.DRIVE
+                                        }
+                                    } else if (isGoogleDriveEnabled) {
+                                        if (onTriggerMentions != null) {
+                                            onTriggerMentions("@drive:")
+                                        } else {
+                                            coordinator.chatStore.setDraftInputText(
+                                                MentionContextEngine.appendMentionTrigger(
+                                                    coordinator.chatState.value.draftInputText,
+                                                    token = "@drive:",
+                                                ),
+                                            )
+                                        }
+                                        onDismiss()
+                                    } else {
+                                        onOpenDriveSetup?.invoke()
+                                        onDismiss()
+                                    }
+                                }
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                                .testTag("ctx-menu-drive"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudQueue,
+                                contentDescription = null,
+                                tint = colors.inkLabel,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = tr("Drive", "云端硬盘"),
+                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                                color = colors.inkReading,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (coordinator.isVerificationMode || !isGoogleDriveEnabled) {
+                                Text(
+                                    text = tr("Set up", "去配置"),
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.accentPeriwinkle,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = tr(
+                                "Files and folders come from $hostName",
+                                "文件和文件夹来自 $hostName",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             }
         } else {
-            // Material 3 Modal Bottom Sheet multi-select drilldown picker
-            val syncState by coordinator.syncState.collectAsState()
-            val settingsState by coordinator.settingsStore.state.collectAsState()
-            val chatState by coordinator.chatState.collectAsState()
-            val activeCascadeId = chatState.activeCascadeId
-            val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
-            val connectionState by coordinator.connectionState.collectAsState()
-            val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
-                null
-            } else {
-                workspaceState.projects.firstOrNull { !it.isNoProject && it.id == workspaceState.selectedProjectId }
-            }
-            val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
-                ?: selectedNamedProject?.workspaceUri
-                ?: ""
-            val isCloudSession = activeSummary?.isCloud
-                ?: selectedNamedProject?.let { it.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD }
-                ?: (connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+            // Material 3 Modal Bottom Sheet multi-select drilldown picker (Live Files/Folder or ESDD Verification)
             var liveSearchResult by remember(drilldownCategory, activeWorkspaceUri) {
-                mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty)
+                mutableStateOf(WorkspaceFileSearchResult.empty)
+            }
+            var isSearchingLiveFiles by remember(drilldownCategory, activeWorkspaceUri) {
+                mutableStateOf(false)
             }
             var liveSelectedIds by remember(drilldownCategory) { mutableStateOf(emptySet<String>()) }
+            var liveSelectedCandidatesById by remember(drilldownCategory) {
+                mutableStateOf<Map<String, ContextCandidateItem>>(emptyMap())
+            }
 
-            androidx.compose.runtime.LaunchedEffect(drilldownCategory, searchQuery, activeWorkspaceUri, isCloudSession) {
-                if (coordinator.isVerificationMode || isCloudSession) return@LaunchedEffect
-                if (drilldownCategory != ContextCandidateCategory.FILES && drilldownCategory != ContextCandidateCategory.FOLDER) return@LaunchedEffect
-                if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180L)
+            LaunchedEffect(drilldownCategory, searchQuery, activeWorkspaceUri, isCloudSession, resolvedInstanceUuid) {
+                if (coordinator.isVerificationMode || isCloudSession) {
+                    isSearchingLiveFiles = false
+                    return@LaunchedEffect
+                }
+                if (drilldownCategory != ContextCandidateCategory.FILES && drilldownCategory != ContextCandidateCategory.FOLDER) {
+                    isSearchingLiveFiles = false
+                    return@LaunchedEffect
+                }
+                isSearchingLiveFiles = true
+                if (searchQuery.isNotBlank()) delay(180L)
                 liveSearchResult = try {
                     coordinator.searchWorkspaceFilesForMention(
                         query = searchQuery,
                         workspaceUri = activeWorkspaceUri,
                         isCloudSession = false,
-                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        instanceUuidOverride = resolvedInstanceUuid,
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                    WorkspaceFileSearchResult.empty
                 }
+                isSearchingLiveFiles = false
             }
 
             val effectiveCandidates = remember(
@@ -438,7 +576,10 @@ fun AddContextSheetScreen(
                             color = colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { drilldownCategory = null }) {
+                        IconButton(
+                            onClick = { drilldownCategory = null },
+                            modifier = Modifier.testTag("btn-add-context-back"),
+                        ) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = tr("Back to categories", "返回分类"),
@@ -459,83 +600,140 @@ fun AddContextSheetScreen(
                             text = liveSearchResult.unsupportedMessage!!,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.statusWaiting,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .testTag("ctx-workspace-unsupported-banner"),
                         )
                     }
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .height(260.dp),
                     ) {
-                        effectiveCandidates.forEach { item ->
-                            val isChecked = if (coordinator.isVerificationMode) {
-                                item.isSelected
-                            } else {
-                                item.id in liveSelectedIds
-                            }
-                            val onToggle = {
-                                if (coordinator.isVerificationMode) {
-                                    coordinator.workspaceStore.toggleContextCandidate(item.id)
-                                } else {
-                                    liveSelectedIds = if (item.id in liveSelectedIds) {
-                                        liveSelectedIds - item.id
+                        if (!coordinator.isVerificationMode && isSearchingLiveFiles && effectiveCandidates.isEmpty()) {
+                            Row(
+                                modifier = Modifier.align(Alignment.Center),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accentPeriwinkle,
+                                )
+                                Text(
+                                    text = if (drilldownCategory == ContextCandidateCategory.FOLDER) {
+                                        tr("Searching workspace folders…", "正在搜索主机文件夹…")
                                     } else {
-                                        liveSelectedIds + item.id
+                                        tr("Searching workspace files…", "正在搜索主机文件…")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else if (effectiveCandidates.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 20.dp)
+                                    .testTag("ctx-workspace-empty-state"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (drilldownCategory == ContextCandidateCategory.FOLDER) {
+                                        tr("No matching folders found", "未找到匹配的文件夹")
+                                    } else {
+                                        tr("No matching files found", "未找到匹配的文件")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = tr(
+                                        "Try another keyword or make sure $hostName is online.",
+                                        "请更换搜索关键词，或确认 $hostName 已在线连接。",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                effectiveCandidates.forEach { item ->
+                                    val isChecked = if (coordinator.isVerificationMode) {
+                                        item.isSelected
+                                    } else {
+                                        item.id in liveSelectedIds
                                     }
+                                    val onToggle = {
+                                        if (coordinator.isVerificationMode) {
+                                            coordinator.workspaceStore.toggleContextCandidate(item.id)
+                                        } else if (item.id in liveSelectedIds) {
+                                            liveSelectedIds = liveSelectedIds - item.id
+                                            liveSelectedCandidatesById = liveSelectedCandidatesById - item.id
+                                        } else {
+                                            liveSelectedIds = liveSelectedIds + item.id
+                                            liveSelectedCandidatesById = liveSelectedCandidatesById + (item.id to item)
+                                        }
+                                    }
+                                    ListItem(
+                                        headlineContent = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                if (item.category == ContextCandidateCategory.FILES || item.category == ContextCandidateCategory.FOLDER) {
+                                                    AntigravityFileIcon(
+                                                        path = item.subtitle.ifBlank { item.title },
+                                                        isDirectory = item.category == ContextCandidateCategory.FOLDER,
+                                                        size = 18.dp,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = item.title,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 14.sp,
+                                                    ),
+                                                    color = colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        },
+                                        supportingContent = {
+                                            Text(
+                                                text = item.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        leadingContent = {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = { onToggle() },
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = colorScheme.primary,
+                                                    checkmarkColor = colorScheme.onPrimary,
+                                                ),
+                                            )
+                                        },
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(onClick = onToggle)
+                                            .testTag("context-candidate-${item.id}"),
+                                    )
                                 }
                             }
-                            ListItem(
-                                headlineContent = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        if (item.category == ContextCandidateCategory.FILES || item.category == ContextCandidateCategory.FOLDER) {
-                                            AntigravityFileIcon(
-                                                path = item.subtitle.ifBlank { item.title },
-                                                isDirectory = item.category == ContextCandidateCategory.FOLDER,
-                                                size = 18.dp,
-                                            )
-                                        }
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 14.sp,
-                                            ),
-                                            color = colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                },
-                                supportingContent = {
-                                    Text(
-                                        text = item.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                leadingContent = {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { onToggle() },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = colorScheme.primary,
-                                            checkmarkColor = colorScheme.onPrimary,
-                                        ),
-                                    )
-                                },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = onToggle)
-                                    .testTag("context-candidate-${item.id}"),
-                            )
                         }
                     }
 
@@ -544,11 +742,11 @@ fun AddContextSheetScreen(
                             if (coordinator.isVerificationMode) {
                                 coordinator.workspaceStore.applySelectedContextToComposer()
                             } else {
-                                effectiveCandidates
-                                    .filter { it.id in liveSelectedIds }
+                                liveSelectedIds
+                                    .mapNotNull { liveSelectedCandidatesById[it] }
                                     .forEach { item ->
                                         coordinator.workspaceStore.addComposerChip(
-                                            dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
+                                            MentionContextEngine.toAttachmentChip(
                                                 candidate = item,
                                                 workspaceUri = activeWorkspaceUri,
                                             ),
@@ -587,6 +785,7 @@ private fun AddContextMenuRow(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    showsChevron: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -610,11 +809,13 @@ private fun AddContextMenuRow(
             color = colors.inkReading,
             modifier = Modifier.weight(1f),
         )
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = colors.inkMuted,
-            modifier = Modifier.size(18.dp),
-        )
+        if (showsChevron) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = colors.inkMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
