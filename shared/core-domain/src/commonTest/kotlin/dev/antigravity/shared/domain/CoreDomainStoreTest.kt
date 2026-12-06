@@ -5806,6 +5806,188 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testAutomationPromptDraftInstantMultiHostSwitchAndOfflineSendBlock() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineHostId = "host-mini-offline-01"
+            val onlineHostId = "host-mbp-online-02"
+            val validKey = "AI" + "zaSyAUTOMATIONDRAFT0000000000000000000"
+            var listAutomationsLocalRpcCount = 0
+
+            val mockEngine = MockEngine { request ->
+                val url = request.url.toString()
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$offlineHostId",["Mac mini","2.36.0",true],2,[1740000000,0]],["$onlineHostId",["MacBook Pro","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                        if (bodyText.contains("GetSidecars") || bodyText.contains("ListProjects")) {
+                            listAutomationsLocalRpcCount += 1
+                        }
+                        val b64 = ByteString.of(*"{}".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            val offlineHost = RemoteHostInstance(
+                instanceId = offlineHostId,
+                hostname = "Mac mini",
+                version = "2.36.0",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$offlineHostId",
+                isOnline = false,
+            )
+            val onlineHost = RemoteHostInstance(
+                instanceId = onlineHostId,
+                hostname = "MacBook Pro",
+                version = "2.36.0",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$onlineHostId",
+                isOnline = true,
+            )
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = offlineHost,
+                knownHosts = listOf(offlineHost, onlineHost),
+                statusText = "Connected · MacBook Pro",
+                isCloudOnline = true,
+            )
+            coordinator.isVerificationMode = false
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = offlineHostId,
+                        name = "Mac mini",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = onlineHostId,
+                        name = "MacBook Pro",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
+                latencyMs = 24,
+                succeededInstanceUuids = listOf(onlineHostId),
+                allowCrossHostPromotion = false,
+                cloudSucceeded = true,
+            )
+            coordinator.workspaceStore.seedFixture(
+                projects = listOf(
+                    ProjectWorkspace(
+                        id = "mini-repo",
+                        name = "mini-repo",
+                        pathDisplay = "~/code/mini-repo",
+                        workspaceUri = "file:///Users/dev/code/mini-repo",
+                        runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = "Mac mini",
+                        originInstanceUuid = offlineHostId,
+                        localProjectId = "lp-mini-1",
+                    ),
+                    ProjectWorkspace(
+                        id = "mbp-repo",
+                        name = "mbp-repo",
+                        pathDisplay = "~/code/mbp-repo",
+                        workspaceUri = "file:///Users/dev/code/mbp-repo",
+                        runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = "MacBook Pro",
+                        originInstanceUuid = onlineHostId,
+                        localProjectId = "lp-mbp-2",
+                    ),
+                ),
+                automations = emptyList(),
+                availableRepos = emptyList(),
+                contextCandidates = emptyList(),
+                selectedProjectId = "mini-repo",
+            )
+
+            // 1. In AllHosts scope, opening Create with Prompt prefers the online local host immediately (zero RPCs).
+            coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.AllHosts)
+            val initialSummaryCount = coordinator.syncState.value.summaries.size
+            val autoDraft = coordinator.openAutomationPromptDraft()
+            assertEquals(onlineHostId, autoDraft.originInstanceUuid)
+            assertEquals("MacBook Pro", autoDraft.originHostName)
+            assertEquals("/automation", coordinator.chatState.value.composerWorkflowCommand)
+            assertEquals(AntigravityCoreCoordinator.DEFAULT_AUTOMATION_GUIDED_PROMPT, coordinator.chatState.value.draftInputText)
+            assertEquals("", coordinator.chatState.value.activeCascadeId)
+            assertFalse(coordinator.chatState.value.isLoadingSteps)
+            assertEquals(initialSummaryCount, coordinator.syncState.value.summaries.size)
+            assertTrue(coordinator.isPendingDraftTargetHostOnline())
+
+            // 2. Switching draft to offline Mac mini immediately blocks sending without creating orphan summaries.
+            coordinator.updatePendingDraftProject("mbp-repo")
+            assertEquals("mbp-repo", coordinator.chatState.value.pendingDraftConversation?.projectId)
+            coordinator.updatePendingDraftHost(offlineHostId, "Mac mini")
+            assertEquals(offlineHostId, coordinator.chatState.value.pendingDraftConversation?.originInstanceUuid)
+            assertEquals("Mac mini", coordinator.chatState.value.pendingDraftConversation?.originHostName)
+            assertEquals(
+                AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                coordinator.chatState.value.pendingDraftConversation?.projectId,
+                "Switching target device must reset incompatible project to No Project",
+            )
+            assertFalse(coordinator.isPendingDraftTargetHostOnline())
+            assertNull(
+                coordinator.materializePendingDraftForSend("Summarize PRs daily at 9am"),
+                "Offline pending draft must refuse to materialize/send",
+            )
+            assertEquals(initialSummaryCount, coordinator.syncState.value.summaries.size)
+
+            // 3. Switching back to online MacBook Pro immediately re-enables send and binds originInstanceUuid.
+            coordinator.updatePendingDraftHost(onlineHostId, "MacBook Pro")
+            coordinator.updatePendingDraftProject("mbp-repo")
+            assertTrue(coordinator.isPendingDraftTargetHostOnline())
+            val materialized = coordinator.materializePendingDraftForSend("Summarize PRs daily at 9am")
+            assertNotNull(materialized)
+            assertEquals("/automation Summarize PRs daily at 9am", materialized.messageBody)
+            assertEquals(onlineHostId, materialized.originInstanceUuid)
+            assertEquals("lp-mbp-2", materialized.localProjectId)
+            assertNull(coordinator.chatState.value.pendingDraftConversation)
+            assertNull(coordinator.chatState.value.composerWorkflowCommand)
+            assertEquals(initialSummaryCount + 1, coordinator.syncState.value.summaries.size)
+
+            // 4. Verify listAutomations fast-skips local GetSidecars when Cloud Relay knows the active host is offline.
+            val offlineClient = AntigravityKmpRpcClient(
+                host = offlineHost,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = offlineHostId,
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(mockEngine),
+            )
+            offlineClient.listRelayInstances()
+            listAutomationsLocalRpcCount = 0
+            val automations = offlineClient.listAutomations()
+            assertTrue(automations.isEmpty())
+            assertEquals(
+                0,
+                listAutomationsLocalRpcCount,
+                "listAutomations must skip local GetSidecars/ListProjects when cached relay roster knows host is offline",
+            )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testProactiveForegroundCookieRenewalEvery12MinRespectsBackgroundAndNeverWritesSecretStore() = runTest {
         withContext(Dispatchers.Default) {
             val hostUuid = "a1b2c3d4-0001-4000-8000-000000000123-v2"

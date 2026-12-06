@@ -1712,7 +1712,8 @@ extension AntigravitySessionStore {
 
     /// Opens an unsent draft composer pre-filled with the `/automation` workflow chip and editable guided prompt,
     /// matching Antigravity Desktop's "Create with Prompt" flow.
-    /// Does NOT call `StartCascade`, does NOT auto-send, and does NOT add an entry to `summaries` until the user taps Send.
+    /// Purely client-side and synchronous: does NOT wait on Automations RPCs, does NOT call `StartCascade`,
+    /// does NOT auto-send, and does NOT add an entry to `summaries` until the user taps Send on an online host.
     public func openAutomationPromptDraft(prompt: String = "", projectSlug: String? = nil) {
         let trimmedRaw = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let strippedBody: String = {
@@ -1725,8 +1726,37 @@ extension AntigravitySessionStore {
             return trimmedRaw
         }()
         let initialBody = strippedBody.isEmpty ? Self.defaultAutomationGuidedPrompt : strippedBody
-        let defaultOriginUuid = activeLocalOriginInstanceUuid
-        let defaultOriginHostName = activeHost.hostname
+
+        let localHosts = pairedLocalHosts
+        let defaultHostSelection: (instanceId: String?, hostname: String) = {
+            switch selectedHostScope {
+            case .localHost(let id, let name):
+                if let matched = localHosts.first(where: { $0.instanceId == id || $0.hostname == name }) {
+                    return (matched.instanceId, matched.hostname)
+                }
+                let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (cleanId.isEmpty ? nil : cleanId, cleanName.isEmpty ? activeHost.hostname : cleanName)
+            case .allHosts, .antigravityCloud:
+                if let activeUuid = activeLocalOriginInstanceUuid,
+                   activeHost.instanceId != "antigravity-cloud",
+                   isLocalHostOnline(instanceId: activeUuid, hostname: activeHost.hostname) {
+                    return (activeUuid, activeHost.hostname)
+                }
+                if let onlineHost = localHosts.first(where: { isLocalHostOnline(instanceId: $0.instanceId, hostname: $0.hostname) }) {
+                    return (onlineHost.instanceId, onlineHost.hostname)
+                }
+                if let activeUuid = activeLocalOriginInstanceUuid, activeHost.instanceId != "antigravity-cloud" {
+                    return (activeUuid, activeHost.hostname)
+                }
+                if let firstLocal = localHosts.first {
+                    return (firstLocal.instanceId, firstLocal.hostname)
+                }
+                return (nil, activeHost.hostname)
+            }
+        }()
+        let defaultOriginUuid = defaultHostSelection.instanceId
+        let defaultOriginHostName = defaultHostSelection.hostname
         let matchedProject: ProjectWorkspace? = {
             guard let explicit = projectSlug?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !explicit.isEmpty,
@@ -1801,8 +1831,8 @@ extension AntigravitySessionStore {
                 ? "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
                 : AntigravityCloudDetector.noProjectDisplayName
             draft.isCloud = isCloudNoProj
-            draft.originInstanceUuid = isCloudNoProj ? nil : activeLocalOriginInstanceUuid
-            draft.originHostName = isCloudNoProj ? "Antigravity" : activeHost.hostname
+            draft.originInstanceUuid = isCloudNoProj ? nil : defaultOriginUuid
+            draft.originHostName = isCloudNoProj ? "Antigravity" : defaultOriginHostName
             selectedWorkspaceUri = ""
         } else if let proj = resolveTargetProject(
             for: nextSlug,
@@ -1830,6 +1860,51 @@ extension AntigravitySessionStore {
         }
         pendingDraftConversation = draft
         selectedProjectId = draft.projectSlug
+    }
+
+    /// Synchronously switches the target desktop host on an unsent draft conversation (zero network wait)
+    /// and reconciles the draft's selected project against the newly selected host.
+    public func updatePendingDraftHost(instanceId: String, hostname: String) {
+        guard var draft = pendingDraftConversation else { return }
+        let trimmedId = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.originInstanceUuid = trimmedId.isEmpty ? nil : trimmedId
+        draft.originHostName = trimmedName.isEmpty ? activeHost.hostname : trimmedName
+        draft.isCloud = false
+
+        let newScope = AgentsHostFilterScope.localHost(
+            id: draft.originInstanceUuid ?? activeHost.instanceId,
+            name: draft.originHostName ?? activeHost.hostname
+        )
+        if !AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug),
+           let existingProj = projects.first(where: { $0.id == draft.projectSlug || $0.name == draft.projectSlug }) {
+            let stillMatches = existingProj.runtime != .cloud
+                && (pairedLocalHosts.count <= 1 || projectMatchesHostScope(existingProj, scope: newScope))
+            if !stillMatches {
+                draft.projectSlug = AntigravityCloudDetector.noProjectDisplayName
+                selectedProjectId = draft.projectSlug
+                selectedWorkspaceUri = ""
+            }
+        }
+        pendingDraftConversation = draft
+    }
+
+    /// Whether the target host of the current unsent pending draft is online and ready to send.
+    /// Returns `true` when there is no pending draft or in unpaired/ESDD verification mode.
+    public var isPendingDraftTargetHostOnline: Bool {
+        guard let draft = pendingDraftConversation, activeCascadeId.isEmpty else { return true }
+        guard hasPairedBackend || isLiveBackendConnected else { return true }
+        guard isDeviceNetworkReachable else { return false }
+        if draft.isCloud {
+            if activeHost.channel == .cloudRelay {
+                return isCloudOnline && !isCloudReauthRequired
+            }
+            return isLiveBackendConnected && activeHost.isOnline
+        }
+        return isLocalHostOnline(
+            instanceId: draft.originInstanceUuid,
+            hostname: draft.originHostName ?? activeHost.hostname
+        )
     }
 
     /// Backwards-compatible alias that opens the interactive `/automation` prompt draft without auto-sending.

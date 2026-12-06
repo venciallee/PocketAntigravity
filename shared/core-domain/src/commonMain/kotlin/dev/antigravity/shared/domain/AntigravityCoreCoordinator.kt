@@ -24,6 +24,7 @@ import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.PermissionPresetWriteResult
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
@@ -803,6 +804,281 @@ public class AntigravityCoreCoordinator(
         }
         chatStore.setActiveCascade(draftId)
         return draftId
+    }
+
+    public data class MaterializedPendingDraft(
+        public val cascadeId: String,
+        public val messageBody: String,
+        public val workspaceUri: String,
+        public val isCloud: Boolean,
+        public val cloudProjectId: String?,
+        public val localProjectId: String?,
+        public val originInstanceUuid: String?,
+    )
+
+    public fun pairedLocalHosts(): List<RemoteHostInstance> {
+        val conn = connectionStore.state.value
+        val filtered = conn.knownHosts
+            .filter {
+                it.instanceId != "unpaired" &&
+                    it.instanceId != "antigravity-cloud" &&
+                    !it.hostname.equals("cloud", ignoreCase = true)
+            }
+            .distinctBy { it.instanceId }
+        if (filtered.isNotEmpty()) return filtered
+        val active = conn.activeHost
+        if (active != null &&
+            active.instanceId != "unpaired" &&
+            active.instanceId != "antigravity-cloud" &&
+            !active.hostname.equals("cloud", ignoreCase = true)
+        ) {
+            return listOf(active)
+        }
+        return emptyList()
+    }
+
+    /**
+     * Instantly opens an unsent `/automation` draft conversation without triggering any RPCs,
+     * `StartCascade`, or `summaries` mutation until the user taps Send on an online target device.
+     */
+    public fun openAutomationPromptDraft(
+        prompt: String = "",
+        projectSlug: String? = null,
+    ): PendingDraftConversation {
+        val trimmedRaw = prompt.trim()
+        val strippedBody = when {
+            trimmedRaw.equals("/automation", ignoreCase = true) -> ""
+            trimmedRaw.lowercase().startsWith("/automation ") -> trimmedRaw.drop("/automation ".length).trim()
+            else -> trimmedRaw
+        }
+        val initialBody = strippedBody.ifEmpty { DEFAULT_AUTOMATION_GUIDED_PROMPT }
+
+        val conn = connectionStore.state.value
+        val localHosts = pairedLocalHosts()
+        val selectedHost: Pair<String?, String> = when (val scope = conn.selectedHostScope) {
+            is AgentsHostFilterScope.LocalHost -> {
+                val matched = localHosts.firstOrNull {
+                    it.instanceId == scope.id || it.hostname.equals(scope.name, ignoreCase = true)
+                }
+                if (matched != null) {
+                    matched.instanceId to matched.hostname
+                } else {
+                    scope.id.takeIf { it.isNotBlank() } to scope.name.ifBlank { conn.activeHost?.hostname ?: "Desktop" }
+                }
+            }
+            AgentsHostFilterScope.AllHosts,
+            AgentsHostFilterScope.AntigravityCloud,
+            -> {
+                val activeLocal = conn.activeHost?.takeIf {
+                    it.instanceId != "unpaired" &&
+                        it.instanceId != "antigravity-cloud" &&
+                        !it.hostname.equals("cloud", ignoreCase = true)
+                }
+                val fallback = activeLocal?.takeIf { conn.isLocalHostOnline(it.instanceId, it.hostname) }
+                    ?: localHosts.firstOrNull { conn.isLocalHostOnline(it.instanceId, it.hostname) }
+                    ?: activeLocal
+                    ?: localHosts.firstOrNull()
+                fallback?.instanceId to (fallback?.hostname ?: "Desktop")
+            }
+        }
+        val targetInstanceUuid = selectedHost.first?.takeIf { it.isNotBlank() }
+        val targetHostName = selectedHost.second.ifBlank { "Desktop" }
+        val hostScopeForProjects = if (targetInstanceUuid != null) {
+            AgentsHostFilterScope.LocalHost(targetInstanceUuid, targetHostName)
+        } else {
+            AgentsHostFilterScope.AllHosts
+        }
+
+        val allLocalProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
+            .distinctBy { it.id }
+            .filter { proj ->
+                proj.runtime != ProjectRuntimeTarget.CLOUD &&
+                    !proj.isNoProject &&
+                    (localHosts.size <= 1 || projectMatchesHostScope(proj, hostScopeForProjects))
+            }
+        val explicitSlug = projectSlug?.trim().orEmpty()
+        val matchedProject = if (explicitSlug.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(explicitSlug)) {
+            allLocalProjects.firstOrNull { it.id == explicitSlug || it.name.equals(explicitSlug, ignoreCase = true) }
+        } else {
+            null
+        }
+
+        val draft = PendingDraftConversation(
+            projectId = matchedProject?.id ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+            projectName = matchedProject?.name ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+            workspaceUri = matchedProject?.workspaceUri.orEmpty(),
+            isCloud = false,
+            cloudProjectId = null,
+            originInstanceUuid = targetInstanceUuid ?: matchedProject?.originInstanceUuid,
+            originHostName = targetHostName,
+            localProjectId = matchedProject?.localProjectId,
+            title = "New Automation",
+            workflowCommand = "/automation",
+            defaultGuidedPrompt = DEFAULT_AUTOMATION_GUIDED_PROMPT,
+        )
+        workspaceStore.clearComposerChips()
+        stopLiveChatStream()
+        chatStore.setPendingDraftConversation(
+            draft = draft,
+            workflowCommand = "/automation",
+            draftText = initialBody,
+        )
+        return draft
+    }
+
+    public fun updatePendingDraftProject(projectSlug: String) {
+        val current = chatStore.state.value.pendingDraftConversation ?: return
+        val trimmed = projectSlug.trim()
+        if (trimmed.isEmpty() || AntigravityCloudDetector.isNoProjectSlug(trimmed)) {
+            chatStore.updatePendingDraftConversation { prev ->
+                prev.copy(
+                    projectId = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    projectName = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                    workspaceUri = "",
+                    isCloud = false,
+                    cloudProjectId = null,
+                    localProjectId = null,
+                )
+            }
+            return
+        }
+        val isCloudSlug = trimmed.lowercase().startsWith("cloud:")
+        val match = resolveTargetProjectForDraft(
+            projectSlug = trimmed,
+            isCloud = if (isCloudSlug) true else null,
+            originInstanceUuid = current.originInstanceUuid,
+            originHostName = current.originHostName,
+        )
+        chatStore.updatePendingDraftConversation { prev ->
+            if (match != null && !match.isNoProject) {
+                val isCloudProj = match.runtime == ProjectRuntimeTarget.CLOUD
+                prev.copy(
+                    projectId = match.id,
+                    projectName = match.name,
+                    workspaceUri = match.workspaceUri,
+                    isCloud = isCloudProj,
+                    cloudProjectId = if (isCloudProj) match.cloudProjectId else null,
+                    localProjectId = if (isCloudProj) null else match.localProjectId,
+                )
+            } else {
+                prev.copy(
+                    projectId = trimmed,
+                    projectName = trimmed,
+                    workspaceUri = "",
+                    isCloud = isCloudSlug,
+                    cloudProjectId = null,
+                    localProjectId = null,
+                )
+            }
+        }
+    }
+
+    /**
+     * Switches the target device on an unsent pending draft synchronously (zero network calls)
+     * and resets the draft's selected project to `No Project` if it does not belong to the new host.
+     */
+    public fun updatePendingDraftHost(instanceId: String, hostname: String) {
+        val current = chatStore.state.value.pendingDraftConversation ?: return
+        val trimmedId = instanceId.trim()
+        val trimmedName = hostname.trim().ifEmpty { current.originHostName ?: "Desktop" }
+        val localHosts = pairedLocalHosts()
+        val newHostScope = AgentsHostFilterScope.LocalHost(trimmedId, trimmedName)
+
+        val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
+            .distinctBy { it.id }
+        val existingProject = if (!AntigravityCloudDetector.isNoProjectSlug(current.projectId)) {
+            allProjects.firstOrNull { it.id == current.projectId || it.name == current.projectName }
+        } else {
+            null
+        }
+        val keepExistingProject = existingProject != null &&
+            existingProject.runtime != ProjectRuntimeTarget.CLOUD &&
+            (localHosts.size <= 1 || projectMatchesHostScope(existingProject, newHostScope))
+
+        chatStore.updatePendingDraftConversation { prev ->
+            prev.copy(
+                originInstanceUuid = trimmedId.takeIf { it.isNotEmpty() },
+                originHostName = trimmedName,
+                isCloud = false,
+                projectId = if (keepExistingProject) prev.projectId else AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                projectName = if (keepExistingProject) prev.projectName else AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                workspaceUri = if (keepExistingProject) prev.workspaceUri else "",
+                cloudProjectId = null,
+                localProjectId = if (keepExistingProject) prev.localProjectId else null,
+            )
+        }
+    }
+
+    public fun discardPendingDraftConversation() {
+        chatStore.discardPendingDraftConversation()
+        workspaceStore.clearComposerChips()
+    }
+
+    public fun isPendingDraftTargetHostOnline(
+        draft: PendingDraftConversation? = chatStore.state.value.pendingDraftConversation,
+    ): Boolean {
+        val target = draft ?: return true
+        if (isVerificationMode) return true
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend && !conn.isConnected) return true
+        if (!conn.isDeviceNetworkReachable) return false
+        if (target.isCloud) {
+            return conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+        }
+        return conn.isLocalHostOnline(
+            instanceId = target.originInstanceUuid,
+            hostname = target.originHostName ?: conn.activeHost?.hostname,
+        )
+    }
+
+    public fun materializePendingDraftForSend(
+        rawText: String,
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+    ): MaterializedPendingDraft? {
+        val chatSnapshot = chatStore.state.value
+        val draft = chatSnapshot.pendingDraftConversation ?: return null
+        if (!isPendingDraftTargetHostOnline(draft)) {
+            return null
+        }
+        val trimmed = rawText.trim()
+        val workflowPrefix = chatSnapshot.composerWorkflowCommand?.trim().orEmpty()
+        if (trimmed.isEmpty() && attachments.isEmpty() && workflowPrefix.isEmpty()) {
+            return null
+        }
+        val combinedText = when {
+            workflowPrefix.isEmpty() -> trimmed
+            trimmed.isEmpty() -> workflowPrefix
+            trimmed.lowercase().startsWith(workflowPrefix.lowercase()) -> trimmed
+            else -> "$workflowPrefix $trimmed"
+        }
+        val messageBody = combinedText.ifEmpty {
+            "Inspect attached context: ${attachments.joinToString(", ") { it.label }}"
+        }
+        val isDefaultGuided = trimmed == draft.defaultGuidedPrompt
+        val effectiveTitle = if (trimmed.isNotEmpty() && !isDefaultGuided && draft.title == "New Automation") {
+            trimmed.take(48)
+        } else {
+            draft.title
+        }
+        val cascadeId = createLocalDraftConversation(
+            workspaceUri = draft.workspaceUri,
+            projectSlug = draft.projectId,
+            title = effectiveTitle,
+            isCloud = draft.isCloud,
+            cloudProjectId = draft.cloudProjectId,
+            originInstanceUuid = draft.originInstanceUuid,
+            originHostName = if (draft.isCloud) "Antigravity" else draft.originHostName,
+            localProjectId = if (draft.isCloud) null else draft.localProjectId,
+        )
+        return MaterializedPendingDraft(
+            cascadeId = cascadeId,
+            messageBody = messageBody,
+            workspaceUri = draft.workspaceUri,
+            isCloud = draft.isCloud,
+            cloudProjectId = draft.cloudProjectId,
+            localProjectId = if (draft.isCloud) null else draft.localProjectId,
+            originInstanceUuid = draft.originInstanceUuid,
+        )
     }
 
     /**
@@ -5944,6 +6220,8 @@ public class AntigravityCoreCoordinator(
     }
 
     public companion object {
+        public const val DEFAULT_AUTOMATION_GUIDED_PROMPT: String =
+            "Guide me through creating an automated task"
         private const val MAX_BACKGROUND_HYDRATE_COUNT: Int = 32
         private const val MAX_RECENT_STEP_PRELOAD_COUNT: Int = 8
         private const val MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT: Int = 12

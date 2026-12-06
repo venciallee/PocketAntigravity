@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
@@ -107,6 +108,7 @@ fun AutomationsScreen(
     onOpenSidebar: () -> Unit = {},
     onOpenAutomationDetail: (String) -> Unit = {},
     onEditAutomation: (String) -> Unit = {},
+    onCreateWithPrompt: (String) -> Unit = {},
     initialExpandedMenuAutomationId: String? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -126,7 +128,10 @@ fun AutomationsScreen(
         if (!coordinator.isVerificationMode && canFetch) {
             val rpcClient = coordinator.connectionStore.activeClient()
             if (rpcClient != null) {
-                coordinator.workspaceStore.refreshAutomations(client = rpcClient, silent = true)
+                coordinator.workspaceStore.refreshAutomations(
+                    client = rpcClient,
+                    silent = workspaceState.automations.isNotEmpty(),
+                )
             }
         }
     }
@@ -151,39 +156,18 @@ fun AutomationsScreen(
 
     fun submitQuickCreate() {
         val text = promptInput.trim()
+        if (!coordinator.isVerificationMode) {
+            promptInput = ""
+            onCreateWithPrompt(text)
+            return
+        }
         if (text.isEmpty()) return
         promptInput = ""
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val rpcClient = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-            val targetProjectSlug = if (coordinator.isVerificationMode) {
-                "ledger-svc"
-            } else {
-                val activeHost = connectionState.activeHost
-                val localProjects = workspaceState.projects.filter {
-                    it.runtime != dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD && !it.isNoProject
-                }
-                val activeHostProjects = if (activeHost != null) {
-                    localProjects.filter { proj ->
-                        val projUuid = proj.originInstanceUuid?.trim().orEmpty()
-                        if (projUuid.isNotEmpty() && activeHost.instanceId.isNotBlank() && activeHost.instanceId != "unpaired") {
-                            projUuid == activeHost.instanceId
-                        } else {
-                            proj.hostName == activeHost.hostname
-                        }
-                    }
-                } else {
-                    emptyList()
-                }
-                activeHostProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
-                    ?: activeHostProjects.firstOrNull()?.name
-                    ?: localProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
-                    ?: localProjects.firstOrNull()?.name
-                    ?: "This Computer"
-            }
             coordinator.workspaceStore.createAutomationFromPrompt(
-                client = rpcClient,
+                client = null,
                 prompt = text,
-                projectSlug = targetProjectSlug,
+                projectSlug = "ledger-svc",
             )
         }
     }
@@ -358,8 +342,91 @@ fun AutomationsScreen(
                 }
             }
 
+            // Non-blocking background sync indicator & instant live empty-state Create with Prompt card
+            if (!coordinator.isVerificationMode && workspaceState.isLoadingAutomations) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .testTag("automations-syncing-indicator"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accentPeriwinkle,
+                    )
+                    Text(
+                        text = tr("Syncing automations…", "正在同步自动化任务…"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+
+            if (!coordinator.isVerificationMode && automations.isEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("automations-empty-card"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = tr("No automations yet", "暂无自动化任务"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                        )
+                        Text(
+                            text = tr(
+                                "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.",
+                                "按计划定时执行提示词，例如每天早上汇总昨天的变更。运行记录将显示在此处。",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                            color = colors.inkSecondary,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val seed = promptInput.trim()
+                                promptInput = ""
+                                onCreateWithPrompt(seed)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag("btn-empty-agent-automation"),
+                            shape = RoundedCornerShape(100.dp),
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = colors.accentPeriwinkle,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Create with Prompt", "用提示词创建"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkReading,
+                            )
+                        }
+                    }
+                }
+            }
+
             // 4. Scheduled Section
-            if (sectionFilter == null || sectionFilter == AutomationSectionKind.SCHEDULED) {
+            if ((sectionFilter == null || sectionFilter == AutomationSectionKind.SCHEDULED) &&
+                (coordinator.isVerificationMode || scheduledItems.isNotEmpty())
+            ) {
                 Text(
                     text = tr("Scheduled · ${scheduledItems.size}", "定时运行 · ${scheduledItems.size}"),
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
@@ -395,7 +462,9 @@ fun AutomationsScreen(
             }
 
             // 5. Always on Section
-            if (sectionFilter == null || sectionFilter == AutomationSectionKind.ALWAYS_ON) {
+            if ((sectionFilter == null || sectionFilter == AutomationSectionKind.ALWAYS_ON) &&
+                (coordinator.isVerificationMode || alwaysOnItems.isNotEmpty())
+            ) {
                 Text(
                     text = tr("Always on · ${alwaysOnItems.size}", "持续运行 · ${alwaysOnItems.size}"),
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
@@ -476,7 +545,9 @@ fun AutomationsScreen(
             }
 
             // 6. Paused Section
-            if (sectionFilter == null || sectionFilter == AutomationSectionKind.PAUSED) {
+            if ((sectionFilter == null || sectionFilter == AutomationSectionKind.PAUSED) &&
+                (coordinator.isVerificationMode || pausedItems.isNotEmpty())
+            ) {
                 Text(
                     text = tr("Paused · ${pausedItems.size}", "已暂停 · ${pausedItems.size}"),
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),

@@ -159,6 +159,7 @@ import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.model.AgentPermissionPreset
+import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
@@ -172,6 +173,10 @@ import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PendingDraftConversation
+import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.ProjectWorkspace
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
@@ -223,38 +228,74 @@ fun CascadeChatScreen(
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
+    val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
+    val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
     val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
-    val activeSummary = syncState.summaries.firstOrNull {
-        it.cascadeId == activeCascadeId ||
-            dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
-    } ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
+    val activeSummary = if (activePendingDraft != null) {
+        null
+    } else {
+        syncState.summaries.firstOrNull {
+            it.cascadeId == activeCascadeId ||
+                dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+        } ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
+    }
     val resolvedIsCloud = remember(
+        activePendingDraft,
         activeCascadeId,
         activeSummary,
         workspaceState.projects,
         syncState.projects,
         connectionState.selectedHostScope,
     ) {
-        coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
+        activePendingDraft?.isCloud ?: coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
 
-    val rawTitle = activeSummary?.let { coordinator.displayTitleForSummary(it) }
+    val rawTitle = activePendingDraft?.title
+        ?: activeSummary?.let { coordinator.displayTitleForSummary(it) }
         ?: if (isLiveOrPaired) tr("Conversation", "对话") else "Add rate limiter"
     val headerTitle = if (rawTitle == "Add rate limiter to /transfers") "Add rate limiter" else rawTitle
-    val rawHostLabel = activeSummary?.originHostName
+    val rawHostLabel = activePendingDraft?.originHostName
+        ?: activeSummary?.originHostName
         ?: connectionState.activeHost?.hostname
         ?: "Desktop"
     val cleanHostLabel = rawHostLabel
         .removePrefix("Offline · ")
         .removePrefix("Connecting · ")
         .ifBlank { "Desktop" }
-    val isActiveSessionHostOnline = remember(activeSummary, resolvedIsCloud, connectionState) {
-        if (resolvedIsCloud) {
-            connectionState.isHostScopeOnline(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
-        } else {
-            coordinator.isHostOnlineForSummary(activeSummary)
+    val isActiveSessionHostOnline = remember(activePendingDraft, activeSummary, resolvedIsCloud, connectionState) {
+        when {
+            activePendingDraft != null -> coordinator.isPendingDraftTargetHostOnline(activePendingDraft)
+            resolvedIsCloud -> connectionState.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+            else -> coordinator.isHostOnlineForSummary(activeSummary)
         }
+    }
+    val isPendingDraftSendBlocked = activePendingDraft != null &&
+        !coordinator.isVerificationMode &&
+        (connectionState.hasPairedBackend || connectionState.isConnected) &&
+        (!connectionState.isDeviceNetworkReachable || !isActiveSessionHostOnline)
+    val pairedLocalHosts = remember(connectionState.knownHosts, connectionState.activeHost) {
+        coordinator.pairedLocalHosts()
+    }
+    val draftSelectableProjects = remember(
+        activePendingDraft,
+        workspaceState.projects,
+        syncState.projects,
+        pairedLocalHosts,
+        connectionState.knownHosts,
+        connectionState.activeHost,
+    ) {
+        val draft = activePendingDraft ?: return@remember emptyList<ProjectWorkspace>()
+        val targetScope = AgentsHostFilterScope.LocalHost(
+            id = draft.originInstanceUuid ?: connectionState.activeHost?.instanceId.orEmpty(),
+            name = draft.originHostName ?: cleanHostLabel,
+        )
+        (workspaceState.projects + syncState.projects)
+            .distinctBy { it.id }
+            .filter { proj ->
+                proj.runtime != ProjectRuntimeTarget.CLOUD &&
+                    !proj.isNoProject &&
+                    (pairedLocalHosts.size <= 1 || coordinator.projectMatchesHostScope(proj, targetScope))
+            }
     }
     val canReplayQueuedNow = remember(activeCascadeId, activeSummary, resolvedIsCloud, connectionState) {
         coordinator.canReplayQueuedMessageNow(
@@ -279,7 +320,7 @@ fun CascadeChatScreen(
     val fallbackProjectSlug = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: syncState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: if (isLiveOrPaired) dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else "ledger-svc"
-    val rawHeaderProject = activeSummary?.projectSlug ?: fallbackProjectSlug
+    val rawHeaderProject = activePendingDraft?.projectName ?: activeSummary?.projectSlug ?: fallbackProjectSlug
     val displayHeaderProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
         rawSlug = rawHeaderProject,
         fallback = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
@@ -375,28 +416,70 @@ fun CascadeChatScreen(
 
     fun submitComposerDraft(strategyOverride: MessageDeliveryStrategy? = null) {
         voiceController.stopRecording()
+        if (isPendingDraftSendBlocked) return
         val text = chatState.draftInputText.trim()
         val attachments = workspaceState.attachedComposerChips
-        if (text.isEmpty() && attachments.isEmpty()) return
-        when (text.lowercase()) {
-            "/btw" -> {
-                if (ENABLE_SIDE_QUESTION_BTW) {
-                    coordinator.chatStore.setDraftInputText("")
-                    onOpenSideQuestion()
-                } else {
-                    coordinator.chatStore.setDraftInputText("")
+        val hasWorkflow = !chatState.composerWorkflowCommand.isNullOrBlank()
+        if (text.isEmpty() && attachments.isEmpty() && !hasWorkflow) return
+
+        if (activePendingDraft != null) {
+            val materialized = coordinator.materializePendingDraftForSend(
+                rawText = chatState.draftInputText,
+                attachments = attachments,
+            ) ?: return
+            coordinator.chatStore.setDraftInputText("")
+            coordinator.workspaceStore.clearComposerChips()
+            isAutoScrollPinnedToBottom = true
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    coordinator.sendMessage(
+                        cascadeId = materialized.cascadeId,
+                        message = materialized.messageBody,
+                        workspaceUri = materialized.workspaceUri,
+                        attachments = attachments,
+                        modelId = settingsState.selectedModelId,
+                        effort = settingsState.selectedEffort,
+                        mode = settingsState.selectedMode,
+                        agentPersona = settingsState.selectedAgentPersona,
+                        isCloud = materialized.isCloud,
+                        cloudProjectId = materialized.cloudProjectId,
+                        permissionPreset = activePermissionPreset,
+                        instanceUuidOverride = materialized.originInstanceUuid,
+                        isOptimisticDraft = true,
+                        localProjectId = materialized.localProjectId,
+                        deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Surfaced via chatStore.stepLoadErrorText
                 }
-                return
             }
-            "/swarm" -> {
-                coordinator.chatStore.setDraftInputText("")
-                onOpenSwarmBoard()
-                return
-            }
-            else -> {
-                val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-                if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+            userSendScrollNonce += 1
+            return
+        }
+
+        if (!hasWorkflow) {
+            when (text.lowercase()) {
+                "/btw" -> {
+                    if (ENABLE_SIDE_QUESTION_BTW) {
+                        coordinator.chatStore.setDraftInputText("")
+                        onOpenSideQuestion()
+                    } else {
+                        coordinator.chatStore.setDraftInputText("")
+                    }
                     return
+                }
+                "/swarm" -> {
+                    coordinator.chatStore.setDraftInputText("")
+                    onOpenSwarmBoard()
+                    return
+                }
+                else -> {
+                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                        return
+                    }
                 }
             }
         }
@@ -591,34 +674,36 @@ fun CascadeChatScreen(
                     }
                 }
 
-                Surface(
-                    onClick = onOpenDiffReview,
-                    modifier = Modifier.testTag("chat-diff-pill"),
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.canvasObsidian,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (activePendingDraft == null) {
+                    Surface(
+                        onClick = onOpenDiffReview,
+                        modifier = Modifier.testTag("chat-diff-pill"),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.canvasObsidian,
+                        border = BorderStroke(1.dp, colors.cardBorder),
                     ) {
-                        Text(
-                            text = "+$totalAdditions",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.statusDone,
-                        )
-                        Text(
-                            text = "-$totalDeletions",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.statusError,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "+$totalAdditions",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.statusDone,
+                            )
+                            Text(
+                                text = "-$totalDeletions",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.statusError,
+                            )
+                        }
                     }
                 }
 
@@ -996,6 +1081,26 @@ fun CascadeChatScreen(
                     }
                 }
 
+                // Draft Project & Target Device Selector Bar (Automations "Create with Prompt")
+                if (activePendingDraft != null) {
+                    DraftTargetSelectorBar(
+                        draft = activePendingDraft,
+                        selectableProjects = draftSelectableProjects,
+                        pairedLocalHosts = pairedLocalHosts,
+                        activeHostDisplayName = cleanHostLabel,
+                        isTargetHostOnline = !isPendingDraftSendBlocked,
+                        isHostOnline = { host ->
+                            connectionState.isLocalHostOnline(host.instanceId, host.hostname)
+                        },
+                        onSelectProject = { slug -> coordinator.updatePendingDraftProject(slug) },
+                        onSelectHost = { host -> coordinator.updatePendingDraftHost(host.instanceId, host.hostname) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(top = 6.dp, bottom = 2.dp),
+                    )
+                }
+
                 // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
@@ -1007,6 +1112,9 @@ fun CascadeChatScreen(
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
+                    workflowCommand = chatState.composerWorkflowCommand,
+                    onRemoveWorkflowCommand = { coordinator.chatStore.setComposerWorkflowCommand(null) },
+                    isSendBlocked = isPendingDraftSendBlocked,
                     modelParts = modelPillParts,
                     permissionPreset = activePermissionPreset,
                     permissionLabel = permissionLabel,
@@ -1064,8 +1172,8 @@ fun CascadeChatScreen(
             if (hiddenPrefixCount > 0) displayItems.takeLast(visibleTailLimit) else displayItems
         }
 
-        val isUnsentLocalDraft = coordinator.isUnsentLocalNewConversation(activeCascadeId)
-        val isShowingHistoryLoadPill = !coordinator.isVerificationMode && (
+        val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
+        val isShowingHistoryLoadPill = activePendingDraft == null && !coordinator.isVerificationMode && (
             (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
                 (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
             )
@@ -1112,7 +1220,121 @@ fun CascadeChatScreen(
                 chatState.activeSteps.isEmpty() &&
                 !hasFailedSend
 
-            if (isUncachedOfflineWaiting) {
+            if (activePendingDraft != null && displayItems.isEmpty()) {
+                val isAutomationDraft = activePendingDraft.workflowCommand.equals("/automation", ignoreCase = true)
+                val hasAnotherOnlineLocalHost = pairedLocalHosts.any { host ->
+                    val isCurrent = (activePendingDraft.originInstanceUuid == host.instanceId) ||
+                        (activePendingDraft.originInstanceUuid.isNullOrBlank() && host.instanceId == connectionState.activeHost?.instanceId)
+                    !isCurrent && connectionState.isLocalHostOnline(host.instanceId, host.hostname)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("chat-pending-draft-card"),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPendingDraftSendBlocked) colors.statusWaiting.copy(alpha = 0.35f) else colors.cardBorder,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isPendingDraftSendBlocked && isNoInternet -> Icons.Rounded.WifiOff
+                                        isPendingDraftSendBlocked -> Icons.Rounded.Computer
+                                        isAutomationDraft -> Icons.Rounded.AutoAwesome
+                                        else -> Icons.Rounded.AutoAwesome
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isPendingDraftSendBlocked) colors.statusWaiting else colors.accentPeriwinkle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        isPendingDraftSendBlocked && isNoInternet ->
+                                            tr("No internet connection", "无网络连接")
+                                        isPendingDraftSendBlocked ->
+                                            tr("$cleanHostLabel is offline", "$cleanHostLabel 已离线")
+                                        isAutomationDraft ->
+                                            tr("Create Automation with Prompt", "用提示词创建自动化")
+                                        else ->
+                                            tr("New Conversation", "新建对话")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkReading,
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    isPendingDraftSendBlocked && isNoInternet -> tr(
+                                        "Connect to the internet before sending to create this automation.",
+                                        "当前无网络连接，无法发送。联网后再试。",
+                                    )
+                                    isPendingDraftSendBlocked && hasAnotherOnlineLocalHost -> tr(
+                                        "$cleanHostLabel is offline and cannot send. Switch to an online device below to continue.",
+                                        "$cleanHostLabel 已离线，无法发送。请在下方切换到在线设备后发送。",
+                                    )
+                                    isPendingDraftSendBlocked -> tr(
+                                        "$cleanHostLabel is offline and cannot send. Bring it online, then tap Send.",
+                                        "$cleanHostLabel 已离线，无法发送。请等待设备上线后再发送。",
+                                    )
+                                    isAutomationDraft -> tr(
+                                        "Review or edit the prompt below, then tap Send. Antigravity on $cleanHostLabel will guide you through setting up the schedule and instructions.",
+                                        "检查或编辑下方提示词后点击发送。$cleanHostLabel 上的 Antigravity 将引导你完成计划与指令配置。",
+                                    )
+                                    else -> tr(
+                                        "Draft ready on $cleanHostLabel. Edit your message below and tap Send to start.",
+                                        "草稿已在 $cleanHostLabel 就绪。编辑下方消息并点击发送即可开始。",
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                                color = colors.inkSecondary,
+                            )
+                            if (isPendingDraftSendBlocked) {
+                                FilledTonalButton(
+                                    onClick = onRetryLoadSteps,
+                                    enabled = !connectionState.isRefreshingRelayHosts,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.accentPeriwinkle.copy(alpha = 0.16f),
+                                        contentColor = colors.accentPeriwinkle,
+                                    ),
+                                    modifier = Modifier.testTag("btn-draft-recheck-host"),
+                                ) {
+                                    if (connectionState.isRefreshingRelayHosts) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = tr("Check Again", "重新检测"),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isUncachedOfflineWaiting) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -4337,6 +4559,206 @@ private fun VoiceSummaryCard(summary: VoiceCallTranscriptSummary) {
     }
 }
 
+@Composable
+private fun DraftTargetSelectorBar(
+    draft: PendingDraftConversation,
+    selectableProjects: List<ProjectWorkspace>,
+    pairedLocalHosts: List<RemoteHostInstance>,
+    activeHostDisplayName: String,
+    isTargetHostOnline: Boolean,
+    isHostOnline: (RemoteHostInstance) -> Boolean,
+    onSelectProject: (String) -> Unit,
+    onSelectHost: (RemoteHostInstance) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAntigravityColors.current
+    val isNoProject = dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(draft.projectId)
+    val localizedNoProject = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近")
+    val currentProjectLabel = if (isNoProject) {
+        localizedNoProject
+    } else {
+        dev.antigravity.shared.model.AntigravityCloudDetector.stripProjectScopePrefix(draft.projectName)
+    }
+    var projectMenuExpanded by remember { mutableStateOf(false) }
+    var hostMenuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box {
+            Surface(
+                onClick = { projectMenuExpanded = true },
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                modifier = Modifier.testTag("draft-project-selector"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = currentProjectLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = projectMenuExpanded,
+                onDismissRequest = { projectMenuExpanded = false },
+                containerColor = colors.surfacePopover,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(localizedNoProject, color = colors.inkReading) },
+                    trailingIcon = {
+                        if (isNoProject) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
+                        }
+                    },
+                    onClick = {
+                        projectMenuExpanded = false
+                        onSelectProject(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME)
+                    },
+                )
+                if (selectableProjects.isNotEmpty()) {
+                    HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
+                    selectableProjects.forEach { proj ->
+                        val isChosen = !isNoProject && (draft.projectId == proj.id || draft.projectName == proj.name)
+                        DropdownMenuItem(
+                            text = { Text(proj.name, color = colors.inkReading) },
+                            trailingIcon = {
+                                if (isChosen) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
+                                }
+                            },
+                            onClick = {
+                                projectMenuExpanded = false
+                                onSelectProject(proj.id)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        val canSwitchHosts = pairedLocalHosts.size > 1
+        val dotColor = if (isTargetHostOnline) colors.statusDone else colors.statusWaiting
+        Box {
+            Surface(
+                onClick = {
+                    if (canSwitchHosts) {
+                        hostMenuExpanded = true
+                    }
+                },
+                enabled = canSwitchHosts,
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(
+                    1.dp,
+                    if (isTargetHostOnline) colors.cardBorder else colors.statusWaiting.copy(alpha = 0.36f),
+                ),
+                modifier = Modifier.testTag("draft-host-selector"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Computer,
+                        contentDescription = null,
+                        tint = if (isTargetHostOnline) colors.inkSecondary else colors.statusWaiting,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = activeHostDisplayName,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                        color = if (isTargetHostOnline) colors.inkReading else colors.statusWaiting,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (canSwitchHosts) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = tr("Switch target device", "切换目标设备"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+
+            if (canSwitchHosts) {
+                DropdownMenu(
+                    expanded = hostMenuExpanded,
+                    onDismissRequest = { hostMenuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                ) {
+                    pairedLocalHosts.forEach { host ->
+                        val isSelected = draft.originInstanceUuid == host.instanceId ||
+                            (draft.originInstanceUuid.isNullOrBlank() && host.hostname == activeHostDisplayName)
+                        val hostOnline = isHostOnline(host)
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = host.hostname,
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (hostOnline) tr("Online", "在线") else tr("Offline", "离线"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hostOnline) colors.statusDone else colors.statusWaiting,
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    tint = if (hostOnline) colors.inkSecondary else colors.inkMuted,
+                                )
+                            },
+                            trailingIcon = {
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
+                                }
+                            },
+                            onClick = {
+                                hostMenuExpanded = false
+                                onSelectHost(host)
+                            },
+                            modifier = Modifier.testTag("draft-host-option-${host.instanceId}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerCard(
@@ -4344,6 +4766,9 @@ private fun ChatComposerCard(
     onDraftChange: (String) -> Unit,
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
+    workflowCommand: String? = null,
+    onRemoveWorkflowCommand: () -> Unit = {},
+    isSendBlocked: Boolean = false,
     modelParts: ComposerModelPillParts,
     permissionPreset: AgentPermissionPreset,
     permissionLabel: String,
@@ -4421,6 +4846,55 @@ private fun ChatComposerCard(
                     )
                 }
 
+                // Workflow Command Pill (e.g. `⏱ automation` from Automations "Create with Prompt")
+                val cleanWorkflow = workflowCommand?.trim().orEmpty()
+                if (cleanWorkflow.isNotEmpty()) {
+                    val workflowName = cleanWorkflow.removePrefix("/")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = onRemoveWorkflowCommand,
+                            shape = CircleShape,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier.testTag("composer-workflow-chip"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (workflowName.equals("automation", ignoreCase = true)) {
+                                        Icons.Rounded.Schedule
+                                    } else {
+                                        Icons.Rounded.AutoAwesome
+                                    },
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = workflowName,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.inkReading,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = tr("Remove workflow", "移除工作流"),
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (!voiceErrorMessage.isNullOrBlank()) {
                     Text(
                         text = voiceErrorMessage,
@@ -4477,9 +4951,10 @@ private fun ChatComposerCard(
                     )
                 }
 
-                val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
-                val showStopAction = !hasContent && isCascadeStreaming
-                val showSteerPrimaryIcon = (hasContent || isVoiceToolbarActive) && isMidTurnStreaming && defaultMidTurnIsSteer
+                val hasContent = draftText.isNotBlank() || chips.isNotEmpty() || !workflowCommand.isNullOrBlank()
+                val canSendNow = hasContent && !isSendBlocked
+                val showStopAction = !hasContent && isCascadeStreaming && !isSendBlocked
+                val showSteerPrimaryIcon = (canSendNow || (isVoiceToolbarActive && !isSendBlocked)) && isMidTurnStreaming && defaultMidTurnIsSteer
                 var chatVoiceMenuExpanded by remember { mutableStateOf(false) }
                 var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
 
@@ -4489,7 +4964,7 @@ private fun ChatComposerCard(
                     isVoiceStarting = isVoiceStarting,
                     isFinishingForSend = isVoiceFinishing,
                     waveformSamples = voiceController.waveformSamples,
-                    canSend = hasContent,
+                    canSend = canSendNow,
                     showStreamingStop = showStopAction,
                     showSteerIcon = showSteerPrimaryIcon,
                     addContextTestTag = "composer-btn-add-context",
@@ -4500,18 +4975,18 @@ private fun ChatComposerCard(
                     micIconSizeDp = 19f,
                     primarySendTestTag = if (showStopAction) "composer-btn-stop" else "composer-btn-send",
                     idleSendBackground = when {
-                        hasContent -> colors.accentPeriwinkle
+                        canSendNow -> colors.accentPeriwinkle
                         showStopAction -> colors.composerStopBackground
                         else -> colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
                     },
-                    idleSendForeground = if (hasContent) {
+                    idleSendForeground = if (canSendNow) {
                         colors.inkOnPrimaryCta
                     } else {
                         colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
                     },
                     sendContentDescription = when {
                         showSteerPrimaryIcon -> tr("Steer agent at next step", "下一步立即引导代理")
-                        isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
+                        isMidTurnStreaming && canSendNow -> tr("Queue follow-up message", "排队等待当前轮结束发送")
                         else -> tr("Send message", "发送消息")
                     },
                     onAddContext = onAddContext,
@@ -4539,19 +5014,21 @@ private fun ChatComposerCard(
                     onPrimaryAction = {
                         if (showStopAction) {
                             onStop()
-                        } else if (hasContent) {
+                        } else if (canSendNow) {
                             onSendWithStrategy(null)
                         }
                     },
                     onLongClickPrimarySend = {
-                        if (hasContent && isMidTurnStreaming) {
+                        if (canSendNow && isMidTurnStreaming) {
                             sendStrategyMenuExpanded = true
                         }
                     },
                     onDirectSendVoice = {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        voiceController.finishRecordingAndSend {
-                            onSendWithStrategy(null)
+                        if (!isSendBlocked) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            voiceController.finishRecordingAndSend {
+                                onSendWithStrategy(null)
+                            }
                         }
                     },
                     idleCenterContent = {

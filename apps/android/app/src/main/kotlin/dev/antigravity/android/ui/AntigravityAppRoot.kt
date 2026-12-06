@@ -464,7 +464,7 @@ fun AntigravityAppRoot(
         hasAnyReachableRelayHost,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
-        if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
+        if (coordinator.isVerificationMode || cid.isBlank() || cid.startsWith("cascade-new-")) return@LaunchedEffect
         if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
         if (!connectionState.isConnected && !hasAnyReachableRelayHost && !canSyncCloudDirectly) return@LaunchedEffect
         val summary = activeChatSummary
@@ -672,7 +672,14 @@ fun AntigravityAppRoot(
 
             is AppRoute.CascadeChat,
             AppRoute.StructuredQuestion,
-            -> chatOriginRoute
+            -> {
+                if (coordinator.chatState.value.pendingDraftConversation != null &&
+                    coordinator.chatState.value.activeCascadeId.isBlank()
+                ) {
+                    coordinator.discardPendingDraftConversation()
+                }
+                chatOriginRoute
+            }
 
             AppRoute.PlanReview,
             AppRoute.TurnDiffReview,
@@ -894,6 +901,10 @@ fun AntigravityAppRoot(
                                 coordinator.workspaceStore.selectAutomation(automationId)
                                 navigateTo(AppRoute.AutomationEdit(automationId))
                             },
+                            onCreateWithPrompt = { seed ->
+                                coordinator.openAutomationPromptDraft(prompt = seed)
+                                navigateTo(AppRoute.CascadeChat(""))
+                            },
                             initialExpandedMenuAutomationId = route.expandedMenuId,
                         )
                     }
@@ -957,7 +968,27 @@ fun AntigravityAppRoot(
                                     activeChatOverlay = ChatOverlaySheet.VOICE_MODE
                                 },
                                 onBiometricPrompt = onBiometricPrompt,
-                                onRetryLoadSteps = { stepSyncRetryNonce += 1 },
+                                onRetryLoadSteps = {
+                                    if (coordinator.chatState.value.pendingDraftConversation != null &&
+                                        coordinator.chatState.value.activeCascadeId.isBlank()
+                                    ) {
+                                        scope.launch {
+                                            val conn = coordinator.connectionState.value
+                                            val probed = if (conn.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+                                                conn.isDeviceNetworkReachable
+                                            ) {
+                                                runCatching { coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false) }.getOrNull()
+                                            } else {
+                                                null
+                                            }
+                                            if (probed == null) {
+                                                runCatching { coordinator.reconnectNow() }
+                                            }
+                                        }
+                                    } else {
+                                        stepSyncRetryNonce += 1
+                                    }
+                                },
                             )
 
                             when (activeChatOverlay) {

@@ -2672,7 +2672,6 @@ private struct GlobalConversationSearchSheet: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(AntigravityTheme.inkMuted)
         }
->>>>>>> origin/main
     }
 }
 
