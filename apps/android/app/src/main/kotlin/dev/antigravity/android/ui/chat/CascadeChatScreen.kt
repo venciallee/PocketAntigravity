@@ -586,8 +586,9 @@ fun CascadeChatScreen(
         coordinator.workspaceStore.clearComposerChips()
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasObsidian),
         containerColor = colors.canvasObsidian,
@@ -2658,76 +2659,96 @@ fun CascadeChatScreen(
 
     if (isRenameDialogVisible && activeCascadeId.isNotBlank()) {
         val trimmedDraft = renameDraftTitle.trim()
-        AlertDialog(
-            onDismissRequest = { isRenameDialogVisible = false },
-            modifier = Modifier.testTag("dialog-rename-conversation"),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = colors.surfaceSheet,
-            titleContentColor = colors.inkReading,
-            textContentColor = colors.inkSecondary,
-            title = {
-                Text(
-                    text = tr("Rename Conversation", "重命名会话"),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                )
-            },
-            text = {
-                OutlinedTextField(
-                    value = renameDraftTitle,
-                    onValueChange = { renameDraftTitle = it },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = tr("Conversation name", "会话名称"),
-                            color = colors.inkMuted,
-                        )
-                    },
+        val scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.56f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor)
+                .clickable(onClick = { isRenameDialogVisible = false })
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = false, onClick = {})
+                    .testTag("dialog-rename-conversation"),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surfaceSheet,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                tonalElevation = 6.dp,
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("chat-rename-dialog-input"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceInput,
-                        unfocusedContainerColor = colors.surfaceInput,
-                        focusedBorderColor = colors.accentPeriwinkle,
-                        unfocusedBorderColor = colors.cardBorder,
-                        focusedTextColor = colors.inkReading,
-                        unfocusedTextColor = colors.inkReading,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = trimmedDraft.isNotEmpty(),
-                    onClick = {
-                        coordinator.renameConversation(activeCascadeId, trimmedDraft)
-                        isRenameDialogVisible = false
-                    },
-                    modifier = Modifier.testTag("chat-rename-dialog-save"),
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Text(
-                        text = tr("Save", "保存"),
-                        color = if (trimmedDraft.isNotEmpty()) colors.accentPeriwinkle else colors.inkMuted,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        text = tr("Rename Conversation", "重命名会话"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.inkReading,
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { isRenameDialogVisible = false },
-                    modifier = Modifier.testTag("chat-rename-dialog-cancel"),
-                ) {
-                    Text(
-                        text = tr("Cancel", "取消"),
-                        color = colors.inkSecondary,
-                        style = MaterialTheme.typography.labelLarge,
+                    OutlinedTextField(
+                        value = renameDraftTitle,
+                        onValueChange = { renameDraftTitle = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = tr("Conversation name", "会话名称"),
+                                color = colors.inkMuted,
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat-rename-dialog-input"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceInput,
+                            unfocusedContainerColor = colors.surfaceInput,
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedTextColor = colors.inkReading,
+                            unfocusedTextColor = colors.inkReading,
+                        ),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { isRenameDialogVisible = false },
+                            modifier = Modifier.testTag("chat-rename-dialog-cancel"),
+                        ) {
+                            Text(
+                                text = tr("Cancel", "取消"),
+                                color = colors.inkSecondary,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                        TextButton(
+                            enabled = trimmedDraft.isNotEmpty(),
+                            onClick = {
+                                coordinator.renameConversation(activeCascadeId, trimmedDraft)
+                                isRenameDialogVisible = false
+                            },
+                            modifier = Modifier.testTag("chat-rename-dialog-save"),
+                        ) {
+                            Text(
+                                text = tr("Save", "保存"),
+                                color = if (trimmedDraft.isNotEmpty()) colors.accentPeriwinkle else colors.inkMuted,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
                 }
-            },
-        )
+            }
+        }
+    }
     }
 }
 
