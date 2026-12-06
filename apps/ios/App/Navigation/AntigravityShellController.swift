@@ -209,6 +209,7 @@ public struct AntigravityRootContainerView: View {
     @State private var isDraggingDrawer: Bool = false
     @State private var shellWidth: CGFloat = 393.0
     @State private var drawerAnimationGeneration: Int = 0
+    @State private var drawerDragSignpost: AntigravityPerfSignpost.IntervalState?
     #if canImport(UIKit)
     @State private var popGestureHandler = InteractivePopGestureHandler()
     @State private var sidebarGestureHandler = SidebarDrawerGestureHandler()
@@ -764,6 +765,9 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragBegan(_ startProgress: CGFloat) {
+        if drawerDragSignpost == nil {
+            drawerDragSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.drawerDragSession)
+        }
         dismissKeyboard()
         drawerAnimationGeneration &+= 1
         isDraggingDrawer = true
@@ -783,6 +787,10 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragEnded(shouldOpen: Bool, normalizedVelocity: CGFloat) {
+        if let activeSignpost = drawerDragSignpost {
+            AntigravityPerfSignpost.end(AntigravityPerfSignpost.drawerDragSession, activeSignpost)
+            drawerDragSignpost = nil
+        }
         isDraggingDrawer = false
         if shouldOpen {
             AntigravityHaptics.softImpact()

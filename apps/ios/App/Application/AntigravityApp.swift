@@ -13,6 +13,8 @@ public struct AntigravityApp: App {
     @State private var launchAppearanceOverride: AppAppearanceMode?
 
     public init() {
+        let initSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.appLaunchInit)
+        defer { AntigravityPerfSignpost.end(AntigravityPerfSignpost.appLaunchInit, initSignpost) }
         let launchCase = DebugSceneFactory.launchVerifyCase()
         let showcaseCase = DebugSceneFactory.launchShowcaseCase()
         let isSettingsVerify = DebugSceneFactory.isVerifySettingsLaunch()
@@ -128,6 +130,8 @@ public struct AntigravityApp: App {
 
     @MainActor
     private func performInitialLaunchTask() async {
+        let ttfdSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.appLaunchTTFD)
+        defer { AntigravityPerfSignpost.end(AntigravityPerfSignpost.appLaunchTTFD, ttfdSignpost) }
         guard activeVerifyCase == nil && activeShowcaseCase == nil && !store.isVerificationMode else {
             store.isInitialSessionCheckComplete = true
             return

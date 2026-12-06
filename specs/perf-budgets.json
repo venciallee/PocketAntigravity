@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "1.0.0",
+  "project": "PocketAntigravity",
+  "gatePolicy": {
+    "prCiEnforced": false,
+    "releaseEnforced": true,
+    "manualCommand": "./scripts/verify.py --suite perf"
+  },
+  "scenarios": [
+    {
+      "id": "S1",
+      "name": "Cold & Warm Startup",
+      "cases": ["PERF-S1-01", "PERF-S1-02", "PERF-S1-03"]
+    },
+    {
+      "id": "S2",
+      "name": "Voice Morph & Waveform Animation",
+      "cases": ["PERF-S2-01", "PERF-S2-02", "PERF-S2-03", "PERF-S2-04"]
+    },
+    {
+      "id": "S3",
+      "name": "Sidebar Drawer Sliding",
+      "cases": ["PERF-S3-01", "PERF-S3-02", "PERF-S3-03"]
+    },
+    {
+      "id": "S4",
+      "name": "Page Transitions & Navigation",
+      "cases": ["PERF-S4-01", "PERF-S4-02", "PERF-S4-03"]
+    },
+    {
+      "id": "S5",
+      "name": "Modals, Bottom Sheets & Image Preview",
+      "cases": ["PERF-S5-01", "PERF-S5-02", "PERF-S5-03"]
+    },
+    {
+      "id": "S6",
+      "name": "Streaming UI & Rich Markdown Rendering",
+      "cases": ["PERF-S6-01", "PERF-S6-02", "PERF-S6-03"]
+    },
+    {
+      "id": "S7",
+      "name": "Message Fetching, Streaming Sync & Typing",
+      "cases": ["PERF-S7-01", "PERF-S7-02", "PERF-S7-03", "PERF-S7-04"]
+    }
+  ],
+  "budgets": {
+    "kmp": {
+      "protobufDecode605StepsP95Ms": {
+        "target": 25.0,
+        "fail": 150.0,
+        "unit": "ms",
+        "scenario": "S7"
+      },
+      "markdownParse20KbP95Ms": {
+        "target": 8.0,
+        "fail": 60.0,
+        "unit": "ms",
+        "scenario": "S6"
+      },
+      "markdownStreamingPrefix30FramesTotalMs": {
+        "target": 80.0,
+        "fail": 600.0,
+        "unit": "ms",
+        "scenario": "S6"
+      },
+      "summaryDiffSort100ItemsP95Ms": {
+        "target": 3.0,
+        "fail": 30.0,
+        "unit": "ms",
+        "scenario": "S7"
+      }
+    },
+    "androidJvm": {
+      "startupMainThreadPrefsReads": {
+        "target": 0,
+        "baselineMax": 25,
+        "unit": "count",
+        "scenario": "S1"
+      },
+      "typingRecompositionChatRoot": {
+        "target": 0,
+        "baselineMax": 20,
+        "unit": "count",
+        "scenario": "S7"
+      },
+      "voiceTickRecompositionComposerParent": {
+        "target": 0,
+        "baselineMax": 20,
+        "unit": "count",
+        "scenario": "S2"
+      },
+      "drawerDragOpenDurationMs": {
+        "target": 250.0,
+        "fail": 2500.0,
+        "unit": "ms",
+        "scenario": "S3"
+      }
+    },
+    "iosDeviceRelease": {
+      "coldLaunchTtidP50Ms": { "target": 350.0, "fail": 800.0, "unit": "ms", "scenario": "S1" },
+      "coldLaunchTtfdP95Ms": { "target": 850.0, "fail": 1200.0, "unit": "ms", "scenario": "S1" },
+      "warmResumeP95Ms": { "target": 250.0, "fail": 500.0, "unit": "ms", "scenario": "S1" },
+      "voiceMicStartP95Ms": { "target": 300.0, "fail": 500.0, "unit": "ms", "scenario": "S2" },
+      "hitchTimeRatioMsPerSec": { "target": 2.0, "fail": 10.0, "unit": "ms/s", "scenario": "S3" },
+      "streamingHitchTimeRatioMsPerSec": { "target": 5.0, "fail": 10.0, "unit": "ms/s", "scenario": "S6" },
+      "pageTransitionP95Ms": { "target": 250.0, "fail": 450.0, "unit": "ms", "scenario": "S4" },
+      "sheetPresentP95Ms": { "target": 200.0, "fail": 450.0, "unit": "ms", "scenario": "S5" },
+      "heavyChatOpenP95Ms": { "target": 400.0, "fail": 700.0, "unit": "ms", "scenario": "S7" },
+      "peakPhysicalFootprintMb": { "target": 260.0, "fail": 380.0, "unit": "MB", "scenario": "S5" }
+    },
+    "androidDeviceRelease": {
+      "coldLaunchTtidP50Ms": { "target": 450.0, "fail": 800.0, "unit": "ms", "scenario": "S1" },
+      "coldLaunchTtfdP95Ms": { "target": 1000.0, "fail": 1200.0, "unit": "ms", "scenario": "S1" },
+      "warmResumeP95Ms": { "target": 350.0, "fail": 500.0, "unit": "ms", "scenario": "S1" },
+      "voiceMicStartP95Ms": { "target": 350.0, "fail": 500.0, "unit": "ms", "scenario": "S2" },
+      "jankyFramesPercent": { "target": 3.0, "fail": 8.0, "unit": "%", "scenario": "S3" },
+      "streamingJankyFramesPercent": { "target": 5.0, "fail": 8.0, "unit": "%", "scenario": "S6" },
+      "frozenFramesCount": { "target": 0, "fail": 1, "unit": "count", "scenario": "S3" },
+      "pageTransitionP95Ms": { "target": 300.0, "fail": 450.0, "unit": "ms", "scenario": "S4" },
+      "heavyChatOpenP95Ms": { "target": 450.0, "fail": 700.0, "unit": "ms", "scenario": "S7" },
+      "peakPssMb": { "target": 300.0, "fail": 420.0, "unit": "MB", "scenario": "S5" }
+    }
+  }
+}
