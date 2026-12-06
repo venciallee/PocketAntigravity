@@ -5880,14 +5880,20 @@ class AndroidInteractiveE2eTest {
         try {
             coordinator.isVerificationMode = false
             kotlinx.coroutines.runBlocking {
-                coordinator.connectDirectLan(
+                val handshake = coordinator.connectDirectLan(
                     endpointUrlString = "http://127.0.0.1:${server.localPort}",
                     csrfToken = "test-csrf",
                     hostName = "Mac Studio",
                     startSummaryStream = false,
                 )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
                 coordinator.refreshCustomizations()
             }
+            assertTrue(
+                "Local project ledger-svc must be synced before Home composer test",
+                coordinator.syncState.value.projects.any { it.id == "ledger-svc" && it.runtime != ProjectRuntimeTarget.CLOUD },
+            )
+            coordinator.workspaceStore.selectProject("ledger-svc")
 
             composeRule.setContent {
                 AntigravityAppRoot(
@@ -5911,9 +5917,27 @@ class AndroidInteractiveE2eTest {
 
             // 3. Bare `@` on Local Home triggers SearchWorkspaceFiles and shows all 4 browse filter pills + sections
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                searchHits.get() >= 1 &&
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    searchHits.get() >= 1
+                }
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
                     composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (err: Throwable) {
+                val projDiag = coordinator.syncState.value.projects.map { "${it.id}:${it.runtime}:${it.workspaceUri}" }
+                val selId = coordinator.workspaceStore.state.value.selectedProjectId
+                val rowCount = composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size
+                val ruleCount = composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().size
+                val bannerCount = composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().size
+                throw AssertionError(
+                    "Bare '@' mention search failed: searchHits=${searchHits.get()}, rowCount=$rowCount, " +
+                        "ruleCount=$ruleCount, bannerCount=$bannerCount, selectedProjectId=$selId, " +
+                        "isVerify=${coordinator.isVerificationMode}, projects=$projDiag",
+                    err,
+                )
             }
             composeRule.onNodeWithTag("mention-filter-all").assertIsDisplayed()
             composeRule.onNodeWithTag("mention-filter-rules").assertIsDisplayed()
@@ -5933,6 +5957,7 @@ class AndroidInteractiveE2eTest {
 
             // Combine `/plan ` + `@rate` -> selects FILE_MENTION chip and preserves `/plan `
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @rate")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
             }
@@ -5947,6 +5972,7 @@ class AndroidInteractiveE2eTest {
 
             // Attach Conversation (`CONVERSATION_MENTION`) and Plugin (`PLUGIN_MENTION`), then remove Plugin chip
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Auth")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
             }
@@ -5954,6 +5980,7 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
             }
@@ -5961,7 +5988,7 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
             assertEquals(4, coordinator.workspaceStore.state.value.attachedComposerChips.size)
 
-            composeRule.onNodeWithContentDescription("Remove @GitHub").performClick()
+            composeRule.onNodeWithContentDescription("Remove @GitHub").performScrollTo().performClick()
             composeRule.waitForIdle()
             assertEquals(3, coordinator.workspaceStore.state.value.attachedComposerChips.size)
 
@@ -5978,7 +6005,9 @@ class AndroidInteractiveE2eTest {
 
             // 5. In active Chat, send attachment-only message (empty text + `@README.md` chip)
             composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
             coordinator.chatStore.setDraftInputText("@README")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-file:README.md").fetchSemanticsNodes().isNotEmpty()
             }
