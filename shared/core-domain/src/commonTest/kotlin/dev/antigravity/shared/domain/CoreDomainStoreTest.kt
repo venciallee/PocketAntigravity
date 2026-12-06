@@ -9816,26 +9816,28 @@ class CoreDomainStoreTest {
                 hostName = "demo-mac",
                 startSummaryStream = false,
             )
-            coordinator.chatStore.putSteps(
-                "cas-orig",
-                listOf(
-                    CascadeStep(cascadeId = "cas-orig", stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Draft schema"),
-                    CascadeStep(
-                        cascadeId = "cas-orig",
-                        stepIndex = 1,
-                        type = CortexStepType.PLANNER_RESPONSE,
-                        status = CortexStepStatus.DONE,
-                        plannerResponse = PlannerResponsePayload(response = "Here is the schema."),
-                    ),
-                    CascadeStep(cascadeId = "cas-orig", stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Follow-up"),
-                    CascadeStep(
-                        cascadeId = "cas-orig",
-                        stepIndex = 3,
-                        type = CortexStepType.PLANNER_RESPONSE,
-                        status = CortexStepStatus.DONE,
-                        plannerResponse = PlannerResponsePayload(response = "Later turn."),
+            coordinator.chatStore.seedFixtureSteps(
+                stepsByCascade = mapOf(
+                    "cas-orig" to listOf(
+                        CascadeStep(cascadeId = "cas-orig", stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Draft schema"),
+                        CascadeStep(
+                            cascadeId = "cas-orig",
+                            stepIndex = 1,
+                            type = CortexStepType.PLANNER_RESPONSE,
+                            status = CortexStepStatus.DONE,
+                            plannerResponse = PlannerResponsePayload(response = "Here is the schema."),
+                        ),
+                        CascadeStep(cascadeId = "cas-orig", stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Follow-up"),
+                        CascadeStep(
+                            cascadeId = "cas-orig",
+                            stepIndex = 3,
+                            type = CortexStepType.PLANNER_RESPONSE,
+                            status = CortexStepStatus.DONE,
+                            plannerResponse = PlannerResponsePayload(response = "Later turn."),
+                        ),
                     ),
                 ),
+                questions = emptyList(),
             )
 
             val result = coordinator.forkConversation(
