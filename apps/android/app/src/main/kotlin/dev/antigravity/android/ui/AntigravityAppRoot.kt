@@ -253,6 +253,7 @@ fun AntigravityAppRoot(
     var previousRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var chatOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var settingsOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var rulesAndSkillsOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var activeChatOverlay by remember(initialVerifyScene, initialShowcaseScene) {
         mutableStateOf(
             if (initialShowcaseScene == AndroidShowcaseScene.CONVERSATION_OVERVIEW) {
@@ -670,7 +671,8 @@ fun AntigravityAppRoot(
             destination == AppRoute.AddContext ||
             destination is AppRoute.SlashMenu ||
             destination == AppRoute.ModelAndMode ||
-            destination is AppRoute.PermissionsPreset
+            destination is AppRoute.PermissionsPreset ||
+            destination is AppRoute.RulesAndSkills
         if (!preservesChatDraft) {
             coordinator.discardPendingDraftConversation()
             coordinator.discardUnsentEmptyLocalDrafts()
@@ -687,6 +689,18 @@ fun AntigravityAppRoot(
         }
         if (destination == AppRoute.Settings) {
             settingsOriginRoute = when (currentRoute) {
+                AppRoute.NewConversationHome,
+                is AppRoute.Automations,
+                is AppRoute.AutomationDetail,
+                is AppRoute.CascadeChat,
+                AppRoute.StructuredQuestion,
+                -> currentRoute
+
+                else -> AppRoute.NewConversationHome
+            }
+        }
+        if (destination is AppRoute.RulesAndSkills) {
+            rulesAndSkillsOriginRoute = when (currentRoute) {
                 AppRoute.NewConversationHome,
                 is AppRoute.Automations,
                 is AppRoute.AutomationDetail,
@@ -822,7 +836,7 @@ fun AntigravityAppRoot(
 
             is AppRoute.AutomationEdit -> AppRoute.AutomationDetail(route.automationId)
 
-            is AppRoute.RulesAndSkills -> AppRoute.NewConversationHome
+            is AppRoute.RulesAndSkills -> rulesAndSkillsOriginRoute
 
             is AppRoute.CloudRelaySignIn -> AppRoute.Pairing
 

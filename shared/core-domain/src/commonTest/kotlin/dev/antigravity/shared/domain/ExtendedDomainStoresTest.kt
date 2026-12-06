@@ -1067,7 +1067,7 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
-    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() {
+    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() = runTest {
         val unifiedStepJson = kotlinx.serialization.json.Json.parseToJsonElement(
             """
             {
