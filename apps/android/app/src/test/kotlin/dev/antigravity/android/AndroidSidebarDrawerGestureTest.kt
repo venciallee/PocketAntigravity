@@ -690,4 +690,47 @@ class AndroidSidebarDrawerGestureTest {
         composeRule.onNodeWithTag("sticky-section-recents").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("sticky-section-projects").fetchSemanticsNodes().size)
     }
+
+    @Test
+    fun sidebarDrawerShowsSyncingAndLoadingStateWhenConnectingAndEmpty() {
+        val loadingHost = RemoteHostInstance(
+            instanceId = "inst-loading-1",
+            hostname = "dev-mac",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-loading-1",
+            isOnline = true,
+        )
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = loadingHost,
+            knownHosts = listOf(loadingHost),
+            isCloudOnline = false,
+            isConnecting = true,
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme(darkTheme = false) {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("sidebar-syncing-indicator").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-loading-state").assertIsDisplayed()
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }

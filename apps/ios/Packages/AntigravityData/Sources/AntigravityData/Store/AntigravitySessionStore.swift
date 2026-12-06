@@ -797,6 +797,7 @@ public final class AntigravitySessionStore {
     internal var lastBackgroundedAt: Date? = nil
     internal var briefBackgroundResumeWindowSeconds: TimeInterval = 25.0
     internal var briefResumeSkipFullSyncSeconds: TimeInterval = 30.0
+    internal var hasIncompleteSummarySync: Bool = false
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
     @ObservationIgnored internal var outboxAutoReplayTask: Task<Void, Never>? = nil

@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -2315,7 +2319,7 @@ fun AgentsSidebarDrawerOverlay(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AgentsSidebarDrawerContent(
     coordinator: AntigravityCoreCoordinator,
@@ -2340,6 +2344,32 @@ fun AgentsSidebarDrawerContent(
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
+    val scope = rememberCoroutineScope()
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
+    val isDrawerSyncing = !coordinator.isVerificationMode &&
+        connectionState.hasPairedBackend &&
+        (connectionState.isConnecting || syncState.isRefreshing || isPullRefreshing)
+
+    fun triggerDrawerPullRefresh() {
+        if (isPullRefreshing || coordinator.isVerificationMode || !connectionState.hasPairedBackend) return
+        scope.launch {
+            isPullRefreshing = true
+            try {
+                if (connectionState.isConnected || connectionState.isCloudOnline) {
+                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = false)
+                } else {
+                    coordinator.reconnectNow()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Errors are surfaced via connectionState / syncState.
+            } finally {
+                isPullRefreshing = false
+            }
+        }
+    }
 
     val allProjects = remember(
         workspaceState.projects,
@@ -2698,10 +2728,33 @@ fun AgentsSidebarDrawerContent(
         val sectionHeaderHeightsPx = remember { mutableStateMapOf<DrawerStickySectionKind, Int>() }
         val projectHeaderHeightsPx = remember { mutableStateMapOf<String, Int>() }
 
-        Box(
+        val hasAnyVisibleDrawerContent = pinnedItems.isNotEmpty() ||
+            pinnedProjectGroups.isNotEmpty() ||
+            if (groupBy == DisplayGroupBy.NONE) {
+                visibleSummaries.any { s ->
+                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
+                }
+            } else {
+                unpinnedGroups.isNotEmpty() || recentsItems.isNotEmpty()
+            }
+
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = ::triggerDrawerPullRefresh,
+            state = pullRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = isPullRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = colors.surfaceElevated,
+                    color = colors.accentPeriwinkle,
+                )
+            },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("sidebar-pull-refresh"),
         ) {
             LazyColumn(
                 state = listState,
@@ -2753,6 +2806,7 @@ fun AgentsSidebarDrawerContent(
                             DrawerProjectsSectionHeader(
                                 groupBy = entry.groupBy,
                                 isSticky = false,
+                                isDrawerSyncing = isDrawerSyncing,
                                 onOpenDisplayOptions = onOpenDisplayOptions,
                                 onOpenNewProject = onOpenNewProject,
                                 modifier = Modifier.onSizeChanged { size ->
@@ -2910,6 +2964,32 @@ fun AgentsSidebarDrawerContent(
                         }
                     }
                 }
+                if (isDrawerSyncing && !hasAnyVisibleDrawerContent) {
+                    item(key = "sidebar-loading-state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp)
+                                .testTag("sidebar-loading-state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.2.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = tr("Loading conversations...", "正在加载对话..."),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
+                }
             }
 
             DrawerStickyHeaderOverlay(
@@ -2926,6 +3006,7 @@ fun AgentsSidebarDrawerContent(
                 recentsTargetProjectId = recentsTargetProjectId,
                 recentsCount = recentsItems.size,
                 isRecentsCollapsed = isRecentsCollapsed,
+                isDrawerSyncing = isDrawerSyncing,
                 coordinator = coordinator,
                 onOpenDisplayOptions = onOpenDisplayOptions,
                 onOpenNewProject = onOpenNewProject,
@@ -3148,6 +3229,7 @@ private fun DrawerPinnedSectionHeader(
 private fun DrawerProjectsSectionHeader(
     groupBy: DisplayGroupBy,
     isSticky: Boolean,
+    isDrawerSyncing: Boolean = false,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
     modifier: Modifier = Modifier,
@@ -3160,19 +3242,47 @@ private fun DrawerProjectsSectionHeader(
             .testTag(if (isSticky) "sticky-section-projects" else "sidebar-section-projects"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (groupBy == DisplayGroupBy.NONE) {
-                tr("Conversations", "对话")
-            } else {
-                tr("Projects", "项目")
-            },
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = colors.inkSecondary,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (groupBy == DisplayGroupBy.NONE) {
+                    tr("Conversations", "对话")
+                } else {
+                    tr("Projects", "项目")
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkSecondary,
+            )
+            if (isDrawerSyncing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.testTag(
+                        if (isSticky) "sticky-sidebar-syncing-indicator" else "sidebar-syncing-indicator",
+                    ),
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = tr("Syncing", "同步中"),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        }
         IconButton(
             onClick = onOpenDisplayOptions,
             modifier = Modifier
@@ -3344,6 +3454,7 @@ private fun DrawerStickyHeaderOverlay(
     recentsTargetProjectId: String,
     recentsCount: Int,
     isRecentsCollapsed: Boolean,
+    isDrawerSyncing: Boolean = false,
     coordinator: AntigravityCoreCoordinator,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
@@ -3456,6 +3567,7 @@ private fun DrawerStickyHeaderOverlay(
                     DrawerProjectsSectionHeader(
                         groupBy = groupBy,
                         isSticky = true,
+                        isDrawerSyncing = isDrawerSyncing,
                         onOpenDisplayOptions = onOpenDisplayOptions,
                         onOpenNewProject = onOpenNewProject,
                         modifier = Modifier.onSizeChanged { size ->

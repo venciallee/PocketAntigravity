@@ -1329,6 +1329,30 @@ public class AntigravityCoreCoordinator(
     }
 
     /**
+     * Triggers a throttled, coalesced conversation refresh when the sidebar drawer opens if
+     * the previous sync was incomplete (e.g. `GetAllCascadeTrajectories` timed out), no summaries
+     * are loaded yet, or the last complete sync is older than [minIntervalMs].
+     */
+    @Throws(Throwable::class)
+    public suspend fun refreshConversationsForDrawerIfNeeded(
+        minIntervalMs: Long = 8_000L,
+    ): Boolean {
+        if (isVerificationMode) return false
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.hasPairedBackend || !conn.isDeviceNetworkReachable) return false
+        if (conn.isConnecting || conversationSyncStore.state.value.isRefreshing) return false
+        if (connectionStore.activeClient() == null) return false
+        val syncSnapshot = conversationSyncStore.state.value
+        val nowMs = currentTimeMillis()
+        val isStale = lastFullSyncAtMs == 0L || (nowMs - lastFullSyncAtMs) >= minIntervalMs
+        if (!syncSnapshot.hasIncompleteSummarySync && syncSnapshot.summaries.isNotEmpty() && !isStale) {
+            return false
+        }
+        refreshWorkspacesAndSummaries(skipRelayListRefresh = false)
+        return true
+    }
+
+    /**
      * Probes Cloud Relay hosts end-to-end (mirroring iOS `refreshAvailableRelayHosts`) so Settings
      * and Home always display live ground-truth online/offline status instead of stale metadata.
      */
@@ -1576,10 +1600,12 @@ public class AntigravityCoreCoordinator(
                 consecutiveSyncFailures = 0
                 val now = currentTimeMillis()
                 lastBackendActivityAtMs = now
-                if (effectiveScope is AgentsHostFilterScope.AntigravityCloud) {
-                    lastCloudActiveSyncAtMs = now
-                } else {
-                    lastFullSyncAtMs = now
+                if (!conversationSyncStore.state.value.hasIncompleteSummarySync) {
+                    if (effectiveScope is AgentsHostFilterScope.AntigravityCloud) {
+                        lastCloudActiveSyncAtMs = now
+                    } else {
+                        lastFullSyncAtMs = now
+                    }
                 }
             }
         } else {
@@ -6835,7 +6861,8 @@ public class AntigravityCoreCoordinator(
                         }
 
                         val nowLowPower = powerStateProvider.isLowPowerModeEnabled
-                        val nowStreamHealthy = conversationSyncStore.state.value.isStreamHealthy
+                        val syncSnapshot = conversationSyncStore.state.value
+                        val nowStreamHealthy = syncSnapshot.isStreamHealthy
                         val nowReachableLocalCount = liveConn.availableRelayInstances.count { it.status.isReachable }
                         val nowNeedsFastLocalSync = needsActiveLocalFullSyncPolling(
                             isRelay = isRelay,
@@ -6858,6 +6885,7 @@ public class AntigravityCoreCoordinator(
                         val elapsedSinceFullSyncMs = currentTimeMillis() - lastFullSyncAtMs
                         val elapsedSinceCloudSyncMs = currentTimeMillis() - maxOf(lastFullSyncAtMs, lastCloudActiveSyncAtMs)
                         val needsFullSync = !nowStreamHealthy ||
+                            syncSnapshot.hasIncompleteSummarySync ||
                             elapsedSinceFullSyncMs >= (localFullSyncSec * 1_000.0).toLong()
                         val needsCloudOnlyActiveSync = !needsFullSync &&
                             nowNeedsFastCloudSync &&
@@ -7061,11 +7089,13 @@ public class AntigravityCoreCoordinator(
             lastRelayTopologyProbeAtMs = nowMs
             relayTopologyEpoch.update { it + 1L }
         }
+        conversationSyncStore.applyHandshake(host, handshake)
         if (hasAnyReachableBackend) {
             lastBackendActivityAtMs = nowMs
-            lastFullSyncAtMs = nowMs
+            if (handshake.initialSyncCompleted && !conversationSyncStore.state.value.hasIncompleteSummarySync) {
+                lastFullSyncAtMs = nowMs
+            }
         }
-        conversationSyncStore.applyHandshake(host, handshake)
         reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
         conversationSyncStore.resetSettledEmptyTitles()
         val client = connectionStore.activeClient()

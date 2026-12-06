@@ -3893,6 +3893,194 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(firstCall?.workspaceUri, betaProj.workspaceUri)
         XCTAssertEqual(firstCall?.localProjectId, "lp-beta")
     }
+
+    @MainActor
+    func testPartialSyncWorkspaceOkWithoutAuthoritativeSummariesPreservesCacheAndDrawerRefreshes() async throws {
+        let hostUuid = "inst-partial-ios-1"
+        let hostName = "dev-mac"
+        let activeHost = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: hostName,
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [activeHost],
+            activeHost: activeHost,
+            projects: [
+                ProjectWorkspace(
+                    id: "sample-svc",
+                    name: "sample-svc",
+                    pathDisplay: "/Users/dev/sample-svc",
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    runtime: .macBookPro,
+                    hostName: hostName,
+                    originInstanceUuid: hostUuid
+                ),
+                ProjectWorkspace(
+                    id: "other-repo",
+                    name: "other-repo",
+                    pathDisplay: "/Users/dev/other-repo",
+                    workspaceUri: "file:///Users/dev/other-repo",
+                    runtime: .macBookPro,
+                    hostName: hostName,
+                    originInstanceUuid: hostUuid
+                )
+            ],
+            summaries: [
+                CascadeSummary(
+                    cascadeId: "conv-ios-hist-1",
+                    title: "Historical Architecture",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    branchName: "main",
+                    status: .done,
+                    stepCount: 10,
+                    updatedAt: Date().addingTimeInterval(-300),
+                    originInstanceUuid: hostUuid,
+                    originHostName: hostName
+                ),
+                CascadeSummary(
+                    cascadeId: "conv-ios-hist-2",
+                    title: "Other Repo Fix",
+                    projectSlug: "other-repo",
+                    workspaceUri: "file:///Users/dev/other-repo",
+                    branchName: "main",
+                    status: .done,
+                    stepCount: 6,
+                    updatedAt: Date().addingTimeInterval(-600),
+                    originInstanceUuid: hostUuid,
+                    originHostName: hostName
+                )
+            ],
+            projectionStore: LocalProjectionStore(
+                storageDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pa-partial-sync-test-\(UUID().uuidString)", isDirectory: true)
+            ),
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.selectedHostScope = .localHost(id: hostUuid, name: hostName)
+
+        // 1. Partial sync: GetWorkspaceInfos succeeded (targetReachable=true, refreshedLocalHostUuids=[hostUuid]),
+        //    but GetAllCascadeTrajectories timed out (authoritativeSummaryLocalHostUuids=[]).
+        let partialResult = ScopedWorkspaceSyncResult(
+            workspaces: [
+                WorkspaceInfo(
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    displayName: "sample-svc",
+                    activeBranch: "main",
+                    isCloud: false,
+                    originInstanceUuid: hostUuid,
+                    originHostName: hostName
+                )
+            ],
+            summaries: [
+                CascadeSummary(
+                    cascadeId: "conv-ios-active-3",
+                    title: "Step Type Design",
+                    projectSlug: "sample-svc",
+                    workspaceUri: "file:///Users/dev/sample-svc",
+                    branchName: "main",
+                    status: .inProgress,
+                    stepCount: 3,
+                    updatedAt: Date(),
+                    originInstanceUuid: hostUuid,
+                    originHostName: hostName
+                )
+            ],
+            relayInstances: [
+                RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", status: .connected)
+            ],
+            refreshedLocalHostUuids: [hostUuid],
+            refreshedLocalHostNames: [hostName],
+            refreshedCloud: false,
+            targetReachable: true,
+            latencyMs: 120,
+            authoritativeSummaryLocalHostUuids: [],
+            authoritativeSummaryLocalHostNames: []
+        )
+
+        var drawerRefreshCalls = 0
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            drawerRefreshCalls += 1
+            if drawerRefreshCalls == 1 {
+                return partialResult
+            }
+            return ScopedWorkspaceSyncResult(
+                workspaces: partialResult.workspaces,
+                summaries: [
+                    CascadeSummary(
+                        cascadeId: "conv-ios-hist-1",
+                        title: "Historical Architecture",
+                        projectSlug: "sample-svc",
+                        workspaceUri: "file:///Users/dev/sample-svc",
+                        branchName: "main",
+                        status: .done,
+                        stepCount: 10,
+                        updatedAt: Date().addingTimeInterval(-300),
+                        originInstanceUuid: hostUuid,
+                        originHostName: hostName
+                    ),
+                    CascadeSummary(
+                        cascadeId: "conv-ios-active-3",
+                        title: "Step Type Design",
+                        projectSlug: "sample-svc",
+                        workspaceUri: "file:///Users/dev/sample-svc",
+                        branchName: "main",
+                        status: .inProgress,
+                        stepCount: 4,
+                        updatedAt: Date(),
+                        originInstanceUuid: hostUuid,
+                        originHostName: hostName
+                    )
+                ],
+                relayInstances: partialResult.relayInstances,
+                refreshedLocalHostUuids: [hostUuid],
+                refreshedLocalHostNames: [hostName],
+                refreshedCloud: false,
+                targetReachable: true,
+                latencyMs: 90,
+                authoritativeSummaryLocalHostUuids: [hostUuid],
+                authoritativeSummaryLocalHostNames: [hostName]
+            )
+        }
+
+        let firstOk = await store.refreshConversationsForHostScope(.localHost(id: hostUuid, name: hostName), forceFullSync: true)
+        XCTAssertTrue(firstOk)
+        let idsAfterPartial = Set(store.summaries.map(\.cascadeId))
+        XCTAssertEqual(
+            idsAfterPartial,
+            Set(["conv-ios-hist-1", "conv-ios-hist-2", "conv-ios-active-3"]),
+            "Partial sync without authoritative GetAllCascadeTrajectories must preserve cached conversations while merging Jetbox updates"
+        )
+        XCTAssertTrue(store.hasIncompleteSummarySync)
+
+        // 2. Opening drawer immediately refreshes despite a 60s minInterval because sync was incomplete
+        let drawerRefreshed = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 60.0)
+        XCTAssertTrue(drawerRefreshed)
+        XCTAssertEqual(drawerRefreshCalls, 2)
+        XCTAssertFalse(store.hasIncompleteSummarySync)
+        // Authoritative sync now reconciles removed history cleanly
+        XCTAssertEqual(Set(store.summaries.map(\.cascadeId)), Set(["conv-ios-hist-1", "conv-ios-active-3"]))
+
+        // 3. Re-opening drawer immediately after complete sync is throttled
+        let throttled = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 60.0)
+        XCTAssertFalse(throttled)
+        XCTAssertEqual(drawerRefreshCalls, 2)
+
+        // 4. Unified isDrawerSyncing reflects refresh/connecting state in live mode only
+        XCTAssertFalse(store.isDrawerSyncing)
+        store.isRefreshingSummaries = true
+        XCTAssertTrue(store.isDrawerSyncing)
+        store.isVerificationMode = true
+        XCTAssertFalse(store.isDrawerSyncing)
+    }
 }
 
 private actor DraftSendCaptureKmpEngineDouble: AntigravityKmpEnginePort {
