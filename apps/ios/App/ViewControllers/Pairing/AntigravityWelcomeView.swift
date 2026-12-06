@@ -234,6 +234,7 @@ public struct AntigravityWelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("welcome-screen")
         .onChange(of: store.isConnectingToBackend) { _, connecting in
             if connecting && isShowingConnectSheet {
