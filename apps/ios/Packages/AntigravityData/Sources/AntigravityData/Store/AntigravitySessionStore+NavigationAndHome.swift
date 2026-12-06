@@ -244,6 +244,15 @@ extension AntigravitySessionStore {
         if cascadeId.isEmpty {
             return true
         }
+        // Fast-path before touching `@Observable` step caches so rendering synced conversations
+        // in the drawer never registers a spurious observation dependency on `stepsByCascadeId`.
+        let isLocalDraftCandidate =
+            (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
+            || cascadeId.hasPrefix("cascade-new-")
+            || locallyCreatedEmptyCascadeIds.contains(cascadeId)
+        guard isLocalDraftCandidate else {
+            return false
+        }
         let withinOptimisticSend = optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false
         if withinOptimisticSend {
             return false
@@ -255,11 +264,7 @@ extension AntigravitySessionStore {
            summary.stepCount > 0 || summary.status == .inProgress || summary.status == .pending {
             return false
         }
-        if (cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId))
-            || cascadeId.hasPrefix("cascade-new-") {
-            return true
-        }
-        return locallyCreatedEmptyCascadeIds.contains(cascadeId)
+        return true
     }
 
     /// Cancels any active conversation step polling task and clears stale loading/error indicators.
