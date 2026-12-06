@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
@@ -1215,6 +1216,38 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("System Diagram")
         composeRule.onNodeWithTag("image-preview-close").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun atc24c_embedCardHeaderShowsWorkspaceRelativePathAndLongPressCopiesFullPath() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri provides "file:///Users/dev/demo-agent",
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownAgentEmbedCard(
+                        src = "file:///Users/dev/demo-agent/docs/specs/report.docx",
+                        explicitTitle = null,
+                        kind = dev.antigravity.shared.markdown.MarkdownEmbedKind.DOCUMENT,
+                        isStreamingIncomplete = false,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header shows the workspace-relative path, never the absolute host path.
+        composeRule.onNodeWithTag("embed-display-path").assertTextEquals(" · docs/specs/report.docx")
+
+        // Long-press copies the full path for use on the computer.
+        composeRule.onNodeWithTag("embed-display-path").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(
+            "/Users/dev/demo-agent/docs/specs/report.docx",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
     }
 
     @Test
@@ -6950,6 +6983,136 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-project-picker")
                 .assertTextContains("demo-service", substring = true)
             composeRule.onNodeWithTag("home-branch-picker").assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc80_failedSendDrawerRedDotInlineRetryAndDismissInteraction() {
+        val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+        val coordinator = AntigravityCoreCoordinator(
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val okCid = "conv-ok-1"
+        val failedCid = "cas-a1b2c3d4"
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = okCid,
+                    title = "Healthy Session",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_700_000_000_000L,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = failedCid,
+                    title = "Audit Android failure UX",
+                    projectSlug = "sample-svc",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    branchName = "main",
+                    status = CortexStepStatus.ERROR,
+                    stepCount = 1,
+                    updatedAtEpochMs = 1_700_000_001_000L,
+                ),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            storage.saveFailedSend(
+                dev.antigravity.shared.domain.FailedSendRequest(
+                    cascadeId = failedCid,
+                    stepIndex = 0,
+                    message = "Audit Android failure UX",
+                    workspaceUri = "file:///Users/dev/sample-svc",
+                    isOptimisticDraft = true,
+                    errorMessage = "dev-mac is offline",
+                    attemptCount = 4,
+                ),
+            )
+            coordinator.hydratePersistedDeliveryState()
+        }
+        coordinator.chatStore.setActiveCascade(failedCid)
+
+        try {
+            var showChat by mutableStateOf(false)
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    if (!showChat) {
+                        dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                            coordinator = coordinator,
+                            onNewConversation = {},
+                            onOpenAutomations = {},
+                            onOpenCustomizations = {},
+                            onOpenDisplayOptions = {},
+                            onOpenNewProject = {},
+                            onOpenConversation = { cid ->
+                                coordinator.chatStore.setActiveCascade(cid)
+                                showChat = true
+                            },
+                            onLongPressConversation = {},
+                            onOpenSettings = {},
+                            activeHighlightCascadeId = okCid,
+                        )
+                    } else {
+                        dev.antigravity.android.ui.chat.CascadeChatScreen(
+                            coordinator = coordinator,
+                            onBack = { showChat = false },
+                            onOpenDiffReview = {},
+                            onOpenPlanReview = {},
+                            onOpenAddContext = {},
+                            onOpenModelAndMode = {},
+                            onOpenOverview = {},
+                            onOpenSideQuestion = {},
+                            onOpenSwarmBoard = {},
+                            onOpenVoiceMode = {},
+                            onBiometricPrompt = { _, _ -> },
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Drawer renders glowing red dot exclusively for the failed conversation
+            composeRule.onNodeWithTag("drawer-failed-dot-$failedCid").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$okCid").fetchSemanticsNodes().size)
+
+            // 2. Opening the failed conversation shows the unsent user bubble with inline !, reason, Retry, and Delete
+            composeRule.onNodeWithTag("conversation-row-$failedCid").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("btn-user-failed-exclamation").assertIsDisplayed()
+            composeRule.onNodeWithTag("step-user-failed-reason").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-retry").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").assertIsDisplayed()
+            assertEquals(
+                "Inline failed user bubble must suppress duplicate bottom error banner",
+                0,
+                composeRule.onAllNodesWithTag("chat-step-load-error-banner").fetchSemanticsNodes().size,
+            )
+
+            // 3. Tapping Delete dismisses the failed send, removes the orphan draft, and returns to drawer with red dot cleared
+            composeRule.onNodeWithTag("btn-user-failed-dismiss").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals(null, coordinator.chatState.value.lastFailedSendByCascadeId[failedCid])
+            assertEquals(0, composeRule.onAllNodesWithTag("drawer-failed-dot-$failedCid").fetchSemanticsNodes().size)
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }

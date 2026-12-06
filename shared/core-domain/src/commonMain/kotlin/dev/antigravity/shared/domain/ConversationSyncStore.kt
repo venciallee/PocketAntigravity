@@ -55,6 +55,7 @@ public data class ConversationSyncState(
     public val hydratingCascadeIds: Set<String> = emptySet(),
     public val settledEmptyTitleCascadeIds: Set<String> = emptySet(),
     public val cachedStepCascadeIds: Set<String> = emptySet(),
+    public val hasIncompleteSummarySync: Boolean = false,
 )
 
 /**
@@ -197,10 +198,25 @@ public class ConversationSyncStore(
         host: RemoteHostInstance,
         handshake: BackendHandshakeResult,
     ) {
-        val refreshedKeys = computeRefreshedHostKeys(
+        val hasExplicitAuthoritative = handshake.authoritativeSummaryInstanceUuids != null
+        val authoritativeUuids = handshake.effectiveAuthoritativeSummaryInstanceUuids().toSet()
+        val refreshedSummaryKeys = computeRefreshedHostKeys(
             host = host,
             availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
-            hasCloudData = handshake.summaries.any { it.isCloud },
+            hasCloudData = handshake.effectiveCloudSummariesSucceeded(),
+            hostOnline = handshake.isSelectedHostOnline,
+            succeededInstanceUuids = authoritativeUuids,
+            initialSyncCompleted = handshake.initialSyncCompleted,
+            hasLocalIncomingData = if (hasExplicitAuthoritative) {
+                false
+            } else {
+                handshake.workspaces.any { !it.isCloud } || handshake.summaries.any { !it.isCloud }
+            },
+        )
+        val refreshedWorkspaceKeys = computeRefreshedHostKeys(
+            host = host,
+            availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
+            hasCloudData = handshake.effectiveCloudSummariesSucceeded() || handshake.cloudProjects.isNotEmpty(),
             hostOnline = handshake.isSelectedHostOnline,
             succeededInstanceUuids = handshake.succeededInstanceUuids.toSet(),
             initialSyncCompleted = handshake.initialSyncCompleted,
@@ -211,7 +227,8 @@ public class ConversationSyncStore(
             incomingWorkspaces = handshake.workspaces,
             incomingSummaries = handshake.summaries,
             incomingCloudProjects = handshake.cloudProjects,
-            refreshedHostKeys = refreshedKeys,
+            refreshedSummaryHostKeys = refreshedSummaryKeys,
+            refreshedWorkspaceHostKeys = refreshedWorkspaceKeys,
             preserveOlderCloudTailBeforeMs = if (handshake.hasMoreCloudPages) {
                 handshake.summaries.filter { it.isCloud }.minOfOrNull { it.updatedAtEpochMs }
             } else {
@@ -219,6 +236,10 @@ public class ConversationSyncStore(
             },
             isInitialSync = true,
         )
+        val missingReachableSummaryHosts = host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            (!handshake.initialSyncCompleted ||
+                handshake.availableRelayInstances.any { it.status.isReachable && it.uuid !in authoritativeUuids })
+        _state.update { it.copy(hasIncompleteSummarySync = missingReachableSummaryHosts) }
     }
 
     @Throws(Throwable::class)
@@ -246,24 +267,32 @@ public class ConversationSyncStore(
                 includeCloud = includeCloud,
             )
 
-            val refreshedKeys = mutableSetOf<String>()
+            val authoritativeUuids = result.effectiveAuthoritativeSummaryInstanceUuids()
+            val authoritativeUuidSet = authoritativeUuids.toSet()
+            val refreshedSummaryKeys = mutableSetOf<String>()
+            val refreshedWorkspaceKeys = mutableSetOf<String>()
             if (isRelay) {
-                for (uuid in result.succeededInstanceUuids) refreshedKeys.add("host:$uuid")
+                for (uuid in authoritativeUuids) refreshedSummaryKeys.add("host:$uuid")
+                for (uuid in result.succeededInstanceUuids) refreshedWorkspaceKeys.add("host:$uuid")
                 if (includeCloud && result.cloudSucceeded) {
-                    refreshedKeys.add("cloud")
+                    refreshedSummaryKeys.add("cloud")
+                    refreshedWorkspaceKeys.add("cloud")
+                } else if (includeCloud && result.cloudProjects.isNotEmpty()) {
+                    refreshedWorkspaceKeys.add("cloud")
                 }
             } else {
-                refreshedKeys.add(
-                    HostProjectionKey.compute(
-                        isCloud = false,
-                        instanceId = host.instanceId,
-                        hostname = host.hostname,
-                        fallbackHostId = host.instanceId,
-                        fallbackHostName = host.hostname,
-                    )
+                val directKey = HostProjectionKey.compute(
+                    isCloud = false,
+                    instanceId = host.instanceId,
+                    hostname = host.hostname,
+                    fallbackHostId = host.instanceId,
+                    fallbackHostName = host.hostname,
                 )
+                refreshedSummaryKeys.add(directKey)
+                refreshedWorkspaceKeys.add(directKey)
                 if (result.summaries.any { it.isCloud }) {
-                    refreshedKeys.add("cloud")
+                    refreshedSummaryKeys.add("cloud")
+                    refreshedWorkspaceKeys.add("cloud")
                 }
             }
 
@@ -280,9 +309,26 @@ public class ConversationSyncStore(
                 incomingWorkspaces = result.workspaces,
                 incomingSummaries = result.summaries,
                 incomingCloudProjects = result.cloudProjects,
-                refreshedHostKeys = refreshedKeys,
+                refreshedSummaryHostKeys = refreshedSummaryKeys,
+                refreshedWorkspaceHostKeys = refreshedWorkspaceKeys,
                 preserveOlderCloudTailBeforeMs = preserveOlderCloudTailBeforeMs,
             )
+            val missingTargetedSummaryHost = isRelay && includeLocal && when {
+                targetUuid != null -> {
+                    val targetReachable = result.availableRelayInstances.any { it.uuid == targetUuid && it.status.isReachable } ||
+                        targetUuid in result.succeededInstanceUuids
+                    targetReachable && targetUuid !in authoritativeUuidSet
+                }
+                else -> {
+                    result.succeededInstanceUuids.any { it !in authoritativeUuidSet } ||
+                        result.availableRelayInstances.any { it.status.isReachable && it.uuid !in authoritativeUuidSet }
+                }
+            }
+            val cloudExpected = !includeLocal ||
+                result.cloudProjects.isNotEmpty() ||
+                _state.value.summaries.any { it.isCloud }
+            val missingCloudSummary = isRelay && includeCloud && cloudExpected && !result.cloudSucceeded && !result.cloudWarmingUp
+            val incompleteSync = missingTargetedSummaryHost || missingCloudSummary
             if (hasMoreCloudPages) {
                 scope.launch {
                     try {
@@ -307,7 +353,8 @@ public class ConversationSyncStore(
                 cur.copy(
                     isRefreshing = finished.activeCount > 0,
                     errorText = if (isLatest) cloudSyncError else cur.errorText,
-                    lastSyncedAtEpochMs = currentTimeMillis(),
+                    lastSyncedAtEpochMs = if (!incompleteSync) currentTimeMillis() else cur.lastSyncedAtEpochMs,
+                    hasIncompleteSummarySync = if (isLatest) incompleteSync else cur.hasIncompleteSummarySync,
                 )
             }
             result
@@ -351,7 +398,7 @@ public class ConversationSyncStore(
                 incomingWorkspaces = emptyList(),
                 incomingSummaries = extra,
                 incomingCloudProjects = emptyList(),
-                refreshedHostKeys = emptySet(),
+                refreshedSummaryHostKeys = emptySet(),
             )
             val snapshot = _state.value
             persistShards(
@@ -1594,7 +1641,8 @@ public class ConversationSyncStore(
         incomingWorkspaces: List<WorkspaceInfo>,
         incomingSummaries: List<CascadeSummary>,
         incomingCloudProjects: List<ProjectWorkspace>,
-        refreshedHostKeys: Set<String>,
+        refreshedSummaryHostKeys: Set<String>,
+        refreshedWorkspaceHostKeys: Set<String> = refreshedSummaryHostKeys,
         preserveOlderCloudTailBeforeMs: Long? = null,
         isInitialSync: Boolean = false,
     ) {
@@ -1674,7 +1722,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                key !in refreshedHostKeys
+                key !in refreshedSummaryHostKeys
             }
 
             val mergedSummaries = (reconciledIncomingSummaries + preservedSummaries)
@@ -1691,7 +1739,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                key !in refreshedHostKeys
+                key !in refreshedWorkspaceHostKeys
             }.toMutableList()
 
             // Preserve unrefreshed local hosts' 0-conversation projects even when prev.workspaces wasn't populated (e.g., cache hydration)
@@ -1707,7 +1755,7 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                if (projHostKey in refreshedHostKeys) continue
+                if (projHostKey in refreshedWorkspaceHostKeys) continue
                 val candidate = WorkspaceInfo(
                     workspaceUri = existingProj.workspaceUri,
                     displayName = existingProj.name,
@@ -1724,7 +1772,7 @@ public class ConversationSyncStore(
             }
 
             val mergedWorkspaces = (incomingWorkspaces + preservedWorkspaces).distinctBy(::workspaceCompositeKey)
-            val effectiveCloudProjects = if ("cloud" in refreshedHostKeys || incomingCloudProjects.isNotEmpty()) {
+            val effectiveCloudProjects = if ("cloud" in refreshedWorkspaceHostKeys || incomingCloudProjects.isNotEmpty()) {
                 incomingCloudProjects
             } else {
                 prev.projects.filter { it.runtime == ProjectRuntimeTarget.CLOUD && !it.isNoProject }
@@ -1762,10 +1810,11 @@ public class ConversationSyncStore(
         }
         recordObservedCloudIds(committedNormalizedSummaries)
 
-        // Persist ONLY refreshed host shards so offline host shards on disk stay intact.
+        // Persist ONLY refreshed host shards so offline/partial host shards on disk stay intact.
         // Never rewrite shards when a failed/deferred handshake returned empty data.
-        if (refreshedHostKeys.isNotEmpty() || incomingWorkspaces.isNotEmpty() || incomingSummaries.isNotEmpty() || incomingCloudProjects.isNotEmpty()) {
-            persistShards(host, committedNormalizedSummaries, committedMergedProjects, refreshedHostKeys)
+        val keysToPersist = refreshedSummaryHostKeys + refreshedWorkspaceHostKeys
+        if (keysToPersist.isNotEmpty() || incomingWorkspaces.isNotEmpty() || incomingSummaries.isNotEmpty() || incomingCloudProjects.isNotEmpty()) {
+            persistShards(host, committedNormalizedSummaries, committedMergedProjects, keysToPersist)
         }
     }
 
@@ -1773,7 +1822,30 @@ public class ConversationSyncStore(
         if (!isOptimisticLocalDraftId(summary.cascadeId)) return false
         return summary.stepCount <= 0 &&
             summary.status != CortexStepStatus.IN_PROGRESS &&
-            summary.status != CortexStepStatus.PENDING
+            summary.status != CortexStepStatus.PENDING &&
+            summary.status != CortexStepStatus.ERROR
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun persistSummaryShard(
+        host: RemoteHostInstance?,
+        summary: CascadeSummary,
+    ) {
+        val effectiveHost = host ?: return
+        val hostKey = HostProjectionKey.compute(
+            isCloud = summary.isCloud,
+            instanceId = summary.originInstanceUuid,
+            hostname = summary.originHostName,
+            fallbackHostId = effectiveHost.instanceId,
+            fallbackHostName = effectiveHost.hostname,
+        )
+        val snapshot = _state.value
+        persistShards(
+            host = effectiveHost,
+            summaries = snapshot.summaries,
+            projects = snapshot.projects,
+            refreshedHostKeys = setOf(hostKey),
+        )
     }
 
     private suspend fun persistShards(

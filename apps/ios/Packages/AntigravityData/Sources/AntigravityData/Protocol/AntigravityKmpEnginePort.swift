@@ -35,6 +35,56 @@ public struct KmpOutboxReplayResult: Sendable, Equatable {
     }
 }
 
+/// Snapshot of a single in-flight/queued outbox entry undergoing exponential backoff retries in KMP.
+public struct KmpOutboxRetryInfo: Sendable, Equatable {
+    public let cascadeId: String
+    public let stepIndex: Int
+    public let attemptCount: Int
+    public let maxAttempts: Int
+    public let nextRetryAt: Date?
+    public let isRetryingNow: Bool
+    public let lastErrorMessage: String?
+
+    public init(
+        cascadeId: String,
+        stepIndex: Int,
+        attemptCount: Int,
+        maxAttempts: Int = 4,
+        nextRetryAt: Date? = nil,
+        isRetryingNow: Bool = false,
+        lastErrorMessage: String? = nil
+    ) {
+        self.cascadeId = cascadeId
+        self.stepIndex = stepIndex
+        self.attemptCount = attemptCount
+        self.maxAttempts = maxAttempts
+        self.nextRetryAt = nextRetryAt
+        self.isRetryingNow = isRetryingNow
+        self.lastErrorMessage = lastErrorMessage
+    }
+}
+
+/// Real-time snapshot of KMP `CascadeChatDomainStore` delivery state (outbox retry progress,
+/// persisted failed sends, and background optimistic-ID migrations) bridged to Swift.
+public struct KmpChatDeliveryStateSnapshot: Sendable, Equatable {
+    public let pendingOutboxCount: Int
+    public let failedSendsByCascadeId: [String: PersistedFailedSendRecord]
+    public let retryingByCascadeId: [String: KmpOutboxRetryInfo]
+    public let migratedCascadeIds: [String: String]
+
+    public init(
+        pendingOutboxCount: Int = 0,
+        failedSendsByCascadeId: [String: PersistedFailedSendRecord] = [:],
+        retryingByCascadeId: [String: KmpOutboxRetryInfo] = [:],
+        migratedCascadeIds: [String: String] = [:]
+    ) {
+        self.pendingOutboxCount = pendingOutboxCount
+        self.failedSendsByCascadeId = failedSendsByCascadeId
+        self.retryingByCascadeId = retryingByCascadeId
+        self.migratedCascadeIds = migratedCascadeIds
+    }
+}
+
 /// Federated workspace + summary sync result returned by `AntigravityKmpEnginePort.refreshWorkspacesAndSummaries(...)`.
 public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let workspaces: [WorkspaceInfo]
@@ -46,6 +96,11 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let cloudSucceeded: Bool
     public let latencyMs: Int
     public let hasMoreCloudPages: Bool
+    public let authoritativeSummaryInstanceUuids: [String]?
+
+    public var effectiveAuthoritativeSummaryInstanceUuids: [String] {
+        authoritativeSummaryInstanceUuids ?? succeededInstanceUuids
+    }
 
     public init(
         workspaces: [WorkspaceInfo],
@@ -56,7 +111,8 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         succeededInstanceUuids: [String] = [],
         cloudSucceeded: Bool = false,
         latencyMs: Int = 0,
-        hasMoreCloudPages: Bool = false
+        hasMoreCloudPages: Bool = false,
+        authoritativeSummaryInstanceUuids: [String]? = nil
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -67,6 +123,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         self.cloudSucceeded = cloudSucceeded
         self.latencyMs = latencyMs
         self.hasMoreCloudPages = hasMoreCloudPages
+        self.authoritativeSummaryInstanceUuids = authoritativeSummaryInstanceUuids
     }
 }
 
@@ -293,6 +350,18 @@ public protocol AntigravityKmpEnginePort: Sendable {
         effort: ThinkingEffortLevel,
         mode: CascadeExecutionMode
     ) async -> KmpOutboxReplayResult
+
+    func replayPendingOutboxNow(
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode
+    ) async -> KmpOutboxReplayResult
+
+    func dismissFailedSend(cascadeId: String) async -> Bool
+
+    func hydratePersistedDeliveryState() async -> Bool
+
+    func chatDeliveryStateUpdatesStream() -> AsyncStream<KmpChatDeliveryStateSnapshot>
 
     func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]?
 
@@ -731,6 +800,26 @@ public extension AntigravityKmpEnginePort {
     ) async -> KmpOutboxReplayResult {
         let count = await replayPendingOutbox(modelId: modelId, effort: effort, mode: mode)
         return KmpOutboxReplayResult(replayedCount: count, migratedCascadeIds: [:])
+    }
+
+    func replayPendingOutboxNow(
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode
+    ) async -> KmpOutboxReplayResult {
+        await replayPendingOutboxWithMigrations(modelId: modelId, effort: effort, mode: mode)
+    }
+
+    func dismissFailedSend(cascadeId: String) async -> Bool {
+        false
+    }
+
+    func hydratePersistedDeliveryState() async -> Bool {
+        false
+    }
+
+    func chatDeliveryStateUpdatesStream() -> AsyncStream<KmpChatDeliveryStateSnapshot> {
+        AsyncStream { $0.finish() }
     }
 
     func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AutomationItem]? {

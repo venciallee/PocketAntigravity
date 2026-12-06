@@ -2037,15 +2037,20 @@ public class ConnectionDomainStore(
         isCloudOnline: Boolean = activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY &&
             !activeHost.endpointUrl.contains("127.0.0.1"),
         isDemoMode: Boolean = false,
+        isConnecting: Boolean = false,
     ) {
         _state.update {
             it.copy(
                 hasPairedBackend = true,
-                isConnected = true,
+                isConnected = !isConnecting,
                 isCloudOnline = isCloudOnline,
-                isConnecting = false,
+                isConnecting = isConnecting,
                 isDemoMode = isDemoMode,
-                lifecyclePhase = ConnectionLifecyclePhase.OnlineIdle,
+                lifecyclePhase = if (isConnecting) {
+                    ConnectionLifecyclePhase.Connecting
+                } else {
+                    ConnectionLifecyclePhase.OnlineIdle
+                },
                 statusText = statusText,
                 errorText = null,
                 activeHost = activeHost,

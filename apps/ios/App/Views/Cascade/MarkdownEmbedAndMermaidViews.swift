@@ -42,6 +42,11 @@ internal struct MarkdownAgentEmbedCardView: View {
         MarkdownLinkFormatting.shortFileBadge(src)
     }
 
+    /// Workspace-relative path (or `parent/file`) for the header, never the absolute host path.
+    private var displayPath: String {
+        ResolvedEmbedResource.displayPath(for: src, workspaceURI: store?.activeSummary?.workspaceUri)
+    }
+
     private var isDarkMode: Bool {
         colorScheme == .dark
     }
@@ -68,11 +73,22 @@ internal struct MarkdownAgentEmbedCardView: View {
                         Text(kind.displayBadge)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        if !shortFilename.isEmpty {
-                            Text("· \(shortFilename)")
+                            .fixedSize()
+                        if !displayPath.isEmpty {
+                            Text("· \(displayPath)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.inkSecondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+                .contextMenu {
+                    if !displayPath.isEmpty {
+                        Button {
+                            MarkdownClipboardHelper.copyText(MarkdownLinkFormatting.cleanDisplayPath(src))
+                        } label: {
+                            Label(lang.t("Copy Path", "复制路径"), systemImage: "doc.on.doc")
                         }
                     }
                 }
@@ -293,7 +309,8 @@ internal struct MarkdownAgentEmbedCardView: View {
                     title: displayTitle,
                     src: src,
                     resolved: resolved,
-                    store: store
+                    store: store,
+                    displayPath: displayPath
                 )
             }
         }
@@ -407,6 +424,8 @@ internal struct EmbedFullScreenModalView: View {
     let src: String
     let resolved: ResolvedEmbedResource?
     var store: AntigravitySessionStore? = nil
+    /// Workspace-relative path shown under the title; empty hides the line.
+    var displayPath: String = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
@@ -503,6 +522,22 @@ internal struct EmbedFullScreenModalView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                if !displayPath.isEmpty {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 1) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                            Text(displayPath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(lang.t("Done", "完成")) { dismiss() }
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)

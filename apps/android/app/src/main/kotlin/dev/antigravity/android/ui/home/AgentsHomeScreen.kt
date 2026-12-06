@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -111,6 +115,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -612,12 +617,25 @@ fun AgentsHomeScreen(
                         .size(AntigravityDesignTokens.MinTouchTarget)
                         .testTag("btn-sidebar"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = tr("Open sidebar", "打开侧边栏"),
-                        tint = colors.inkReading,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = tr("Open sidebar", "打开侧边栏"),
+                            tint = colors.inkReading,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        if (chatState.lastFailedSendByCascadeId.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.statusError)
+                                    .testTag("sidebar-trigger-failed-dot"),
+                            )
+                        }
+                    }
                 }
 
                 Box(
@@ -2076,6 +2094,7 @@ private fun GlobalSearchModalSheet(
     val colors = MaterialTheme.antigravityColors
     val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
@@ -2202,6 +2221,20 @@ private fun GlobalSearchModalSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     when {
+                                        item.cascadeId in chatState.lastFailedSendByCascadeId -> {
+                                            DrawerFailedSendDot(
+                                                cascadeId = item.cascadeId,
+                                                tagPrefix = "search-failed-dot",
+                                                outerSize = 16.dp,
+                                            )
+                                        }
+                                        item.cascadeId in chatState.retryingOutboxByCascadeId -> {
+                                            MiniProgressRing(
+                                                color = colors.statusWaiting,
+                                                trackColor = colors.ringTrack,
+                                                size = 14.dp,
+                                            )
+                                        }
                                         item.status == CortexStepStatus.WAITING -> {
                                             StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
                                         }
@@ -2330,7 +2363,7 @@ fun AgentsSidebarDrawerOverlay(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AgentsSidebarDrawerContent(
     coordinator: AntigravityCoreCoordinator,
@@ -2355,6 +2388,32 @@ fun AgentsSidebarDrawerContent(
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
+    val scope = rememberCoroutineScope()
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
+    val isDrawerSyncing = !coordinator.isVerificationMode &&
+        connectionState.hasPairedBackend &&
+        (connectionState.isConnecting || syncState.isRefreshing || isPullRefreshing)
+
+    fun triggerDrawerPullRefresh() {
+        if (isPullRefreshing || coordinator.isVerificationMode || !connectionState.hasPairedBackend) return
+        scope.launch {
+            isPullRefreshing = true
+            try {
+                if (connectionState.isConnected || connectionState.isCloudOnline) {
+                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = false)
+                } else {
+                    coordinator.reconnectNow()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Errors are surfaced via connectionState / syncState.
+            } finally {
+                isPullRefreshing = false
+            }
+        }
+    }
 
     val allProjects = remember(
         workspaceState.projects,
@@ -2368,9 +2427,14 @@ fun AgentsSidebarDrawerContent(
             .filter { coordinator.projectMatchesHostScope(it, hostScope) }
     }
 
+    val failedCascadeIds = chatState.lastFailedSendByCascadeId.keys
+    val retryingCascadeIds = chatState.retryingOutboxByCascadeId.keys
+
     val visibleSummaries = remember(
         syncState.summaries,
         chatState.stepsByCascadeId,
+        failedCascadeIds,
+        retryingCascadeIds,
         displayOptions,
         hostScope,
         connectionState.knownHosts,
@@ -2385,7 +2449,9 @@ fun AgentsSidebarDrawerContent(
                     s.status == CortexStepStatus.IN_PROGRESS ||
                     s.status == CortexStepStatus.PENDING ||
                     s.status == CortexStepStatus.WAITING ||
-                    s.status == CortexStepStatus.BLOCKED
+                    s.status == CortexStepStatus.BLOCKED ||
+                    s.cascadeId in failedCascadeIds ||
+                    s.cascadeId in retryingCascadeIds
                 coordinator.summaryMatchesHostScope(s, hostScope) && matchesArchive && matchesActiveOnly
             }
         val comparator: Comparator<CascadeSummary> = when (displayOptions.sortBy) {
@@ -2740,10 +2806,33 @@ fun AgentsSidebarDrawerContent(
         val sectionHeaderHeightsPx = remember { mutableStateMapOf<DrawerStickySectionKind, Int>() }
         val projectHeaderHeightsPx = remember { mutableStateMapOf<String, Int>() }
 
-        Box(
+        val hasAnyVisibleDrawerContent = pinnedItems.isNotEmpty() ||
+            pinnedProjectGroups.isNotEmpty() ||
+            if (groupBy == DisplayGroupBy.NONE) {
+                visibleSummaries.any { s ->
+                    displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
+                }
+            } else {
+                unpinnedGroups.isNotEmpty() || recentsItems.isNotEmpty()
+            }
+
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = ::triggerDrawerPullRefresh,
+            state = pullRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefreshState,
+                    isRefreshing = isPullRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = colors.surfaceElevated,
+                    color = colors.accentPeriwinkle,
+                )
+            },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("sidebar-pull-refresh"),
         ) {
             LazyColumn(
                 state = listState,
@@ -2770,11 +2859,12 @@ fun AgentsSidebarDrawerContent(
                                 },
                             )
                         }
-
                         is DrawerListEntry.PinnedConversation -> {
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indentLevel = 0,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2795,6 +2885,7 @@ fun AgentsSidebarDrawerContent(
                             DrawerProjectsSectionHeader(
                                 groupBy = entry.groupBy,
                                 isSticky = false,
+                                isDrawerSyncing = isDrawerSyncing,
                                 onOpenDisplayOptions = onOpenDisplayOptions,
                                 onOpenNewProject = onOpenNewProject,
                                 modifier = Modifier.onSizeChanged { size ->
@@ -2889,6 +2980,8 @@ fun AgentsSidebarDrawerContent(
                                 DrawerConversationRow(
                                     summary = entry.summary,
                                     isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                    hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                    isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                     indentLevel = if (entry.nestedUnderRuntime) 2 else 1,
                                     displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                     onVisible = {
@@ -2906,6 +2999,8 @@ fun AgentsSidebarDrawerContent(
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indentLevel = 0,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2939,6 +3034,8 @@ fun AgentsSidebarDrawerContent(
                             DrawerConversationRow(
                                 summary = entry.summary,
                                 isSelected = entry.summary.cascadeId == activeHighlightCascadeId,
+                                hasFailedSend = entry.summary.cascadeId in failedCascadeIds,
+                                isRetryingSend = entry.summary.cascadeId in retryingCascadeIds,
                                 indented = false,
                                 displayTitle = coordinator.displayTitleForSummary(entry.summary),
                                 onVisible = {
@@ -2948,6 +3045,32 @@ fun AgentsSidebarDrawerContent(
                                 },
                                 onClick = { onOpenConversation(entry.summary.cascadeId) },
                                 onLongClick = { onLongPressConversation(entry.summary.cascadeId) },
+                            )
+                        }
+                    }
+                }
+                if (isDrawerSyncing && !hasAnyVisibleDrawerContent) {
+                    item(key = "sidebar-loading-state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp)
+                                .testTag("sidebar-loading-state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.2.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = tr("Loading conversations...", "正在加载对话..."),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkSecondary,
                             )
                         }
                     }
@@ -2968,6 +3091,7 @@ fun AgentsSidebarDrawerContent(
                 recentsTargetProjectId = recentsTargetProjectId,
                 recentsCount = recentsItems.size,
                 isRecentsCollapsed = isRecentsCollapsed,
+                isDrawerSyncing = isDrawerSyncing,
                 coordinator = coordinator,
                 onOpenDisplayOptions = onOpenDisplayOptions,
                 onOpenNewProject = onOpenNewProject,
@@ -3198,6 +3322,7 @@ private fun DrawerPinnedSectionHeader(
 private fun DrawerProjectsSectionHeader(
     groupBy: DisplayGroupBy,
     isSticky: Boolean,
+    isDrawerSyncing: Boolean = false,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
     modifier: Modifier = Modifier,
@@ -3210,19 +3335,47 @@ private fun DrawerProjectsSectionHeader(
             .testTag(if (isSticky) "sticky-section-projects" else "sidebar-section-projects"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (groupBy == DisplayGroupBy.NONE) {
-                tr("Conversations", "对话")
-            } else {
-                tr("Projects", "项目")
-            },
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = colors.inkSecondary,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (groupBy == DisplayGroupBy.NONE) {
+                    tr("Conversations", "对话")
+                } else {
+                    tr("Projects", "项目")
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkSecondary,
+            )
+            if (isDrawerSyncing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.testTag(
+                        if (isSticky) "sticky-sidebar-syncing-indicator" else "sidebar-syncing-indicator",
+                    ),
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = tr("Syncing", "同步中"),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        }
         IconButton(
             onClick = onOpenDisplayOptions,
             modifier = Modifier
@@ -3394,6 +3547,7 @@ private fun DrawerStickyHeaderOverlay(
     recentsTargetProjectId: String,
     recentsCount: Int,
     isRecentsCollapsed: Boolean,
+    isDrawerSyncing: Boolean = false,
     coordinator: AntigravityCoreCoordinator,
     onOpenDisplayOptions: () -> Unit,
     onOpenNewProject: () -> Unit,
@@ -3506,6 +3660,7 @@ private fun DrawerStickyHeaderOverlay(
                     DrawerProjectsSectionHeader(
                         groupBy = groupBy,
                         isSticky = true,
+                        isDrawerSyncing = isDrawerSyncing,
                         onOpenDisplayOptions = onOpenDisplayOptions,
                         onOpenNewProject = onOpenNewProject,
                         modifier = Modifier.onSizeChanged { size ->
@@ -3818,6 +3973,8 @@ private fun DrawerProjectHeaderRow(
 private fun DrawerConversationRow(
     summary: CascadeSummary,
     isSelected: Boolean,
+    hasFailedSend: Boolean = false,
+    isRetryingSend: Boolean = false,
     indented: Boolean = false,
     indentLevel: Int = if (indented) 1 else 0,
     displayTitle: String = summary.title,
@@ -3873,15 +4030,47 @@ private fun DrawerConversationRow(
             modifier = Modifier.weight(1f),
         )
 
-        DrawerConversationTrailingIndicator(summary = summary)
+        DrawerConversationTrailingIndicator(
+            summary = summary,
+            hasFailedSend = hasFailedSend,
+            isRetryingSend = isRetryingSend,
+        )
     }
 }
 
 @Composable
-internal fun DrawerConversationTrailingIndicator(summary: CascadeSummary) {
+internal fun DrawerConversationTrailingIndicator(
+    summary: CascadeSummary,
+    hasFailedSend: Boolean = false,
+    isRetryingSend: Boolean = false,
+) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     when {
+        hasFailedSend -> {
+            DrawerFailedSendDot(
+                cascadeId = summary.cascadeId,
+                tagPrefix = "drawer-failed-dot",
+                outerSize = 18.dp,
+            )
+        }
+
+        isRetryingSend -> {
+            val retryingDesc = tr("Retrying send", "正在重试发送")
+            Box(
+                modifier = Modifier
+                    .semantics { contentDescription = retryingDesc }
+                    .testTag("drawer-retrying-${summary.cascadeId}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                MiniProgressRing(
+                    color = colors.statusWaiting,
+                    trackColor = colors.ringTrack,
+                    size = 14.dp,
+                )
+            }
+        }
+
         summary.pendingInteractionTitle != null ||
             summary.status == CortexStepStatus.WAITING ||
             summary.status == CortexStepStatus.BLOCKED -> {
@@ -3912,6 +4101,36 @@ internal fun DrawerConversationTrailingIndicator(summary: CascadeSummary) {
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun DrawerFailedSendDot(
+    cascadeId: String,
+    tagPrefix: String,
+    outerSize: Dp = 18.dp,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val failedDesc = tr("Send failed", "发送失败")
+    Box(
+        modifier = Modifier
+            .size(outerSize)
+            .semantics { contentDescription = failedDesc }
+            .testTag("$tagPrefix-$cascadeId"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(outerSize)
+                .clip(CircleShape)
+                .background(colors.statusError.copy(alpha = 0.22f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(colors.statusError),
+        )
     }
 }
 

@@ -845,6 +845,7 @@ extension AntigravityRPCClient {
             cloudWarmingUp: Bool,
             availableRelayInstances: [RelayInstanceInfo],
             succeededInstanceUuids: Set<String>,
+            authoritativeSummaryInstanceUuids: Set<String>,
             cloudSucceeded: Bool
         )
         if channel == .cloudRelay {
@@ -863,6 +864,7 @@ extension AntigravityRPCClient {
                     cloudWarmingUp: Bool,
                     availableRelayInstances: [RelayInstanceInfo],
                     succeededInstanceUuids: Set<String>,
+                    authoritativeSummaryInstanceUuids: Set<String>,
                     cloudSucceeded: Bool
                 ))
                 case unregistered
@@ -920,8 +922,8 @@ extension AntigravityRPCClient {
                     )
                 }()
                 let allTargetedReachableHydrated = expectedReachableUuids.isEmpty
-                    || expectedReachableUuids.isSubset(of: softResult.succeededInstanceUuids)
-                initialSyncCompleted = (!softResult.succeededInstanceUuids.isEmpty || softResult.cloudSucceeded)
+                    || expectedReachableUuids.isSubset(of: softResult.authoritativeSummaryInstanceUuids)
+                initialSyncCompleted = (!softResult.authoritativeSummaryInstanceUuids.isEmpty || softResult.cloudSucceeded)
                     && allTargetedReachableHydrated
                 handshakeDiagBox.record("sync:ok(sum=\(softResult.summaries.count),ws=\(softResult.workspaces.count))")
                 if let currentSelected = selectedUuid,
@@ -941,7 +943,7 @@ extension AntigravityRPCClient {
                     isSelectedHostOnline = false
                 }
                 handshakeDiagBox.record("sync:unregistered")
-                federated = ([], [], [], false, cachedRelayInstances.isEmpty ? allRelayInstances : cachedRelayInstances, [], false)
+                federated = ([], [], [], false, cachedRelayInstances.isEmpty ? allRelayInstances : cachedRelayInstances, [], [], false)
             case .deferred:
                 var prewarmProjects: [ProjectWorkspace] = []
                 var prewarmSummaries: [CascadeSummary] = []
@@ -979,6 +981,7 @@ extension AntigravityRPCClient {
                     prewarmProjects,
                     prewarmWarmingUp,
                     allRelayInstances,
+                    [],
                     [],
                     prewarmSucceeded
                 )
@@ -1060,7 +1063,9 @@ extension AntigravityRPCClient {
             hostCapabilities: activeProfile,
             succeededInstanceUuids: Array(federated.succeededInstanceUuids).sorted(),
             initialSyncCompleted: initialSyncCompleted,
-            hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
+            hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage(),
+            authoritativeSummaryInstanceUuids: Array(federated.authoritativeSummaryInstanceUuids).sorted(),
+            cloudSummariesSucceeded: federated.cloudSucceeded
         )
     }
 
@@ -1414,6 +1419,7 @@ extension AntigravityRPCClient {
         cloudWarmingUp: Bool,
         availableRelayInstances: [RelayInstanceInfo],
         succeededInstanceUuids: Set<String>,
+        authoritativeSummaryInstanceUuids: Set<String>,
         cloudSucceeded: Bool
     ) {
         if channel == .cloudRelay && !skipRelayListRefresh {
@@ -1476,6 +1482,9 @@ extension AntigravityRPCClient {
             ? min(timeoutInterval ?? 8.0, 8.0)
             : timeoutInterval
         let secondaryPeerHandshakeTimeout: TimeInterval = min(boundedRelayCallTimeout ?? 2.5, 2.5)
+        let boundedTrajectoriesTimeout: TimeInterval? = (channel == .cloudRelay)
+            ? min(timeoutInterval ?? 14.0, 14.0)
+            : timeoutInterval
         let cloudProjectsTimeout: TimeInterval? = isInitialHandshake
             ? min(boundedRelayCallTimeout ?? 3.5, 3.5)
             : boundedRelayCallTimeout
@@ -1507,6 +1516,7 @@ extension AntigravityRPCClient {
         var mergedWorkspacesByKey: [String: WorkspaceInfo] = [:]
         var mergedSummariesById: [String: CascadeSummary] = [:]
         var succeededInstanceUuids = Set<String>()
+        var authoritativeSummaryInstanceUuids = Set<String>()
         var cloudSucceeded = false
         let cloudProjectOutcome: (projects: [ProjectWorkspace], warmingUp: Bool)
 
@@ -1545,6 +1555,7 @@ extension AntigravityRPCClient {
 
             struct LocalFetchEntry: Sendable {
                 let ok: Bool
+                let hasAuthoritativeSummaries: Bool
                 let ws: [WorkspaceInfo]
                 let mem: [CascadeSummary]
                 let jb: [CascadeSummary]
@@ -1561,6 +1572,9 @@ extension AntigravityRPCClient {
                         let instTimeout: TimeInterval? = (isInitialHandshake && !isPrimaryTarget)
                             ? secondaryPeerHandshakeTimeout
                             : boundedRelayCallTimeout
+                        let instTrajectoriesTimeout: TimeInterval? = (isInitialHandshake && !isPrimaryTarget)
+                            ? secondaryPeerHandshakeTimeout
+                            : boundedTrajectoriesTimeout
                         let shouldFetchLocalJetbox = includeJetboxSnapshot
                             && (localInstancesToQuery.count <= 1 || inst.uuid == primaryLocalUuid)
                         group.addTask {
@@ -1572,7 +1586,7 @@ extension AntigravityRPCClient {
                             async let memTask = self.fetchTrajectoriesResult(
                                 instanceUuidOverride: inst.uuid,
                                 originHostName: inst.name,
-                                timeoutInterval: instTimeout
+                                timeoutInterval: instTrajectoriesTimeout
                             )
                             async let jbLocalTask: [CascadeSummary] = shouldFetchLocalJetbox
                                 ? self.fetchJetboxSummariesSnapshot(
@@ -1606,9 +1620,11 @@ extension AntigravityRPCClient {
                                     memAuthError = nil
                                 }
                             }
+                            let hasAuthoritativeSummaries = memOk && (!memList.isEmpty || jbLocal.isEmpty)
                             let instOk = wsOutcome.ok || memOk || !jbLocal.isEmpty
                             let entry = LocalFetchEntry(
                                 ok: instOk,
+                                hasAuthoritativeSummaries: hasAuthoritativeSummaries,
                                 ws: wsOutcome.ws,
                                 mem: memList,
                                 jb: jbLocal,
@@ -1658,6 +1674,9 @@ extension AntigravityRPCClient {
                     if entry.ok {
                         anyInstanceSucceeded = true
                         succeededInstanceUuids.insert(inst.uuid)
+                        if entry.hasAuthoritativeSummaries {
+                            authoritativeSummaryInstanceUuids.insert(inst.uuid)
+                        }
                     } else {
                         let alreadyMarkedOffline = self.cachedRelayInstances.contains {
                             $0.uuid == inst.uuid && !$0.status.isReachable
@@ -1717,6 +1736,7 @@ extension AntigravityRPCClient {
                 let sums = try await getAllCascadeTrajectories(timeoutInterval: timeoutInterval)
                 if let fallbackUuid = resolvedInstanceUuid {
                     succeededInstanceUuids.insert(fallbackUuid)
+                    authoritativeSummaryInstanceUuids.insert(fallbackUuid)
                 }
                 for w in ws {
                     let wsKey = "\(w.isCloud ? "cloud" : (w.originInstanceUuid ?? "local"))|\(w.workspaceUri)"
@@ -1744,6 +1764,11 @@ extension AntigravityRPCClient {
                 : []
             let workspaces = try await workspacesTask
             let summaries = try await summariesTask
+            let directId = resolvedInstanceUuid ?? targetInstanceIdentifier
+            if !directId.isEmpty {
+                succeededInstanceUuids.insert(directId)
+                authoritativeSummaryInstanceUuids.insert(directId)
+            }
             cloudProjectOutcome = await cloudProjectsTask
             let cloudProjects = cloudProjectOutcome.projects
             if includeCloud {
@@ -1797,6 +1822,7 @@ extension AntigravityRPCClient {
             cloudProjectOutcome.warmingUp,
             cachedRelayInstances,
             succeededInstanceUuids,
+            authoritativeSummaryInstanceUuids,
             cloudSucceeded
         )
     }
@@ -1857,6 +1883,11 @@ extension AntigravityRPCClient {
                     .filter { federated.succeededInstanceUuids.contains($0.uuid) }
                     .map(\.name)
             )
+            let authoritativeNames = Set(
+                federated.availableRelayInstances
+                    .filter { federated.authoritativeSummaryInstanceUuids.contains($0.uuid) }
+                    .map(\.name)
+            )
             let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
             let anyTargetReachable = (channel != .cloudRelay)
                 || !federated.succeededInstanceUuids.isEmpty
@@ -1872,7 +1903,9 @@ extension AntigravityRPCClient {
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: anyTargetReachable,
                 latencyMs: elapsedMs,
-                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
+                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage(),
+                authoritativeSummaryLocalHostUuids: federated.authoritativeSummaryInstanceUuids,
+                authoritativeSummaryLocalHostNames: authoritativeNames
             )
 
         case .antigravityCloud:
@@ -1956,9 +1989,11 @@ extension AntigravityRPCClient {
                 let memOutcome = await memTask
                 let jbLocal = await jbLocalTask
                 let memList: [CascadeSummary]
+                let memOk: Bool
                 switch memOutcome {
                 case .success(let list):
                     memList = list
+                    memOk = true
                     instOk = true
                 case .failure(let err):
                     if case AntigravityRPCError.unauthorized = err {
@@ -1968,7 +2003,9 @@ extension AntigravityRPCClient {
                         definitelyUnregistered = true
                     }
                     memList = []
+                    memOk = false
                 }
+                let hasAuthoritativeSummaries = memOk && (!memList.isEmpty || jbLocal.isEmpty)
                 if !jbLocal.isEmpty {
                     instOk = true
                 }
@@ -2043,7 +2080,9 @@ extension AntigravityRPCClient {
                     refreshedLocalHostNames: [resolvedName],
                     refreshedCloud: false,
                     targetReachable: true,
-                    latencyMs: elapsedMs
+                    latencyMs: elapsedMs,
+                    authoritativeSummaryLocalHostUuids: hasAuthoritativeSummaries ? [resolvedUuid] : [],
+                    authoritativeSummaryLocalHostNames: hasAuthoritativeSummaries ? [resolvedName] : []
                 )
             } else {
                 let federated = try await fetchFederatedWorkspacesAndSummaries(
