@@ -526,7 +526,7 @@ public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
                 currentTurn += 1
                 continue
             }
-            guard let ca = step.codeAction, !ca.isArtifactFile else { continue }
+            guard let ca = step.codeAction, !ca.isArtifactFile, ca.hasResolvedFilePath else { continue }
 
             let turn = max(1, currentTurn)
             let displayPath = cleanDisplayFilePath(ca.targetFileUri)

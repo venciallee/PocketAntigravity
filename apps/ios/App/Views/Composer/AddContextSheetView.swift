@@ -180,7 +180,7 @@ public struct AddContextSheetView: View {
                 )
             }
         }
-        for summary in store.summaries.prefix(12) {
+        for summary in store.summaries.filter({ !store.isUnsentLocalNewConversation($0.cascadeId) }).prefix(12) {
             let rowId = "conv:\(summary.cascadeId)"
             guard seenIds.insert(rowId).inserted else { continue }
             let displayProject = AntigravityCloudDetector.displayProjectLabel(

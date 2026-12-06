@@ -1663,7 +1663,7 @@ public enum WatchCompanionProjector {
 
         // 2. Project Sessions (`W01`, `W03`, `W04`, `W05`/`W06`, `W08`)
         let visibleSummaries = store.summaries
-            .filter { !$0.isArchived }
+            .filter { !$0.isArchived && !store.isUnsentLocalNewConversation($0.cascadeId) }
             .sorted { lhs, rhs in
                 let lp = statusPriority(lhs.status)
                 let rp = statusPriority(rhs.status)

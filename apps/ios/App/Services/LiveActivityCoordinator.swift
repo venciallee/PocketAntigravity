@@ -425,7 +425,11 @@ public final class LiveActivityCoordinator {
     }
 
     private func eligibleSummaries(in store: AntigravitySessionStore) -> [CascadeSummary] {
-        store.summaries.filter { !$0.isArchived && store.isHostOnline(for: $0) }
+        store.summaries.filter {
+            !$0.isArchived
+                && !store.isUnsentLocalNewConversation($0.cascadeId)
+                && store.isHostOnline(for: $0)
+        }
     }
 
     private func markActiveActivitiesStaleNow() {

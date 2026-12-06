@@ -133,6 +133,7 @@ import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.WorkspaceAndAutomationStore
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AntigravityCloudDetector
@@ -153,6 +154,8 @@ import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -181,15 +184,18 @@ fun AgentsHomeScreen(
     showSearchAction: Boolean = true,
     showHostChevron: Boolean = true,
     initialSearchOpen: Boolean = false,
+    sendScope: CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val effectiveSendScope = sendScope ?: scope
 
     var hostMenuExpanded by remember { mutableStateOf(false) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
@@ -321,11 +327,15 @@ fun AgentsHomeScreen(
 
     val scopedSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         hostScope,
         connectionState.knownHosts,
         connectionState.activeHost,
     ) {
-        syncState.summaries.filter { coordinator.summaryMatchesHostScope(it, hostScope) }
+        syncState.summaries.filter {
+            !coordinator.isUnsentLocalNewConversation(it.cascadeId) &&
+                coordinator.summaryMatchesHostScope(it, hostScope)
+        }
     }
 
     val needsApprovalSummary = remember(scopedSummaries, coordinator.isVerificationMode) {
@@ -414,19 +424,25 @@ fun AgentsHomeScreen(
         }
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
-            scope.launch {
-                coordinator.sendMessage(
-                    cascadeId = "cas-rate-limiter",
-                    message = text,
-                    attachments = attachments,
-                    modelId = settingsState.selectedModelId,
-                    effort = settingsState.selectedEffort,
-                    mode = settingsState.selectedMode,
-                    agentPersona = settingsState.selectedAgentPersona,
-                    isCloud = isSelectedProjectCloud,
-                    permissionPreset = activePermissionPreset,
-                    isOptimisticDraft = false,
-                )
+            effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    coordinator.sendMessage(
+                        cascadeId = "cas-rate-limiter",
+                        message = text,
+                        attachments = attachments,
+                        modelId = settingsState.selectedModelId,
+                        effort = settingsState.selectedEffort,
+                        mode = settingsState.selectedMode,
+                        agentPersona = settingsState.selectedAgentPersona,
+                        isCloud = isSelectedProjectCloud,
+                        permissionPreset = activePermissionPreset,
+                        isOptimisticDraft = false,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Surfaced via chatStore.stepLoadErrorText
+                }
             }
             draftText = ""
             coordinator.workspaceStore.clearComposerChips()
@@ -464,8 +480,8 @@ fun AgentsHomeScreen(
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
-        scope.launch {
-            runCatching {
+        effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
                 coordinator.sendMessage(
                     cascadeId = draftId,
                     message = text,
@@ -482,6 +498,10 @@ fun AgentsHomeScreen(
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Surfaced via chatStore.stepLoadErrorText / Durable Outbox
             }
         }
         draftText = ""
@@ -1624,9 +1644,9 @@ fun AgentsHomeScreen(
                         val ctx = homeMentionContext
                         if (ctx == null || isSelectedProjectCloud) {
                             isSearchingMentionHostFiles = false
-                            if (ctx == null) {
+                            mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                            if (ctx == null || mentionBrowseFilter == dev.antigravity.shared.model.MentionBrowseCategory.PLUGINS) {
                                 mentionBrowseFilter = null
-                                mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
                             }
                             return@LaunchedEffect
                         }
@@ -1643,8 +1663,10 @@ fun AgentsHomeScreen(
                             )
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Throwable) {
-                            dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                        } catch (err: Throwable) {
+                            dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                                errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                            )
                         }
                         isSearchingMentionHostFiles = false
                     }
@@ -1698,6 +1720,7 @@ fun AgentsHomeScreen(
                             isCloudSession = isSelectedProjectCloud,
                             isSearchingHostFiles = isSearchingMentionHostFiles,
                             hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                            hostSearchErrorMessage = mentionHostSearchResult.errorMessage,
                             activeBrowseFilter = mentionBrowseFilter,
                             onSelectBrowseFilter = { mentionBrowseFilter = it },
                             onSelectCandidate = { candidate ->
@@ -1754,7 +1777,7 @@ private fun GlobalSearchModalSheet(
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
-        val nonArchived = summaries.filter { !it.isArchived }
+        val nonArchived = summaries.filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
         if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
@@ -2020,6 +2043,7 @@ fun AgentsSidebarDrawerContent(
     val colors = MaterialTheme.antigravityColors
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val displayOptions = workspaceState.displayOptions
     val hostScope = connectionState.selectedHostScope
@@ -2038,6 +2062,7 @@ fun AgentsSidebarDrawerContent(
 
     val visibleSummaries = remember(
         syncState.summaries,
+        chatState.stepsByCascadeId,
         displayOptions,
         hostScope,
         connectionState.knownHosts,
@@ -2046,6 +2071,7 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
+                if (coordinator.isUnsentLocalNewConversation(s.cascadeId)) return@filter false
                 val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
                 val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
                     s.status == CortexStepStatus.IN_PROGRESS ||
@@ -2201,54 +2227,114 @@ fun AgentsSidebarDrawerContent(
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
             if (pinnedItems.isNotEmpty() || pinnedProjectGroups.isNotEmpty()) {
+                val isPinnedCollapsed =
+                    WorkspaceAndAutomationStore.PINNED_SECTION_COLLAPSE_ID in workspaceState.collapsedProjectIds
+                val pinnedEntryCount = pinnedItems.size + pinnedProjectGroups.size
                 item(key = "section-pinned") {
-                    Text(
-                        text = tr("Pinned", "已置顶"),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.inkSecondary,
+                    val view = LocalView.current
+                    val pinnedLabel = tr("Pinned", "已置顶")
+                    val togglePinned = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        coordinator.workspaceStore.togglePinnedSectionCollapsed(
+                            persist = !coordinator.isVerificationMode,
+                        )
+                    }
+                    Row(
                         modifier = Modifier
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .testTag("sidebar-section-pinned"),
-                    )
-                }
-                items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
-                    DrawerConversationRow(
-                        summary = summary,
-                        isSelected = summary.cascadeId == activeHighlightCascadeId,
-                        indentLevel = 0,
-                        displayTitle = coordinator.displayTitleForSummary(summary),
-                        onVisible = {
-                            if (!coordinator.isVerificationMode) {
-                                coordinator.prioritizeConversationPreload(summary.cascadeId)
+                            .fillMaxWidth()
+                            .clickable(onClick = togglePinned)
+                            .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
+                            .semantics {
+                                stateDescription = if (isPinnedCollapsed) "collapsed" else "expanded"
                             }
-                        },
-                        onClick = { onOpenConversation(summary.cascadeId) },
-                        onLongClick = { onLongPressConversation(summary.cascadeId) },
-                    )
+                            .testTag("sidebar-section-pinned"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = pinnedLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isPinnedCollapsed) {
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceActiveTab,
+                                modifier = Modifier.testTag("sidebar-pinned-collapsed-count"),
+                            ) {
+                                Text(
+                                    text = "$pinnedEntryCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = togglePinned,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("btn-toggle-pinned"),
+                        ) {
+                            Icon(
+                                imageVector = if (isPinnedCollapsed) Icons.Rounded.ChevronRight else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isPinnedCollapsed) {
+                                    tr("Expand $pinnedLabel", "展开 $pinnedLabel")
+                                } else {
+                                    tr("Collapse $pinnedLabel", "收起 $pinnedLabel")
+                                },
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
-                pinnedProjectGroups.forEach { (project, projectItems) ->
-                    drawerProjectGroupItems(
-                        project = project,
-                        projectItems = projectItems,
-                        isCollapsed = project.id in workspaceState.collapsedProjectIds,
-                        nestedUnderRuntime = false,
-                        isLastProjectInSection = false,
-                        isPinnedGroup = true,
-                        activeHighlightCascadeId = activeHighlightCascadeId,
-                        coordinator = coordinator,
-                        onSelectProject = onSelectProject,
-                        onNewConversation = onNewConversation,
-                        onOpenProjectCustomizations = onOpenProjectCustomizations,
-                        onRevealProjectInFinder = onRevealProjectInFinder,
-                        onOpenConversation = onOpenConversation,
-                        onLongPressConversation = onLongPressConversation,
-                        onCopyProjectName = { name ->
-                            clipboardManager.setText(AnnotatedString(name))
-                        },
-                    )
+                if (!isPinnedCollapsed) {
+                    items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
+                        DrawerConversationRow(
+                            summary = summary,
+                            isSelected = summary.cascadeId == activeHighlightCascadeId,
+                            indentLevel = 0,
+                            displayTitle = coordinator.displayTitleForSummary(summary),
+                            onVisible = {
+                                if (!coordinator.isVerificationMode) {
+                                    coordinator.prioritizeConversationPreload(summary.cascadeId)
+                                }
+                            },
+                            onClick = { onOpenConversation(summary.cascadeId) },
+                            onLongClick = { onLongPressConversation(summary.cascadeId) },
+                        )
+                    }
+                    pinnedProjectGroups.forEach { (project, projectItems) ->
+                        drawerProjectGroupItems(
+                            project = project,
+                            projectItems = projectItems,
+                            isCollapsed = project.id in workspaceState.collapsedProjectIds,
+                            nestedUnderRuntime = false,
+                            isLastProjectInSection = false,
+                            isPinnedGroup = true,
+                            activeHighlightCascadeId = activeHighlightCascadeId,
+                            coordinator = coordinator,
+                            onSelectProject = onSelectProject,
+                            onNewConversation = onNewConversation,
+                            onOpenProjectCustomizations = onOpenProjectCustomizations,
+                            onRevealProjectInFinder = onRevealProjectInFinder,
+                            onOpenConversation = onOpenConversation,
+                            onLongPressConversation = onLongPressConversation,
+                            onCopyProjectName = { name ->
+                                clipboardManager.setText(AnnotatedString(name))
+                            },
+                        )
+                    }
                 }
             }
 

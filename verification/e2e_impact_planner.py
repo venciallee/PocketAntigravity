@@ -28,6 +28,7 @@ from typing import Any
 ALL_XCUITESTS: list[str] = [
     "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
     "testSidebarProjectCollapseAndConversationNavigationBack",
+    "testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse",
     "testOfflineHostRecoveryAndSettingsAttribution",
     "testAutomationsCreateWithPromptDraftFlow",
     "testComposeFABStartCascadeAndStreamedReply",
@@ -70,6 +71,7 @@ GLOBAL_FULL_ESCALATION_PATTERNS: list[tuple[str, str]] = [
     ("apps/ios/App/Application/DebugSceneFactory.swift", "All 13 --ui-verify scene fixtures registry changed"),
     ("apps/ios/App/Navigation/AntigravityShellController.swift", "Root navigation shell, tab capsule, FAB & sheet router changed"),
     ("apps/ios/SharedUI/DesignSystem/*", "Shared Design System tokens/glass/icons affect all 13 screens"),
+    ("apps/ios/SharedUI/Brand/*", "Shared Brand icon primitives affect iOS App, Live Activity, Share Extension & Watch"),
     ("apps/ios/Packages/AntigravityData/Sources/AntigravityData/Store/AntigravitySessionStore.swift", "Central session store root state changed"),
     ("apps/ios/Packages/AntigravityData/Sources/AntigravityData/Fixtures/ESDDVerificationFixtures.swift", "Shared ESDD fixtures changed"),
     ("verification/ios-simulator-runner.py", "iOS Simulator E2E runner changed"),
@@ -249,6 +251,7 @@ def classify_file(path: str) -> dict[str, Any]:
             "scripts/verify.py",
             ".github/workflows/visual-showcase-release.yml",
         }
+        or norm.startswith("assets/brand/")
         or norm.startswith("scripts/assets/")
         or norm.startswith(".githooks/")
     ):
@@ -503,6 +506,7 @@ def classify_file(path: str) -> dict[str, Any]:
         res["xcuitests"] = [
             "testHomeCloudLocalBadgesAndChatRealtimeSyncAndApprovalGate",
             "testSidebarProjectCollapseAndConversationNavigationBack",
+            "testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse",
         ]
         res["simulator_screens"] = ["UE01_AGENTS_HOME"]
         res["esdd_stages"] = [1, 3, 4]

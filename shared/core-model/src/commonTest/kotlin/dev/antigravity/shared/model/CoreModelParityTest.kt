@@ -318,5 +318,147 @@ class CoreModelParityTest {
         assertTrue(zhNotice.contains("第三方"))
         assertFalse(zhNotice.contains("Google One"))
     }
+
+    @Test
+    fun testSingleCodeActionCollapsesIntoEvidenceGroupAndFiltersPlaceholderPaths() {
+        val thought1 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 0,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Inspecting file"),
+        )
+        val singleEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "file:///Users/dev/app/Router.kt",
+                description = "Update route matching",
+                additions = 3,
+                deletions = 1,
+            ),
+        )
+        val thought2 = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 2,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Done.", thinking = "Verifying"),
+        )
+        val items = CascadeDisplayItem.buildDisplayItems(listOf(thought1, singleEdit, thought2))
+        assertEquals(3, items.size)
+        val group = items[1] as? CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group, "Single non-waiting CODE_ACTION must collapse into an EvidenceGroup row")
+        assertEquals(1, group.steps.size)
+        assertEquals(1, group.steps[0].stepIndex)
+
+        // Legacy placeholder URI `"workspace/file"` or empty URI must not resolve a fake fileName or leak into diffs/revert previews
+        val placeholderEdit = CascadeStep(
+            cascadeId = "cas-ca-1",
+            stepIndex = 3,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "workspace/file",
+                description = "Modified file",
+                additions = 0,
+                deletions = 0,
+            ),
+        )
+        assertFalse(placeholderEdit.codeAction!!.hasResolvedFilePath)
+        assertEquals("", placeholderEdit.codeAction!!.fileName)
+        assertFalse(placeholderEdit.codeAction!!.hasMeaningfulDescription)
+
+        val diffs = FilePatchDiff.synthesizeFromSteps(listOf(singleEdit, placeholderEdit))
+        assertEquals(1, diffs.size)
+        assertEquals("dev/app/Router.kt", diffs[0].filePath)
+
+        val revertPreviews = deriveLocalRevertFilePreviews(listOf(thought1, singleEdit, placeholderEdit), targetStepIndex = 0)
+        assertEquals(1, revertPreviews.size)
+        assertEquals("file:///Users/dev/app/Router.kt", revertPreviews[0].fileUri)
+    }
+
+    @Test
+    fun testEarliestNonTerminalStepAndSupersededActiveProgressHelpers() {
+        val cid = "cas-working-parity"
+        val user = CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Monitor CI")
+        val bgCmdRunning = CascadeStep(
+            cid,
+            1,
+            CortexStepType.RUN_COMMAND,
+            CortexStepStatus.IN_PROGRESS,
+            runCommand = RunCommandPayload("cmd-1", "gh run watch 101", cwd = "~", durationMs = 27_000),
+        )
+        val interimReply = CascadeStep(
+            cid,
+            2,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Waiting for CI run."),
+        )
+        val latestReply = CascadeStep(
+            cid,
+            3,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "Still waiting for XCUITest."),
+        )
+        val queuedOutbox = CascadeStep(
+            cid,
+            4,
+            CortexStepType.USER_INPUT,
+            CortexStepStatus.PENDING,
+            userInput = "Queued offline",
+            isQueuedInOutbox = true,
+        )
+
+        val stepsWithSupersededBg = listOf(user, bgCmdRunning, interimReply, latestReply)
+        assertEquals(1, CascadeStep.earliestNonTerminalStepIndex(stepsWithSupersededBg))
+        assertFalse(
+            CascadeStep.hasTrailingActiveStep(stepsWithSupersededBg),
+            "Earlier IN_PROGRESS step superseded by a completed reply must not count as a trailing active step",
+        )
+        assertEquals(-1, CascadeStep.earliestNonTerminalStepIndex(listOf(user, interimReply, queuedOutbox)))
+
+        // Parallel tool batch at the tail (even when last tool finished before an earlier sibling) stays active
+        val parallelToolTail = listOf(
+            user,
+            interimReply,
+            CascadeStep(cid, 3, CortexStepType.SEARCH, CortexStepStatus.IN_PROGRESS, search = SearchPayload("q", ".", 0)),
+            CascadeStep(cid, 4, CortexStepType.VIEW_FILE, CortexStepStatus.DONE, viewFile = ViewFilePayload("file:///a.kt")),
+        )
+        assertTrue(CascadeStep.hasTrailingActiveStep(parallelToolTail))
+
+        // Display item inline progress suppression: only trailing active EvidenceGroup or thinking-only reply suppresses footer
+        val historicalGroup = CascadeDisplayItem.EvidenceGroup("g-old", listOf(bgCmdRunning))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+        assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = false))
+        assertTrue(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+
+        val streamingThoughtOnly = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                5,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = "", thinking = "Checking CI logs..."),
+            )
+        )
+        assertTrue(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+        assertFalse(streamingThoughtOnly.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
+
+        val emptyStreamingPlaceholder = CascadeDisplayItem.Single(
+            CascadeStep(
+                cid,
+                6,
+                CortexStepType.PLANNER_RESPONSE,
+                CortexStepStatus.IN_PROGRESS,
+                plannerResponse = PlannerResponsePayload(response = ""),
+            )
+        )
+        assertFalse(emptyStreamingPlaceholder.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+    }
 }
 

@@ -831,6 +831,44 @@ enum KmpModelConverters {
         )
     }
 
+    static func toSwiftAutomation(_ kmp: AntigravityShared.AutomationItem) -> AntigravityData.AutomationItem {
+        let section = AntigravityData.AutomationSectionKind(rawValue: kmp.section.displayTitle) ?? .scheduled
+        let runs = kmp.recentRuns.map { run in
+            AntigravityData.AutomationRunRecord(
+                id: run.id,
+                status: AntigravityData.AutomationRunStatus(rawValue: run.status.displayTitle) ?? .succeeded,
+                relativeTimeLabel: run.timestampLabel,
+                summaryText: run.summary
+            )
+        }
+        return AntigravityData.AutomationItem(
+            id: kmp.id,
+            title: kmp.title,
+            projectSlug: kmp.projectSlug,
+            scheduleSummary: kmp.scheduleSummary,
+            section: section,
+            nextRunText: kmp.nextRunText,
+            lastRunText: kmp.lastRunText,
+            needsReview: kmp.needsReview,
+            isRunningNow: kmp.isRunningNow,
+            descriptionText: kmp.descriptionText,
+            prompt: kmp.prompt,
+            cronExpression: kmp.cronExpression,
+            projectId: kmp.projectId,
+            allProjects: kmp.allProjects,
+            modelLabel: kmp.modelLabel,
+            lastRunCascadeId: kmp.lastRunCascadeId,
+            lastError: kmp.lastError,
+            isEnabled: kmp.isEnabled,
+            isScheduleBuiltin: kmp.isScheduleBuiltin,
+            originInstanceUuid: kmp.originInstanceUuid,
+            repeatsLabel: kmp.repeatsLabel,
+            timeLabel: kmp.timeLabel,
+            timezoneLabel: kmp.timezoneLabel,
+            recentRuns: runs
+        )
+    }
+
     static func toSwiftModelCatalog(
         _ kmp: AntigravityShared.LiveModelCatalogResult
     ) -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult {

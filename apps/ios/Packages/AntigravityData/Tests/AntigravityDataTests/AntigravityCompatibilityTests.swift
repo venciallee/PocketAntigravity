@@ -611,6 +611,156 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(safePayload.rawMemberKey, "futureClusterDeploy")
     }
 
+    func testProtobufCodeActionDeepUriDiffDecodingRepairsViaJSONAndCollapsesIntoEvidenceGroup() async throws {
+        // 1. Deeply nested CortexStepCodeAction (`actionSpec -> editFile -> path -> absoluteUri`) + unified diff
+        let pathMsg = encodeStringField(1, string: "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        let editFileMsg = encodeLengthField(1, payload: pathMsg)
+        let actionSpecMsg = encodeLengthField(3, payload: editFileMsg)
+        let diffStr = "@@ -10,2 +10,3 @@ func route()\n-    let old = 1\n+    let next = 2\n+    log(next)"
+        let actionResultMsg = encodeLengthField(1, payload: encodeLengthField(2, payload: encodeStringField(1, string: diffStr)))
+        var codeActionMsg = Data()
+        codeActionMsg.append(encodeLengthField(1, payload: actionSpecMsg))
+        codeActionMsg.append(encodeLengthField(2, payload: actionResultMsg))
+
+        var nestedStep = Data()
+        nestedStep.append(encodeVarintField(1, value: 5)) // CODE_ACTION
+        nestedStep.append(encodeVarintField(4, value: 3)) // DONE
+        nestedStep.append(encodeLengthField(10, payload: codeActionMsg))
+
+        // 2. Opaque CODE_ACTION with no URI/diff must NOT invent "workspace/file" or "Modified file"
+        var opaqueStep = Data()
+        opaqueStep.append(encodeVarintField(1, value: 5))
+        opaqueStep.append(encodeVarintField(4, value: 3))
+        opaqueStep.append(encodeLengthField(10, payload: encodeVarintField(3, value: 1)))
+
+        // 3. Unknown future step carrying field 23 with non-file text must NOT become CODE_ACTION
+        var nonFileStep = Data()
+        nonFileStep.append(encodeVarintField(1, value: 149))
+        nonFileStep.append(encodeVarintField(4, value: 3))
+        nonFileStep.append(encodeLengthField(23, payload: encodeStringField(1, string: "telemetry ping")))
+
+        var protoResp = Data()
+        protoResp.append(encodeLengthField(1, payload: nestedStep))
+        protoResp.append(encodeLengthField(1, payload: opaqueStep))
+        protoResp.append(encodeLengthField(1, payload: nonFileStep))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(protoResp, cascadeId: "cas-ca-proto")
+        XCTAssertEqual(decoded.count, 3)
+
+        let ca0 = try XCTUnwrap(decoded[0].codeAction)
+        XCTAssertEqual(decoded[0].type, .codeAction)
+        XCTAssertEqual(ca0.targetFileUri, "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        XCTAssertEqual(ca0.fileName, "Router.swift")
+        XCTAssertEqual(ca0.additions, 2)
+        XCTAssertEqual(ca0.deletions, 1)
+        XCTAssertEqual(ca0.diffPreviewLines.count, 4)
+
+        let ca1 = try XCTUnwrap(decoded[1].codeAction)
+        XCTAssertEqual(decoded[1].type, .codeAction)
+        XCTAssertFalse(ca1.hasResolvedFilePath)
+        XCTAssertEqual(ca1.targetFileUri, "")
+        XCTAssertEqual(ca1.description, "")
+
+        XCTAssertEqual(decoded[2].type, .unspecified)
+        XCTAssertNil(decoded[2].codeAction)
+
+        // 4. Single CODE_ACTION collapses into EvidenceGroup, and placeholder URIs are excluded from diffs & revert preview
+        let thought = CascadeStep(
+            cascadeId: "cas-ca-proto",
+            stepIndex: 0,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "", thinking: "Planning edit")
+        )
+        let items = CascadeDisplayItem.buildDisplayItems(from: [thought, decoded[0]])
+        XCTAssertEqual(items.count, 2)
+        if case let .evidenceGroup(_, groupSteps) = items[1] {
+            XCTAssertEqual(groupSteps.count, 1)
+            XCTAssertEqual(groupSteps[0].codeAction?.fileName, "Router.swift")
+        } else {
+            XCTFail("Expected single CODE_ACTION step to collapse into an EvidenceGroup row")
+        }
+
+        let legacyPlaceholder = CascadeStep(
+            cascadeId: "cas-ca-proto",
+            stepIndex: 9,
+            type: .codeAction,
+            status: .done,
+            codeAction: CodeActionPayload(targetFileUri: "workspace/file", description: "Modified file", additions: 0, deletions: 0)
+        )
+        let synthesized = FilePatchDiff.synthesizeFromSteps([decoded[0], decoded[1], legacyPlaceholder])
+        XCTAssertEqual(synthesized.count, 1)
+        XCTAssertEqual(synthesized[0].filePath, "apps/ios/App/Router.swift")
+
+        // 5. Targeted JSON wire repair recovers opaque tail CODE_ACTION and caches for on-demand single-step fetch
+        var repairProtoResp = Data()
+        repairProtoResp.append(encodeLengthField(1, payload: nestedStep))
+        repairProtoResp.append(encodeLengthField(1, payload: opaqueStep))
+        let repairProtoPayload = repairProtoResp
+
+        let counter = CompatRequestCounter()
+        let session = makeMockSession { req in
+            let ct = req.value(forHTTPHeaderField: "Content-Type") ?? ""
+            if ct.contains("application/proto") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, repairProtoPayload)
+            }
+            counter.record(path: "json-repair")
+            let json = """
+            {
+              "steps": [
+                {
+                  "stepIndex": 1,
+                  "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+                  "status": "CORTEX_STEP_STATUS_DONE",
+                  "codeAction": {
+                    "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Detail.swift",
+                    "description": "Add patch loader",
+                    "actionResult": {
+                      "edit": {
+                        "diff": {
+                          "unifiedDiff": {
+                            "lines": [
+                              {"text": "@@ -4,1 +4,2 @@", "type": "UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER"},
+                              {"text": "let a = 1", "type": "UNIFIED_DIFF_LINE_TYPE_DELETE"},
+                              {"text": "let a = 2", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                              {"text": "let b = 3", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data(json.utf8))
+        }
+        let host = RemoteHostInstance(
+            instanceId: "ca-repair-host-swift",
+            hostname: "Repair Mac",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:18792")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(host: host, csrfToken: "csrf-test", urlSession: session)
+        let repaired = try await client.fetchTrajectoryStepsProtobuf(cascadeId: "cas-ca-repair", startIndex: 0, endIndex: 2)
+        XCTAssertEqual(repaired.count, 2)
+        XCTAssertEqual(counter.count(forSuffix: "json-repair"), 1)
+        let repairedCa = try XCTUnwrap(repaired[1].codeAction)
+        XCTAssertEqual(repairedCa.fileName, "Detail.swift")
+        XCTAssertEqual(repairedCa.description, "Add patch loader")
+        XCTAssertEqual(repairedCa.additions, 2)
+        XCTAssertEqual(repairedCa.deletions, 1)
+        XCTAssertEqual(repairedCa.diffPreviewLines.count, 4)
+
+        let cachedSingle = await client.fetchSingleStepDetailJSON(cascadeId: "cas-ca-repair", stepIndex: 1)
+        XCTAssertEqual(cachedSingle?.codeAction?.fileName, "Detail.swift")
+        XCTAssertEqual(counter.count(forSuffix: "json-repair"), 1)
+    }
+
     func testUnknownFutureArtifactKindDecodesSafelyWithoutCrashing() async throws {
         // 1. Direct Codable decoding of unknown ArtifactKind string
         let futureSnapshotJSON = """
@@ -6624,6 +6774,109 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(lastCall?.0, "RevertToCascadeStep")
         XCTAssertEqual(lastCall?.1["stepIndex"]?.intValue, 1)
         XCTAssertEqual(lastCall?.1["conversationOnly"]?.boolValue, true)
+    }
+
+    @MainActor
+    func testSupersededHistoricalInProgressStepAndSingleWorkingIndicatorParity() {
+        let cid = "cas-working-indicator-parity"
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Monitor CI workflow"
+        )
+        let bgCmdRunning = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .runCommand,
+            status: .inProgress,
+            runCommand: RunCommandPayload(
+                commandId: "cmd-bg-1",
+                commandLine: "gh run watch 101",
+                cwd: "~",
+                durationMs: 27_000
+            )
+        )
+        let firstReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 2,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Triggered retry, waiting for CI.")
+        )
+        let latestReply = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 3,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Waiting for XCUITest.")
+        )
+        let steps = [userStep, bgCmdRunning, firstReply, latestReply]
+
+        // 1. earliestNonTerminalStepIndex finds the earlier IN_PROGRESS step so delta sync backtracks to it
+        XCTAssertEqual(CascadeStep.earliestNonTerminalStepIndex(in: steps), 1)
+        XCTAssertFalse(
+            CascadeStep.hasTrailingActiveStep(in: steps),
+            "Earlier IN_PROGRESS step superseded by completed assistant replies must not count as a trailing active step"
+        )
+
+        // 2. Explicit IDLE server status is never overridden back to .inProgress by a superseded earlier step
+        let idleReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .done,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(idleReconciled.status, .done)
+        XCTAssertFalse(idleReconciled.stillActive)
+
+        // 3. Explicit RUNNING server status (genuine background task wait) stays .inProgress
+        let activeReconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: steps,
+            withinOptimisticSendWindow: false
+        )
+        XCTAssertEqual(activeReconciled.status, .inProgress)
+        XCTAssertTrue(activeReconciled.stillActive)
+
+        // 4. Store isCascadeStreaming respects IDLE vs RUNNING cleanly without locking on superseded step
+        let host = RemoteHostInstance(
+            instanceId: "host-working-parity",
+            hostname: "demo-mac",
+            version: "2.36.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore(
+            hosts: [host],
+            activeHost: host,
+            createInitialRPCClient: false
+        )
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Monitor CI",
+                workspaceUri: "file:///Users/dev/demo-repo",
+                status: .done,
+                stepCount: steps.count
+            )
+        ]
+        XCTAssertFalse(store.isCascadeStreaming)
+        store.summaries[0].status = .inProgress
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        // 5. Display item inline progress suppression: historical group never suppresses, trailing active group does
+        let items = CascadeDisplayItem.buildDisplayItems(from: steps)
+        XCTAssertEqual(items.count, 4)
+        XCTAssertFalse(items[1].isActivelyShowingInlineProgress(isTrailingItem: false, isSessionStreaming: true))
+        XCTAssertFalse(items[3].isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+
+        let trailingActiveGroup = CascadeDisplayItem.evidenceGroup(id: "tail-g", steps: [bgCmdRunning])
+        XCTAssertTrue(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+        XCTAssertFalse(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
     }
 }
 

@@ -21,11 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Terminal
+import dev.antigravity.android.core.platform.R as PlatformR
+import dev.antigravity.android.core.ui.components.AntigravityBrandStatusGlyph
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -113,11 +114,10 @@ fun AndroidLiveUpdatesSpecGallery(
                         modifier = Modifier.size(24.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
+                            AntigravityBrandStatusGlyph(
+                                iconResId = PlatformR.drawable.ic_stat_brand,
                                 tint = RunningBlue,
-                                modifier = Modifier.size(14.dp),
+                                size = 15.dp,
                             )
                         }
                     }
@@ -192,11 +192,10 @@ fun AndroidLiveUpdatesSpecGallery(
                             modifier = Modifier.size(22.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
+                                AntigravityBrandStatusGlyph(
+                                    iconResId = PlatformR.drawable.ic_stat_brand,
                                     tint = InkDarkButton,
-                                    modifier = Modifier.size(13.dp),
+                                    size = 14.dp,
                                 )
                             }
                         }

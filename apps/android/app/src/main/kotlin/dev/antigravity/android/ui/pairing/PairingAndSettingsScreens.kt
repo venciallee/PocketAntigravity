@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -62,9 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.R
+import dev.antigravity.android.core.ui.components.AntigravityBrandIconBadge
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -139,23 +137,15 @@ fun WelcomeAndPairingScreen(
         ) {
             Spacer(modifier = Modifier.weight(0.92f))
 
-            // Pocket AGY App Icon Badge
-            Surface(
-                modifier = Modifier.size(84.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.24f)),
+            // Pocket AGY App Icon Badge (SSOT from assets/brand/)
+            AntigravityBrandIconBadge(
+                iconResId = R.drawable.ic_brand_badge,
+                size = 84.dp,
+                cornerRadius = 22.dp,
+                surfaceColor = colors.surfaceCard,
+                borderColor = colors.accentPeriwinkle.copy(alpha = 0.24f),
                 shadowElevation = if (colors.isDark) 10.dp else 12.dp,
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_brand_badge),
-                    contentDescription = "Pocket AGY",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(22.dp)),
-                )
-            }
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 

@@ -843,9 +843,9 @@ public struct AntigravityLiveActivityView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                AntigravityPromptGlyph(
+                AntigravityBrandMonochromeMark(
                     tint: effectiveStale ? LiveActivityPalette.staleMuted : AntigravityTheme.inkSecondary,
-                    size: 11
+                    size: 13
                 )
                 Text(state.portfolioSummaryLabel(isChinese: isZh) ?? "\(attributes.workspaceName) · \(attributes.hostName)")
                     .font(.system(size: 12, weight: .medium))
@@ -984,39 +984,10 @@ public struct AntigravityLiveActivityView: View {
     }
 }
 
-// MARK: - Brand Prompt Glyph (`>_`) & Progress Ring Glyph
+// MARK: - Dynamic Island Progress Ring & Brand Mark (`AntigravityBrandMark` SSOT)
 
-/// Crisp vector `>_` prompt glyph matching PocketAntigravity's app icon.
-private struct AntigravityPromptGlyph: View {
-    let tint: Color
-    let size: CGFloat
-
-    var body: some View {
-        Path { path in
-            let w = size
-            let h = size
-            // `>` chevron
-            path.move(to: CGPoint(x: w * 0.14, y: h * 0.24))
-            path.addLine(to: CGPoint(x: w * 0.46, y: h * 0.50))
-            path.addLine(to: CGPoint(x: w * 0.14, y: h * 0.76))
-            // `_` prompt cursor
-            path.move(to: CGPoint(x: w * 0.54, y: h * 0.76))
-            path.addLine(to: CGPoint(x: w * 0.88, y: h * 0.76))
-        }
-        .stroke(
-            tint,
-            style: StrokeStyle(
-                lineWidth: max(1.25, size * 0.16),
-                lineCap: .round,
-                lineJoin: .round
-            )
-        )
-        .frame(width: size, height: size)
-    }
-}
-
-/// Brand badge for Dynamic Island: renders a real progress arc when `progress` is determinate,
-/// or a clean tinted `>_` brand badge when execution is open-ended (never fabricating a partial arc).
+/// Brand badge for Dynamic Island: renders a real determinate progress ring around the SSOT core glyph
+/// when `progress` is known, or the SSOT 324° open-arc monochrome brand mark when open-ended.
 private struct AntigravityProgressRingGlyph: View {
     let progress: Double?
     let tint: Color
@@ -1038,14 +1009,10 @@ private struct AntigravityProgressRingGlyph: View {
                     .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .padding(strokeInset)
+                AntigravityBrandCoreGlyph(tint: tint, size: size * 0.48)
             } else {
-                Circle()
-                    .fill(tint.opacity(0.18))
-                Circle()
-                    .stroke(tint.opacity(0.72), lineWidth: max(1.2, lineWidth * 0.78))
-                    .padding(strokeInset)
+                AntigravityBrandMonochromeMark(tint: tint, size: size)
             }
-            AntigravityPromptGlyph(tint: tint, size: size * 0.50)
         }
         .frame(width: size, height: size)
     }
@@ -1336,12 +1303,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
 
                 VStack(alignment: .leading, spacing: compactMode ? 6 : 9) {
                     HStack(spacing: 8) {
-                        ZStack {
-                            Circle()
-                                .fill(LiveActivityPalette.periwinkle.opacity(0.18))
-                                .frame(width: 24, height: 24)
-                            AntigravityPromptGlyph(tint: LiveActivityPalette.periwinkle, size: 11.5)
-                        }
+                        AntigravityBrandMonochromeMark(tint: LiveActivityPalette.periwinkle, size: 22)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Add rate limiter to /transfers")
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -1514,7 +1476,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
 
                 VStack(alignment: .leading, spacing: compactMode ? 6 : 8) {
                     HStack(spacing: 5) {
-                        AntigravityPromptGlyph(tint: Color.white.opacity(0.6), size: 10)
+                        AntigravityBrandMonochromeMark(tint: Color.white.opacity(0.68), size: 12)
                         Text("Agents · 2 running · 1 needs you")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.65))

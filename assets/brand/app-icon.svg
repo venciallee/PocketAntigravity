@@ -1,0 +1,116 @@
+<!--
+  Pocket AGY — Original Independent App Icon Vector Master (Single Source of Truth)
+  Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
+  100% original filter-free geometric vector artwork aligned with "Make Things Simple and Safe".
+  Optical bloom & canvas gradients are declared in assets/brand/icon-spec.json so this SVG renders
+  consistently across macOS NSImage, Chromium, Figma, and Android VectorDrawable conversion.
+  Contains zero third-party or Google LLC trademarked shapes/assets.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="promptBarGrad" x1="496" y1="588" x2="656" y2="588" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#95BCFF" />
+      <stop offset="100%" stop-color="#BCD8FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg00" x1="795.53" y1="703.24" x2="718.30" y2="784.77" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E46D8" />
+      <stop offset="100%" stop-color="#234DDF" />
+    </linearGradient>
+    <linearGradient id="arcSeg01" x1="726.76" y1="778.16" x2="623.91" y2="835.17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#224DDE" />
+      <stop offset="100%" stop-color="#2754E5" />
+    </linearGradient>
+    <linearGradient id="arcSeg02" x1="634.00" y1="831.50" x2="518.57" y2="853.94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2654E5" />
+      <stop offset="100%" stop-color="#2B5CEC" />
+    </linearGradient>
+    <linearGradient id="arcSeg03" x1="529.30" y1="853.56" x2="412.58" y2="839.23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B5BEB" />
+      <stop offset="100%" stop-color="#3063F2" />
+    </linearGradient>
+    <linearGradient id="arcSeg04" x1="422.91" y1="842.19" x2="316.33" y2="792.49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F62F2" />
+      <stop offset="100%" stop-color="#3B6DF5" />
+    </linearGradient>
+    <linearGradient id="arcSeg05" x1="325.23" y1="798.50" x2="239.23" y2="718.30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A6CF5" />
+      <stop offset="100%" stop-color="#4577F8" />
+    </linearGradient>
+    <linearGradient id="arcSeg06" x1="245.84" y1="726.76" x2="188.83" y2="623.91" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4476F8" />
+      <stop offset="100%" stop-color="#5081FB" />
+    </linearGradient>
+    <linearGradient id="arcSeg07" x1="192.50" y1="634.00" x2="170.06" y2="518.57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F80FB" />
+      <stop offset="100%" stop-color="#5B8CFE" />
+    </linearGradient>
+    <linearGradient id="arcSeg08" x1="170.44" y1="529.30" x2="184.77" y2="412.58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#598BFE" />
+      <stop offset="100%" stop-color="#6897FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg09" x1="181.81" y1="422.91" x2="231.51" y2="316.33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6796FF" />
+      <stop offset="100%" stop-color="#76A3FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg10" x1="225.50" y1="325.23" x2="305.70" y2="239.23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#75A2FF" />
+      <stop offset="100%" stop-color="#85AFFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg11" x1="297.24" y1="245.84" x2="400.09" y2="188.83" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#83AEFF" />
+      <stop offset="100%" stop-color="#93BBFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg12" x1="390.00" y1="192.50" x2="505.43" y2="170.06" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#92BAFF" />
+      <stop offset="100%" stop-color="#A4C8FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg13" x1="494.70" y1="170.44" x2="611.42" y2="184.77" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A2C6FF" />
+      <stop offset="100%" stop-color="#B7D4FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg14" x1="601.09" y1="181.81" x2="707.67" y2="231.51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B5D3FF" />
+      <stop offset="100%" stop-color="#CBE1FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg15" x1="698.77" y1="225.50" x2="784.77" y2="305.70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C9E0FF" />
+      <stop offset="100%" stop-color="#DCECFF" />
+    </linearGradient>
+    <linearGradient id="arcSeg16" x1="778.16" y1="297.24" x2="835.17" y2="400.09" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DBEBFF" />
+      <stop offset="100%" stop-color="#EBF4FF" />
+    </linearGradient>
+    <linearGradient id="arcSeg17" x1="831.50" y1="390.00" x2="853.79" y2="500.06" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E9F3FF" />
+      <stop offset="100%" stop-color="#F8FCFF" />
+    </linearGradient>
+  </defs>
+
+  <!-- Continuous 324-Degree Angular-Gradient Orbital Arc (Trailing Cobalt -> Leading Ice-White) -->
+  <path d="M795.53 703.24 A342 342 0 0 1 718.30 784.77" stroke="url(#arcSeg00)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M726.76 778.16 A342 342 0 0 1 623.91 835.17" stroke="url(#arcSeg01)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M634.00 831.50 A342 342 0 0 1 518.57 853.94" stroke="url(#arcSeg02)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M529.30 853.56 A342 342 0 0 1 412.58 839.23" stroke="url(#arcSeg03)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M422.91 842.19 A342 342 0 0 1 316.33 792.49" stroke="url(#arcSeg04)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M325.23 798.50 A342 342 0 0 1 239.23 718.30" stroke="url(#arcSeg05)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M245.84 726.76 A342 342 0 0 1 188.83 623.91" stroke="url(#arcSeg06)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M192.50 634.00 A342 342 0 0 1 170.06 518.57" stroke="url(#arcSeg07)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M170.44 529.30 A342 342 0 0 1 184.77 412.58" stroke="url(#arcSeg08)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M181.81 422.91 A342 342 0 0 1 231.51 316.33" stroke="url(#arcSeg09)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M225.50 325.23 A342 342 0 0 1 305.70 239.23" stroke="url(#arcSeg10)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M297.24 245.84 A342 342 0 0 1 400.09 188.83" stroke="url(#arcSeg11)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M390.00 192.50 A342 342 0 0 1 505.43 170.06" stroke="url(#arcSeg12)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M494.70 170.44 A342 342 0 0 1 611.42 184.77" stroke="url(#arcSeg13)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M601.09 181.81 A342 342 0 0 1 707.67 231.51" stroke="url(#arcSeg14)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M698.77 225.50 A342 342 0 0 1 784.77 305.70" stroke="url(#arcSeg15)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M778.16 297.24 A342 342 0 0 1 835.17 400.09" stroke="url(#arcSeg16)" stroke-width="58" stroke-linecap="butt" />
+  <path d="M831.50 390.00 A342 342 0 0 1 853.79 500.06" stroke="url(#arcSeg17)" stroke-width="58" stroke-linecap="butt" />
+  <circle cx="795.53" cy="703.24" r="29" fill="#1E46D8" />
+  <circle cx="853.79" cy="500.06" r="29" fill="#F8FCFF" />
+
+  <!-- Central Terminal Chevron + Prompt Bar (`>_`) -->
+  <path d="M392 434 L480 510 L392 586"
+    stroke="#FAFCFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="516" y1="588" x2="636" y2="588"
+    stroke="url(#promptBarGrad)" stroke-width="38" stroke-linecap="round" />
+</svg>

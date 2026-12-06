@@ -555,6 +555,7 @@ public struct AgentsHomeViewController: View {
                                 isCloudSession: isSelectedProjectCloud,
                                 workspaceUri: activeHomeMentionWorkspaceUri,
                                 instanceUuidOverride: resolvedSelectedProject?.originInstanceUuid,
+                                activeCascadeIdOverride: "",
                                 language: lang,
                                 maxHeight: popupMaxHeight,
                                 onSelectCandidate: { candidate in
@@ -1320,6 +1321,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     @Bindable public var store: AntigravitySessionStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var isVisible: Bool
     public var onClose: (() -> Void)?
     public var onNewConversation: (() -> Void)?
@@ -1426,7 +1428,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             ].filter(matchesSearch)
         }
         return store.summaries
-            .filter { $0.isPinned && !$0.isArchived && store.summaryMatchesHostScope($0) }
+            .filter { $0.isPinned && !$0.isArchived && !store.isUnsentLocalNewConversation($0.cascadeId) && store.summaryMatchesHostScope($0) }
             .map(rowModel(from:))
             .filter(matchesSearch)
     }
@@ -1533,6 +1535,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         // Live mode: group named projects under `Projects` and unify ALL standalone / `outside-of-project` / `No Project`
         // conversations across runtimes into ONE single `Recents` section honoring host scope and displayOptions.
         let filteredSummaries = store.summaries.filter { summary in
+            guard !store.isUnsentLocalNewConversation(summary.cascadeId) else { return false }
             guard store.summaryMatchesHostScope(summary) else { return false }
             if store.displayOptions.archivedOnly {
                 guard summary.isArchived else { return false }
@@ -1774,6 +1777,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onNewConversation {
                             onNewConversation()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.selectedTab = .agents
                             store.activeRoute = .tabRoot
@@ -1813,6 +1818,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onOpenAutomations {
                             onOpenAutomations()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.selectedTab = .automations
                             store.activeRoute = .tabRoot
@@ -1827,6 +1834,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                         if let onOpenCustomizations {
                             onOpenCustomizations()
                         } else {
+                            store.discardPendingDraftConversation()
+                            store.discardUnsentEmptyLocalDrafts()
                             store.isSidebarPresented = false
                             store.openGlobalCustomizations()
                         }
@@ -1841,25 +1850,77 @@ public struct AgentsSidebarDrawerPanelView: View {
                         ? sections.projects
                         : sections.projects.filter { !store.isProjectPinned($0.id) }
 
-                    // Pinned Section (Individually Pinned Conversations + Pinned Projects)
+                    // Pinned Section (Individually Pinned Conversations + Pinned Projects, collapsible, expanded by default)
                     if !pinnedConversations.isEmpty || !pinnedProjectGroups.isEmpty {
-                        Text(lang.t("Pinned", "已置顶"))
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 16)
-                            .padding(.bottom, 4)
-                            .accessibilityIdentifier("sidebar-section-pinned")
-
-                        ForEach(pinnedConversations) { row in
-                            drawerConversationItem(row, indentLevel: 0)
-                                .onAppear {
-                                    store.requestPreloadForVisibleConversation(row.id)
+                        let isPinnedCollapsed = searchQuery.isEmpty && store.isPinnedSectionCollapsed
+                        let pinnedEntryCount = pinnedConversations.count + pinnedProjectGroups.count
+                        let pinnedLabel = lang.t("Pinned", "已置顶")
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 2) {
+                                Button {
+                                    AntigravityHaptics.selection()
+                                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                        store.togglePinnedSectionCollapsedPersisted()
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(pinnedLabel)
+                                            .font(.system(size: 13, weight: .regular))
+                                            .foregroundStyle(AntigravityTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if isPinnedCollapsed {
+                                            Text("\(pinnedEntryCount)")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(AntigravityTheme.textMuted)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(AntigravityTheme.surfaceElevated)
+                                                )
+                                                .accessibilityIdentifier("sidebar-pinned-collapsed-count")
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                        }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(isPinnedCollapsed ? lang.t("Collapsed", "已收起") : lang.t("Expanded", "已展开"))
+                                .accessibilityIdentifier("sidebar-section-pinned")
 
-                        ForEach(pinnedProjectGroups) { group in
-                            drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
+                                Button {
+                                    AntigravityHaptics.selection()
+                                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                        store.togglePinnedSectionCollapsedPersisted()
+                                    }
+                                } label: {
+                                    Image(systemName: isPinnedCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.textMuted)
+                                        .frame(width: 34, height: 34)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isPinnedCollapsed ? lang.t("Expand \(pinnedLabel)", "展开 \(pinnedLabel)") : lang.t("Collapse \(pinnedLabel)", "收起 \(pinnedLabel)"))
+                                .accessibilityIdentifier("btn-toggle-pinned")
+                            }
+                            .padding(.leading, 18)
+                            .padding(.trailing, 10)
+                            .padding(.top, 12)
+
+                            if !isPinnedCollapsed {
+                                ForEach(pinnedConversations) { row in
+                                    drawerConversationItem(row, indentLevel: 0)
+                                        .onAppear {
+                                            store.requestPreloadForVisibleConversation(row.id)
+                                        }
+                                }
+
+                                ForEach(pinnedProjectGroups) { group in
+                                    drawerProjectGroupSection(group, nestedUnderRuntime: false, isPinnedGroup: true)
+                                }
+                            }
                         }
                     }
 
@@ -2054,6 +2115,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                 if let onOpenSettings {
                     onOpenSettings()
                 } else {
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
                     store.isSidebarPresented = false
                     store.activeRoute = .pairingSettings
                 }
@@ -2615,7 +2678,11 @@ private struct GlobalConversationSearchSheet: View {
     private var matchingConversations: [CascadeSummary] {
         let q = trimmedQuery.lowercased()
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
-        let base = store.summaries.filter { !$0.isArchived && (!isLive || store.summaryMatchesHostScope($0)) }
+        let base = store.summaries.filter {
+            !$0.isArchived
+                && !store.isUnsentLocalNewConversation($0.cascadeId)
+                && (!isLive || store.summaryMatchesHostScope($0))
+        }
         guard !q.isEmpty else { return Array(base.prefix(12)) }
         return base.filter {
             store.displayTitle(for: $0).lowercased().contains(q)

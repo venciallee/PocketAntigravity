@@ -36,6 +36,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -1329,6 +1330,58 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("project-header-ledger-svc").performClick()
         assertFalse(coordinator.workspaceStore.isProjectCollapsed("ledger-svc"))
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc27b_sidebarPinnedSectionDefaultsExpandedAndSupportsCollapseForConversationsAndPinnedProjects() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Default expanded: Pinned header, chevron, and pinned conversation are visible; collapsed badge hidden
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-toggle-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Pin an entire project so Pinned holds both a pinned conversation and a pinned project (2 entries)
+        coordinator.toggleProjectPinned("ledger-svc")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle -> collapses both pinned conversations and pinned projects, shows count badge ("2")
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap chevron toggle again -> restores both pinned conversation and pinned project
+        composeRule.onNodeWithTag("btn-toggle-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping the Pinned section header directly also collapses & expands cleanly
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        assertEquals(0, composeRule.onAllNodesWithTag("conversation-row-cas-release-checklist").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("sidebar-pinned-collapsed-count", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("sidebar-section-pinned").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.workspaceStore.isPinnedSectionCollapsed())
+        composeRule.onNodeWithTag("conversation-row-cas-release-checklist").assertIsDisplayed()
     }
 
     @Test
@@ -3453,6 +3506,17 @@ class AndroidInteractiveE2eTest {
             title = "Auto-pinned mobile chat",
             isCloud = true,
         )
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Auto-pinned mobile chat",
+                ),
+            ),
+        )
         assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
 
         composeRule.setContent {
@@ -5467,6 +5531,15 @@ class AndroidInteractiveE2eTest {
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
+                    stepIndex = 199,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Starting tool verification.",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 200,
                     type = CortexStepType.GENERIC,
                     status = CortexStepStatus.IN_PROGRESS,
@@ -5487,15 +5560,6 @@ class AndroidInteractiveE2eTest {
                     rawTypeName = "CORTEX_STEP_TYPE_GENERIC",
                     fallbackSummary = "Cached generic tool query",
                 ),
-                CascadeStep(
-                    cascadeId = "cas-rate-limiter",
-                    stepIndex = 203,
-                    type = CortexStepType.PLANNER_RESPONSE,
-                    status = CortexStepStatus.DONE,
-                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
-                        response = "Tool summary ready.",
-                    ),
-                ),
             )
         )
 
@@ -5515,22 +5579,130 @@ class AndroidInteractiveE2eTest {
         // Collapsed by default: individual summaries stay hidden until user taps the Working evidence row
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertDoesNotExist()
 
-        // Scroll to the trailing reply so the collapsed Working evidence row sits comfortably in view, then expand it
+        // Scroll to the trailing Working evidence row and expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
         }
         composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Tool summary ready.", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Cached generic tool query", substring = true))
         }
 
         composeRule.onNodeWithText("Kotlin multiplatform coroutine cancellation guide", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Swift 6 structured concurrency best practices", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Cached generic tool query", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc68_supersededHistoricalInProgressGroupShowsWorkedForAndNeverDuplicatesWorkingFooter() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-no-double-working"
+        val nowMs = System.currentTimeMillis()
+        val initialSteps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_600_000L,
+                userInput = "Watch CI status",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.RUN_COMMAND,
+                status = CortexStepStatus.IN_PROGRESS,
+                createdAtEpochMs = nowMs - 1_560_000L,
+                runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                    commandId = "cmd-bg-ci",
+                    commandLine = "gh run watch 404",
+                    cwd = "~",
+                    durationMs = 27_000,
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 1_500_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Triggered rerun, waiting for macOS E2E.",
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 3,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = nowMs - 5_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "KMP passed, now waiting for XCUITest.",
+                ),
+            ),
+        )
+        coordinator.conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cid,
+            steps = initialSteps,
+            runStatus = "CASCADE_RUN_STATUS_RUNNING",
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, initialSteps)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenPermissionsPreset = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Historical IN_PROGRESS group BEFORE completed replies renders "Worked for 27s", NOT "Working · 27s…",
+        //    while the active background run shows ONLY the single bottom "Working" footer.
+        composeRule.onNodeWithText("Worked for 27s", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+
+        // 2. When a live tool group IS at the tail, it shows "Working ·" and suppresses the duplicate bottom footer.
+        val activeTailSteps = initialSteps + CascadeStep(
+            cascadeId = cid,
+            stepIndex = 4,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.IN_PROGRESS,
+            createdAtEpochMs = nowMs,
+            fallbackSummary = "Polling CI job status",
+        )
+        composeRule.runOnIdle {
+            coordinator.chatStore.applyLiveSteps(cid, activeTailSteps)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -5782,6 +5954,7 @@ class AndroidInteractiveE2eTest {
         val searchHits = java.util.concurrent.atomic.AtomicInteger(0)
         val returnSearchUnimplemented = java.util.concurrent.atomic.AtomicBoolean(false)
         val sentPayloads = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
         val server = java.net.ServerSocket(0, 32, java.net.InetAddress.getByName("127.0.0.1"))
         val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
 
@@ -5933,8 +6106,10 @@ class AndroidInteractiveE2eTest {
                             out.write(responseHeaders)
                             out.write(bodyBytes)
                             out.flush()
-                        } catch (_: Throwable) {
-                            // Ignore transient close during teardown
+                        } catch (err: Throwable) {
+                            if (serverRunning.get()) {
+                                serverErrors.add("${err::class.simpleName}:${err.message}")
+                            }
                         }
                     }
                 }.apply {
@@ -5954,14 +6129,20 @@ class AndroidInteractiveE2eTest {
         try {
             coordinator.isVerificationMode = false
             kotlinx.coroutines.runBlocking {
-                coordinator.connectDirectLan(
+                val handshake = coordinator.connectDirectLan(
                     endpointUrlString = "http://127.0.0.1:${server.localPort}",
                     csrfToken = "test-csrf",
                     hostName = "Mac Studio",
                     startSummaryStream = false,
                 )
+                assertTrue("Direct LAN handshake must succeed", handshake.isSelectedHostOnline)
                 coordinator.refreshCustomizations()
             }
+            assertTrue(
+                "Local project ledger-svc must be synced before Home composer test",
+                coordinator.syncState.value.projects.any { it.id == "ledger-svc" && it.runtime != ProjectRuntimeTarget.CLOUD },
+            )
+            coordinator.workspaceStore.selectProject("ledger-svc")
 
             composeRule.setContent {
                 AntigravityAppRoot(
@@ -5985,9 +6166,39 @@ class AndroidInteractiveE2eTest {
 
             // 3. Bare `@` on Local Home triggers SearchWorkspaceFiles and shows all 4 browse filter pills + sections
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("@")
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                searchHits.get() >= 1 &&
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            try {
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
+                    searchHits.get() >= 1
+                }
+                composeRule.waitUntil(timeoutMillis = 8_000L) {
                     composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (err: Throwable) {
+                val projDiag = coordinator.syncState.value.projects.map { "${it.id}:${it.runtime}:${it.workspaceUri}" }
+                val selId = coordinator.workspaceStore.state.value.selectedProjectId
+                val rowCount = composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size
+                val ruleCount = composeRule.onAllNodesWithTag("mention-row-rule:AGENTS.md").fetchSemanticsNodes().size
+                val bannerCount = composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().size
+                val errorBannerCount = composeRule.onAllNodesWithTag("mention-host-error-banner").fetchSemanticsNodes().size
+                val directProbe = kotlinx.coroutines.runBlocking {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = "",
+                        workspaceUri = "file:///Users/dev/ledger-svc",
+                        isCloudSession = false,
+                    )
+                }
+                val popupTree = runCatching {
+                    composeRule.onNodeWithTag("composer-mention-popup").printToString()
+                }.getOrElse { it.toString() }
+                throw AssertionError(
+                    "Bare '@' mention search failed: searchHits=${searchHits.get()}, rowCount=$rowCount, " +
+                        "ruleCount=$ruleCount, bannerCount=$bannerCount, errorBannerCount=$errorBannerCount, " +
+                        "selectedProjectId=$selId, isVerify=${coordinator.isVerificationMode}, projects=$projDiag, " +
+                        "serverErrors=$serverErrors, directProbe=$directProbe\npopupTree:\n$popupTree",
+                    err,
+                )
             }
             composeRule.onNodeWithTag("mention-filter-all").assertIsDisplayed()
             composeRule.onNodeWithTag("mention-filter-rules").assertIsDisplayed()
@@ -6005,8 +6216,23 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
+            // Attach Plugin (`PLUGIN_MENTION`) and remove its chip cleanly before adding remaining chips
+            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("mention-row-plugin:plugin-github").performClick()
+            composeRule.waitForIdle()
+            assertEquals(2, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
+            composeRule.onNodeWithContentDescription("Remove @GitHub").performClick()
+            composeRule.waitForIdle()
+            assertEquals(1, coordinator.workspaceStore.state.value.attachedComposerChips.size)
+
             // Combine `/plan ` + `@rate` -> selects FILE_MENTION chip and preserves `/plan `
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @rate")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().isNotEmpty()
             }
@@ -6019,23 +6245,13 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
-            // Attach Conversation (`CONVERSATION_MENTION`) and Plugin (`PLUGIN_MENTION`), then remove Plugin chip
+            // Attach Conversation (`CONVERSATION_MENTION`)
             composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Auth")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-conv:cas-prev-local").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("mention-row-conv:cas-prev-local").performClick()
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan @Git")
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithTag("mention-row-plugin:plugin-github").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithTag("mention-row-plugin:plugin-github").performClick()
-            composeRule.waitForIdle()
-            assertEquals(4, coordinator.workspaceStore.state.value.attachedComposerChips.size)
-
-            composeRule.onNodeWithContentDescription("Remove @GitHub").performClick()
             composeRule.waitForIdle()
             assertEquals(3, coordinator.workspaceStore.state.value.attachedComposerChips.size)
 
@@ -6044,15 +6260,33 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn-home-send").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.isNotEmpty() }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.activeCascadeId == "cas-live-mention-e2e"
+            }
             val firstPayload = sentPayloads.first()
             assertTrue("/plan audit auth" in firstPayload)
             assertTrue("ratelimit.go" in firstPayload)
             assertTrue("rule_mention" in firstPayload)
             assertTrue("conversation_mention" in firstPayload)
 
-            // 5. In active Chat, send attachment-only message (empty text + `@README.md` chip)
-            composeRule.waitForIdle()
+            // 5. Navigate via real Back + Sidebar UI to idle local Chat and send attachment-only message (empty text + `@README.md` chip)
+            fun openConversationViaSidebar(cascadeId: String) {
+                composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+                composeRule.waitForIdle()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("conversation-row-$cascadeId").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("conversation-row-$cascadeId").performClick()
+                composeRule.waitForIdle()
+                assertEquals(cascadeId, coordinator.chatState.value.activeCascadeId)
+            }
+
+            openConversationViaSidebar("cas-prev-local")
+            composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
             coordinator.chatStore.setDraftInputText("@README")
+            composeRule.mainClock.advanceTimeBy(250L)
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-row-file:README.md").fetchSemanticsNodes().isNotEmpty()
             }
@@ -6067,12 +6301,14 @@ class AndroidInteractiveE2eTest {
             assertTrue("README.md" in attachOnlyPayload)
 
             // 6. Cloud conversation enforces strict Cloud guard on BOTH `/` and `@` (no /browser, no Plugins pill, no host files, 0 SearchWorkspaceFiles RPCs)
+            openConversationViaSidebar("v1/cloud-conv-1")
             val hitsBeforeCloud = searchHits.get()
-            coordinator.chatStore.setActiveCascade("v1/cloud-conv-1")
             coordinator.chatStore.setDraftInputText("/")
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
             composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+            coordinator.chatStore.setDraftInputText("/br")
+            composeRule.waitForIdle()
             assertEquals(0, composeRule.onAllNodesWithTag("composer-slash-item-browser").fetchSemanticsNodes().size)
 
             coordinator.chatStore.setDraftInputText("@")
@@ -6084,9 +6320,10 @@ class AndroidInteractiveE2eTest {
             assertEquals(0, composeRule.onAllNodesWithTag("mention-row-file:middleware/ratelimit.go").fetchSemanticsNodes().size)
             assertEquals("Cloud session must never invoke SearchWorkspaceFiles", hitsBeforeCloud, searchHits.get())
 
-            // 7. Unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules/Conversations/Plugins usable
+            // 7. Switching back to local conversation clears stale '@' draft, and unsupported host `SearchWorkspaceFiles` surfaces explicit banner while keeping Rules usable
             returnSearchUnimplemented.set(true)
-            coordinator.chatStore.setActiveCascade("cas-prev-local")
+            openConversationViaSidebar("cas-prev-local")
+            assertEquals("", coordinator.chatState.value.draftInputText)
             coordinator.chatStore.setDraftInputText("@")
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithTag("mention-host-unsupported-banner").fetchSemanticsNodes().isNotEmpty()
@@ -6099,6 +6336,91 @@ class AndroidInteractiveE2eTest {
             runCatching { server.close() }
             serverThread.join(1_000L)
         }
+    }
+
+    @Test
+    fun atc71_unsentNewConversationDraftIsHiddenFromSidebarDrawerUntilFirstMessageSent() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val project = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "dev-mac",
+            activeBranch = "main",
+        )
+        val existingSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "server-conv-drawer-1",
+            title = "Existing Drawer Session",
+            projectSlug = "sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            branchName = "main",
+            status = CortexStepStatus.DONE,
+            stepCount = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(project),
+            summaries = listOf(existingSummary),
+        )
+        coordinator.workspaceStore.updateDisplayOptions { it.copy(autoPinOnMessage = true) }
+
+        val draftId = coordinator.createLocalDraftConversation(
+            workspaceUri = "file:///Users/dev/sample-svc",
+            projectSlug = "sample-svc",
+            title = "New Conversation",
+            isCloud = false,
+        )
+        assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                    activeHighlightCascadeId = draftId,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Existing session renders, while unsent empty draft is completely hidden from Projects & Pinned
+        composeRule.onNodeWithText("Existing Drawer Session", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Unsent empty local draft must never render as a conversation row in the sidebar drawer",
+            0,
+            composeRule.onAllNodesWithTag("conversation-row-$draftId").fetchSemanticsNodes().size,
+        )
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertDoesNotExist()
+
+        // 2. Once the first user message step is sent, the conversation immediately appears in the drawer
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = draftId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Audit drawer visibility",
+                ),
+            ),
+        )
+        composeRule.waitForIdle()
+
+        assertFalse(coordinator.isUnsentLocalNewConversation(draftId))
+        composeRule.onNodeWithTag("conversation-row-$draftId").assertIsDisplayed()
     }
 }
 

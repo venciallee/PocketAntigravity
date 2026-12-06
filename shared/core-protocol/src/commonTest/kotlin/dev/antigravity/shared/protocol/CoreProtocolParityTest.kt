@@ -1086,4 +1086,136 @@ class CoreProtocolParityTest {
         assertEquals(callsAfterUnsupported, searchHitCount, "Negative-cached SearchWorkspaceFiles must not re-hit unsupported host")
         client.close()
     }
+
+    @Test
+    fun testProtobufCodeActionDeepUriDiffDecodingAndTargetedJsonRepair() = runTest {
+        fun pbVarint(v: Long): ByteArray {
+            val out = mutableListOf<Byte>()
+            var n = v.toULong()
+            while (n >= 0x80UL) {
+                out.add(((n and 0x7FUL) or 0x80UL).toByte())
+                n = n shr 7
+            }
+            out.add(n.toByte())
+            return out.toByteArray()
+        }
+        fun pbLd(field: Int, bytes: ByteArray): ByteArray =
+            pbVarint(((field shl 3) or 2).toLong()) + pbVarint(bytes.size.toLong()) + bytes
+        fun pbStr(field: Int, text: String): ByteArray = pbLd(field, text.encodeToByteArray())
+        fun pbVar(field: Int, value: Long): ByteArray =
+            pbVarint((field shl 3).toLong()) + pbVarint(value)
+
+        // 1. Nested 4-level CortexStepCodeAction (`actionSpec -> editFile -> path -> absoluteUri`) + unified diff
+        val pathMsg = pbStr(1, "file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift")
+        val editFileMsg = pbLd(1, pathMsg)
+        val actionSpecMsg = pbLd(3, editFileMsg)
+        val diffStr = "@@ -10,2 +10,3 @@ func route()\n-    let old = 1\n+    let next = 2\n+    log(next)"
+        val actionResultMsg = pbLd(1, pbLd(2, pbStr(1, diffStr)))
+        val codeActionMsg = pbLd(1, actionSpecMsg) + pbLd(2, actionResultMsg)
+        val nestedStep = pbVar(1, 5) + pbVar(4, 3) + pbLd(10, codeActionMsg)
+
+        // 2. Opaque CODE_ACTION without URI/diff (must produce empty URI, NEVER "workspace/file" or "Modified file")
+        val opaqueCodeAction = pbVar(1, 5) + pbVar(4, 3) + pbLd(10, pbVar(3, 1))
+
+        // 3. Unknown future step carrying field 23 with non-file text (must NOT be misclassified as CODE_ACTION)
+        val nonFileField23 = pbVar(1, 149) + pbVar(4, 3) + pbLd(23, pbStr(1, "telemetry ping"))
+
+        val protoResp = pbLd(1, nestedStep) + pbLd(1, opaqueCodeAction) + pbLd(1, nonFileField23)
+        val decoded = ProtobufStepCodec.decodeStepsResponse(protoResp, cascadeId = "cas-ca-proto")
+        assertEquals(3, decoded.size)
+
+        val ca0 = assertNotNull(decoded[0].codeAction)
+        assertEquals(CortexStepType.CODE_ACTION, decoded[0].type)
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Router.swift", ca0.targetFileUri)
+        assertEquals("Router.swift", ca0.fileName)
+        assertEquals(2, ca0.additions)
+        assertEquals(1, ca0.deletions)
+        assertEquals(4, ca0.diffPreviewLines.size)
+
+        val ca1 = assertNotNull(decoded[1].codeAction)
+        assertEquals(CortexStepType.CODE_ACTION, decoded[1].type)
+        assertFalse(ca1.hasResolvedFilePath, "Opaque codeAction must never synthesize workspace/file")
+        assertEquals("", ca1.targetFileUri)
+        assertEquals("", ca1.description)
+
+        assertEquals(CortexStepType.UNSPECIFIED, decoded[2].type)
+        assertNull(decoded[2].codeAction)
+
+        // 4. fetchTrajectoryStepsProtobuf repairs opaque tail CODE_ACTION via targeted JSON probe & fetchSingleStepDetailJson works on demand
+        var jsonCalls = 0
+        val repairedJsonBody = """
+            {
+              "steps": [
+                {
+                  "stepIndex": 1,
+                  "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+                  "status": "CORTEX_STEP_STATUS_DONE",
+                  "codeAction": {
+                    "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/android/Main.kt",
+                    "description": "Wire navigation state",
+                    "actionResult": {
+                      "edit": {
+                        "diff": {
+                          "unifiedDiff": {
+                            "lines": [
+                              {"text": "@@ -4,1 +4,2 @@", "type": "UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER"},
+                              {"text": "val a = 1", "type": "UNIFIED_DIFF_LINE_TYPE_DELETE"},
+                              {"text": "val a = 2", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                              {"text": "val b = 3", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val repairProtoResp = pbLd(1, nestedStep) + pbLd(1, opaqueCodeAction)
+        val mockEngine = MockEngine { req ->
+            val ct = req.headers[HttpHeaders.ContentType] ?: req.body.contentType?.toString().orEmpty()
+            if (ct.contains("application/proto")) {
+                respond(
+                    content = repairProtoResp,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                )
+            } else {
+                jsonCalls += 1
+                respond(
+                    content = repairedJsonBody,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "ca-repair-host",
+            hostname = "Repair Mac",
+            endpointUrl = "http://127.0.0.1:18791",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "csrf-test",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+        val repairedSteps = client.fetchTrajectoryStepsProtobuf(cascadeId = "cas-ca-repair", startIndex = 0, endIndex = 2)
+        assertEquals(2, repairedSteps.size)
+        assertEquals(1, jsonCalls)
+        val repairedCa1 = assertNotNull(repairedSteps[1].codeAction)
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/android/Main.kt", repairedCa1.targetFileUri)
+        assertEquals("Main.kt", repairedCa1.fileName)
+        assertEquals("Wire navigation state", repairedCa1.description)
+        assertEquals(2, repairedCa1.additions)
+        assertEquals(1, repairedCa1.deletions)
+        assertEquals(4, repairedCa1.diffPreviewLines.size)
+
+        // Cached on-demand single-step fetch reuses repairedStepCache without another RPC
+        val cachedSingle = client.fetchSingleStepDetailJson(cascadeId = "cas-ca-repair", stepIndex = 1)
+        assertEquals("Main.kt", cachedSingle?.codeAction?.fileName)
+        assertEquals(1, jsonCalls)
+        client.close()
+    }
 }
