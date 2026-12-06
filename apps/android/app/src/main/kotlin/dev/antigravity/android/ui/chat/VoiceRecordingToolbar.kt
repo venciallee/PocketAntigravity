@@ -758,7 +758,11 @@ fun VoiceWaveformStrip(
     val colors = LocalAntigravityColors.current
     val baseColor = colors.inkReading
     val clampedReveal = revealProgress.coerceIn(0f, 1f)
-    val shouldAnimate = clampedReveal > 0.005f && (isStarting || isRecording || isFlushing)
+    val shouldAnimate = clampedReveal > 0.005f && (
+        isStarting ||
+            isRecording ||
+            (isFlushing && feed != null && (feed.currentLiveLevel() > 0.001f || feed.currentStartingBlend() > 0.001f))
+        )
 
     // Frame clock read ONLY inside Canvas draw lambda -> zero recomposition / zero relayout!
     var frameTickNanos by remember { mutableLongStateOf(0L) }
@@ -781,6 +785,11 @@ fun VoiceWaveformStrip(
                     fallbackShimmerPhase = frameNanos - startNanos
                 }
                 frameTickNanos = frameNanos
+            }
+            if (isFlushing && !isStarting && !isRecording &&
+                (feed == null || (feed.currentLiveLevel() <= 0.001f && feed.currentStartingBlend() <= 0.001f))
+            ) {
+                break
             }
         }
     }
