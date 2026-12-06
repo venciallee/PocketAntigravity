@@ -964,7 +964,39 @@ enum KmpModelConverters {
             repeatsLabel: kmp.repeatsLabel,
             timeLabel: kmp.timeLabel,
             timezoneLabel: kmp.timezoneLabel,
-            recentRuns: runs
+            recentRuns: runs,
+            optionId: kmp.optionId,
+            credentialExpirationTimeEpochMs: kmp.credentialExpirationTimeEpochMs?.int64Value
+        )
+    }
+
+    static func toSwiftCloudTriggerAuthState(
+        _ kmp: AntigravityShared.CloudTriggerAuthState
+    ) -> AntigravityData.CloudTriggerAuthState {
+        AntigravityData.CloudTriggerAuthState(
+            options: kmp.options.map { opt in
+                AntigravityData.CloudTriggerOption(
+                    id: opt.id,
+                    displayName: opt.displayName,
+                    description: opt.description_,
+                    category: Int(opt.category),
+                    oauthConsentRequired: opt.oauthConsentRequired,
+                    oauthAuthorizeUri: opt.oauthAuthorizeUri
+                )
+            },
+            oauthConsentRequired: kmp.oauthConsentRequired,
+            oauthAuthorizeUri: kmp.oauthAuthorizeUri
+        )
+    }
+
+    static func toSwiftCloudTriggerRenewResult(
+        _ kmp: AntigravityShared.CloudTriggerRenewCredentialsResult
+    ) -> AntigravityData.CloudTriggerRenewCredentialsResult {
+        AntigravityData.CloudTriggerRenewCredentialsResult(
+            renewedCount: Int(kmp.renewedCount),
+            triggerCount: Int(kmp.triggerCount),
+            agentCredentialExpireTimeEpochMs: kmp.agentCredentialExpireTimeEpochMs?.int64Value,
+            agentCredentialRefreshRequired: kmp.agentCredentialRefreshRequired
         )
     }
 

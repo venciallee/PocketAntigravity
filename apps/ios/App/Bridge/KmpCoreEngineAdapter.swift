@@ -514,6 +514,30 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func listCloudTriggerOptions() async throws -> AntigravityData.CloudTriggerAuthState? {
+        do {
+            guard let kmpState = try await coordinator.listCloudTriggerOptions() else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftCloudTriggerAuthState(kmpState)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func renewCloudTriggerCredentials(
+        triggerIds: [String]
+    ) async throws -> AntigravityData.CloudTriggerRenewCredentialsResult? {
+        do {
+            guard let kmpResult = try await coordinator.renewCloudTriggerCredentials(triggerIds: triggerIds) else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftCloudTriggerRenewResult(kmpResult)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {
         let kmpInst = KmpModelConverters.toKmpRelayInstance(instance)
         try? await coordinator.switchToRelayInstance(instance: kmpInst)
@@ -938,6 +962,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func hydratePersistedDeliveryState() async -> Bool { false }
     public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> { AsyncStream { $0.finish() } }
     public func listAutomations(includeAllOnlineLocalHosts: Bool) async throws -> [AntigravityData.AutomationItem]? { nil }
+    public func listCloudTriggerOptions() async throws -> AntigravityData.CloudTriggerAuthState? { nil }
+    public func renewCloudTriggerCredentials(triggerIds: [String]) async throws -> AntigravityData.CloudTriggerRenewCredentialsResult? { nil }
     public func switchToRelayInstance(_ instance: AntigravityData.RelayInstanceInfo) async {}
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}

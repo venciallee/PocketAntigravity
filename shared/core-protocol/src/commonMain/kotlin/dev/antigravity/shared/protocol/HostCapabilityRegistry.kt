@@ -119,7 +119,13 @@ public enum class HostCapability(
     SIDECAR_AUTOMATIONS(
         displayTitle = "Native Sidecar Automations",
         minimumRecommendedVersion = AntigravitySemVer(2, 20, 0),
-        rpcMethods = listOf("GetSidecars", "ManageSidecar", "GetSidecarEvents"),
+        rpcMethods = listOf(
+            "GetSidecars",
+            "ManageSidecar",
+            "GetSidecarEvents",
+            "ListTriggerOptions",
+            "RenewTriggerCredentials",
+        ),
     ),
     CONVERSATION_ANNOTATIONS(
         displayTitle = "Conversation Annotations",

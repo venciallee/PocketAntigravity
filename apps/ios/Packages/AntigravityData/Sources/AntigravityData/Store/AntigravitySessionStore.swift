@@ -149,6 +149,14 @@ public final class AntigravitySessionStore {
     public var isMutatingAutomation: Bool = false
     public var automationsErrorText: String? = nil
     public var isAutomationsAuthExpired: Bool = false
+    public var cloudTriggerAuthState: CloudTriggerAuthState = CloudTriggerAuthState()
+    public var isAuthorizingCloudTriggers: Bool = false
+    public var isAwaitingCloudTriggerOAuthReturn: Bool = false
+    public var pendingCloudTriggerOAuthOptionId: String? = nil
+    public var isRenewingTriggerCredentials: Bool = false
+    public var cloudTriggerAuthNotice: String? = nil
+    public var cloudTriggerAuthNoticeIsError: Bool = false
+    @ObservationIgnored internal var cloudTriggerOAuthPollTask: Task<Void, Never>? = nil
     public var contextCandidates: [ContextCandidateItem]
     public var contextSearchQuery: String = ""
     public var selectedContextCategoryFilter: ContextCategory? = nil

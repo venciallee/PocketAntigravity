@@ -1839,4 +1839,166 @@ extension AntigravityRPCClient {
         )
     }
 
+    /// Queries available Cloud Automation (Remote Trigger) options and offline Google OAuth consent state
+    /// via 1-hop Direct OnePlatform `JetskiRemoteAgentProxyService/ListTriggerOptions` (with Desktop
+    /// `LanguageServerService/ListTriggerOptions` fallback).
+    ///
+    /// Security: Never logs `oauthAuthorizeUri`.
+    public func listCloudTriggerOptions(agentId: String? = nil) async throws -> CloudTriggerAuthState {
+        let startTs = Date()
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("ListTriggerOptions") {
+            let reqBytes = DirectOnePlatformCodec.encodeListTriggerOptionsRequest(agentId: agentId)
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "ListTriggerOptions",
+                requestBody: reqBytes,
+                timeoutInterval: 8.0
+            )
+            switch res {
+            case .ok(let payload):
+                let decoded = DirectOnePlatformCodec.decodeListTriggerOptionsResponse(payload)
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic(
+                    "CloudTriggerOptions(directCloud) OK options=\(decoded.options.count) consentRequired=\(decoded.oauthConsentRequired) t=\(ms)ms"
+                )
+                return decoded
+            case .notFound:
+                unsupportedDirectOnePlatformMethods.insert("ListTriggerOptions")
+            case .unavailable:
+                break
+            }
+        }
+
+        let canQueryDesktop = channel != .cloudRelay
+            || selectReachableRelayUuid(preferred: resolvedInstanceUuid, allowCrossHostFailover: true) != nil
+        guard canQueryDesktop else {
+            return CloudTriggerAuthState()
+        }
+
+        var body: [String: JSONValue] = [
+            "backend": .string("BACKEND_TYPE_REMOTE_AICODE")
+        ]
+        if let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            body["agentId"] = .string(trimmed)
+        }
+        do {
+            let res = try await callUnaryJSON(
+                method: "ListTriggerOptions",
+                body: body,
+                timeoutInterval: 8.0
+            )
+            return Self.decodeTriggerOptionsJSON(res)
+        } catch {
+            if case AntigravityRPCError.unauthorized = error {
+                throw error
+            }
+            if Self.isMethodUnimplementedError(error) || ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+                return CloudTriggerAuthState()
+            }
+            throw error
+        }
+    }
+
+    /// Renews credentials for active Cloud Automations via 1-hop Direct OnePlatform
+    /// `JetskiRemoteAgentProxyService/RenewTriggerCredentials` (with Desktop fallback).
+    public func renewCloudTriggerCredentials(
+        triggerIds: [String] = [],
+        agentId: String? = nil
+    ) async throws -> CloudTriggerRenewCredentialsResult {
+        let startTs = Date()
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("RenewTriggerCredentials") {
+            let reqBytes = DirectOnePlatformCodec.encodeRenewTriggerCredentialsRequest(
+                triggerIds: triggerIds,
+                agentId: agentId
+            )
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "RenewTriggerCredentials",
+                requestBody: reqBytes,
+                timeoutInterval: 15.0
+            )
+            switch res {
+            case .ok(let payload):
+                let decoded = DirectOnePlatformCodec.decodeRenewTriggerCredentialsResponse(payload)
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic(
+                    "CloudTriggerRenew(directCloud) OK renewed=\(decoded.renewedCount)/\(decoded.triggerCount) t=\(ms)ms"
+                )
+                return decoded
+            case .notFound(let detail):
+                throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
+            case .unavailable:
+                break
+            }
+        }
+
+        var body: [String: JSONValue] = [
+            "backend": .string("BACKEND_TYPE_REMOTE_AICODE")
+        ]
+        if !triggerIds.isEmpty {
+            let cleaned = triggerIds.map { DirectOnePlatformCodec.stripCloudTriggerPrefix($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !cleaned.isEmpty {
+                body["triggerIds"] = .array(cleaned.map { .string($0) })
+            }
+        }
+        if let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            body["agentId"] = .string(trimmed)
+        }
+        let res = try await callUnaryJSON(
+            method: "RenewTriggerCredentials",
+            body: body,
+            timeoutInterval: 15.0
+        )
+        let renewed = res["renewedCount"]?.intValue ?? res["renewed_count"]?.intValue ?? 0
+        let total = res["triggerCount"]?.intValue ?? res["trigger_count"]?.intValue ?? 0
+        let refreshRequired = res["agentCredentialRefreshRequired"]?.boolValue
+            ?? res["agent_credential_refresh_required"]?.boolValue
+            ?? false
+        return CloudTriggerRenewCredentialsResult(
+            renewedCount: renewed,
+            triggerCount: total,
+            agentCredentialRefreshRequired: refreshRequired
+        )
+    }
+
+    private static func decodeTriggerOptionsJSON(_ obj: [String: JSONValue]) -> CloudTriggerAuthState {
+        let rawOptions = obj["options"]?.arrayValue
+            ?? obj["triggerOptions"]?.arrayValue
+            ?? obj["trigger_options"]?.arrayValue
+            ?? []
+        let options: [CloudTriggerOption] = rawOptions.compactMap { entry in
+            guard let o = entry.objectValue,
+                  let id = o["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty else {
+                return nil
+            }
+            let displayName = (o["displayName"]?.stringValue ?? o["display_name"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let description = (o["description"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let category: Int = {
+                if let intVal = o["category"]?.intValue { return intVal }
+                let strVal = o["category"]?.stringValue ?? ""
+                return strVal.localizedCaseInsensitiveContains("EVENT") ? 2 : 1
+            }()
+            let optConsent = o["oauthConsentRequired"]?.boolValue ?? o["oauth_consent_required"]?.boolValue ?? false
+            let optUri = (o["oauthAuthorizeUri"]?.stringValue ?? o["oauth_authorize_uri"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return CloudTriggerOption(
+                id: id,
+                displayName: displayName.isEmpty ? id : displayName,
+                description: description,
+                category: category,
+                oauthConsentRequired: optConsent,
+                oauthAuthorizeUri: optConsent && !optUri.isEmpty ? optUri : nil
+            )
+        }
+        let consent = obj["oauthConsentRequired"]?.boolValue ?? obj["oauth_consent_required"]?.boolValue ?? false
+        let uri = (obj["oauthAuthorizeUri"]?.stringValue ?? obj["oauth_authorize_uri"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return CloudTriggerAuthState(
+            options: options,
+            oauthConsentRequired: consent,
+            oauthAuthorizeUri: consent && !uri.isEmpty ? uri : nil
+        )
+    }
+
 }

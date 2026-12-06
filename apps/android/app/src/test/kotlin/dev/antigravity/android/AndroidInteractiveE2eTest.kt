@@ -8264,4 +8264,128 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-archive").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-copy-id").fetchSemanticsNodes().size)
     }
+
+    @Test
+    fun atc76_automationsOfflineOAuthConsentBannerConnectsAndClearsAfterConsent() {
+        val consentRequired = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            while (serverRunning.get()) {
+                val socket = try {
+                    server.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                Thread {
+                    socket.use { sock ->
+                        val input = sock.getInputStream().bufferedReader()
+                        val reqLine = input.readLine() ?: return@use
+                        var contentLength = 0
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLength > 0) {
+                            val buf = CharArray(contentLength)
+                            var read = 0
+                            while (read < contentLength) {
+                                val n = input.read(buf, read, contentLength - read)
+                                if (n <= 0) break
+                                read += n
+                            }
+                        }
+                        val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                        val bodyJson = when {
+                            path.endsWith("/GetWorkspaceInfos") -> """{"workspaces":[]}"""
+                            path.endsWith("/GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            path.endsWith("/GetSidecars") -> """{"sidecars":[]}"""
+                            path.endsWith("/ListTriggerOptions") -> if (consentRequired.get()) {
+                                """{"options":[{"id":"cron","displayName":"Schedule","category":1}],"oauthConsentRequired":true,"oauthAuthorizeUri":"https://accounts.google.com/o/oauth2/v2/auth?state=android_demo"}"""
+                            } else {
+                                """{"options":[{"id":"cron","displayName":"Schedule","category":1}],"oauthConsentRequired":false}"""
+                            }
+                            else -> "{}"
+                        }
+                        val bytes = bodyJson.toByteArray()
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().write(resp.toByteArray())
+                        sock.getOutputStream().write(bytes)
+                        sock.getOutputStream().flush()
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        try {
+            coordinator.isVerificationMode = false
+            val handshake = kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:${server.localPort}",
+                    csrfToken = "test-csrf",
+                    hostName = "Mac Studio",
+                    startSummaryStream = false,
+                )
+            }
+            assertTrue(handshake.isSelectedHostOnline)
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.automations.AutomationsScreen(
+                        coordinator = coordinator,
+                    )
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.workspaceStore.state.value.cloudTriggerAuthState.isGlobalOAuthConsentRequired
+            }
+            composeRule.waitForIdle()
+
+            // 1. Offline OAuth consent callout & Connect CTA render in live mode
+            composeRule.onNodeWithTag("banner-cloud-trigger-oauth-consent").assertIsDisplayed()
+            composeRule.onNodeWithText("run automations while you're offline", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-cloud-trigger-oauth-connect").assertIsDisplayed()
+
+            // 2. Clicking Connect scrubs one-time URI from memory and arms foreground return polling
+            composeRule.onNodeWithTag("btn-cloud-trigger-oauth-connect").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.workspaceStore.state.value.isAwaitingCloudTriggerOAuthReturn
+            }
+            assertNull(coordinator.workspaceStore.state.value.cloudTriggerAuthState.oauthAuthorizeUri)
+
+            // 3. Completing OAuth in system browser & polling clears the banner and displays confirmation notice
+            consentRequired.set(false)
+            val completed = kotlinx.coroutines.runBlocking {
+                coordinator.workspaceStore.pollCloudTriggerOAuthCompletion(
+                    client = coordinator.connectionStore.activeClient(),
+                    backoffDelaysMs = listOf(1L),
+                )
+            }
+            assertTrue(completed)
+            composeRule.waitForIdle()
+
+            assertEquals(0, composeRule.onAllNodesWithTag("banner-cloud-trigger-oauth-consent").fetchSemanticsNodes().size)
+            composeRule.onNodeWithTag("banner-cloud-trigger-auth-notice").assertIsDisplayed()
+            composeRule.onNodeWithText("Refreshed credentials for all automations.", substring = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+            serverRunning.set(false)
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
+    }
 }
