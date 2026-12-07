@@ -35,19 +35,29 @@ public struct AntigravityLiquidGlassSheetPresentationModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     public var detents: Set<PresentationDetent>
     public var dragIndicator: Visibility
+    public var disableDuoVerticalBar: Bool
+    public var duoPlacement: AntigravityDuoSheetPlacement
 
     public init(
         detents: Set<PresentationDetent> = [.medium, .large],
-        dragIndicator: Visibility = .visible
+        dragIndicator: Visibility = .visible,
+        disableDuoVerticalBar: Bool = true,
+        duoPlacement: AntigravityDuoSheetPlacement = .automatic
     ) {
         self.detents = detents
         self.dragIndicator = dragIndicator
+        self.disableDuoVerticalBar = disableDuoVerticalBar
+        self.duoPlacement = duoPlacement
     }
 
     public func body(content: Content) -> some View {
         let base = content
             .presentationDetents(detents)
             .presentationDragIndicator(dragIndicator)
+            .antigravityDuoSheetBehavior(
+                disableVerticalBar: disableDuoVerticalBar,
+                placement: duoPlacement
+            )
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !reduceTransparency {
@@ -386,12 +396,16 @@ public extension View {
     /// fallback and solid fallback when Reduce Transparency is enabled.
     func antigravityLiquidGlassSheet(
         detents: Set<PresentationDetent> = [.medium, .large],
-        dragIndicator: Visibility = .visible
+        dragIndicator: Visibility = .visible,
+        disableDuoVerticalBar: Bool = true,
+        duoPlacement: AntigravityDuoSheetPlacement = .automatic
     ) -> some View {
         modifier(
             AntigravityLiquidGlassSheetPresentationModifier(
                 detents: detents,
-                dragIndicator: dragIndicator
+                dragIndicator: dragIndicator,
+                disableDuoVerticalBar: disableDuoVerticalBar,
+                duoPlacement: duoPlacement
             )
         )
     }

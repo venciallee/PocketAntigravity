@@ -1,0 +1,239 @@
+import SwiftUI
+
+/// Edge where iOS 27 presents vertical navigation, toolbar, and tab controls on iPhone Duo.
+public enum AntigravityVerticalBarEdge: String, Sendable, Equatable {
+    case none
+    case leading
+    case trailing
+}
+
+/// Preferred sheet placement on iPhone Duo's inner display (iOS 27+).
+public enum AntigravityDuoSheetPlacement: String, Sendable, Equatable {
+    case automatic
+    case centered
+    case leading
+    case trailing
+}
+
+/// Live layout and hardware-pose profile injected into SwiftUI `Environment` so feature screens
+/// adapt seamlessly across standard iPhones, iPhone Duo (outer/inner/folded/Split View), and
+/// resizable windows without scattering `#available` or device-idiom checks.
+///
+/// Safe for inclusion in WidgetKit and Share extensions (zero `UIApplication.shared` usage).
+public struct AntigravityDuoLayoutProfile: Sendable, Equatable {
+    public let isRegularHorizontal: Bool
+    public let isRegularVertical: Bool
+    public let verticalBarEdge: AntigravityVerticalBarEdge
+    public let hasActiveFoldDivision: Bool
+
+    public init(
+        isRegularHorizontal: Bool = false,
+        isRegularVertical: Bool = true,
+        verticalBarEdge: AntigravityVerticalBarEdge = .none,
+        hasActiveFoldDivision: Bool = false
+    ) {
+        self.isRegularHorizontal = isRegularHorizontal
+        self.isRegularVertical = isRegularVertical
+        self.verticalBarEdge = verticalBarEdge
+        self.hasActiveFoldDivision = hasActiveFoldDivision
+    }
+
+    public init(
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        verticalSizeClass: UserInterfaceSizeClass?,
+        verticalBarEdge: AntigravityVerticalBarEdge = .none,
+        hasActiveFoldDivision: Bool = false
+    ) {
+        self.init(
+            isRegularHorizontal: horizontalSizeClass == .regular,
+            isRegularVertical: verticalSizeClass == .regular,
+            verticalBarEdge: verticalBarEdge,
+            hasActiveFoldDivision: hasActiveFoldDivision
+        )
+    }
+
+    /// `true` on iPhone Duo's unfolded 7.6" inner display (`Regular × Regular`) and wide windows
+    /// where a persistent sidebar + optional trailing inspector workbench is appropriate.
+    public var isExpandedWorkbench: Bool {
+        isRegularHorizontal
+    }
+
+    /// `true` when iOS 27 places navigation, toolbar, and tab controls vertically along a side edge
+    /// (iPhone Duo outer display, unfolded landscape, and Split View multitasking).
+    public var usesVerticalSystemBar: Bool {
+        verticalBarEdge != .none
+    }
+
+    /// `true` when the folding hinge actively divides the inner display into two regions.
+    public var isPartiallyFolded: Bool {
+        hasActiveFoldDivision
+    }
+
+    /// Maximum readable width for chat transcripts, approval cards, and the docked composer on
+    /// wide unfolded displays; unbounded on compact screens so standard iPhones stay full-bleed.
+    public var readableContentMaxWidth: CGFloat {
+        isExpandedWorkbench ? 720.0 : .infinity
+    }
+
+    /// Sidebar column width bounds when docked persistently in `NavigationSplitView`.
+    public var sidebarMinWidth: CGFloat { 220.0 }
+    public var sidebarIdealWidth: CGFloat { 248.0 }
+    public var sidebarMaxWidth: CGFloat { 276.0 }
+
+    /// Trailing Inspector column width bounds (Implementation Plan / Turn Diff).
+    public var inspectorMinWidth: CGFloat { 260.0 }
+    public var inspectorIdealWidth: CGFloat { 300.0 }
+    public var inspectorMaxWidth: CGFloat { 340.0 }
+}
+
+private struct AntigravityDuoLayoutProfileKey: EnvironmentKey {
+    static let defaultValue = AntigravityDuoLayoutProfile()
+}
+
+public extension EnvironmentValues {
+    var antigravityDuoLayoutProfile: AntigravityDuoLayoutProfile {
+        get { self[AntigravityDuoLayoutProfileKey.self] }
+        set { self[AntigravityDuoLayoutProfileKey.self] = newValue }
+    }
+}
+
+/// Automatically populates `EnvironmentValues.antigravityDuoLayoutProfile` from SwiftUI size classes
+/// and (when built with the iOS 27 SDK) the system `toolbarVerticalEdge` environment value.
+public struct AntigravityDuoLayoutProfileProviderModifier: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+    @Environment(\.toolbarVerticalEdge) private var systemToolbarVerticalEdge
+    #endif
+
+    public init() {}
+
+    private var resolvedVerticalBarEdge: AntigravityVerticalBarEdge {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            switch systemToolbarVerticalEdge {
+            case .leading:
+                return .leading
+            case .trailing:
+                return .trailing
+            default:
+                return .none
+            }
+        }
+        #endif
+        return .none
+    }
+
+    public func body(content: Content) -> some View {
+        content.environment(
+            \.antigravityDuoLayoutProfile,
+            AntigravityDuoLayoutProfile(
+                horizontalSizeClass: horizontalSizeClass,
+                verticalSizeClass: verticalSizeClass,
+                verticalBarEdge: resolvedVerticalBarEdge
+            )
+        )
+    }
+}
+
+/// Constrains wide unfolded content to a comfortable reading measure while remaining completely
+/// transparent (zero layout change) on compact iPhone screens.
+public struct AntigravityReadableContentWidthModifier: ViewModifier {
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
+    public var maxWidth: CGFloat
+
+    public init(maxWidth: CGFloat = 720.0) {
+        self.maxWidth = maxWidth
+    }
+
+    public func body(content: Content) -> some View {
+        if duoLayout.isExpandedWorkbench {
+            content
+                .frame(maxWidth: maxWidth)
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            content
+        }
+    }
+}
+
+/// Applies iOS 27 iPhone Duo sheet presentation controls (`toolbarVerticalBehavior` and
+/// `presentationPlacement`) when compiled with the iOS 27 SDK, while remaining a clean no-op
+/// on iOS 18–26 and Xcode 16/26 toolchains.
+public struct AntigravityDuoSheetBehaviorModifier: ViewModifier {
+    public var disableVerticalBar: Bool
+    public var placement: AntigravityDuoSheetPlacement
+
+    public init(
+        disableVerticalBar: Bool = true,
+        placement: AntigravityDuoSheetPlacement = .automatic
+    ) {
+        self.disableVerticalBar = disableVerticalBar
+        self.placement = placement
+    }
+
+    public func body(content: Content) -> some View {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            let verticalAdjusted = disableVerticalBar
+                ? AnyView(content.toolbarVerticalBehavior(.disabled))
+                : AnyView(content)
+            switch placement {
+            case .automatic:
+                verticalAdjusted
+            case .centered:
+                verticalAdjusted.presentationPlacement(.centered)
+            case .leading:
+                verticalAdjusted.presentationPlacement(.leading)
+            case .trailing:
+                verticalAdjusted.presentationPlacement(.trailing)
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+public extension View {
+    /// Installs the live `AntigravityDuoLayoutProfile` into the SwiftUI environment.
+    func antigravityDuoLayoutProfileAuto() -> some View {
+        modifier(AntigravityDuoLayoutProfileProviderModifier())
+    }
+
+    /// Centers wide unfolded content within a readable measure (`720pt` default) while leaving
+    /// compact iPhone layouts untouched.
+    func antigravityReadableContentWidth(maxWidth: CGFloat = 720.0) -> some View {
+        modifier(AntigravityReadableContentWidthModifier(maxWidth: maxWidth))
+    }
+
+    /// Configures iPhone Duo sheet bar orientation and placement on iOS 27+, no-op on iOS 18–26.
+    func antigravityDuoSheetBehavior(
+        disableVerticalBar: Bool = true,
+        placement: AntigravityDuoSheetPlacement = .automatic
+    ) -> some View {
+        modifier(
+            AntigravityDuoSheetBehaviorModifier(
+                disableVerticalBar: disableVerticalBar,
+                placement: placement
+            )
+        )
+    }
+
+    /// Extends hero/background surfaces cleanly under iOS 27 vertical side bars when available.
+    @ViewBuilder
+    func antigravityDuoBackgroundExtension() -> some View {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            self.backgroundExtensionEffect()
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}

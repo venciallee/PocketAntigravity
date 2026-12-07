@@ -254,6 +254,7 @@ public struct AntigravityRootContainerView: View {
             }
         }
         .antigravityDesignProfileAuto()
+        .antigravityDuoLayoutProfileAuto()
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .onChange(of: store.activeRoute) { _, newRoute in
             if activeVerifyCase == nil {
