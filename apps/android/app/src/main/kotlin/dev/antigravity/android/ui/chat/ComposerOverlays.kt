@@ -94,12 +94,14 @@ fun PermissionsPresetOverlayScreen(
     isRemote: Boolean = false,
     cascadeId: String? = null,
     showHomeBackdrop: Boolean = true,
+    actionScope: kotlinx.coroutines.CoroutineScope? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
-    val scope = rememberCoroutineScope()
+    val fallbackScope = rememberCoroutineScope()
+    val effectiveScope = actionScope ?: fallbackScope
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val syncState by coordinator.syncState.collectAsState()
     val targetCascadeId = if (showHomeBackdrop) null else cascadeId?.takeIf { it.isNotBlank() }
@@ -195,7 +197,7 @@ fun PermissionsPresetOverlayScreen(
                                 },
                             )
                             .clickable {
-                                scope.launch {
+                                effectiveScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                     try {
                                         coordinator.updateConversationPermissionPreset(
                                             cascadeId = targetCascadeId,

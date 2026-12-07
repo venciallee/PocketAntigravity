@@ -25,6 +25,7 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
+import dev.antigravity.shared.model.StepPlanStatus
 import dev.antigravity.shared.model.TaskChecklistStatus
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkflowScriptInteractionSpec
@@ -401,6 +402,8 @@ public object KmpBridgeHelpers {
         TaskChecklistStatus.WAITING -> "waiting"
         TaskChecklistStatus.PENDING -> "pending"
     }
+
+    public fun stepPlanStatusRaw(status: StepPlanStatus): String = status.wireValue
 
     public fun relayStatusFromRaw(rawCode: Int): RelayInstanceStatus =
         RelayInstanceStatus.fromRawCode(rawCode)

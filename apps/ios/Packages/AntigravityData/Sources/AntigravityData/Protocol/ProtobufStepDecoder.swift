@@ -843,6 +843,8 @@ public enum ProtobufStepCodec {
         var sourceTrajectoryId: String? = nil
         var sourceStepIndex: Int? = nil
         var sourceCascadeId: String? = nil
+        var focusUpdateText: String? = nil
+        var stepPlanPayload: StepPlanPayload? = nil
 
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -1052,9 +1054,11 @@ public enum ProtobufStepCodec {
                         strictForKnownToolKeys: rawType != 132 && stepType != .generic
                     ) {
                         switch decodedTool {
-                        case .housekeeping:
+                        case .housekeeping(let focus, let plan):
                             stepType = .ephemeralMessage
                             unknownPayloadSummary = nil
+                            if focusUpdateText == nil, let focus { focusUpdateText = focus }
+                            if stepPlanPayload == nil, let plan { stepPlanPayload = plan }
                         case .runCommand(let payload):
                             if runCommandPayload == nil { runCommandPayload = payload }
                             stepType = .runCommand
@@ -1111,9 +1115,11 @@ public enum ProtobufStepCodec {
                                strictForKnownToolKeys: rawType != 132 && stepType != .generic
                            ) {
                             switch decodedTool {
-                            case .housekeeping:
+                            case .housekeeping(let focus, let plan):
                                 stepType = .ephemeralMessage
                                 unknownPayloadSummary = nil
+                                if focusUpdateText == nil, let focus { focusUpdateText = focus }
+                                if stepPlanPayload == nil, let plan { stepPlanPayload = plan }
                             case .runCommand(let payload):
                                 if runCommandPayload == nil { runCommandPayload = payload }
                                 stepType = .runCommand
@@ -1218,7 +1224,9 @@ public enum ProtobufStepCodec {
             fallbackSummary: fallbackSummary,
             sourceTrajectoryId: sourceTrajectoryId,
             sourceStepIndex: sourceStepIndex,
-            sourceCascadeId: sourceCascadeId
+            sourceCascadeId: sourceCascadeId,
+            focusUpdate: focusUpdateText,
+            stepPlan: stepPlanPayload
         )
     }
 
@@ -2110,7 +2118,7 @@ public enum ProtobufStepCodec {
     }
 
     private enum DecodedGenericTool {
-        case housekeeping
+        case housekeeping(focus: String?, stepPlan: StepPlanPayload?)
         case runCommand(RunCommandPayload)
         case search(SearchPayload)
         case generic(String?)
@@ -2146,11 +2154,12 @@ public enum ProtobufStepCodec {
     }
 
     /// Parses a Protobuf map entry (`map<string, string>` or `map<string, google.protobuf.Value>`).
-    private static func tryParseProtobufMapEntry(_ bytes: Data) -> (String, String)? {
+    private static func tryParseProtobufMapEntry(_ bytes: Data) -> (key: String, value: String, rawValueBytes: Data?)? {
         guard bytes.count >= 3, bytes.count <= 65_536 else { return nil }
         var offset = 0
         var key: String? = nil
         var value = ""
+        var rawValBytes: Data? = nil
         var sawField2 = false
         while offset < bytes.count {
             guard let tag = readVarint(from: bytes, offset: &offset) else { return nil }
@@ -2168,6 +2177,7 @@ public enum ProtobufStepCodec {
             case (2, 2):
                 sawField2 = true
                 guard let valBytes = readLengthDelimited(from: bytes, offset: &offset) else { return nil }
+                rawValBytes = valBytes
                 if let direct = decodeValidatedUtf8String(valBytes, allowNewlines: true)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) {
                     value = direct
@@ -2193,13 +2203,49 @@ public enum ProtobufStepCodec {
             }
         }
         guard let finalKey = key, sawField2 else { return nil }
-        return (finalKey, value)
+        return (finalKey, value, rawValBytes)
+    }
+
+    private static func decodeStepPlanFromProtobufValue(_ rawValueBytes: Data?) -> StepPlanPayload? {
+        guard let rawValueBytes, !rawValueBytes.isEmpty else { return nil }
+        let listBytes = extractMessageField(rawValueBytes, targetField: 6) ?? rawValueBytes
+        var items: [StepPlanItem] = []
+        var offset = 0
+        while offset < listBytes.count {
+            guard let tag = readVarint(from: listBytes, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if wireType == 2 && (fieldNumber == 1 || fieldNumber == 5) {
+                guard let elemBytes = readLengthDelimited(from: listBytes, offset: &offset) else { break }
+                let structBytes = extractMessageField(elemBytes, targetField: 5) ?? elemBytes
+                var itemOrder: [String] = []
+                var itemKv: [String: String] = [:]
+                var itemRaw: [String: Data] = [:]
+                var itemStandalone: [String] = []
+                collectGenericToolWireData(
+                    structBytes,
+                    kvOrder: &itemOrder,
+                    kvLower: &itemKv,
+                    rawMapValues: &itemRaw,
+                    standalone: &itemStandalone,
+                    maxDepth: 2
+                )
+                if let title = nonEmpty(itemKv["title"]) ?? nonEmpty(itemKv["text"]) ?? nonEmpty(itemKv["label"]) {
+                    let status = StepPlanStatus.fromWireValue(itemKv["status"])
+                    items.append(StepPlanItem(title: title, status: status))
+                }
+            } else {
+                skipField(wireType: wireType, data: listBytes, offset: &offset)
+            }
+        }
+        return items.isEmpty ? nil : StepPlanPayload(steps: items)
     }
 
     private static func collectGenericToolWireData(
         _ data: Data,
         kvOrder: inout [String],
         kvLower: inout [String: String],
+        rawMapValues: inout [String: Data],
         standalone: inout [String],
         maxDepth: Int = 4
     ) {
@@ -2220,12 +2266,15 @@ public enum ProtobufStepCodec {
                 guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return }
                 if bytes.isEmpty { continue }
                 if let entry = tryParseProtobufMapEntry(bytes) {
-                    let lk = entry.0.lowercased()
+                    let lk = entry.key.lowercased()
                     if kvLower[lk] == nil {
                         kvOrder.append(lk)
-                        kvLower[lk] = entry.1
-                    } else if kvLower[lk]?.isEmpty == true && !entry.1.isEmpty {
-                        kvLower[lk] = entry.1
+                        kvLower[lk] = entry.value
+                    } else if kvLower[lk]?.isEmpty == true && !entry.value.isEmpty {
+                        kvLower[lk] = entry.value
+                    }
+                    if lk == "steps", let rawBytes = entry.rawValueBytes, rawMapValues[lk] == nil {
+                        rawMapValues[lk] = rawBytes
                     }
                     continue
                 }
@@ -2240,6 +2289,7 @@ public enum ProtobufStepCodec {
                         bytes,
                         kvOrder: &kvOrder,
                         kvLower: &kvLower,
+                        rawMapValues: &rawMapValues,
                         standalone: &standalone,
                         maxDepth: maxDepth - 1
                     )
@@ -2260,8 +2310,16 @@ public enum ProtobufStepCodec {
     ) -> DecodedGenericTool? {
         var kvOrder: [String] = []
         var kvLower: [String: String] = [:]
+        var rawMapValues: [String: Data] = [:]
         var standalone: [String] = []
-        collectGenericToolWireData(nested, kvOrder: &kvOrder, kvLower: &kvLower, standalone: &standalone, maxDepth: 4)
+        collectGenericToolWireData(
+            nested,
+            kvOrder: &kvOrder,
+            kvLower: &kvLower,
+            rawMapValues: &rawMapValues,
+            standalone: &standalone,
+            maxDepth: 4
+        )
 
         let hasKnownToolKey = kvLower.keys.contains(where: { knownGenericToolArgKeys.contains($0) })
         let normalizedStandalone = standalone.compactMap { raw -> String? in
@@ -2292,20 +2350,28 @@ public enum ProtobufStepCodec {
             ?? nonEmpty(kvLower["targetfile"])
         let queryVal = nonEmpty(kvLower["query"]) ?? nonEmpty(kvLower["pattern"])
 
-        // 1. UI-control tools (`update_steps`, `update_focus`) — hidden from chat timeline (matches Antigravity Web)
+        // 1. UI-control tools (`update_steps`, `update_focus`) — parsed into structured turn metadata
+        // while keeping `ephemeralMessage` so raw payloads never render as standalone tool cards.
         let stepsVal = (kvLower["steps"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedStepPlan: StepPlanPayload? = (cmdLine == nil && pathVal == nil && queryVal == nil && kvLower["steps"] != nil)
+            ? (StepPlanPayload.parseFromJSONString(stepsVal) ?? decodeStepPlanFromProtobufValue(rawMapValues["steps"]))
+            : nil
+        let parsedFocus: String? = (cmdLine == nil && pathVal == nil && queryVal == nil)
+            ? nonEmpty(kvLower["focus"])
+            : nil
         let looksLikeStepsChecklist = kvLower["steps"] != nil && (
-            (stepsVal.hasPrefix("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\"")))
+            parsedStepPlan != nil
+                || (stepsVal.hasPrefix("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\"")))
                 || stepsVal.contains("in_progress")
                 || stepsVal.contains("pending")
                 || stepsVal.contains("done")
         )
         let isUiControlTool = explicitToolName == "update_steps"
             || explicitToolName == "update_focus"
-            || (kvLower["focus"] != nil && cmdLine == nil && pathVal == nil && queryVal == nil)
+            || parsedFocus != nil
             || (looksLikeStepsChecklist && cmdLine == nil && pathVal == nil && queryVal == nil)
         if isUiControlTool {
-            return .housekeeping
+            return .housekeeping(focus: parsedFocus, stepPlan: parsedStepPlan)
         }
 
         // 2. Terminal command (`run_command`)

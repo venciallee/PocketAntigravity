@@ -673,12 +673,12 @@ final class AntigravityCompatibilityTests: XCTestCase {
             plannerResponse: PlannerResponsePayload(response: "", thinking: "Planning edit")
         )
         let items = CascadeDisplayItem.buildDisplayItems(from: [thought, decoded[0]])
-        XCTAssertEqual(items.count, 2)
-        if case let .evidenceGroup(_, groupSteps) = items[1] {
+        XCTAssertEqual(items.count, 1)
+        if case let .evidenceGroup(_, groupSteps, _) = items[0] {
             XCTAssertEqual(groupSteps.count, 1)
             XCTAssertEqual(groupSteps[0].codeAction?.fileName, "Router.swift")
         } else {
-            XCTFail("Expected single CODE_ACTION step to collapse into an EvidenceGroup row")
+            XCTFail("Expected single CODE_ACTION step + preceding thought to collapse into ONE EvidenceGroup row")
         }
 
         let legacyPlaceholder = CascadeStep(
@@ -4266,9 +4266,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let items = CascadeDisplayItem.buildDisplayItems(
             from: [userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric]
         )
-        XCTAssertEqual(items.count, 3, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed evidenceGroup")
-        if case .evidenceGroup(_, let grouped) = items[2] {
+        XCTAssertEqual(items.count, 2, "Expected USER_INPUT and ONE collapsed evidenceGroup (absorbing intermediate thought)")
+        if case .evidenceGroup(_, let grouped, let meta) = items[1] {
             XCTAssertEqual(grouped.count, 5)
+            XCTAssertEqual(meta.absorbedThinkingSeconds, 6)
         } else {
             XCTFail("Consecutive generic/search tool steps must collapse into one evidenceGroup")
         }
@@ -4486,8 +4487,13 @@ final class AntigravityCompatibilityTests: XCTestCase {
             legacyCachedSteps, legacyCachedFocus, legacyCachedParamNoise, unknownFutureTool, emptyOpaqueStep
         ])
         XCTAssertEqual(items.count, 1)
-        if case .evidenceGroup(_, let grouped) = items[0] {
+        if case .evidenceGroup(_, let grouped, let meta) = items[0] {
             XCTAssertEqual(grouped.count, 4)
+            XCTAssertEqual(meta.latestFocus, "Committing branch and opening PR for CI verification")
+            XCTAssertEqual(meta.stepPlan?.totalCount, 2)
+            XCTAssertEqual(meta.stepPlan?.completedCount, 1)
+            XCTAssertEqual(meta.stepPlan?.steps.first?.status, .done)
+            XCTAssertEqual(meta.stepPlan?.steps.last?.status, .inProgress)
         } else {
             XCTFail("All non-waiting tool & unrecognized steps must collapse into ONE evidenceGroup")
         }

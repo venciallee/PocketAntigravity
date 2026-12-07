@@ -1292,6 +1292,7 @@ fun AntigravityAppRoot(
                                         isRemote = isCloudConversation(route.cascadeId, activeChatSummary),
                                         cascadeId = route.cascadeId,
                                         showHomeBackdrop = false,
+                                        actionScope = scope,
                                     )
                                 }
 
@@ -1372,6 +1373,7 @@ fun AntigravityAppRoot(
                             onOpenSettings = { navigateTo(AppRoute.Settings) },
                             isRemote = route.isRemote,
                             showHomeBackdrop = true,
+                            actionScope = scope,
                         )
                     }
 

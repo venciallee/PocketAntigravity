@@ -2235,15 +2235,201 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-copy-201", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-201", useUnmergedTree = true).fetchSemanticsNodes().size)
 
-        // Streaming thinking row defaults to collapsed; tapping expands the reasoning preview
+        // Active thinking-only step absorbs into a single live WorkGroup (zero standalone Thought row)
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-thought-202"))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-cas-rate-limiter-group-202-202"))
         }
-        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-202-202", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("row-thought-202", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("thought-body-202", useUnmergedTree = true).fetchSemanticsNodes().size)
+    }
 
-        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).performClick()
-        composeRule.onNodeWithTag("thought-body-202", useUnmergedTree = true).assertIsDisplayed()
+    @Test
+    fun testSlimTimelineMergesThoughtsAndRendersActiveAndCompletedStepPlanChecklist() {
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+            projectionStorage = dev.antigravity.shared.domain.InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-slim-timeline-e2e"
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Slim Chat Timeline",
+                workspaceUri = "file:///Users/dev/demo",
+                status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 9,
+            )
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                cid to listOf(
+                    // Turn 1 (Completed): 2 thoughts + 2 tools + completed stepPlan -> ONE Worked row + 2/2 steps chip
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 0,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Fix gesture paging",
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 1,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "",
+                            thinking = "Internal reasoning 1",
+                            thinkingDurationSeconds = 9.0,
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 2,
+                        type = CortexStepType.VIEW_FILE,
+                        status = CortexStepStatus.DONE,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                            fileUri = "file:///Users/dev/demo/Preview.kt",
+                            startLine = 1,
+                            endLine = 80,
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 3,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "",
+                            thinking = "Internal reasoning 2",
+                            thinkingDurationSeconds = 11.0,
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 4,
+                        type = CortexStepType.RUN_COMMAND,
+                        status = CortexStepStatus.DONE,
+                        runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                            commandId = "c1",
+                            commandLine = "./gradlew test",
+                            cwd = ".",
+                            exitCode = 0,
+                            durationMs = 15_000,
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 5,
+                        type = CortexStepType.EPHEMERAL_MESSAGE,
+                        status = CortexStepStatus.DONE,
+                        stepPlan = dev.antigravity.shared.model.StepPlanPayload(
+                            steps = listOf(
+                                dev.antigravity.shared.model.StepPlanItem("Diagnose conflict", dev.antigravity.shared.model.StepPlanStatus.DONE),
+                                dev.antigravity.shared.model.StepPlanItem("Run regression tests", dev.antigravity.shared.model.StepPlanStatus.DONE),
+                            )
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 6,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "Done fixing gesture paging.",
+                            thinking = "Final wrap-up",
+                            thinkingDurationSeconds = 4.0,
+                        ),
+                    ),
+                    // Turn 2 (Active running): expanded TODO card + live focus row
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 7,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Now open PR",
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 8,
+                        type = CortexStepType.EPHEMERAL_MESSAGE,
+                        status = CortexStepStatus.DONE,
+                        stepPlan = dev.antigravity.shared.model.StepPlanPayload(
+                            steps = listOf(
+                                dev.antigravity.shared.model.StepPlanItem("Push branch", dev.antigravity.shared.model.StepPlanStatus.DONE),
+                                dev.antigravity.shared.model.StepPlanItem("Watch CI checks", dev.antigravity.shared.model.StepPlanStatus.IN_PROGRESS),
+                            )
+                        ),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 9,
+                        type = CortexStepType.EPHEMERAL_MESSAGE,
+                        status = CortexStepStatus.IN_PROGRESS,
+                        focusUpdate = "Watching CI checks on PR",
+                    ),
+                )
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, _ -> },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+
+        // Zero standalone Thought rows anywhere in live chat
+        composeRule.onNodeWithText("Thought for", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Internal reasoning", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Completed Turn 1: ONE Worked for 39s row + collapsed 2/2 steps chip (card hidden until tapped)
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-$cid-group-2-4"))
+        }
+        composeRule.onNodeWithText("Worked for 39s", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chip-step-plan-$cid-group-2-4", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("card-step-plan-$cid-group-2-4", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Tapping completed chip expands the TODO card inline; tapping again collapses it
+        composeRule.onNodeWithTag("chip-step-plan-$cid-group-2-4", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("card-step-plan-$cid-group-2-4", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Diagnose conflict", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping Worked for 39s expands direct concrete actions only (Preview.kt + ./gradlew test, no Thought)
+        composeRule.onNodeWithTag("row-worked-for-$cid-group-2-4", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Preview.kt", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("./gradlew test", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Internal reasoning", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Active Turn 2: TODO card expanded inline by default above the live focus row
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-step-plan-$cid-group-8-9"))
+        }
+        composeRule.onNodeWithTag("card-step-plan-$cid-group-8-9", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Watch CI checks", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Watching CI checks on PR", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 
     @Test

@@ -189,6 +189,84 @@ public enum TaskChecklistStatus: String, ResilientStringEnum, CaseIterable {
     public static var unknownFallback: TaskChecklistStatus { .pending }
 }
 
+/// Status of an individual checklist item emitted by Antigravity `update_steps`.
+public enum StepPlanStatus: String, ResilientStringEnum, CaseIterable {
+    case done = "done"
+    case inProgress = "in_progress"
+    case pending = "pending"
+    case skipped = "skipped"
+    case failed = "failed"
+
+    public static var unknownFallback: StepPlanStatus { .pending }
+
+    public static func fromWireValue(_ raw: String?) -> StepPlanStatus {
+        guard let raw else { return .pending }
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+        switch normalized {
+        case "done", "completed", "complete":
+            return .done
+        case "in_progress", "inprogress", "running", "active":
+            return .inProgress
+        case "skipped", "skip", "cancelled", "canceled":
+            return .skipped
+        case "failed", "fail", "error":
+            return .failed
+        default:
+            return .pending
+        }
+    }
+}
+
+public struct StepPlanItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(status.rawValue)-\(title)" }
+    public var title: String
+    public var status: StepPlanStatus
+
+    public init(title: String, status: StepPlanStatus = .pending) {
+        self.title = title
+        self.status = status
+    }
+}
+
+public struct StepPlanPayload: Codable, Sendable, Equatable {
+    public var steps: [StepPlanItem]
+
+    public init(steps: [StepPlanItem] = []) {
+        self.steps = steps
+    }
+
+    public var totalCount: Int { steps.count }
+    public var completedCount: Int { steps.filter { $0.status == .done }.count }
+    public var progressFraction: Double {
+        guard totalCount > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completedCount) / Double(totalCount)))
+    }
+
+    public static func parseFromJSONString(_ raw: String?) -> StepPlanPayload? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("["),
+              let data = trimmed.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return nil
+        }
+        let parsed: [StepPlanItem] = arr.compactMap { obj in
+            let titleRaw = (obj["title"] as? String)
+                ?? (obj["text"] as? String)
+                ?? (obj["label"] as? String)
+            guard let title = titleRaw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else {
+                return nil
+            }
+            let status = StepPlanStatus.fromWireValue(obj["status"] as? String)
+            return StepPlanItem(title: title, status: status)
+        }
+        return parsed.isEmpty ? nil : StepPlanPayload(steps: parsed)
+    }
+}
+
 /// Checklist row rendered beneath the segmented progress bar in `CascadeChatViewController` (`UE07`).
 public struct TaskChecklistItem: Codable, Sendable, Equatable, Identifiable {
     public typealias Status = TaskChecklistStatus
@@ -850,6 +928,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var subagentRole: String?
     /// Subagent type name (e.g. `"browser"`, `"research"`, `"self"`) when originated from a child subagent.
     public var subagentTypeName: String?
+    /// Live focus phrase parsed from Antigravity `update_focus`.
+    public var focusUpdate: String?
+    /// Live TODO checklist snapshot parsed from Antigravity `update_steps`.
+    public var stepPlan: StepPlanPayload?
 
     public init(
         cascadeId: String,
@@ -883,7 +965,9 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         sourceStepIndex: Int? = nil,
         sourceCascadeId: String? = nil,
         subagentRole: String? = nil,
-        subagentTypeName: String? = nil
+        subagentTypeName: String? = nil,
+        focusUpdate: String? = nil,
+        stepPlan: StepPlanPayload? = nil
     ) {
         self.cascadeId = cascadeId
         self.stepIndex = stepIndex
@@ -917,6 +1001,8 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.sourceCascadeId = sourceCascadeId
         self.subagentRole = subagentRole
         self.subagentTypeName = subagentTypeName
+        self.focusUpdate = focusUpdate
+        self.stepPlan = stepPlan
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -925,6 +1011,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         case recordedExecutionMode, recordedModelId, subagent, dynamicWorkflow, swarmBoard, mcpToolCall
         case voiceSummary, rawTypeName, fallbackSummary, sourceTrajectoryId, sourceStepIndex
         case sourceCascadeId, subagentRole, subagentTypeName
+        case focusUpdate, stepPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -961,6 +1048,8 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.sourceCascadeId = try c.decodeIfPresent(String.self, forKey: .sourceCascadeId)
         self.subagentRole = try c.decodeIfPresent(String.self, forKey: .subagentRole)
         self.subagentTypeName = try c.decodeIfPresent(String.self, forKey: .subagentTypeName)
+        self.focusUpdate = try c.decodeIfPresent(String.self, forKey: .focusUpdate)
+        self.stepPlan = try c.decodeIfPresent(StepPlanPayload.self, forKey: .stepPlan)
     }
 
     /// True when this step is paused waiting for explicit user approval, review, or structured input.
@@ -2065,23 +2154,51 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Groups consecutive file reads, searches, and edits into a single collapsible evidence card
-/// while keeping user inputs, planner responses, terminal commands, and waiting gates standalone.
+public struct CascadeEvidenceGroupMetadata: Sendable, Equatable {
+    public var absorbedThinkingSeconds: Int
+    public var startedAt: Date?
+    public var endedAt: Date?
+    public var latestFocus: String?
+    public var stepPlan: StepPlanPayload?
+    public var hasActiveWork: Bool
+
+    public static let empty = CascadeEvidenceGroupMetadata()
+
+    public init(
+        absorbedThinkingSeconds: Int = 0,
+        startedAt: Date? = nil,
+        endedAt: Date? = nil,
+        latestFocus: String? = nil,
+        stepPlan: StepPlanPayload? = nil,
+        hasActiveWork: Bool = false
+    ) {
+        self.absorbedThinkingSeconds = absorbedThinkingSeconds
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.latestFocus = latestFocus
+        self.stepPlan = stepPlan
+        self.hasActiveWork = hasActiveWork
+    }
+}
+
+/// Groups contiguous intermediate thinking, tool calls, `update_focus`, and `update_steps` into a
+/// single collapsible work group (matching Antigravity Web 2.38.0), while keeping user inputs,
+/// assistant prose replies, errors, and waiting gates standalone.
 public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
     case single(CascadeStep)
-    case evidenceGroup(id: String, steps: [CascadeStep])
+    case evidenceGroup(id: String, steps: [CascadeStep], metadata: CascadeEvidenceGroupMetadata = .empty)
 
     public var id: String {
         switch self {
         case .single(let step):
             return "\(step.id)-\(step.type.rawValue)"
-        case .evidenceGroup(let groupId, _):
+        case .evidenceGroup(let groupId, _, _):
             return groupId
         }
     }
 
     /// Returns `true` when this display item is the trailing item in the chat timeline and is
-    /// already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+    /// already rendering an active inline progress indicator (`<focus> · Xs` or `Working · Xs…`),
     /// so the chat screen can suppress a redundant bottom `Working` footer underneath it.
     public func isActivelyShowingInlineProgress(
         isTrailingItem: Bool,
@@ -2089,8 +2206,9 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
     ) -> Bool {
         guard isTrailingItem && isSessionStreaming else { return false }
         switch self {
-        case .evidenceGroup(_, let steps):
-            return steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+        case .evidenceGroup(_, let steps, let metadata):
+            return metadata.hasActiveWork
+                || steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
         case .single(let step):
             guard step.type == .plannerResponse || step.type == .notifyUser,
                   step.status == .inProgress || step.status == .pending else {
@@ -2102,30 +2220,141 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
         }
     }
 
+    private static func isThinkingOnlyPlannerStep(_ step: CascadeStep) -> Bool {
+        guard step.type == .plannerResponse || step.type == .notifyUser else { return false }
+        guard !step.isWaitingForUser, step.requestedInteraction == nil, step.status != .error else { return false }
+        guard step.voiceSummary == nil else { return false }
+        let prose = (step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return prose.isEmpty
+    }
+
     public static func buildDisplayItems(from steps: [CascadeStep]) -> [CascadeDisplayItem] {
         var result: [CascadeDisplayItem] = []
-        var buffer: [CascadeStep] = []
+        var bufferSteps: [CascadeStep] = []
+        var bufferFirstIdx: Int? = nil
+        var bufferLastIdx: Int? = nil
+        var bufferCascadeId: String? = nil
+        var bufferAbsorbedThinkingSec = 0
+        var bufferStart: Date? = nil
+        var bufferEnd: Date? = nil
+        var bufferFocus: String? = nil
+        var bufferStepPlan: StepPlanPayload? = nil
+        var bufferHasActiveWork = false
+        var latestPlanGroupResultIdxInTurn: Int? = nil
+
+        func recordMeta(_ step: CascadeStep, markActiveWork: Bool = true) {
+            if bufferFirstIdx == nil { bufferFirstIdx = step.stepIndex }
+            bufferLastIdx = step.stepIndex
+            if bufferCascadeId == nil { bufferCascadeId = step.cascadeId }
+            if step.createdAt.timeIntervalSince1970 > 1_000_000_000 {
+                if bufferStart == nil || step.createdAt < bufferStart! {
+                    bufferStart = step.createdAt
+                }
+                if bufferEnd == nil || step.createdAt > bufferEnd! {
+                    bufferEnd = step.createdAt
+                }
+            }
+            if markActiveWork && (step.status == .inProgress || step.status == .pending) {
+                bufferHasActiveWork = true
+            }
+        }
+
+        func resetBuffer() {
+            bufferSteps.removeAll()
+            bufferFirstIdx = nil
+            bufferLastIdx = nil
+            bufferCascadeId = nil
+            bufferAbsorbedThinkingSec = 0
+            bufferStart = nil
+            bufferEnd = nil
+            bufferFocus = nil
+            bufferStepPlan = nil
+            bufferHasActiveWork = false
+        }
 
         func flushBuffer() {
-            guard !buffer.isEmpty else { return }
-            let firstIdx = buffer.first?.stepIndex ?? 0
-            let lastIdx = buffer.last?.stepIndex ?? 0
-            let cid = buffer.first?.cascadeId ?? "cas"
-            result.append(.evidenceGroup(id: "\(cid)-group-\(firstIdx)-\(lastIdx)", steps: buffer))
-            buffer.removeAll()
+            let plan = bufferStepPlan.flatMap { $0.steps.isEmpty ? nil : $0 }
+            let shouldEmit = !bufferSteps.isEmpty || plan != nil || bufferHasActiveWork
+            guard shouldEmit else {
+                resetBuffer()
+                return
+            }
+            let firstIdx = bufferSteps.first?.stepIndex ?? bufferFirstIdx ?? 0
+            let lastIdx = bufferSteps.last?.stepIndex ?? bufferLastIdx ?? firstIdx
+            let cid = bufferSteps.first?.cascadeId ?? bufferCascadeId ?? "cas"
+            if plan != nil {
+                if let prevIdx = latestPlanGroupResultIdxInTurn,
+                   prevIdx < result.count,
+                   case .evidenceGroup(let prevId, let prevSteps, var prevMeta) = result[prevIdx],
+                   prevMeta.stepPlan != nil {
+                    prevMeta.stepPlan = nil
+                    result[prevIdx] = .evidenceGroup(id: prevId, steps: prevSteps, metadata: prevMeta)
+                }
+                latestPlanGroupResultIdxInTurn = result.count
+            }
+            result.append(
+                .evidenceGroup(
+                    id: "\(cid)-group-\(firstIdx)-\(lastIdx)",
+                    steps: bufferSteps,
+                    metadata: CascadeEvidenceGroupMetadata(
+                        absorbedThinkingSeconds: bufferAbsorbedThinkingSec,
+                        startedAt: bufferStart,
+                        endedAt: bufferEnd,
+                        latestFocus: bufferFocus,
+                        stepPlan: plan,
+                        hasActiveWork: bufferHasActiveWork
+                    )
+                )
+            )
+            resetBuffer()
         }
 
         for rawStep in steps {
             let step = rawStep.sanitizingLegacyCorruptedMcpStep()
+
+            let focusText = step.focusUpdate?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let validFocus = (focusText?.isEmpty == false) ? focusText : nil
+            let validPlan = step.stepPlan.flatMap { $0.steps.isEmpty ? nil : $0 }
+            if validFocus != nil || validPlan != nil {
+                recordMeta(step)
+                if let validFocus { bufferFocus = validFocus }
+                if let validPlan { bufferStepPlan = validPlan }
+                continue
+            }
+
             guard step.hasRenderableChatContent else { continue }
-            if step.type == .taskBoundary {
+
+            if step.type == .userInput {
+                flushBuffer()
+                latestPlanGroupResultIdxInTurn = nil
+                result.append(.single(step))
+            } else if isThinkingOnlyPlannerStep(step) {
+                let hasThinkingContent = !(step.plannerResponse?.thinking ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty
+                let thinkSec = Int(step.plannerResponse?.thinkingDurationSeconds ?? 0)
+                let hasActiveStream = step.status == .inProgress || step.status == .pending
+                if hasThinkingContent || thinkSec > 0 || !bufferSteps.isEmpty || bufferStepPlan != nil || bufferFocus != nil {
+                    recordMeta(
+                        step,
+                        markActiveWork: hasThinkingContent || !bufferSteps.isEmpty || bufferStepPlan != nil || bufferFocus != nil || !hasActiveStream
+                    )
+                    if thinkSec > 0 { bufferAbsorbedThinkingSec += thinkSec }
+                }
+            } else if step.type == .taskBoundary {
                 flushBuffer()
                 result.append(.single(step))
             } else if (step.type.isGroupableEvidenceStep || step.isGenericToolStep || step.isUnrecognizedForwardStep)
                 && !step.isWaitingForUser
                 && step.requestedInteraction == nil {
-                buffer.append(step)
+                recordMeta(step)
+                bufferSteps.append(step)
             } else {
+                if (step.type == .plannerResponse || step.type == .notifyUser)
+                    && (!bufferSteps.isEmpty || bufferStepPlan != nil || bufferHasActiveWork) {
+                    let thinkSec = Int(step.plannerResponse?.thinkingDurationSeconds ?? 0)
+                    if thinkSec > 0 { bufferAbsorbedThinkingSec += thinkSec }
+                }
                 flushBuffer()
                 result.append(.single(step))
             }
@@ -2136,35 +2365,39 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
 }
 
 public extension Array where Element == CascadeStep {
-    func resolveWorkedDurationSeconds() -> Int {
+    func resolveWorkedDurationSeconds(metadata: CascadeEvidenceGroupMetadata = .empty) -> Int {
         let totalMs = compactMap { $0.runCommand?.durationMs }.reduce(0, +)
         let thinkSec = compactMap { $0.plannerResponse?.thinkingDurationSeconds }.reduce(0, +)
-        let sumSec = (totalMs / 1000) + Int(thinkSec)
+        let sumSec = (totalMs / 1000) + Int(thinkSec) + metadata.absorbedThinkingSeconds
+        let spanStart = metadata.startedAt
+            ?? first(where: { $0.createdAt.timeIntervalSince1970 > 1_000_000_000 })?.createdAt
+        let spanEnd = metadata.endedAt
+            ?? last(where: { $0.createdAt.timeIntervalSince1970 > 1_000_000_000 })?.createdAt
         let timeDiffSec: Int
-        if count >= 2,
-           let first = first?.createdAt,
-           let last = last?.createdAt,
-           first.timeIntervalSince1970 > 1.0,
-           last.timeIntervalSince1970 > 1.0 {
-            timeDiffSec = Swift.max(0, Int(last.timeIntervalSince(first)))
+        if let spanStart, let spanEnd, spanEnd > spanStart {
+            timeDiffSec = Swift.max(0, Int(spanEnd.timeIntervalSince(spanStart)))
         } else {
             timeDiffSec = 0
         }
         return Swift.max(1, Swift.max(sumSec, timeDiffSec))
     }
 
-    func formatWorkedDuration() -> String {
-        let s = resolveWorkedDurationSeconds()
+    func formatWorkedDuration(
+        metadata: CascadeEvidenceGroupMetadata = .empty,
+        overrideSeconds: Int? = nil
+    ) -> String {
+        let s = Swift.max(1, overrideSeconds ?? resolveWorkedDurationSeconds(metadata: metadata))
         if s < 60 {
             return "\(s)s"
         }
-        let mins = s / 60
-        let rem = s % 60
-        if rem == 0 {
-            return "\(mins)m"
-        } else {
-            return "\(mins)m \(rem)s"
+        if s < 3600 {
+            let mins = s / 60
+            let rem = s % 60
+            return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s"
         }
+        let hours = s / 3600
+        let mins = (s % 3600) / 60
+        return mins == 0 ? "\(hours)h" : "\(hours)h \(mins)m"
     }
 }
 

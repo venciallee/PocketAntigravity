@@ -187,12 +187,12 @@ class CoreModelParityTest {
             CascadeStep("cas-1", 4, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.IN_PROGRESS, plannerResponse = PlannerResponsePayload("")),
         )
         val items = CascadeDisplayItem.buildDisplayItems(steps)
-        assertEquals(3, items.size)
+        assertEquals(2, items.size)
         assertTrue(items[0] is CascadeDisplayItem.Single)
         val group = items[1] as CascadeDisplayItem.EvidenceGroup
         assertEquals(2, group.steps.size)
         assertEquals("cas-1-group-2-3", group.id)
-        assertTrue(items[2] is CascadeDisplayItem.Single)
+        assertTrue(group.isRunningWork)
 
         // RUN_COMMAND grouping & duration formatting parity (Antigravity web parity)
         val stepsWithCmd = listOf(
@@ -405,11 +405,12 @@ class CoreModelParityTest {
             plannerResponse = PlannerResponsePayload(response = "Done.", thinking = "Verifying"),
         )
         val items = CascadeDisplayItem.buildDisplayItems(listOf(thought1, singleEdit, thought2))
-        assertEquals(3, items.size)
-        val group = items[1] as? CascadeDisplayItem.EvidenceGroup
-        assertNotNull(group, "Single non-waiting CODE_ACTION must collapse into an EvidenceGroup row")
+        assertEquals(2, items.size)
+        val group = items[0] as? CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group, "Single non-waiting CODE_ACTION must collapse with preceding thought into ONE EvidenceGroup row")
         assertEquals(1, group.steps.size)
         assertEquals(1, group.steps[0].stepIndex)
+        assertTrue(items[1] is CascadeDisplayItem.Single)
 
         // Legacy placeholder URI `"workspace/file"` or empty URI must not resolve a fake fileName or leak into diffs/revert previews
         val placeholderEdit = CascadeStep(
@@ -674,5 +675,114 @@ class CoreModelParityTest {
                 target = "git status",
             ),
         )
+    }
+
+    @Test
+    fun testMultiThoughtTurnMergesIntoSingleWorkGroupWithFocusAndStepPlan() {
+        val cid = "cas-slim-turn"
+        val user = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Fix swipe paging",
+        )
+        val planV1 = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.EPHEMERAL_MESSAGE,
+            status = CortexStepStatus.DONE,
+            stepPlan = StepPlanPayload(
+                steps = listOf(
+                    StepPlanItem("Diagnose conflict", StepPlanStatus.IN_PROGRESS),
+                    StepPlanItem("Fix iOS & Android", StepPlanStatus.PENDING),
+                )
+            ),
+        )
+        val thoughtA = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 2,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Checking iOS", thinkingDurationSeconds = 9.0),
+        )
+        val read1 = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 3,
+            type = CortexStepType.VIEW_FILE,
+            status = CortexStepStatus.DONE,
+            viewFile = ViewFilePayload(fileUri = "file:///repo/Preview.swift", startLine = 1, endLine = 100),
+        )
+        val focus1 = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 4,
+            type = CortexStepType.EPHEMERAL_MESSAGE,
+            status = CortexStepStatus.DONE,
+            focusUpdate = "Running swipe-paging tests",
+        )
+        val thoughtB = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 5,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Running tests", thinkingDurationSeconds = 11.0),
+        )
+        val cmd1 = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 6,
+            type = CortexStepType.RUN_COMMAND,
+            status = CortexStepStatus.DONE,
+            runCommand = RunCommandPayload(commandId = "c1", commandLine = "swift test", cwd = ".", exitCode = 0, durationMs = 15_000),
+        )
+        val planV2 = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 7,
+            type = CortexStepType.EPHEMERAL_MESSAGE,
+            status = CortexStepStatus.DONE,
+            stepPlan = StepPlanPayload(
+                steps = listOf(
+                    StepPlanItem("Diagnose conflict", StepPlanStatus.DONE),
+                    StepPlanItem("Fix iOS & Android", StepPlanStatus.DONE),
+                )
+            ),
+        )
+        val finalReply = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 8,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = PlannerResponsePayload(response = "All fixed.", thinking = "Summarizing", thinkingDurationSeconds = 4.0),
+        )
+
+        val items = CascadeDisplayItem.buildDisplayItems(
+            listOf(user, planV1, thoughtA, read1, focus1, thoughtB, cmd1, planV2, finalReply)
+        )
+        // Only 3 items: UserBubble, ONE merged EvidenceGroup (no Thought rows!), FinalReply
+        assertEquals(3, items.size)
+        val group = items[1] as? CascadeDisplayItem.EvidenceGroup
+        assertNotNull(group)
+        assertEquals(2, group.steps.size, "Expanded work group should only list concrete actions (read1, cmd1), zero thoughts")
+        assertEquals(listOf(3, 6), group.steps.map { it.stepIndex })
+        assertEquals(39, group.resolveWorkedDurationSeconds(), "Expected 9s + 11s + 15s + 4s = 39s")
+        assertEquals("39s", group.formatWorkedDuration())
+        assertEquals("Running swipe-paging tests", group.latestFocus)
+        assertEquals(2, group.stepPlan?.completedCount)
+        assertEquals(2, group.stepPlan?.totalCount)
+
+        // Pure Q&A turn (thinking + prose, 0 tools, 0 stepPlan) emits no empty EvidenceGroup
+        val qaItems = CascadeDisplayItem.buildDisplayItems(
+            listOf(
+                user,
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = PlannerResponsePayload(response = "Sure!", thinking = "Quick answer", thinkingDurationSeconds = 3.0),
+                ),
+            )
+        )
+        assertEquals(2, qaItems.size)
+        assertTrue(qaItems.all { it is CascadeDisplayItem.Single })
     }
 }

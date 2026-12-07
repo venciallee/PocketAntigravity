@@ -779,11 +779,12 @@ public struct CascadeChatViewController: View {
                                                                 }
                                                             }
                                                         }
-                                                case .evidenceGroup(let groupId, let groupedSteps):
+                                                case .evidenceGroup(let groupId, let groupedSteps, let metadata):
                                                     CascadeEvidenceGroupCardView(
                                                         store: store,
                                                         groupId: groupId,
                                                         steps: groupedSteps,
+                                                        metadata: metadata,
                                                         isTrailingItem: isTrailingItem
                                                     )
                                                 }
@@ -2389,7 +2390,7 @@ public struct CascadeChatViewController: View {
             switch item {
             case .single(let step) where step.stepIndex == stepIndex:
                 return item.id
-            case .evidenceGroup(_, let grouped) where grouped.contains(where: { $0.stepIndex == stepIndex }):
+            case .evidenceGroup(_, let grouped, _) where grouped.contains(where: { $0.stepIndex == stepIndex }):
                 return item.id
             default:
                 continue

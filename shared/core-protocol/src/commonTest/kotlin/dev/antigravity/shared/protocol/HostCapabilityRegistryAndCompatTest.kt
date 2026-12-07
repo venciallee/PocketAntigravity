@@ -794,10 +794,11 @@ class HostCapabilityRegistryAndCompatTest {
         val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
             listOf(userStep, thoughtStep, step2, step3, step4, step5, legacyCachedGeneric)
         )
-        assertEquals(3, displayItems.size, "Expected USER_INPUT, thought PLANNER_RESPONSE, and ONE collapsed EvidenceGroup")
-        val group = displayItems[2] as? dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup
+        assertEquals(2, displayItems.size, "Expected USER_INPUT and ONE collapsed EvidenceGroup (absorbing intermediate thought)")
+        val group = displayItems[1] as? dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup
         assertNotNull(group)
         assertEquals(5, group.steps.size)
+        assertEquals(6, group.absorbedThinkingSeconds)
 
         // 6. A WAITING generic tool step stays standalone (never swallowed into EvidenceGroup)
         val waitingGeneric = CascadeStep(
@@ -943,10 +944,16 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decoded[0].type)
         assertTrue(decoded[0].isInternalHousekeepingStep)
         assertFalse(decoded[0].hasRenderableChatContent)
+        assertEquals(2, decoded[0].stepPlan?.totalCount)
+        assertEquals(1, decoded[0].stepPlan?.completedCount)
+        assertEquals("Add shared helpers", decoded[0].stepPlan?.steps?.get(0)?.title)
+        assertEquals(dev.antigravity.shared.model.StepPlanStatus.DONE, decoded[0].stepPlan?.steps?.get(0)?.status)
+        assertEquals(dev.antigravity.shared.model.StepPlanStatus.IN_PROGRESS, decoded[0].stepPlan?.steps?.get(1)?.status)
 
         assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decoded[1].type)
         assertTrue(decoded[1].isInternalHousekeepingStep)
         assertFalse(decoded[1].hasRenderableChatContent)
+        assertEquals("Committing branch and opening PR for CI verification", decoded[1].focusUpdate)
 
         assertEquals(CortexStepType.RUN_COMMAND, decoded[2].type)
         assertNull(decoded[2].rawTypeName)
@@ -972,6 +979,7 @@ class HostCapabilityRegistryAndCompatTest {
         val decodedJsonFocus = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(jsonUpdateFocus, cid, 10))
         assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decodedJsonFocus.type)
         assertFalse(decodedJsonFocus.hasRenderableChatContent)
+        assertEquals("Verifying build", decodedJsonFocus.focusUpdate)
 
         val jsonUpdateSteps = buildJsonObject {
             put("type", "CORTEX_STEP_TYPE_GENERIC")
@@ -987,6 +995,9 @@ class HostCapabilityRegistryAndCompatTest {
         val decodedJsonSteps = assertNotNull(JsonStepAndSummaryDecoder.decodeSingleStepJson(jsonUpdateSteps, cid, 11))
         assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decodedJsonSteps.type)
         assertFalse(decodedJsonSteps.hasRenderableChatContent)
+        assertEquals(1, decodedJsonSteps.stepPlan?.totalCount)
+        assertEquals("Build", decodedJsonSteps.stepPlan?.steps?.firstOrNull()?.title)
+        assertEquals(dev.antigravity.shared.model.StepPlanStatus.DONE, decodedJsonSteps.stepPlan?.steps?.firstOrNull()?.status)
 
         val jsonGenericRunCmd = buildJsonObject {
             put("type", "CORTEX_STEP_TYPE_GENERIC")

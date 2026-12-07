@@ -26,6 +26,9 @@ import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.SearchPayload
 import dev.antigravity.shared.model.StepMediaAttachment
+import dev.antigravity.shared.model.StepPlanItem
+import dev.antigravity.shared.model.StepPlanPayload
+import dev.antigravity.shared.model.StepPlanStatus
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
@@ -35,6 +38,7 @@ import dev.antigravity.shared.model.WaitingInteractionPreviewFormatter
 import dev.antigravity.shared.model.WorkflowPhaseItem
 import dev.antigravity.shared.model.WorkflowScriptInteractionSpec
 import dev.antigravity.shared.model.WorkspaceInfo
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -1705,10 +1709,11 @@ public object JsonStepAndSummaryDecoder {
         if (genericObj != null && stepType == CortexStepType.UNSPECIFIED) {
             stepType = CortexStepType.GENERIC
         }
-        val topLevelUiControl = obj.obj("updateFocus")
-            ?: obj.obj("update_focus")
-            ?: obj.obj("updateSteps")
-            ?: obj.obj("update_steps")
+        val topLevelFocusObj = obj.obj("updateFocus") ?: obj.obj("update_focus")
+        val topLevelStepsObj = obj.obj("updateSteps") ?: obj.obj("update_steps")
+        val topLevelUiControl = topLevelFocusObj ?: topLevelStepsObj
+        var focusUpdateText: String? = topLevelFocusObj?.let { nonEmpty(it.str("focus")) }
+        var stepPlanPayload: StepPlanPayload? = topLevelStepsObj?.let { decodeStepPlanFromJsonElement(it["steps"]) }
         if (topLevelUiControl != null && interaction == null && stepStatus != CortexStepStatus.WAITING && stepStatus != CortexStepStatus.BLOCKED) {
             stepType = CortexStepType.EPHEMERAL_MESSAGE
         }
@@ -1737,8 +1742,14 @@ public object JsonStepAndSummaryDecoder {
                 ?: nonEmpty(argSrc.str("Query"))
                 ?: nonEmpty(argSrc.str("pattern"))
 
-            val hasFocusOnly = (nonEmpty(argSrc.str("focus")) != null) &&
+            val parsedFocusArg = nonEmpty(argSrc.str("focus"))
+            val hasFocusOnly = parsedFocusArg != null &&
                 genericCmdLine == null && genericPath == null && genericQuery == null
+            val parsedStepsPlan = if (genericCmdLine == null && genericPath == null && genericQuery == null) {
+                decodeStepPlanFromJsonElement(argSrc["steps"])
+            } else {
+                null
+            }
             val hasStepsChecklist = argSrc["steps"]?.let { stepsEl ->
                 when (stepsEl) {
                     is JsonArray -> stepsEl.isEmpty() || stepsEl.any { item ->
@@ -1764,6 +1775,12 @@ public object JsonStepAndSummaryDecoder {
                     hasStepsChecklist)
             ) {
                 stepType = CortexStepType.EPHEMERAL_MESSAGE
+                if (focusUpdateText == null && parsedFocusArg != null) {
+                    focusUpdateText = parsedFocusArg
+                }
+                if (stepPlanPayload == null && parsedStepsPlan != null) {
+                    stepPlanPayload = parsedStepsPlan
+                }
             } else if (runCmdPayload == null &&
                 genericCmdLine != null &&
                 (genericToolName == null || genericToolName == "run_command" || genericToolName == "shell_exec")
@@ -1894,7 +1911,48 @@ public object JsonStepAndSummaryDecoder {
             sourceTrajectoryId = sourceTrajectoryId,
             sourceStepIndex = sourceStepIndex,
             sourceCascadeId = sourceCascadeId,
+            focusUpdate = focusUpdateText,
+            stepPlan = stepPlanPayload,
         )
+    }
+
+    internal fun decodeStepPlanFromJsonString(raw: String?): StepPlanPayload? {
+        val trimmed = raw?.trim().orEmpty()
+        if (!trimmed.startsWith("[")) return null
+        val element = try {
+            Json.parseToJsonElement(trimmed)
+        } catch (_: Throwable) {
+            return null
+        }
+        return decodeStepPlanFromJsonElement(element)
+    }
+
+    internal fun decodeStepPlanFromJsonElement(element: JsonElement?): StepPlanPayload? {
+        if (element == null) return null
+        val arr = when (element) {
+            is JsonArray -> element
+            is JsonPrimitive -> {
+                val raw = element.contentOrNull?.trim().orEmpty()
+                if (!raw.startsWith("[")) return null
+                try {
+                    Json.parseToJsonElement(raw) as? JsonArray
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            else -> null
+        } ?: return null
+
+        val parsed = arr.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val title = nonEmpty(obj.str("title"))
+                ?: nonEmpty(obj.str("text"))
+                ?: nonEmpty(obj.str("label"))
+                ?: return@mapNotNull null
+            val status = StepPlanStatus.fromWireValue(obj.str("status"))
+            StepPlanItem(title = title, status = status)
+        }
+        return if (parsed.isEmpty()) null else StepPlanPayload(steps = parsed)
     }
 
     public fun decodeJsonRequestedInteraction(

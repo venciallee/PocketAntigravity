@@ -2151,6 +2151,14 @@ extension AntigravitySessionStore {
         }
     }
 
+    public func toggleStepPlanExpanded(groupId: String) {
+        if expandedStepPlanGroupIds.contains(groupId) {
+            expandedStepPlanGroupIds.remove(groupId)
+        } else {
+            expandedStepPlanGroupIds.insert(groupId)
+        }
+    }
+
     public func toggleTerminalOutputExpanded(stepId: String) {
         if expandedTerminalStepIds.contains(stepId) {
             expandedTerminalStepIds.remove(stepId)

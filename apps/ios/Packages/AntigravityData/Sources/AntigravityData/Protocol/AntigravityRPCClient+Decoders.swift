@@ -1137,10 +1137,11 @@ extension AntigravityRPCClient {
         if genericObj != nil && stepType == .unspecified {
             stepType = .generic
         }
-        let topLevelUiControl = obj["updateFocus"]?.objectValue
-            ?? obj["update_focus"]?.objectValue
-            ?? obj["updateSteps"]?.objectValue
-            ?? obj["update_steps"]?.objectValue
+        let topLevelFocusObj = obj["updateFocus"]?.objectValue ?? obj["update_focus"]?.objectValue
+        let topLevelStepsObj = obj["updateSteps"]?.objectValue ?? obj["update_steps"]?.objectValue
+        let topLevelUiControl = topLevelFocusObj ?? topLevelStepsObj
+        var focusUpdateText: String? = topLevelFocusObj.flatMap { nonEmptyString($0["focus"]?.stringValue) }
+        var stepPlanPayload: StepPlanPayload? = topLevelStepsObj.flatMap { decodeStepPlanFromJSONValue($0["steps"]) }
         if topLevelUiControl != nil && interaction == nil && stepStatus != .waiting && stepStatus != .blocked {
             stepType = .ephemeralMessage
         }
@@ -1173,8 +1174,12 @@ extension AntigravityRPCClient {
                 ?? nonEmptyString(argSrc["Query"]?.stringValue)
                 ?? nonEmptyString(argSrc["pattern"]?.stringValue)
 
-            let hasFocusOnly = nonEmptyString(argSrc["focus"]?.stringValue) != nil
+            let parsedFocusArg = nonEmptyString(argSrc["focus"]?.stringValue)
+            let hasFocusOnly = parsedFocusArg != nil
                 && genericCmdLine == nil && genericPath == nil && genericQuery == nil
+            let parsedStepsPlan: StepPlanPayload? = (genericCmdLine == nil && genericPath == nil && genericQuery == nil)
+                ? decodeStepPlanFromJSONValue(argSrc["steps"])
+                : nil
             let hasStepsChecklist: Bool = {
                 guard let stepsVal = argSrc["steps"],
                       genericCmdLine == nil && genericPath == nil && genericQuery == nil else {
@@ -1200,6 +1205,8 @@ extension AntigravityRPCClient {
                     || hasFocusOnly
                     || hasStepsChecklist) {
                 stepType = .ephemeralMessage
+                if focusUpdateText == nil, let parsedFocusArg { focusUpdateText = parsedFocusArg }
+                if stepPlanPayload == nil, let parsedStepsPlan { stepPlanPayload = parsedStepsPlan }
             } else if runCmdPayload == nil,
                       let genericCmdLine,
                       genericToolName == nil || genericToolName == "run_command" || genericToolName == "shell_exec" {
@@ -1345,8 +1352,29 @@ extension AntigravityRPCClient {
             fallbackSummary: fallbackSummary,
             sourceTrajectoryId: sourceTrajectoryId,
             sourceStepIndex: sourceStepIndex,
-            sourceCascadeId: sourceCascadeId
+            sourceCascadeId: sourceCascadeId,
+            focusUpdate: focusUpdateText,
+            stepPlan: stepPlanPayload
         )
+    }
+
+    private static func decodeStepPlanFromJSONValue(_ value: JSONValue?) -> StepPlanPayload? {
+        guard let value else { return nil }
+        if let str = value.stringValue {
+            return StepPlanPayload.parseFromJSONString(str)
+        }
+        guard let arr = value.arrayValue else { return nil }
+        let items: [StepPlanItem] = arr.compactMap { entry in
+            guard let itemObj = entry.objectValue else { return nil }
+            guard let title = nonEmptyString(itemObj["title"]?.stringValue)
+                ?? nonEmptyString(itemObj["text"]?.stringValue)
+                ?? nonEmptyString(itemObj["label"]?.stringValue) else {
+                return nil
+            }
+            let status = StepPlanStatus.fromWireValue(itemObj["status"]?.stringValue)
+            return StepPlanItem(title: title, status: status)
+        }
+        return items.isEmpty ? nil : StepPlanPayload(steps: items)
     }
 
     // MARK: - Live Desktop Summary & Timestamp Helpers

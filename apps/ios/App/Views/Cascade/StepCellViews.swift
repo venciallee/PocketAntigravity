@@ -1302,72 +1302,277 @@ internal enum StepBiometricGate {
 
 // MARK: - Live Trajectory Step Cell Views (Preserved & Expanded for Full Compatibility)
 
+/// Animated 2x2 four-dot indicator matching Antigravity Web's active `in_progress` step plan icon.
+private struct StepPlanActiveDotsView: View {
+    let isAnimated: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shouldAnimate = isAnimated && !reduceMotion
+        if shouldAnimate {
+            TimelineView(.periodic(from: .now, by: 0.16)) { context in
+                let phase = Int(context.date.timeIntervalSinceReferenceDate / 0.16) % 4
+                dotsGrid(activeIndex: phase)
+            }
+        } else {
+            dotsGrid(activeIndex: nil)
+        }
+    }
+
+    private func dotsGrid(activeIndex: Int?) -> some View {
+        VStack(spacing: 2.5) {
+            HStack(spacing: 2.5) {
+                dot(opacity: activeIndex == nil ? 0.85 : (activeIndex == 0 ? 1.0 : 0.30))
+                dot(opacity: activeIndex == nil ? 0.55 : (activeIndex == 1 ? 1.0 : 0.30))
+            }
+            HStack(spacing: 2.5) {
+                dot(opacity: activeIndex == nil ? 0.55 : (activeIndex == 3 ? 1.0 : 0.30))
+                dot(opacity: activeIndex == nil ? 0.85 : (activeIndex == 2 ? 1.0 : 0.30))
+            }
+        }
+        .frame(width: 15, height: 15)
+    }
+
+    private func dot(opacity: Double) -> some View {
+        Circle()
+            .fill(AntigravityTheme.inkReading.opacity(opacity))
+            .frame(width: 4, height: 4)
+    }
+}
+
+/// Read-only live TODO checklist card rendered from Antigravity `update_steps` payloads.
+public struct StepPlanCardView: View {
+    public let plan: StepPlanPayload
+    public let isLive: Bool
+    public let groupId: String
+
+    public init(plan: StepPlanPayload, isLive: Bool, groupId: String) {
+        self.plan = plan
+        self.isLive = isLive
+        self.groupId = groupId
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(plan.steps.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .center, spacing: 10) {
+                    statusIcon(for: item.status)
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: item.status == .inProgress ? .medium : .regular))
+                        .foregroundStyle(textColor(for: item.status))
+                        .strikethrough(item.status == .skipped, color: AntigravityTheme.inkSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AntigravityTheme.surfaceCard)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("card-step-plan-\(groupId)")
+    }
+
+    @ViewBuilder
+    private func statusIcon(for status: StepPlanStatus) -> some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+                .frame(width: 16, height: 16)
+        case .inProgress:
+            if isLive {
+                StepPlanActiveDotsView(isAnimated: true)
+                    .frame(width: 16, height: 16)
+            } else {
+                Image(systemName: "pause.circle")
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .frame(width: 16, height: 16)
+            }
+        case .pending:
+            Image(systemName: "circle")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+                .frame(width: 16, height: 16)
+        case .skipped:
+            Image(systemName: "minus.circle")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+                .frame(width: 16, height: 16)
+        case .failed:
+            Image(systemName: "xmark.circle")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(AntigravityTheme.statusError)
+                .frame(width: 16, height: 16)
+        }
+    }
+
+    private func textColor(for status: StepPlanStatus) -> Color {
+        switch status {
+        case .done, .skipped:
+            return AntigravityTheme.inkSecondary
+        case .inProgress, .pending:
+            return AntigravityTheme.inkReading
+        case .failed:
+            return AntigravityTheme.statusError
+        }
+    }
+}
+
+/// Compact inline `◔ N/M steps` pill shown beside `Worked for X ›` on completed turns with a step plan.
+private struct StepPlanChipButtonView: View {
+    let plan: StepPlanPayload
+    let isExpanded: Bool
+    let groupId: String
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .stroke(AntigravityTheme.inkMuted.opacity(0.28), lineWidth: 1.5)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(plan.progressFraction))
+                        .stroke(
+                            isExpanded ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary,
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 12, height: 12)
+
+                Text(lang.t("\(plan.completedCount)/\(plan.totalCount) steps", "\(plan.completedCount)/\(plan.totalCount) 步"))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isExpanded ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(isExpanded ? AntigravityTheme.surfacePopover : AntigravityTheme.surfaceCard)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        isExpanded ? AntigravityTheme.accentPeriwinkle.opacity(0.6) : AntigravityTheme.glassHairline,
+                        lineWidth: 0.9
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(lang.t(
+            "\(plan.completedCount) of \(plan.totalCount) steps. \(isExpanded ? "Hide plan" : "Show plan")",
+            "已完成 \(plan.completedCount)/\(plan.totalCount) 步。\(isExpanded ? "收起计划" : "查看计划")"
+        ))
+        .accessibilityIdentifier("chip-step-plan-\(groupId)")
+    }
+}
+
 public struct CascadeEvidenceGroupCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let groupId: String
     public let steps: [CascadeStep]
+    public let metadata: CascadeEvidenceGroupMetadata
     public let isTrailingItem: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         store: AntigravitySessionStore,
         groupId: String,
         steps: [CascadeStep],
+        metadata: CascadeEvidenceGroupMetadata = .empty,
         isTrailingItem: Bool = true
     ) {
         self.store = store
         self.groupId = groupId
         self.steps = steps
+        self.metadata = metadata
         self.isTrailingItem = isTrailingItem
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
+    private var shouldAnimateLive: Bool {
+        !store.isVerificationMode || store.isLiveBackendConnected
+    }
+
     private var isExpanded: Bool {
         store.expandedEvidenceGroupIds.contains(groupId)
+    }
+
+    private var isPlanExpanded: Bool {
+        store.expandedStepPlanGroupIds.contains(groupId)
     }
 
     private var isActivelyRunning: Bool {
         isTrailingItem
             && store.isCascadeStreaming
-            && (!store.isVerificationMode || store.isLiveBackendConnected)
-            && steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+            && shouldAnimateLive
+            && (metadata.hasActiveWork || steps.contains(where: { $0.status == .inProgress || $0.status == .pending }))
     }
 
-    private var summaryTitle: String {
-        let duration = steps.formatWorkedDuration()
-        if isActivelyRunning {
-            return lang.t("Working · \(duration)…", "正在处理 · \(duration)…")
+    private var canExpandActions: Bool {
+        !steps.isEmpty
+    }
+
+    private func liveElapsedLabel(now: Date) -> String {
+        let baseSec = steps.resolveWorkedDurationSeconds(metadata: metadata)
+        if let startedAt = metadata.startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+            let delta = Int(now.timeIntervalSince(startedAt))
+            if delta >= 0 && delta <= 86_400 {
+                return steps.formatWorkedDuration(metadata: metadata, overrideSeconds: max(baseSec, delta))
+            }
         }
-        return "Worked for \(duration)"
+        return steps.formatWorkedDuration(metadata: metadata)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    store.toggleEvidenceGroupExpanded(groupId: groupId)
+        let plan = metadata.stepPlan.flatMap { $0.steps.isEmpty ? nil : $0 }
+        VStack(alignment: .leading, spacing: 8) {
+            if isActivelyRunning {
+                // Active turn: TODO checklist card renders expanded inline above the single live focus row.
+                if let plan {
+                    StepPlanCardView(plan: plan, isLive: shouldAnimateLive, groupId: groupId)
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    if isActivelyRunning {
-                        AntigravityRunningArcIndicatorView(isAnimated: true)
-                            .scaleEffect(0.85)
+                liveFocusHeaderRow
+            } else {
+                // Completed turn: single compact row (`Worked for X ›` + optional inline `◔ N/M steps` chip).
+                HStack(spacing: 10) {
+                    if canExpandActions || plan == nil {
+                        completedSummaryButton
                     }
-                    Text(summaryTitle)
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(isActivelyRunning ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                    Spacer()
+                    if let plan {
+                        StepPlanChipButtonView(
+                            plan: plan,
+                            isExpanded: isPlanExpanded,
+                            groupId: groupId,
+                            lang: lang
+                        ) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                store.toggleStepPlanExpanded(groupId: groupId)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                .frame(minHeight: 26)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("row-worked-for-\(groupId)")
 
-            if isExpanded {
+                if let plan, isPlanExpanded {
+                    StepPlanCardView(plan: plan, isLive: false, groupId: groupId)
+                }
+            }
+
+            if isExpanded && canExpandActions {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(steps) { step in
                         if let ca = step.codeAction {
@@ -1545,6 +1750,91 @@ public struct CascadeEvidenceGroupCardView: View {
         }
         .padding(.vertical, 2)
     }
+
+    @ViewBuilder
+    private var liveFocusHeaderRow: some View {
+        let focusText = metadata.latestFocus?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryLabel = (focusText?.isEmpty == false)
+            ? focusText!
+            : lang.t("Working…", "正在处理…")
+        let rowContent = HStack(spacing: 6) {
+            if focusText?.isEmpty != false {
+                AntigravityRunningArcIndicatorView(isAnimated: !reduceMotion)
+                    .scaleEffect(0.85)
+            }
+            Text(primaryLabel)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if shouldAnimateLive && metadata.startedAt != nil {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    Text(liveElapsedLabel(now: context.date))
+                        .font(.system(size: 13, weight: .regular).monospacedDigit())
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+            } else {
+                Text(steps.formatWorkedDuration(metadata: metadata))
+                    .font(.system(size: 13, weight: .regular).monospacedDigit())
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+            }
+            if canExpandActions {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+
+        if canExpandActions {
+            Button {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    store.toggleEvidenceGroupExpanded(groupId: groupId)
+                }
+            } label: {
+                rowContent
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("row-worked-for-\(groupId)")
+        } else {
+            rowContent
+                .accessibilityIdentifier("row-worked-for-\(groupId)")
+        }
+    }
+
+    @ViewBuilder
+    private var completedSummaryButton: some View {
+        let duration = steps.formatWorkedDuration(metadata: metadata)
+        let labelView = HStack(spacing: 5) {
+            Text("Worked for \(duration)")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+            if canExpandActions {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+
+        if canExpandActions {
+            Button {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    store.toggleEvidenceGroupExpanded(groupId: groupId)
+                }
+            } label: {
+                labelView
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("row-worked-for-\(groupId)")
+        } else {
+            labelView
+                .accessibilityIdentifier("row-worked-for-\(groupId)")
+        }
+    }
 }
 
 public struct CascadeStepCellView: View {
@@ -1629,24 +1919,9 @@ public struct CascadeStepCellView: View {
                 let stepIsActive = (step.status == .inProgress || step.status == .pending)
                     && store.isCascadeStreaming
                     && isTrailingItem
-                let thinking = step.plannerResponse?.thinking ?? ""
                 let prose = step.plannerResponse?.response ?? ""
-                let isStreamingThought = isTrailingItem
-                    && store.isCascadeStreaming
-                    && stepIsActive
-                    && prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && shouldAnimateLive
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        CollapsibleThoughtRowView(
-                            durationSeconds: max(1, Int(step.plannerResponse?.thinkingDurationSeconds ?? 1)),
-                            reasoningSummary: thinking,
-                            isStreaming: isStreamingThought,
-                            startedAt: step.createdAt.timeIntervalSince1970 > 1.0 ? step.createdAt : nil,
-                            store: store
-                        )
-                    }
                     if !prose.isEmpty {
                         if step.status == .error {
                             ErrorMessageStepCardView(step: step, store: store)
