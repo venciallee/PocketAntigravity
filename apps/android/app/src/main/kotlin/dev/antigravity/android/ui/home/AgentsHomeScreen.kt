@@ -3455,6 +3455,9 @@ fun AgentsSidebarDrawerContent(
                 .fillMaxWidth()
                 .testTag("sidebar-pull-refresh"),
         ) {
+            LaunchedEffect(displayOptions.archivedOnly, displayOptions.filterScopeLabel, displayOptions.groupBy) {
+                listState.scrollToItem(0)
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -3694,6 +3697,40 @@ fun AgentsSidebarDrawerContent(
                                 ),
                                 color = colors.inkSecondary,
                             )
+                        }
+                    }
+                } else if (!hasAnyVisibleDrawerContent && (displayOptions.archivedOnly || displayOptions.filterScopeLabel != "All conversations")) {
+                    item(key = "sidebar-empty-filter-state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp, horizontal = 16.dp)
+                                .testTag("sidebar-empty-filter-state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (displayOptions.archivedOnly) {
+                                    tr("No archived conversations", "暂无已归档对话")
+                                } else {
+                                    tr("No matching conversations", "暂无符合条件的对话")
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkSecondary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    coordinator.workspaceStore.updateDisplayOptions {
+                                        it.copy(archivedOnly = false, filterScopeLabel = "All conversations")
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn-sidebar-clear-filter"),
+                            ) {
+                                Text(
+                                    text = tr("Show all conversations", "显示全部对话"),
+                                    color = colors.accentPeriwinkle,
+                                )
+                            }
                         }
                     }
                 }

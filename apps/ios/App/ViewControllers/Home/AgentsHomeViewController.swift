@@ -2553,6 +2553,11 @@ public struct AgentsSidebarDrawerPanelView: View {
                 recentsDisplayName: recentsDisplayName
             )
 
+            // Reset scroll offset and sticky header state whenever filter/grouping changes so
+            // shrinking the list (e.g., enabling Archived Only while scrolled down) never leaves
+            // the LazyVStack viewport stranded on a blank offset.
+            let drawerScrollResetKey = "\(store.displayOptions.archivedOnly)|\(store.displayOptions.filterScopeLabel)|\(store.displayOptions.groupBy.rawValue)"
+
             // Single flat LazyVStack (zero nested LazyVStacks) to avoid SwiftUI iOS 18+/26 lazy virtualization
             // collapse / blank-viewport bugs while scrolling long lists. Sticky headers track per-row frames.
             ScrollView(.vertical, showsIndicators: false) {
@@ -2661,11 +2666,46 @@ public struct AgentsSidebarDrawerPanelView: View {
                         .padding(.vertical, 36)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("sidebar-loading-state")
+                    } else if !hasAnyVisibleDrawerContent && searchQuery.isEmpty && (store.displayOptions.archivedOnly || store.displayOptions.filterScopeLabel != "All conversations") {
+                        VStack(spacing: 10) {
+                            Image(systemName: store.displayOptions.archivedOnly ? "archivebox" : "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 22, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                            Text(
+                                store.displayOptions.archivedOnly
+                                    ? lang.t("No archived conversations", "暂无已归档对话")
+                                    : lang.t("No matching conversations", "暂无符合条件的对话")
+                            )
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            Button {
+                                store.updateDisplayOptions {
+                                    $0.archivedOnly = false
+                                    $0.filterScopeLabel = "All conversations"
+                                }
+                            } label: {
+                                Text(lang.t("Show all conversations", "显示全部对话"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule()
+                                            .fill(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-sidebar-clear-filter")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityIdentifier("sidebar-empty-filter-state")
                     }
                 }
                 .padding(.bottom, 16)
                 .coordinateSpace(name: Self.drawerContentCoordinateSpace)
             }
+            .id(drawerScrollResetKey)
             .onScrollGeometryChange(for: Double.self) { geometry in
                 Double(geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, offsetY in
@@ -2685,6 +2725,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 } else {
                     await store.reconnectNow(userInitiated: true)
                 }
+            }
+            .onChange(of: drawerScrollResetKey) { _, _ in
+                stickyTracker.reset()
             }
             .onChange(of: flatLayout.stickyIndexMap, initial: true) { _, indexMap in
                 stickyTracker.updateIndexMap(indexMap)
