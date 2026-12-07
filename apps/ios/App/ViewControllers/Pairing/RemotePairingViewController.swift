@@ -743,6 +743,13 @@ public struct RemotePairingViewController: View {
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 28)
+            .antigravityPullToRefresh {
+                if store.hasPairedBackend && !store.isVerificationMode {
+                    await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
+                }
+                await store.reconnectNow(userInitiated: true)
+                await store.refreshPermissionSettings()
+            }
         }
         .antigravitySoftTopScrollEdge()
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -759,13 +766,6 @@ public struct RemotePairingViewController: View {
                     }
                 }
             )
-        }
-        .refreshable {
-            if store.hasPairedBackend && !store.isVerificationMode {
-                await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
-            }
-            await store.reconnectNow(userInitiated: true)
-            await store.refreshPermissionSettings()
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .task {

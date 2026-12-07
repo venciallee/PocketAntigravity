@@ -89,7 +89,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -147,6 +146,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
+import dev.antigravity.android.core.ui.components.AntigravityPullToRefreshIndicator
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
@@ -3496,12 +3496,11 @@ fun AgentsSidebarDrawerContent(
             onRefresh = ::triggerDrawerPullRefresh,
             state = pullRefreshState,
             indicator = {
-                PullToRefreshDefaults.Indicator(
+                AntigravityPullToRefreshIndicator(
                     state = pullRefreshState,
                     isRefreshing = isPullRefreshing,
+                    animated = !coordinator.isVerificationMode,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    containerColor = colors.surfaceElevated,
-                    color = colors.accentPeriwinkle,
                 )
             },
             modifier = Modifier

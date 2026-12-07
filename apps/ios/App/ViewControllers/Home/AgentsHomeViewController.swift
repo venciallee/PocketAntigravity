@@ -2704,6 +2704,14 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
                 .padding(.bottom, 16)
                 .coordinateSpace(name: Self.drawerContentCoordinateSpace)
+                .antigravityPullToRefresh(isEnabled: usesLiveData && store.hasPairedBackend) {
+                    guard usesLiveData, store.hasPairedBackend else { return }
+                    if store.isLiveBackendConnected || store.isCloudOnline {
+                        _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                    } else {
+                        await store.reconnectNow(userInitiated: true)
+                    }
+                }
             }
             .id(drawerScrollResetKey)
             .onScrollGeometryChange(for: Double.self) { geometry in
@@ -2716,14 +2724,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                     for id in ids {
                         store.requestPreloadForVisibleConversation(id)
                     }
-                }
-            }
-            .refreshable {
-                guard usesLiveData, store.hasPairedBackend else { return }
-                if store.isLiveBackendConnected || store.isCloudOnline {
-                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
-                } else {
-                    await store.reconnectNow(userInitiated: true)
                 }
             }
             .onChange(of: drawerScrollResetKey) { _, _ in

@@ -3438,7 +3438,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
         var isEnabled: Bool
         var onAttachScrollView: ((UIScrollView?) -> Void)?
         var action: @MainActor () async -> Void
-        let refreshControl = UIRefreshControl()
+        let refreshControl = AntigravityRefreshControl()
         weak var attachedScrollView: UIScrollView?
         private var refreshTask: Task<Void, Never>?
 
@@ -3598,7 +3598,7 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
 private final class ChatTimelineViewController: UIViewController, UICollectionViewDelegate {
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
-    private var refreshControlInstance: UIRefreshControl?
+    private var refreshControlInstance: AntigravityRefreshControl?
 
     private var entriesById: [String: ChatTimelineEntry] = [:]
     private var currentItemIds: [String] = []
@@ -3831,7 +3831,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         self.isPullToRefreshEnabled = isEnabled
         if isEnabled {
             if refreshControlInstance == nil {
-                let rc = UIRefreshControl()
+                let rc = AntigravityRefreshControl()
                 rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
                 refreshControlInstance = rc
             }
