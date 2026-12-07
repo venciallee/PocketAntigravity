@@ -71,6 +71,7 @@ PY_COMPILE_FILES = [
     "verification/verify-live-rpc-flow.py",
     "verification/verify-v233-capabilities.py",
     "verification/verify_compat_guardrails.py",
+    "verification/verify_ui_perf_guardrails.py",
     "verification/verify_advisory_hygiene.py",
     "verification/verify_doc_hygiene.py",
     "verification/verify-compat-matrix.py",
@@ -371,6 +372,29 @@ def run_spec_gate(args: argparse.Namespace) -> GateResult:
                 command="python3 verification/perf_verify.py --self-test",
                 summary="perf_verify.py --self-test failed",
                 tail_log=filter_noise_lines(p_out)[-args.tail_lines :],
+            )
+
+    ui_perf_path = VERIFICATION_DIR / "verify_ui_perf_guardrails.py"
+    if ui_perf_path.exists():
+        up_st_rc, up_st_out = run_subprocess([sys.executable, str(ui_perf_path), "--self-test"])
+        if up_st_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 verification/verify_ui_perf_guardrails.py --self-test",
+                summary="verify_ui_perf_guardrails.py --self-test failed",
+                tail_log=filter_noise_lines(up_st_out)[-args.tail_lines :],
+            )
+        up_rc, up_out = run_subprocess([sys.executable, str(ui_perf_path)])
+        if up_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 verification/verify_ui_perf_guardrails.py",
+                summary="UI performance guardrails check failed",
+                tail_log=filter_noise_lines(up_out)[-args.tail_lines :],
             )
 
     doc_hygiene_path = VERIFICATION_DIR / "verify_doc_hygiene.py"
