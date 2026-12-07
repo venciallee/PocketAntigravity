@@ -91,8 +91,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
+import dev.antigravity.shared.markdown.MarkdownDesktopOnlyLinkKind
 import dev.antigravity.shared.markdown.MarkdownEmbedKind
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ResolvedEmbedResource
@@ -1040,10 +1042,16 @@ fun MarkdownAgentEmbedCard(
                 }
 
                 else -> {
+                    val desktopKind = MarkdownDesktopOnlyLinkKind.detect(src, explicitTitle)
+                    val isDesktopOnlyPanel = kind == MarkdownEmbedKind.SIDECAR || desktopKind != null
                     EmbedUnavailableFooter(
                         src = src,
-                        reason = null,
-                        canRetry = resolver != null,
+                        reason = if (isDesktopOnlyPanel) {
+                            (desktopKind ?: MarkdownDesktopOnlyLinkKind.DESKTOP_PANEL).alertMessage(LocalAppLanguage.current)
+                        } else {
+                            null
+                        },
+                        canRetry = resolver != null && !isDesktopOnlyPanel,
                         onRetry = { reloadNonce += 1 },
                         onCopyPath = {
                             clipboard.setText(AnnotatedString(ResolvedEmbedResource.normalizePath(src)))

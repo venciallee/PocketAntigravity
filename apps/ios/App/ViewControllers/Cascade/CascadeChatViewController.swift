@@ -91,6 +91,7 @@ public struct CascadeChatViewController: View {
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var inspectedArtifactURI: String? = nil
     @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
+    @State private var desktopOnlyLinkNotice: MarkdownDesktopOnlyLinkKind? = nil
     @State private var isRenameAlertPresented: Bool = false
     @State private var renameDraftTitle: String = ""
     @State private var draftState: ChatDraftUIState
@@ -1127,6 +1128,9 @@ public struct CascadeChatViewController: View {
                                             .environment(\.antigravityOpenImagePreview) { presentation in
                                                 imagePreviewPresentation = presentation
                                             }
+                                            .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
+                                                desktopOnlyLinkNotice = kind
+                                            }
                                         )
                                     }
                                 )
@@ -1370,6 +1374,9 @@ public struct CascadeChatViewController: View {
                 }
                 .environment(\.antigravityOpenImagePreview) { presentation in
                     imagePreviewPresentation = presentation
+                }
+                .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
+                    desktopOnlyLinkNotice = kind
                 }
 
                 let hasInlineFailedBubble: Bool = {
@@ -1785,6 +1792,24 @@ public struct CascadeChatViewController: View {
                     )
                 }
             #endif
+        }
+        .background {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .alert(
+                    desktopOnlyLinkNotice?.alertTitle(language: lang) ?? "",
+                    isPresented: Binding(
+                        get: { desktopOnlyLinkNotice != nil },
+                        set: { if !$0 { desktopOnlyLinkNotice = nil } }
+                    ),
+                    presenting: desktopOnlyLinkNotice
+                ) { _ in
+                    Button(lang.t("OK", "知道了"), role: .cancel) {
+                        desktopOnlyLinkNotice = nil
+                    }
+                } message: { kind in
+                    Text(kind.alertMessage(language: lang))
+                }
         }
         .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
             TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)

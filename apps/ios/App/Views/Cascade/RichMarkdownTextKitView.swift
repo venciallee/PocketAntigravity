@@ -517,6 +517,7 @@ internal enum UIKitInlineAttributedBuilder {
         var isSubscript: Bool = false
         var baseWeight: UIFont.Weight = .regular
         var linkDestination: String? = nil
+        var linkLabel: String? = nil
 
         func resolvedFont(baseSize: CGFloat) -> UIFont {
             if isKeyboardKey {
@@ -822,6 +823,7 @@ internal enum UIKitInlineAttributedBuilder {
             case .link(let labelNodes, let destination):
                 var linkStyle = style
                 linkStyle.linkDestination = destination
+                linkStyle.linkLabel = labelNodes.map(\.plainText).joined()
                 appendNodes(labelNodes, style: linkStyle, baseSize: baseSize, defaultUI: defaultUI, traits: traits, into: output)
 
             case .inlineMath(let latex):
@@ -896,7 +898,7 @@ internal enum UIKitInlineAttributedBuilder {
             attrs[.agyInlinePillStyle] = pill
         }
         if let dest = style.linkDestination,
-           let url = MarkdownLinkFormatting.resolvedActionURL(for: dest) {
+           let url = MarkdownLinkFormatting.resolvedActionURL(for: dest, label: style.linkLabel) {
             attrs[.link] = url
         }
         return attrs
