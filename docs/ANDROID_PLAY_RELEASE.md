@@ -34,7 +34,7 @@ keytool -genkeypair -v \
    ```bash
    ./gradlew :apps:android:app:bundleRelease :apps:android:app:assembleRelease \
      -PPOCKETAGY_VERSION_CODE=1 \
-     -PPOCKETAGY_VERSION_NAME=2.33.0 \
+     -PPOCKETAGY_VERSION_NAME=0.0.1 \
      --no-daemon
    python3 scripts/verify-android-16kb.py \
      apps/android/app/build/outputs/bundle/release/app-release.aab \
@@ -61,9 +61,9 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 3. Trigger a release in either way:
    - **Tag Push (Recommended for GitHub Releases + Play):**
      ```bash
-     git tag android-v2.33.0 && git push origin android-v2.33.0
+     git tag v0.0.1 && git push origin v0.0.1
      ```
-     Automatically publishes `pocket-agy-android-v2.33.0-vc<N>-signed.apk` + `SHA256SUMS.txt` to **GitHub Releases**, and uploads the matching `.aab` + `mapping.txt` to the workflow artifacts for Play Console upload.
+     Automatically publishes `pocket-agy-android-v0.0.1-vc<N>-signed.apk` + `SHA256SUMS.txt` to **GitHub Releases**, and uploads the matching `.aab` + `mapping.txt` to the workflow artifacts for Play Console upload.
    - **Manual Run (`Actions → Android Release Packaging → Run workflow`):** Optionally toggle `publish_github_release = true` (or leave `false` for a Play-only / dry-run `.aab` build).
 
 > **Seamless GitHub Releases ↔ Google Play Upgrade Tip (Play App Signing):**

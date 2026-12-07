@@ -1394,7 +1394,7 @@ public struct RemotePairingViewController: View {
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
-        let version = (info?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
+        let version = (info?["CFBundleShortVersionString"] as? String) ?? "0.0.1"
         let build = (info?["CFBundleVersion"] as? String) ?? "1"
         return "v\(version) (\(build))"
     }

@@ -60,6 +60,7 @@ ANDROID_GRADLE_TASKS = [
 
 PY_COMPILE_FILES = [
     "scripts/verify.py",
+    "scripts/release_version.py",
     "scripts/sync-antigravity-docs.py",
     "scripts/run-doc-sync-agent.py",
     "scripts/ai_doc_review.py",
@@ -383,6 +384,29 @@ def run_spec_gate(args: argparse.Namespace) -> GateResult:
                 command="python3 verification/verify_doc_hygiene.py --auto-diff",
                 summary="Documentation hygiene & anti-bloat gate failed",
                 tail_log=filter_noise_lines(dh_out)[-args.tail_lines :],
+            )
+
+    release_ver_path = SCRIPTS_DIR / "release_version.py"
+    if release_ver_path.exists():
+        rv_rc, rv_out = run_subprocess([sys.executable, str(release_ver_path), "--self-test"])
+        if rv_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 scripts/release_version.py --self-test",
+                summary="release_version.py --self-test failed",
+                tail_log=filter_noise_lines(rv_out)[-args.tail_lines :],
+            )
+        rvc_rc, rvc_out = run_subprocess([sys.executable, str(release_ver_path), "--check"])
+        if rvc_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 scripts/release_version.py --check",
+                summary="Cross-platform version sync check failed",
+                tail_log=filter_noise_lines(rvc_out)[-args.tail_lines :],
             )
 
     ai_doc_review_path = SCRIPTS_DIR / "ai_doc_review.py"
