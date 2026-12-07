@@ -247,6 +247,8 @@ public class AntigravityCoreCoordinator(
     private val activeForegroundSyncCount = MutableStateFlow(0)
     private var lastBackgroundAutomationsSyncMs: Long = 0L
     private val backgroundAutomationsSyncIntervalMs: Long = 120_000L
+    private var lastSlashCommandsSyncMs: Long = 0L
+    private var lastSlashCommandsScopeKey: String? = null
 
     private fun scheduleQuietBackgroundAutomationsRefresh(force: Boolean = false) {
         if (!enablePostConnectHydration || isVerificationMode) return
@@ -456,7 +458,54 @@ public class AntigravityCoreCoordinator(
         isRemoteAgent = isRemoteAgent,
         customSkills = effectiveCustomSkillsForSlashMenu(),
         isNewConversation = isNewConversation,
+        liveCommands = if (isRemoteAgent || isVerificationMode) null else settingsStore.state.value.liveSlashCommands,
     )
+
+    /**
+     * Refreshes live Desktop slash commands from upstream `GetSlashCommands`, `GetAllWorkflows`,
+     * and `ListMcpPrompts` (throttled per host/workspace unless [force] is `true`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun refreshSlashCommands(
+        workspaceUris: List<String> = emptyList(),
+        cascadeId: String? = null,
+        instanceUuidOverride: String? = null,
+        force: Boolean = false,
+    ): List<SlashCommandItem>? {
+        if (isVerificationMode) return null
+        val client = connectionStore.activeClient() ?: return settingsStore.state.value.liveSlashCommands
+        val cleanedUris = workspaceUris
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !AntigravityCloudDetector.isCloudWorkspaceUri(it) }
+            .ifEmpty {
+                conversationSyncStore.state.value.workspaces
+                    .map { it.workspaceUri.trim() }
+                    .filter { it.isNotEmpty() && !AntigravityCloudDetector.isCloudWorkspaceUri(it) }
+                    .take(4)
+            }
+        val scopeKey = "${instanceUuidOverride ?: connectionStore.state.value.activeHost?.instanceId.orEmpty()}|${cleanedUris.joinToString(",")}"
+        val nowMs = currentTimeMillis()
+        if (!force &&
+            lastSlashCommandsScopeKey == scopeKey &&
+            lastSlashCommandsSyncMs > 0L &&
+            (nowMs - lastSlashCommandsSyncMs) < 60_000L
+        ) {
+            return settingsStore.state.value.liveSlashCommands
+        }
+        return withContext(workDispatcher) {
+            val fetched = client.fetchSlashCommands(
+                workspaceUris = cleanedUris,
+                cascadeId = cascadeId,
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            lastSlashCommandsScopeKey = scopeKey
+            lastSlashCommandsSyncMs = currentTimeMillis()
+            if (fetched != null) {
+                settingsStore.setLiveSlashCommands(fetched)
+            }
+            fetched
+        }
+    }
 
     public fun filteredMentionCandidates(
         query: String,
@@ -5157,6 +5206,8 @@ public class AntigravityCoreCoordinator(
         if (summaryStreamEnabled && client != null && host != null && host.isOnline) {
             startManagedSummaryStream(client, host)
             settingsStore.markPermissionsHostDisconnected()
+            settingsStore.setLiveSlashCommands(null)
+            lastSlashCommandsScopeKey = null
             scope.launch {
                 try {
                     refreshModelCatalog(forceRefresh = false)
@@ -5164,6 +5215,15 @@ public class AntigravityCoreCoordinator(
                     throw e
                 } catch (_: Throwable) {
                     // Best-effort model catalog refresh on host switch.
+                }
+            }
+            scope.launch {
+                try {
+                    refreshSlashCommands(instanceUuidOverride = instance.uuid, force = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort live slash commands sync on host switch.
                 }
             }
             scope.launch {
@@ -8085,6 +8145,15 @@ public class AntigravityCoreCoordinator(
                             throw e
                         } catch (_: Throwable) {
                             // Best-effort live model catalog hydration; sheet refreshes again on open.
+                        }
+                    }
+                    scope.launch {
+                        try {
+                            refreshSlashCommands(force = true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort live slash commands hydration.
                         }
                     }
                     scope.launch {

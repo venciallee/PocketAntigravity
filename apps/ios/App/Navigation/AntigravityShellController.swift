@@ -519,8 +519,6 @@ public struct AntigravityRootContainerView: View {
                         SideQuestionSheetView(store: store)
                     case .swarmBoard(let stepIndex):
                         SwarmBoardSheetView(store: store, stepIndex: stepIndex)
-                    case .voiceMode:
-                        VoiceModeSheetView(store: store)
                     case .richArtifactViewer(let artifactPath):
                         RichArtifactViewerSheet(store: store, artifactPath: artifactPath)
                     case .fileDiffPreview(let filePath, let stepIndex):

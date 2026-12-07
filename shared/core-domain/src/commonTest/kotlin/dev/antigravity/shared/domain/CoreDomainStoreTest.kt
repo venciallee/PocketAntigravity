@@ -6811,6 +6811,11 @@ class CoreDomainStoreTest {
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
+                    path.endsWith("/SearchFiles") -> respond(
+                        content = """{"code":"unimplemented","message":"SearchFiles not supported"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
                     path.endsWith("/SearchWorkspaceFiles") -> {
                         searchHits += 1
                         if (returnSearchUnimplemented) {

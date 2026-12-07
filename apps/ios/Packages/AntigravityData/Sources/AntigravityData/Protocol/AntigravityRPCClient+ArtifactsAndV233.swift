@@ -529,7 +529,28 @@ extension AntigravityRPCClient {
 
     // MARK: - Antigravity 2.0 (v2.33) Git VCS, Overview, Side Question, Permissions & Customizations RPCs
 
+    private static func toFileURIForGit(_ filePath: String) -> String {
+        let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("file://") { return trimmed }
+        if trimmed.hasPrefix("/") { return "file://\(trimmed)" }
+        return trimmed
+    }
+
     public func gitStageFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitStage",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitStageFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -537,6 +558,20 @@ extension AntigravityRPCClient {
     }
 
     public func gitUnstageFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitUnstage",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitUnstageFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -544,6 +579,20 @@ extension AntigravityRPCClient {
     }
 
     public func gitDiscardFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitDiscard",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitDiscardFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -554,6 +603,7 @@ extension AntigravityRPCClient {
         let res = try await callUnaryJSON(
             method: "GitCommit",
             body: [
+                "conversationId": .string(cascadeId),
                 "cascadeId": .string(cascadeId),
                 "message": .string(draft.message),
                 "includeUnstaged": .bool(draft.includeUnstaged),
@@ -561,7 +611,10 @@ extension AntigravityRPCClient {
             ]
         )
         return GitCommitResult(
-            commitSha: res["commitSha"]?.stringValue ?? String(UUID().uuidString.prefix(7)).lowercased(),
+            commitSha: Self.nonEmptyString(res["commitId"]?.stringValue)
+                ?? Self.nonEmptyString(res["commit_id"]?.stringValue)
+                ?? Self.nonEmptyString(res["commitSha"]?.stringValue)
+                ?? String(UUID().uuidString.prefix(7)).lowercased(),
             commitMessage: res["commitMessage"]?.stringValue ?? draft.message,
             branchName: res["branchName"]?.stringValue ?? "main",
             pushed: res["pushed"]?.boolValue ?? false
@@ -571,7 +624,11 @@ extension AntigravityRPCClient {
     public func gitPushBranch(cascadeId: String, branchName: String) async throws -> Bool {
         let res = try await callUnaryJSON(
             method: "GitPush",
-            body: ["cascadeId": .string(cascadeId), "branchName": .string(branchName)]
+            body: [
+                "conversationId": .string(cascadeId),
+                "cascadeId": .string(cascadeId),
+                "branchName": .string(branchName)
+            ]
         )
         return res["pushed"]?.boolValue ?? res["ok"]?.boolValue ?? true
     }
@@ -659,6 +716,18 @@ extension AntigravityRPCClient {
     }
 
     public func stopSubagent(cascadeId: String, subagentId: String) async throws {
+        let targetId = subagentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await callUnaryJSON(
+                method: "ForceStopCascadeTree",
+                body: ["conversationId": .string(targetId.isEmpty ? cascadeId : targetId)]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "StopSubagent",
             body: ["cascadeId": .string(cascadeId), "subagentId": .string(subagentId)]
@@ -1850,6 +1919,17 @@ extension AntigravityRPCClient {
     }
 
     public func restartMcpServer(serverName: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "RefreshMcpServers",
+                body: ["serverName": .string(serverName), "shallow": .bool(false)]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "RestartMcpServer",
             body: ["serverName": .string(serverName)]
@@ -1869,6 +1949,20 @@ extension AntigravityRPCClient {
     }
 
     public func installMarketplacePlugin(pluginId: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "InstallCascadePlugin",
+                body: [
+                    "metadata": .object(["ideName": .string("antigravity")]),
+                    "pluginId": .string(pluginId)
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "InstallPlugin",
             body: ["pluginId": .string(pluginId)]
@@ -1876,29 +1970,44 @@ extension AntigravityRPCClient {
     }
 
     public func searchAllConversations(query: String) async throws -> [CascadeSummary] {
-        let res = try await callUnaryJSON(
-            method: "SearchAllConversations",
-            body: ["query": .string(query)]
-        )
-        guard let list = res["trajectories"]?.arrayValue ?? res["results"]?.arrayValue else {
+        let res: [String: JSONValue]
+        do {
+            res = try await callUnaryJSON(
+                method: "SearchConversations",
+                body: ["query": .string(query), "limit": .int(20)]
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+            res = try await callUnaryJSON(
+                method: "SearchAllConversations",
+                body: ["query": .string(query)]
+            )
+        }
+        guard let list = res["results"]?.arrayValue ?? res["trajectories"]?.arrayValue else {
             return []
         }
         let now = Date()
         return list.compactMap { item -> CascadeSummary? in
             guard let obj = item.objectValue,
-                  let id = obj["cascadeId"]?.stringValue,
-                  let title = obj["title"]?.stringValue else { return nil }
+                  let id = Self.nonEmptyString(obj["cascadeId"]?.stringValue) ?? Self.nonEmptyString(obj["cascade_id"]?.stringValue),
+                  let title = Self.nonEmptyString(obj["title"]?.stringValue) else { return nil }
             return CascadeSummary(
                 cascadeId: id,
                 title: title,
-                projectSlug: obj["projectSlug"]?.stringValue ?? "workspace",
-                workspaceUri: obj["workspaceUri"]?.stringValue ?? "",
+                projectSlug: Self.nonEmptyString(obj["projectSlug"]?.stringValue)
+                    ?? Self.nonEmptyString(obj["workspaceName"]?.stringValue)
+                    ?? Self.nonEmptyString(obj["workspace_name"]?.stringValue)
+                    ?? "workspace",
+                workspaceUri: obj["workspaceUri"]?.stringValue ?? obj["workspace_uri"]?.stringValue ?? "",
                 branchName: obj["branchName"]?.stringValue ?? "main",
                 status: CortexStepStatus.from(jsonName: obj["status"]?.stringValue ?? "DONE"),
                 stepCount: obj["stepCount"]?.intValue ?? 0,
                 updatedAt: now,
                 relativeTimeLabel: obj["relativeTimeLabel"]?.stringValue ?? "now",
-                statusSubtitle: obj["snippet"]?.stringValue ?? obj["statusSubtitle"]?.stringValue ?? ""
+                statusSubtitle: obj["snippet"]?.stringValue ?? obj["statusSubtitle"]?.stringValue ?? "",
+                isArchived: obj["archived"]?.boolValue ?? false
             )
         }
     }
@@ -1909,10 +2018,10 @@ extension AntigravityRPCClient {
         ".swiftpm", ".next", ".nuxt", "out", "vendor", ".cache"
     ]
 
-    /// Searches files in the active Desktop workspace via `SearchWorkspaceFiles`, falling back
-    /// transparently to upstream `LanguageServerService/ReadDir` (bounded 2-level BFS + 60s cache)
-    /// when the paired Desktop host does not implement `SearchWorkspaceFiles` (including Google Cloud
-    /// Relay's Boq HTTP 500 `[2,"Unknown Error."]` wrapper).
+    /// Searches files in the active Desktop workspace via upstream `SearchFiles`, falling back to
+    /// Companion Bridge `SearchWorkspaceFiles` and then upstream `LanguageServerService/ReadDir`
+    /// (bounded 2-level BFS + 60s cache) when unavailable (including Google Cloud Relay's Boq HTTP
+    /// 500 `[2,"Unknown Error."]` wrapper).
     public func searchWorkspaceFiles(
         query: String,
         workspaceUri: String? = nil,
@@ -1926,7 +2035,8 @@ extension AntigravityRPCClient {
         let clampedLimit = max(1, min(limit, 50))
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         let currentProfile = capabilityProfile(forHostKey: hostKey)
-        if currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
+        if currentProfile.isMethodKnownUnsupported("SearchFiles")
+            && currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
             if let fallbackItems = await searchWorkspaceFilesViaReadDir(
                 query: query,
                 workspaceUri: cleanedWorkspace,
@@ -1942,21 +2052,57 @@ extension AntigravityRPCClient {
                 unsupportedMessage: currentProfile.userFacingUnsupportedMessage(for: .workspaceFileSearch)
             )
         }
-        var reqBody: [String: JSONValue] = [
+        var searchFilesBody: [String: JSONValue] = [
+            "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "maxResults": .int(clampedLimit),
+            "includeDirectories": .bool(true)
+        ]
+        var legacyBody: [String: JSONValue] = [
             "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
             "limit": .int(clampedLimit)
         ]
         if !cleanedWorkspace.isEmpty {
-            reqBody["workspaceUri"] = .string(cleanedWorkspace)
+            searchFilesBody["workspaceUri"] = .string(cleanedWorkspace)
+            legacyBody["workspaceUri"] = .string(cleanedWorkspace)
         }
         do {
-            let res = try await callUnaryJSON(
-                method: "SearchWorkspaceFiles",
-                body: reqBody,
-                instanceUuidOverride: instanceUuidOverride,
-                allowCrossHostFailover: false,
-                timeoutInterval: 4.0
-            )
+            let res: [String: JSONValue]
+            if currentProfile.isMethodKnownUnsupported("SearchFiles") {
+                res = try await callUnaryJSON(
+                    method: "SearchWorkspaceFiles",
+                    body: legacyBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 4.0
+                )
+            } else {
+                do {
+                    res = try await callUnaryJSON(
+                        method: "SearchFiles",
+                        body: searchFilesBody,
+                        instanceUuidOverride: instanceUuidOverride,
+                        allowCrossHostFailover: false,
+                        timeoutInterval: 4.0
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let searchFilesUnsupported = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
+                        || (channel == .cloudRelay
+                            && ProtocolCompatibilityEngine.isRelayUnknownMethodFallbackError(error))
+                    if !searchFilesUnsupported { throw error }
+                    mutateCapabilityProfile(for: instanceUuidOverride) { profile in
+                        profile.recordMethodUnsupported("SearchFiles")
+                    }
+                    res = try await callUnaryJSON(
+                        method: "SearchWorkspaceFiles",
+                        body: legacyBody,
+                        instanceUuidOverride: instanceUuidOverride,
+                        allowCrossHostFailover: false,
+                        timeoutInterval: 4.0
+                    )
+                }
+            }
             let items = Self.parseSearchWorkspaceFilesResponse(res, workspaceUri: cleanedWorkspace)
             return WorkspaceFileSearchResult(files: items)
         } catch {
@@ -1965,6 +2111,7 @@ extension AntigravityRPCClient {
                     && ProtocolCompatibilityEngine.isRelayUnknownMethodFallbackError(error))
             if isUnsupported {
                 mutateCapabilityProfile(for: instanceUuidOverride) { profile in
+                    profile.recordMethodUnsupported("SearchFiles")
                     profile.recordMethodUnsupported("SearchWorkspaceFiles")
                 }
                 if let fallbackItems = await searchWorkspaceFilesViaReadDir(
@@ -2199,12 +2346,26 @@ extension AntigravityRPCClient {
                 return
             }
             guard let obj = el.objectValue else { return }
-            guard let rawPath = nonEmptyString(obj["path"]?.stringValue)
+            let relMap = obj["workspaceUrisToRelativePaths"]?.objectValue ?? obj["workspace_uris_to_relative_paths"]?.objectValue
+            let mappedRelPath: String? = {
+                guard let relMap else { return nil }
+                if !workspaceUri.isEmpty, let matched = nonEmptyString(relMap[workspaceUri]?.stringValue) {
+                    return matched
+                }
+                return relMap.values.compactMap { nonEmptyString($0.stringValue) }.first
+            }()
+            let absUri = nonEmptyString(obj["absoluteUri"]?.stringValue) ?? nonEmptyString(obj["absolute_uri"]?.stringValue)
+            let absPath = nonEmptyString(obj["absolutePathMigrateMeToUri"]?.stringValue) ?? nonEmptyString(obj["absolute_path_migrate_me_to_uri"]?.stringValue)
+            guard let rawPath = mappedRelPath
+                ?? nonEmptyString(obj["path"]?.stringValue)
                 ?? nonEmptyString(obj["relativePath"]?.stringValue)
                 ?? nonEmptyString(obj["filePath"]?.stringValue)
-                ?? nonEmptyString(obj["uri"]?.stringValue) else { return }
+                ?? nonEmptyString(obj["uri"]?.stringValue)
+                ?? absPath
+                ?? absUri.map({ $0.hasPrefix("file://") ? String($0.dropFirst(7)) : $0 }) else { return }
             guard seen.insert(rawPath.lowercased()).inserted else { return }
-            let isDir = obj["isDirectory"]?.boolValue ?? obj["isDir"]?.boolValue ?? rawPath.hasSuffix("/")
+            let numFiles = obj["numFiles"]?.intValue ?? obj["num_files"]?.intValue ?? 0
+            let isDir = obj["isDirectory"]?.boolValue ?? obj["isDir"]?.boolValue ?? (numFiles > 0 || rawPath.hasSuffix("/"))
             let isRecent = forceRecent || (obj["isRecent"]?.boolValue == true) || (obj["recentlyOpened"]?.boolValue == true)
             let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let fallbackBase = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
@@ -2212,8 +2373,8 @@ extension AntigravityRPCClient {
             let displayName = nonEmptyString(obj["displayName"]?.stringValue)
                 ?? nonEmptyString(obj["name"]?.stringValue)
                 ?? (fallbackName.isEmpty ? rawPath : fallbackName)
-            let uri = nonEmptyString(obj["uri"]?.stringValue)
-                ?? nonEmptyString(obj["absoluteUri"]?.stringValue)
+            let uri = absUri
+                ?? nonEmptyString(obj["uri"]?.stringValue)
                 ?? resolveUri(for: rawPath)
             out.append(
                 WorkspaceFileSearchItem(
@@ -2233,7 +2394,8 @@ extension AntigravityRPCClient {
                 appendEntry(el, forceRecent: true)
             }
         }
-        if let filesArr = resp["files"]?.arrayValue
+        if let filesArr = resp["results"]?.arrayValue
+            ?? resp["files"]?.arrayValue
             ?? resp["items"]?.arrayValue
             ?? resp["matches"]?.arrayValue {
             for el in filesArr {
@@ -2241,6 +2403,280 @@ extension AntigravityRPCClient {
             }
         }
         return out
+    }
+
+    // MARK: - Live Slash Commands (`GetSlashCommands`, `GetAllWorkflows`, `ListMcpPrompts`)
+
+    private static let knownSlashCommandsByLowercase: [String: SlashCommandItem] = {
+        Dictionary(uniqueKeysWithValues: SlashCommandItem.allCommands.map { ($0.command.lowercased(), $0) })
+    }()
+
+    /// Fetches live Desktop slash commands by merging upstream `GetSlashCommands`,
+    /// `GetAllWorkflows`, and `ListMcpPrompts` (matching Antigravity Browser 2.38.0).
+    /// Returns `nil` when all three RPCs fail or are unsupported on an older host.
+    public func fetchSlashCommands(
+        workspaceUris: [String] = [],
+        cascadeId: String? = nil,
+        instanceUuidOverride: String? = nil
+    ) async throws -> [SlashCommandItem]? {
+        let cleanedWorkspaceUris = Array(
+            Set(
+                workspaceUris
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !AntigravityCloudDetector.isCloudWorkspaceURI($0) }
+            )
+        ).sorted()
+        let cleanCascadeId = cascadeId?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var slashReqBody: [String: JSONValue] = [:]
+        if let cleanCascadeId, !cleanCascadeId.isEmpty {
+            slashReqBody["cascadeId"] = .string(cleanCascadeId)
+        }
+        if !cleanedWorkspaceUris.isEmpty {
+            slashReqBody["workspaceUris"] = .array(cleanedWorkspaceUris.map { .string($0) })
+        }
+        let workflowsReqBody: [String: JSONValue] = cleanedWorkspaceUris.isEmpty
+            ? [:]
+            : ["workspaceUris": .array(cleanedWorkspaceUris.map { .string($0) })]
+
+        async let slashResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "GetSlashCommands",
+                    body: slashReqBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseGetSlashCommandsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        async let workflowsResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "GetAllWorkflows",
+                    body: workflowsReqBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseGetAllWorkflowsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        async let mcpResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "ListMcpPrompts",
+                    body: [:],
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseListMcpPromptsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        let (slash, workflows, mcp) = try await (slashResult, workflowsResult, mcpResult)
+        if slash == nil && workflows == nil && mcp == nil {
+            return nil
+        }
+        return Self.mergeLiveSlashCommands(
+            slashCommands: slash ?? [],
+            workflows: workflows ?? [],
+            mcpPrompts: mcp ?? []
+        )
+    }
+
+    public static func parseGetSlashCommandsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawCommands = res["commands"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawCommands {
+            guard let obj = entry.objectValue else { continue }
+            let info = obj["info"]?.objectValue ?? obj
+            guard let rawName = nonEmptyString(info["name"]?.stringValue) ?? nonEmptyString(obj["name"]?.stringValue) else {
+                continue
+            }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let cmd = "/\(cleanName)"
+            guard seen.insert(cmd.lowercased()).inserted else { continue }
+
+            let known = knownSlashCommandsByLowercase[cmd.lowercased()]
+            let typeStr = (info["type"]?.stringValue ?? "").uppercased()
+            let typeInt = info["type"]?.intValue
+            let isSkill = typeStr.contains("SKILL") || typeInt == 2
+            let defPath = nonEmptyString(info["definitionPath"]?.stringValue)
+                ?? nonEmptyString(info["definition_path"]?.stringValue)
+                ?? ""
+            let isBuiltInPath = defPath.localizedCaseInsensitiveContains("/builtin/")
+            let pluginObj = info["plugin"]?.objectValue
+            let pluginName = nonEmptyString(pluginObj?["name"]?.stringValue)
+                ?? nonEmptyString(pluginObj?["displayName"]?.stringValue)
+                ?? nonEmptyString(pluginObj?["display_name"]?.stringValue)
+            let displayTitle = nonEmptyString(info["displayName"]?.stringValue)
+                ?? nonEmptyString(info["display_name"]?.stringValue)
+                ?? nonEmptyString(obj["title"]?.stringValue)
+                ?? known?.title
+                ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? known?.summary
+                ?? (isSkill ? "Skill" : "Slash command")
+            let scopeLabel: String? = {
+                if let pluginName { return pluginName }
+                if isBuiltInPath { return "Built-in" }
+                if isSkill { return known?.scopeLabel ?? "Skill" }
+                return known?.scopeLabel
+            }()
+            let icon: SemanticIcon = known?.icon ?? (isSkill ? .commandCustomSkill : .commandWorkflow)
+            let category: SlashCommandCategory = {
+                if isSkill { return .customSkill }
+                if let known { return known.category }
+                return .appAndCLI
+            }()
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: icon,
+                    category: category,
+                    availableInRemoteAgent: known?.availableInRemoteAgent ?? true,
+                    requiresPaidPlan: known?.requiresPaidPlan ?? false,
+                    aliases: known?.aliases ?? [],
+                    executionKind: known?.executionKind ?? .promptPrefix,
+                    availableInNewConversation: known?.availableInNewConversation ?? true,
+                    scopeLabel: scopeLabel,
+                    isBuiltInSkill: isSkill && (isBuiltInPath || known?.isBuiltInSkill == true)
+                )
+            )
+        }
+        return out
+    }
+
+    public static func parseGetAllWorkflowsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawWorkflows = res["workflows"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawWorkflows {
+            guard let obj = entry.objectValue else { continue }
+            let disabled = obj["disableSlashCommand"]?.boolValue ?? obj["disable_slash_command"]?.boolValue ?? false
+            if disabled { continue }
+            guard let rawName = nonEmptyString(obj["name"]?.stringValue) else { continue }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let cmd = "/\(cleanName)"
+            guard seen.insert(cmd.lowercased()).inserted else { continue }
+
+            let known = knownSlashCommandsByLowercase[cmd.lowercased()]
+            let isBuiltin = obj["isBuiltin"]?.boolValue ?? obj["is_builtin"]?.boolValue ?? false
+            let pluginName = nonEmptyString(obj["pluginName"]?.stringValue) ?? nonEmptyString(obj["plugin_name"]?.stringValue)
+            let displayTitle = nonEmptyString(obj["displayName"]?.stringValue)
+                ?? nonEmptyString(obj["display_name"]?.stringValue)
+                ?? known?.title
+                ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? known?.summary
+                ?? "Workflow"
+            let scopeLabel = pluginName ?? (isBuiltin ? "Built-in" : "Workflow")
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: known?.icon ?? .commandWorkflow,
+                    category: known?.category ?? .appAndCLI,
+                    availableInRemoteAgent: known?.availableInRemoteAgent ?? true,
+                    requiresPaidPlan: known?.requiresPaidPlan ?? false,
+                    aliases: known?.aliases ?? [],
+                    executionKind: .promptPrefix,
+                    availableInNewConversation: known?.availableInNewConversation ?? true,
+                    scopeLabel: scopeLabel,
+                    isBuiltInSkill: false
+                )
+            )
+        }
+        return out
+    }
+
+    public static func parseListMcpPromptsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawPrompts = res["prompts"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawPrompts {
+            guard let obj = entry.objectValue,
+                  let rawName = nonEmptyString(obj["name"]?.stringValue) else { continue }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let serverName = nonEmptyString(obj["serverName"]?.stringValue)
+                ?? nonEmptyString(obj["server_name"]?.stringValue)
+                ?? ""
+            let primaryCmd = "/\(cleanName)"
+            let cmd: String
+            if seen.insert(primaryCmd.lowercased()).inserted {
+                cmd = primaryCmd
+            } else if !serverName.isEmpty && seen.insert("/\(serverName):\(cleanName)".lowercased()).inserted {
+                cmd = "/\(serverName):\(cleanName)"
+            } else {
+                continue
+            }
+            let displayTitle = nonEmptyString(obj["title"]?.stringValue) ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? (serverName.isEmpty ? "MCP prompt" : "MCP prompt from \(serverName)")
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: .commandPlugin,
+                    category: .appAndCLI,
+                    availableInRemoteAgent: true,
+                    executionKind: .promptPrefix,
+                    availableInNewConversation: true,
+                    scopeLabel: serverName.isEmpty ? "MCP" : serverName,
+                    isBuiltInSkill: false
+                )
+            )
+        }
+        return out
+    }
+
+    public static func mergeLiveSlashCommands(
+        slashCommands: [SlashCommandItem],
+        workflows: [SlashCommandItem],
+        mcpPrompts: [SlashCommandItem]
+    ) -> [SlashCommandItem] {
+        var merged: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for item in slashCommands + workflows + mcpPrompts {
+            if seen.insert(item.command.lowercased()).inserted {
+                merged.append(item)
+            }
+        }
+        return merged
     }
 
 }

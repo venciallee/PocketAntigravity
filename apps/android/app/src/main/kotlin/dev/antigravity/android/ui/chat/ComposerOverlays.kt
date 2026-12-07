@@ -326,6 +326,17 @@ fun SlashMenuOverlayScreen(
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
+    val settingsState by coordinator.settingsStore.state.collectAsState()
+    val chatState by coordinator.chatState.collectAsState()
+    val syncState by coordinator.syncState.collectAsState()
+    val connectionState by coordinator.connectionState.collectAsState()
+    val isRemoteSession = if (showHomeBackdrop) {
+        connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud
+    } else {
+        val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == chatState.activeCascadeId }
+        coordinator.isSummaryCloudRuntime(chatState.activeCascadeId, activeSummary)
+    }
+    val liveCommands = if (isRemoteSession || coordinator.isVerificationMode) null else settingsState.liveSlashCommands
 
     // Feature-flag gated preview entry for UE08B visual parity while keeping `/btw` deferred in live mode.
     val actionItems = if (coordinator.isVerificationMode) {
@@ -340,9 +351,10 @@ fun SlashMenuOverlayScreen(
         }
     } else {
         SlashCommandItem.commands(
-            isRemoteAgent = false,
+            isRemoteAgent = isRemoteSession,
             customSkills = coordinator.effectiveCustomSkillsForSlashMenu(),
             isNewConversation = showHomeBackdrop,
+            liveCommands = liveCommands,
         ).filterNot { it.isSkillSection }.map { it.command to localizedSlashSummary(it, lang) }
     }
     val skillItems = if (coordinator.isVerificationMode) {
@@ -352,9 +364,10 @@ fun SlashMenuOverlayScreen(
         )
     } else {
         SlashCommandItem.commands(
-            isRemoteAgent = false,
+            isRemoteAgent = isRemoteSession,
             customSkills = coordinator.effectiveCustomSkillsForSlashMenu(),
             isNewConversation = showHomeBackdrop,
+            liveCommands = liveCommands,
         ).filter { it.isSkillSection }.map { it.command to localizedSlashSummary(it, lang) }
     }
 
@@ -759,7 +772,6 @@ private fun localizedSlashSummary(cmd: SlashCommandItem, lang: AppLanguage): Str
         "/learn" -> "将本次会话的经验与纠偏沉淀为持久化规则和技能"
         "/automation" -> "交互式引导创建跨项目定时循环自动化任务"
         "/plugin" -> "安装、启停、管理或创建扩展插件（技能/规则/MCP）"
-        "/voice" -> "启动 Gemini Live 双向语音对话模式"
         "/new" -> "清空当前会话视图并新建一段全新对话（别名 /clear）"
         "/model" -> "打开模型与思考深度选择器"
         "/permissions" -> "切换当前对话的权限预设（审查/默认/自动/极速）"

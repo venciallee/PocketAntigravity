@@ -77,7 +77,6 @@ import dev.antigravity.android.ui.chat.SideQuestionSheet
 import dev.antigravity.android.ui.chat.SlashMenuOverlayScreen
 import dev.antigravity.android.ui.chat.StructuredQuestionScreen
 import dev.antigravity.android.ui.chat.SwarmBoardSheet
-import dev.antigravity.android.ui.chat.VoiceModeSheet
 import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.android.ui.home.AgentsSidebarDrawerContent
 import dev.antigravity.android.ui.home.ConversationContextSheetScreen
@@ -129,7 +128,6 @@ private sealed interface AppRoute {
     data object AddContext : AppRoute
     data class SlashMenu(val includeSideQuestionPreview: Boolean = false) : AppRoute
     data object ModelAndMode : AppRoute
-    data object VoiceMode : AppRoute
     data object StructuredQuestion : AppRoute
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
@@ -155,7 +153,6 @@ private enum class ChatOverlaySheet {
     OVERVIEW,
     SIDE_QUESTION,
     SWARM_BOARD,
-    VOICE_MODE,
 }
 
 enum class AndroidShowcaseScene(val rawValue: String) {
@@ -860,7 +857,6 @@ fun AntigravityAppRoot(
             AppRoute.AddContext,
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
-            AppRoute.VoiceMode,
             AppRoute.LiveUpdatesSpec,
             -> AppRoute.NewConversationHome
 
@@ -1085,7 +1081,6 @@ fun AntigravityAppRoot(
                                 navigateTo(AppRoute.PermissionsPreset(isRemote = isRemote))
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
-                            onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
                             onOpenCustomizations = {
                                 navigateTo(
                                     AppRoute.RulesAndSkills(
@@ -1210,10 +1205,6 @@ fun AntigravityAppRoot(
                                 onOpenSwarmBoard = {
                                     dismissKeyboard()
                                     activeChatOverlay = ChatOverlaySheet.SWARM_BOARD
-                                },
-                                onOpenVoiceMode = {
-                                    dismissKeyboard()
-                                    activeChatOverlay = ChatOverlaySheet.VOICE_MODE
                                 },
                                 onOpenCustomizations = {
                                     dismissKeyboard()
@@ -1359,12 +1350,6 @@ fun AntigravityAppRoot(
                                     )
                                 }
 
-                                ChatOverlaySheet.VOICE_MODE -> {
-                                    VoiceModeSheet(
-                                        coordinator = coordinator,
-                                        onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
-                                    )
-                                }
                             }
 
                             previewFileDiffTarget?.let { (targetPath, targetStepIndex) ->
@@ -1436,13 +1421,6 @@ fun AntigravityAppRoot(
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                             showHomeBackdrop = true,
                             initialShowUsagePage = initialShowcaseScene == AndroidShowcaseScene.MODEL_USAGE,
-                        )
-                    }
-
-                    AppRoute.VoiceMode -> {
-                        VoiceModeSheet(
-                            coordinator = coordinator,
-                            onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                         )
                     }
 

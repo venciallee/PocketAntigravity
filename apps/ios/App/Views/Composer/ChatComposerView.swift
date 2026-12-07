@@ -1798,8 +1798,6 @@ public struct ChatComposerView: View {
             openComposerSheet(.modelAndMode)
         case "/permissions":
             openComposerSheet(.permissions)
-        case "/voice":
-            store.startVoiceMode()
         case "/new":
             attachedChipLabels.removeAll()
             store.composerAttachments.removeAll()
