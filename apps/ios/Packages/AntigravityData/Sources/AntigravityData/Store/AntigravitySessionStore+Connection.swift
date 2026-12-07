@@ -339,12 +339,13 @@ extension AntigravitySessionStore {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
 
-            // Warm only the active conversation off-main (instead of a 24-chat main-thread burst)
-            // so cold launch reaches an interactive Home screen immediately with zero main-thread stalls.
-            if !activeCascadeId.isEmpty {
-                let targetCid = activeCascadeId
-                let storeRef = projectionStore
-                if deferStepWarmup {
+            if deferStepWarmup {
+                // On cold launch (`deferStepWarmup == true`), warm only the active conversation
+                // off-main (instead of a 24-chat main-thread burst) so launch reaches an
+                // interactive Home screen immediately with zero main-thread stalls.
+                if !activeCascadeId.isEmpty {
+                    let targetCid = activeCascadeId
+                    let storeRef = projectionStore
                     Task(priority: .utility) { [weak self] in
                         let cachedSteps = await storeRef.loadProjectedSteps(cascadeId: targetCid)
                         guard !cachedSteps.isEmpty, let self else { return }
@@ -360,14 +361,49 @@ extension AntigravitySessionStore {
                             self.applyHydratedMetadataIfNeeded(cascadeId: targetCid, steps: cachedSteps, persist: false)
                         }
                     }
-                } else {
-                    let cachedSteps = await projectionStore.loadProjectedSteps(cascadeId: targetCid)
-                    if !cachedSteps.isEmpty {
-                        if (stepsByCascadeId[targetCid] ?? []).isEmpty {
-                            stepsByCascadeId[targetCid] = cachedSteps
+                }
+            } else {
+                // Explicit synchronous warmup (`deferStepWarmup == false`): warm up to 24
+                // prioritized conversations immediately.
+                let maxWarmCount = 24
+                var idsToWarm: [String] = []
+                var seenWarm = Set<String>()
+                if !activeCascadeId.isEmpty, seenWarm.insert(activeCascadeId).inserted {
+                    idsToWarm.append(activeCascadeId)
+                }
+                for s in hydratedSummaries where !s.isArchived
+                    && (s.status == .inProgress || s.status == .pending || s.status == .waiting || s.status == .blocked) {
+                    if seenWarm.insert(s.cascadeId).inserted {
+                        idsToWarm.append(s.cascadeId)
+                    }
+                    if idsToWarm.count >= maxWarmCount { break }
+                }
+                for s in hydratedSummaries where !s.isArchived && s.isPinned {
+                    if seenWarm.insert(s.cascadeId).inserted {
+                        idsToWarm.append(s.cascadeId)
+                    }
+                    if idsToWarm.count >= maxWarmCount { break }
+                }
+                for s in hydratedSummaries where s.needsTitleHydration {
+                    if seenWarm.insert(s.cascadeId).inserted {
+                        idsToWarm.append(s.cascadeId)
+                    }
+                    if idsToWarm.count >= maxWarmCount { break }
+                }
+                for s in hydratedSummaries where !s.isArchived {
+                    if seenWarm.insert(s.cascadeId).inserted {
+                        idsToWarm.append(s.cascadeId)
+                    }
+                    if idsToWarm.count >= maxWarmCount { break }
+                }
+                if !idsToWarm.isEmpty {
+                    let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
+                    for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
+                        if (stepsByCascadeId[cid] ?? []).isEmpty {
+                            stepsByCascadeId[cid] = cachedSteps
                             harvestEmbedResources(from: cachedSteps)
                         }
-                        applyHydratedMetadataIfNeeded(cascadeId: targetCid, steps: cachedSteps, persist: false)
+                        applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
                     }
                 }
             }
