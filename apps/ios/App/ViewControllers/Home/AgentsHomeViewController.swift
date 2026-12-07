@@ -906,7 +906,7 @@ public struct AgentsHomeViewController: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if isConnectingToHost || store.isDrawerSyncing {
+                    if isConnectingToHost || store.isSwitchingHost {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(AntigravityTheme.accentPeriwinkle)

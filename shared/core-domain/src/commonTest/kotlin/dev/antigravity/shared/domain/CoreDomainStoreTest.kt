@@ -2859,6 +2859,7 @@ class CoreDomainStoreTest {
                 pbStr(11, "cron") +
                 pbStr(13, "Daily at 09:00")
             val createdCid = "v1/default/jetski_remote_agents_3p_devbox/atomic-domain-01"
+            val recordMutex = Mutex()
             val directMethods = mutableListOf<String>()
             var relayCalls = 0
 
@@ -2867,7 +2868,7 @@ class CoreDomainStoreTest {
                 when {
                     request.url.host == "aicode.clients6.google.com" -> {
                         val rpc = path.substringAfterLast('/')
-                        directMethods.add(rpc)
+                        recordMutex.withLock { directMethods.add(rpc) }
                         when (rpc) {
                             "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
@@ -2877,7 +2878,7 @@ class CoreDomainStoreTest {
                         }
                     }
                     path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
-                        relayCalls += 1
+                        recordMutex.withLock { relayCalls += 1 }
                         respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
                     }
                     else -> respond("", HttpStatusCode.NotFound)
@@ -2915,8 +2916,9 @@ class CoreDomainStoreTest {
                 timeLabel = "09:00",
                 modelLabel = "Flash",
             )
-            assertTrue("ListTriggers" in directMethods)
-            assertTrue("UpdateTrigger" in directMethods)
+            val afterUpdateMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("ListTriggers" in afterUpdateMethods)
+            assertTrue("UpdateTrigger" in afterUpdateMethods)
 
             // 2. CascadeChatDomainStore sends new Cloud chat atomically in 1 RTT (EnsureEnvironment + StartCascade, 0 SendUserCascadeMessage)
             val chatStore = CascadeChatDomainStore(projectionStorage = InMemoryProjectionStorage())
@@ -2931,10 +2933,11 @@ class CoreDomainStoreTest {
             )
             assertTrue(outcome.dispatchedLive)
             assertEquals(createdCid, outcome.resolvedCascadeId)
-            assertTrue("EnsureEnvironment" in directMethods)
-            assertTrue("StartCascade" in directMethods)
-            assertFalse("SendUserCascadeMessage" in directMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
-            assertEquals(0, relayCalls)
+            val allMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("EnsureEnvironment" in allMethods)
+            assertTrue("StartCascade" in allMethods)
+            assertFalse("SendUserCascadeMessage" in allMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
+            assertEquals(0, recordMutex.withLock { relayCalls })
         }
     }
 
@@ -9540,7 +9543,7 @@ class CoreDomainStoreTest {
 
             // Confirmed second DISCONNECTED probe commits offline transition cleanly
             relayStatusCode.value = 2
-            val confirmedOffline = coordinator.probeHostReachabilityInternal(
+            val confirmedOffline = coordinator.probeHostReachability(
                 allowCrossHostFallback = false,
                 verifyEndToEnd = false,
                 deferOfflineTransition = false,
@@ -9559,6 +9562,42 @@ class CoreDomainStoreTest {
             assertFalse(report.contains("secret_val"), "Diagnostics must redact cookies")
             assertFalse(report.contains("tok_12345"), "Diagnostics must redact Bearer tokens")
             assertFalse(report.contains("SECRETKEY"), "Diagnostics must redact API keys")
+
+            // 4. Stopping the summary stream while offline (e.g. iOS mode with enableForegroundHeartbeatLoop=false)
+            //    must automatically restart KMP's managed summary stream once the host recovers via probeHostReachability,
+            //    and passive refreshAvailableRelayHosts(verifyEndToEnd=false) must absorb a 1-shot DISCONNECTED blip.
+            coordinator.stopSummaryStream()
+            assertFalse(coordinator.hasActiveSummaryStream())
+            relayStatusCode.value = 1
+            val recoveredAfterStop = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = false,
+            )
+            assertTrue(recoveredAfterStop.isSelectedHostOnline)
+            assertTrue(
+                coordinator.hasActiveSummaryStream(),
+                "Recovering online via probeHostReachability must restart a stopped KMP summary stream even when client was retained",
+            )
+
+            // Passive refreshAvailableRelayHosts(verifyEndToEnd=false) with soft-offline deferral
+            relayStatusCode.value = 2
+            val deferredPublicProbe = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = true,
+            )
+            assertFalse(deferredPublicProbe.isSelectedHostOnline)
+            assertTrue(
+                coordinator.connectionState.value.isConnected,
+                "Public probeHostReachability(deferOfflineTransition=true) must keep ConnectionState online until confirmation",
+            )
+            relayStatusCode.value = 1
+            val passiveRefresh = coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertNotNull(passiveRefresh)
+            assertTrue(passiveRefresh.isSelectedHostOnline)
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertTrue(coordinator.hasActiveSummaryStream())
 
             coordinator.close()
         }

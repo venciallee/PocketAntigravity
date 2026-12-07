@@ -1153,11 +1153,16 @@ extension AntigravitySessionStore {
         let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
         let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
         do {
-            let probe: HostReachabilityProbeResult
+            let shouldDeferSoftOffline = !verifyEndToEnd
+                && !wasOfflineBeforeProbe
+                && activeHost.channel == .cloudRelay
+                && isDeviceNetworkReachable
+            var probe: HostReachabilityProbeResult
             if let kmpEngine {
                 probe = try await kmpEngine.probeHostReachability(
                     allowCrossHostFallback: allowCrossHostFallback,
-                    verifyEndToEnd: verifyEndToEnd
+                    verifyEndToEnd: verifyEndToEnd,
+                    deferOfflineTransition: shouldDeferSoftOffline
                 )
             } else if let client = rpcClient {
                 probe = try await client.probeHostReachability(
@@ -1167,6 +1172,41 @@ extension AntigravitySessionStore {
                 )
             } else {
                 return
+            }
+            if !probe.isSelectedHostOnline && shouldDeferSoftOffline {
+                recordConnectionDiagnostic(
+                    code: "soft-offline-pending",
+                    detail: "Passive host refresh reported offline; rechecking before UI flip"
+                )
+                let confirmDelay = softOfflineConfirmDelaySeconds
+                if confirmDelay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(confirmDelay * 1_000_000_000))
+                }
+                guard !Task.isCancelled,
+                      generation == hostSwitchGeneration,
+                      !isNetworkingSuspended,
+                      isDeviceNetworkReachable else {
+                    return
+                }
+                if let kmpEngine {
+                    probe = try await kmpEngine.probeHostReachability(
+                        allowCrossHostFallback: allowCrossHostFallback,
+                        verifyEndToEnd: false,
+                        deferOfflineTransition: false
+                    )
+                } else if let client = rpcClient {
+                    probe = try await client.probeHostReachability(
+                        timeoutInterval: 10.0,
+                        allowCrossHostFallback: allowCrossHostFallback,
+                        verifyEndToEnd: false
+                    )
+                }
+                if probe.isSelectedHostOnline {
+                    recordConnectionDiagnostic(
+                        code: "soft-offline-absorbed",
+                        detail: "Transient passive host refresh DISCONNECTED blip absorbed on recheck"
+                    )
+                }
             }
             if generation != hostSwitchGeneration {
                 if !probe.availableRelayInstances.isEmpty {

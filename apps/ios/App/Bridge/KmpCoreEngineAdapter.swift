@@ -18,9 +18,13 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     }
 
     public static func makeDefault() -> (any AntigravityKmpEnginePort)? {
+        // Swift `AntigravitySessionStore.networkMonitor` is the single authoritative `NWPathMonitor`
+        // on iOS (since `createCoordinatorWithSyncPorts` runs with `enableForegroundHeartbeatLoop = false`).
+        // Passing `NoopNetworkReachabilityMonitor()` eliminates dual-monitor races and prevents a second
+        // monitor from emitting stale `isConnected = false` snapshots right after Swift recovers.
         let coordinator = AntigravitySharedFacade.shared.createCoordinatorWithSyncPorts(
             secretStore: KmpKeychainSecretStore(),
-            networkMonitor: KmpNetworkPathMonitorAdapter(),
+            networkMonitor: AntigravityShared.NoopNetworkReachabilityMonitor(),
             powerStateProvider: KmpPowerStateAdapter(),
             preferencesStore: KmpUserDefaultsPreferencesAdapter(),
             liveCookieProvider: KmpWebKitCookieProvider(),
@@ -99,10 +103,23 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         allowCrossHostFallback: Bool,
         verifyEndToEnd: Bool
     ) async throws -> AntigravityData.HostReachabilityProbeResult {
+        try await probeHostReachability(
+            allowCrossHostFallback: allowCrossHostFallback,
+            verifyEndToEnd: verifyEndToEnd,
+            deferOfflineTransition: false
+        )
+    }
+
+    public func probeHostReachability(
+        allowCrossHostFallback: Bool,
+        verifyEndToEnd: Bool,
+        deferOfflineTransition: Bool
+    ) async throws -> AntigravityData.HostReachabilityProbeResult {
         do {
             let result = try await coordinator.probeHostReachability(
                 allowCrossHostFallback: allowCrossHostFallback,
-                verifyEndToEnd: verifyEndToEnd
+                verifyEndToEnd: verifyEndToEnd,
+                deferOfflineTransition: deferOfflineTransition
             )
             return KmpModelConverters.toSwiftProbeResult(result)
         } catch {
@@ -668,6 +685,15 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         try? await coordinator.onForeground()
     }
 
+    public func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool {
+        let active = try? await coordinator.ensureSummaryStreamRunning(forceRestart: forceRestart)
+        return active?.boolValue ?? false
+    }
+
+    public func stopSummaryStream() {
+        coordinator.stopSummaryStream()
+    }
+
     public func resetTransportConnectionPool(reason: String, force: Bool) async {
         try? await coordinator.resetTransportConnectionPool(reason: reason, force: force)
     }
@@ -996,6 +1022,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> AntigravityData.BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
     public func probeHostReachability(allowCrossHostFallback: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
     public func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
+    public func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool, deferOfflineTransition: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
     public func refreshWorkspacesAndSummaries(hostScope: AntigravityData.AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> AntigravityData.KmpFederatedSyncResult { throw AntigravityRPCError.invalidEndpoint }
     public func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [AntigravityData.CascadeStep] { [] }
     public func preloadSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?, requireRemoteRefresh: Bool) async throws -> [AntigravityData.CascadeStep] { [] }
@@ -1016,6 +1043,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}
     public func onForeground() async {}
+    public func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool { false }
+    public func stopSummaryStream() {}
     public func resetTransportConnectionPool(reason: String, force: Bool) async {}
     public func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
     public func disconnectAndClearCredentials() async {}

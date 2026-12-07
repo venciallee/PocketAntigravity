@@ -365,6 +365,38 @@ public class AntigravityCoreCoordinator(
     public fun isUsingShortPollingFallback(): Boolean =
         conversationSyncStore.state.value.isUsingShortPollingFallback
 
+    public fun hasActiveSummaryStream(): Boolean =
+        conversationSyncStore.hasActiveSummaryStream()
+
+    /**
+     * Ensures the managed `JetboxSubscribeToSummaries` push stream is active whenever a paired host
+     * is online and networking is foregrounded. Safe to call repeatedly from iOS or Android recovery
+     * paths: does NOT tear down an already-running stream unless [forceRestart] is `true`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun ensureSummaryStreamRunning(forceRestart: Boolean = false): Boolean {
+        if (isVerificationMode) return false
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable || !conn.hasPairedBackend) return false
+        val host = conn.activeHost ?: return false
+        if (!conn.isConnected || !host.isOnline) return false
+        val client = connectionStore.activeClient() ?: return false
+        if (!forceRestart && conversationSyncStore.hasActiveSummaryStream()) {
+            return true
+        }
+        summaryStreamEnabled = true
+        startManagedSummaryStream(client, host)
+        return true
+    }
+
+    /**
+     * Stops any active summary push stream (e.g. when the host platform detects device network loss
+     * so KMP never retries sockets in airplane mode).
+     */
+    public fun stopSummaryStream() {
+        conversationSyncStore.stopSummarySubscriptionStream()
+    }
+
     public fun connectionDiagnosticsReport(): String =
         connectionStore.formatDiagnosticsReport(
             isStreamHealthy = conversationSyncStore.state.value.isStreamHealthy,
@@ -1382,12 +1414,24 @@ public class AntigravityCoreCoordinator(
         )
     }
 
+    @Throws(Throwable::class)
+    public suspend fun probeHostReachability(
+        allowCrossHostFallback: Boolean,
+        verifyEndToEnd: Boolean,
+        deferOfflineTransition: Boolean,
+    ): HostReachabilityProbeResult = probeHostReachabilityInternal(
+        allowCrossHostFallback = allowCrossHostFallback,
+        verifyEndToEnd = verifyEndToEnd,
+        deferOfflineTransition = deferOfflineTransition,
+    )
+
     internal suspend fun probeHostReachabilityInternal(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
         deferOfflineTransition: Boolean = false,
     ): HostReachabilityProbeResult {
         val hadClientBefore = connectionStore.hasActiveBackendClient()
+        val previousHostId = connectionStore.state.value.activeHost?.instanceId
         relayTopologyEpoch.update { it + 1L }
         val result = connectionStore.probeHostReachabilityInternal(
             allowCrossHostFallback = allowCrossHostFallback,
@@ -1402,12 +1446,16 @@ public class AntigravityCoreCoordinator(
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
             lastBackendActivityAtMs = nowMs
-            if (!hadClientBefore && summaryStreamEnabled) {
-                val client = connectionStore.activeClient()
-                val host = connectionStore.state.value.activeHost
-                if (client != null && host != null && host.isOnline) {
-                    startManagedSummaryStream(client, host)
-                }
+            val client = connectionStore.activeClient()
+            val host = connectionStore.state.value.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
+            val streamNeedsStart = !hadClientBefore ||
+                !conversationSyncStore.hasActiveSummaryStream() ||
+                selectedHostChanged
+            if (summaryStreamEnabled && streamNeedsStart && client != null && host != null && host.isOnline) {
+                startManagedSummaryStream(client, host)
             }
         }
         return result
@@ -1472,16 +1520,46 @@ public class AntigravityCoreCoordinator(
         if (conn.isRefreshingRelayHosts) return null
         connectionStore.setRefreshingRelayHosts(true)
         return try {
+            val previousHostId = conn.activeHost?.instanceId
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
-            val probe = probeHostReachability(
+            val shouldDeferOffline = !verifyEndToEnd &&
+                conn.isConnected &&
+                conn.activeHost?.isOnline == true &&
+                conn.activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY
+            var probe = probeHostReachabilityInternal(
                 allowCrossHostFallback = allowCrossHost,
                 verifyEndToEnd = verifyEndToEnd,
+                deferOfflineTransition = shouldDeferOffline,
             )
+            if (!probe.isSelectedHostOnline && shouldDeferOffline) {
+                if (softOfflineConfirmDelayMs > 0L) {
+                    delay(softOfflineConfirmDelayMs)
+                }
+                val confirmConn = connectionStore.state.value
+                if (!confirmConn.isNetworkingSuspended && confirmConn.isDeviceNetworkReachable) {
+                    probe = probeHostReachabilityInternal(
+                        allowCrossHostFallback = allowCrossHost,
+                        verifyEndToEnd = false,
+                        deferOfflineTransition = false,
+                    )
+                    if (probe.isSelectedHostOnline) {
+                        connectionStore.recordDiagnosticEvent(
+                            code = "soft-offline-absorbed",
+                            detail = "Transient passive refresh DISCONNECTED blip absorbed on recheck",
+                        )
+                    }
+                }
+            }
             val updatedConn = connectionStore.state.value
             val client = connectionStore.activeClient()
             val host = updatedConn.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
             if (summaryStreamEnabled && probe.isSelectedHostOnline && client != null && host != null && host.isOnline) {
-                startManagedSummaryStream(client, host)
+                if (!conversationSyncStore.hasActiveSummaryStream() || selectedHostChanged) {
+                    startManagedSummaryStream(client, host)
+                }
             } else if (!probe.isSelectedHostOnline) {
                 conversationSyncStore.stopSummarySubscriptionStream()
             }
@@ -6144,7 +6222,9 @@ public class AntigravityCoreCoordinator(
 
             if (!enableForegroundHeartbeatLoop) {
                 if (client != null && host != null && conn.isConnected) {
-                    startManagedSummaryStream(client, host)
+                    if (!conversationSyncStore.hasActiveSummaryStream()) {
+                        startManagedSummaryStream(client, host)
+                    }
                     replayPendingOutbox()
                     scheduleConversationPreload()
                     resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
@@ -6178,15 +6258,42 @@ public class AntigravityCoreCoordinator(
 
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
             val isRelayHost = host?.channel == RemoteConnectionChannel.CLOUD_RELAY
-            val probe = try {
-                probeHostReachability(
+            val shouldDeferForegroundOffline = isRelayHost && conn.isConnected && host?.isOnline == true
+            var probe = try {
+                probeHostReachabilityInternal(
                     allowCrossHostFallback = allowCrossHost,
                     verifyEndToEnd = !isBriefOnlineResume && !isRelayHost,
+                    deferOfflineTransition = shouldDeferForegroundOffline,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 null
+            }
+            if (probe != null && !probe.isSelectedHostOnline && shouldDeferForegroundOffline) {
+                if (softOfflineConfirmDelayMs > 0L) {
+                    delay(softOfflineConfirmDelayMs)
+                }
+                val confirmConn = connectionStore.state.value
+                if (!confirmConn.isNetworkingSuspended && confirmConn.isDeviceNetworkReachable) {
+                    probe = try {
+                        probeHostReachabilityInternal(
+                            allowCrossHostFallback = allowCrossHost,
+                            verifyEndToEnd = false,
+                            deferOfflineTransition = false,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        probe
+                    }
+                    if (probe?.isSelectedHostOnline == true) {
+                        connectionStore.recordDiagnosticEvent(
+                            code = "soft-offline-absorbed",
+                            detail = "Transient foreground-resume DISCONNECTED blip absorbed on recheck",
+                        )
+                    }
+                }
             }
 
             val updatedConn = connectionStore.state.value

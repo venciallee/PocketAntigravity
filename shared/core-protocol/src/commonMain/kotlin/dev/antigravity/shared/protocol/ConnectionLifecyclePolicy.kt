@@ -33,7 +33,7 @@ public object ConnectionPowerPolicy {
     public const val MAX_OFFLINE_BACKOFF_SECONDS: Double = 60.0
     public const val MAX_LOW_POWER_OFFLINE_BACKOFF_SECONDS: Double = 120.0
     public const val MIN_STREAM_REOPEN_SPACING_SECONDS: Double = 3.0
-    public const val NETWORK_UNSATISFIED_DEBOUNCE_MS: Long = 1_500L
+    public const val NETWORK_UNSATISFIED_DEBOUNCE_MS: Long = 3_000L
     public const val NETWORK_HANDOFF_SETTLE_MS: Long = 500L
     public const val SHORT_BACKGROUND_GRACE_MS: Long = 12_000L
     public const val SOFT_OFFLINE_RECHECK_DELAY_MS: Long = 2_500L
