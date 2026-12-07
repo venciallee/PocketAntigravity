@@ -40,7 +40,7 @@ extension AntigravitySessionStore {
         isSlashPopupDismissedManually = true
     }
 
-    /// Executes client-side utility slash commands (`/voice`, `/new`, `/clear`, `/model`, `/mode`, `/permissions`).
+    /// Executes client-side utility slash commands (`/new`, `/clear`, `/model`, `/mode`, `/permissions`).
     /// Returns `true` if handled locally without sending a prompt message to the backend.
     @discardableResult
     public func executeImmediateSlashClientAction(_ item: SlashCommandItem) -> Bool {
@@ -51,9 +51,6 @@ extension AntigravitySessionStore {
             return true
         case "/permissions":
             presentedSheet = .permissionsPreset
-            return true
-        case "/voice":
-            startVoiceMode()
             return true
         case "/new":
             composerAttachments.removeAll()

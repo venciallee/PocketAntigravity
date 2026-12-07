@@ -3033,15 +3033,6 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         ),
         // Client-Executed Session & UI Shortcuts
         SlashCommandItem(
-            command: "/voice",
-            title: "Voice Mode",
-            summary: "Start a Gemini Live two-way interactive voice session with your agent",
-            icon: .commandVoice,
-            category: .appOnly,
-            availableInRemoteAgent: true,
-            executionKind: .clientAction
-        ),
-        SlashCommandItem(
             command: "/new",
             title: "New Conversation",
             summary: "Clear the current thread view and start a fresh conversation",

@@ -497,7 +497,6 @@ fun AgentsHomeScreen(
         when (cmd.command.lowercase()) {
             "/model" -> onOpenModelPicker()
             "/permissions" -> onOpenPermissionsPreset(isSelectedProjectCloud)
-            "/voice" -> onOpenVoiceMode()
             "/new" -> coordinator.workspaceStore.clearComposerChips()
             else -> return false
         }

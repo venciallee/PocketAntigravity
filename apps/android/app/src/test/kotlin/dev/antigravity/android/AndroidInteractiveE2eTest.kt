@@ -6690,11 +6690,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/voice")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-home-send").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("sheet-voice-mode").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-end-voice-mode").performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-item-voice").assertDoesNotExist()
         composeRule.onNodeWithTag("sheet-voice-mode").assertDoesNotExist()
 
         coordinator.workspaceStore.addComposerChip(

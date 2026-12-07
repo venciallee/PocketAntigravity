@@ -807,7 +807,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/mcp-app-development" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/swarm" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/run-workflow" }))
-        XCTAssertTrue(localCmds.contains(where: { $0.command == "/voice" }))
+        XCTAssertFalse(localCmds.contains(where: { $0.command == "/voice" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/antigravity-doc-sync" }))
 
         // Remote agent hides local-only commands; new conversation hides thread-only commands

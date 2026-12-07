@@ -2349,15 +2349,6 @@ public data class SlashCommandItem(
             ),
             // Client-Executed Session & UI Shortcuts
             SlashCommandItem(
-                command = "/voice",
-                title = "Voice Mode",
-                summary = "Start a Gemini Live two-way interactive voice session with your agent",
-                icon = SemanticIcon.COMMAND_VOICE,
-                category = SlashCommandCategory.APP_ONLY,
-                availableInRemoteAgent = true,
-                executionKind = SlashCommandExecutionKind.CLIENT_ACTION,
-            ),
-            SlashCommandItem(
                 command = "/new",
                 title = "New Conversation",
                 summary = "Clear the current thread view and start a fresh conversation",

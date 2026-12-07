@@ -759,7 +759,6 @@ private fun localizedSlashSummary(cmd: SlashCommandItem, lang: AppLanguage): Str
         "/learn" -> "将本次会话的经验与纠偏沉淀为持久化规则和技能"
         "/automation" -> "交互式引导创建跨项目定时循环自动化任务"
         "/plugin" -> "安装、启停、管理或创建扩展插件（技能/规则/MCP）"
-        "/voice" -> "启动 Gemini Live 双向语音对话模式"
         "/new" -> "清空当前会话视图并新建一段全新对话（别名 /clear）"
         "/model" -> "打开模型与思考深度选择器"
         "/permissions" -> "切换当前对话的权限预设（审查/默认/自动/极速）"

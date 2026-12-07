@@ -305,11 +305,8 @@ final class MentionAutocompleteEngineTests: XCTestCase {
         store.sendCurrentDraft()
         XCTAssertEqual(store.presentedSheet, .permissionsPreset)
 
-        // `/voice` opens Voice Mode sheet
-        store.presentedSheet = nil
-        store.composerDraftText = "/voice"
-        store.sendCurrentDraft()
-        XCTAssertEqual(store.presentedSheet, .voiceMode)
+        // `/voice` is no longer a fake local client action
+        XCTAssertNil(SlashCommandItem.matchImmediateClientAction(for: "/voice"))
 
         // `/clear` (alias for `/new`) clears stale composerAttachments before creating fresh thread
         store.presentedSheet = nil
