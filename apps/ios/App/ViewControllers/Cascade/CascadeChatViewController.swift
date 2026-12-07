@@ -452,17 +452,13 @@ public struct CascadeChatViewController: View {
         // `.defaultScrollAnchor(.bottom, for: .initialOffset)` already positions normal opens at
         // the bottom on Frame 0; only snap immediately when targeting a specific waiting gate,
         // otherwise yield once so SwiftUI measures before checking whether occlusion exists.
-        if store.pendingWaitingStep != nil {
+        await Task.yield()
+        if !Task.isCancelled,
+           store.activeCascadeId == cascadeId,
+           !scrollBookkeeping.isUserScrolling,
+           store.isAutoScrollPinnedToBottom,
+           (isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
             snapToBottomEdge(scrollProxy: scrollProxy)
-        } else {
-            await Task.yield()
-            if !Task.isCancelled,
-               store.activeCascadeId == cascadeId,
-               !scrollBookkeeping.isUserScrolling,
-               store.isAutoScrollPinnedToBottom,
-               (isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
-                snapToBottomEdge(scrollProxy: scrollProxy)
-            }
         }
 
         if shouldAnimateLive {
@@ -1104,13 +1100,9 @@ public struct CascadeChatViewController: View {
                             let viewportShrank = oldSnapshot.containerHeight > 0
                                 && newSnapshot.containerHeight < oldSnapshot.containerHeight
                             let contentExpanded = newSnapshot.contentHeight > oldSnapshot.contentHeight
-                            let waitingStepActive = store.pendingWaitingStep != nil
-
                             if !hasSettledInitialScroll {
-                                let shouldSnapInitial = waitingStepActive
-                                    ? (oldSnapshot.containerHeight == 0 || contentExpanded || viewportShrank)
-                                    : (newSnapshot.isOccluded || viewportShrank)
-                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 24 {
+                                let shouldSnapInitial = newSnapshot.isOccluded || viewportShrank
+                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 8 {
                                     scrollBookkeeping.initialSettleSnapCount += 1
                                     snapToBottomEdge(scrollProxy: scrollProxy)
                                 }
@@ -1148,10 +1140,6 @@ public struct CascadeChatViewController: View {
                                 DispatchQueue.main.async {
                                     scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                 }
-                                return
-                            }
-                            if let waiting = store.pendingWaitingStep {
-                                scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
                             }
                         }
                         .task(id: store.activeCascadeId) {
@@ -1696,7 +1684,12 @@ public struct CascadeChatViewController: View {
             scrollBookkeeping.latestScrollLayoutSnapshot = .empty
             scrollBookkeeping.isUserScrolling = false
             scrollBookkeeping.isScrollPhaseIdle = true
-            store.stopLiveChatStream()
+            Task { @MainActor in
+                if case .cascadeChat = store.activeRoute {
+                    return
+                }
+                store.stopLiveChatStream()
+            }
         }
         .sheet(item: $pendingRevertStep) { target in
             RevertConfirmationSheetView(
@@ -3047,13 +3040,7 @@ private struct RevertConfirmationSheetView: View {
 @MainActor
 private func dismissChatKeyboard() {
     #if canImport(UIKit)
-    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    for scene in UIApplication.shared.connectedScenes {
-        guard let windowScene = scene as? UIWindowScene else { continue }
-        for window in windowScene.windows {
-            _ = window.endEditing(true)
-        }
-    }
+    dismissActiveKeyboard()
     #endif
 }
 

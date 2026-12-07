@@ -110,6 +110,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.ZoomSuggestionOptions
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -699,6 +700,7 @@ private fun CameraXQrPreviewView(
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var focusRingCenter by remember { mutableStateOf<Offset?>(null) }
     var focusRingPulseNonce by remember { mutableIntStateOf(0) }
+    val userManuallyAdjustedZoom = remember { AtomicBoolean(false) }
 
     val latestOnQrDetected by rememberUpdatedState(onQrDetected)
     val latestOnCameraUnavailable by rememberUpdatedState(onCameraUnavailable)
@@ -712,7 +714,7 @@ private fun CameraXQrPreviewView(
             point,
             FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
         )
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .setAutoCancelDuration(1500, TimeUnit.MILLISECONDS)
             .build()
         runCatching { camera.cameraControl.startFocusAndMetering(action) }
         if (showRing) {
@@ -721,24 +723,52 @@ private fun CameraXQrPreviewView(
         }
     }
 
-    fun applyZoom(targetZoom: Float) {
+    fun applyZoom(targetZoom: Float, isUserInitiated: Boolean = true) {
         val camera = boundCamera ?: return
+        if (isUserInitiated) {
+            userManuallyAdjustedZoom.set(true)
+        }
         val clamped = targetZoom.coerceIn(minZoomRatio, maxZoomRatio)
         currentZoomRatio = clamped
         runCatching { camera.cameraControl.setZoomRatio(clamped) }
         latestOnCapabilitiesChanged(clamped, maxZoomRatio, camera.cameraInfo.hasFlashUnit())
     }
 
-    // Bind CameraX Preview + 1280x720+ ImageAnalysis + ML Kit QR Scanner
+    // Bind CameraX Preview + 1920x1080 ImageAnalysis + ML Kit QR Scanner with Auto-Zoom
     DisposableEffect(lifecycleOwner, previewView) {
         val executor = Executors.newSingleThreadExecutor()
+        val isDisposed = AtomicBoolean(false)
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        val zoomSuggestionOptions = ZoomSuggestionOptions.Builder { suggestedRatio ->
+            if (isDisposed.get() || userManuallyAdjustedZoom.get()) {
+                false
+            } else {
+                val target = computeSuggestedQrZoomRatio(
+                    suggestedZoom = suggestedRatio,
+                    currentZoom = currentZoomRatio,
+                    minZoom = minZoomRatio,
+                    maxZoom = maxZoomRatio,
+                )
+                if (target != null) {
+                    mainExecutor.execute {
+                        if (!isDisposed.get() && !userManuallyAdjustedZoom.get()) {
+                            applyZoom(target, isUserInitiated = false)
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+            .setMaxSupportedZoomRatio(2.5f)
+            .build()
         val scanner = BarcodeScanning.getClient(
             BarcodeScannerOptions.Builder()
                 .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .setZoomSuggestionOptions(zoomSuggestionOptions)
                 .build(),
         )
-        val isDisposed = AtomicBoolean(false)
-        val mainExecutor = ContextCompat.getMainExecutor(context)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
 
@@ -760,7 +790,7 @@ private fun CameraXQrPreviewView(
                     val resolutionSelector = ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(1280, 720),
+                                Size(1920, 1080),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                             ),
                         )
@@ -821,20 +851,6 @@ private fun CameraXQrPreviewView(
                         maxZoomRatio,
                         camera.cameraInfo.hasFlashUnit(),
                     )
-
-                    // Initial settle center AF/AE lock shortly after preview starts streaming
-                    previewView.postDelayed(
-                        {
-                            if (!isDisposed.get() && previewView.width > 0 && previewView.height > 0) {
-                                triggerFocusAndExposure(
-                                    x = previewView.width / 2f,
-                                    y = previewView.height / 2f,
-                                    showRing = false,
-                                )
-                            }
-                        },
-                        350L,
-                    )
                 }.onFailure { err ->
                     latestOnCameraUnavailable(err.message ?: "Unable to start camera preview.")
                 }
@@ -865,7 +881,7 @@ private fun CameraXQrPreviewView(
         if (requestedZoomNonce > 0) {
             val target = requestedZoomRatio ?: return@LaunchedEffect
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            applyZoom(target)
+            applyZoom(target, isUserInitiated = true)
         }
     }
 
@@ -985,6 +1001,17 @@ internal fun isRecognizedAntigravityQrPayload(raw: String): Boolean {
     if (trimmed.isEmpty()) return false
     return RemoteHostInstance.parseRemoteControlTarget(trimmed) != null ||
         RemoteHostInstance.isDirectLanPairingUri(trimmed)
+}
+
+internal fun computeSuggestedQrZoomRatio(
+    suggestedZoom: Float,
+    currentZoom: Float,
+    minZoom: Float,
+    maxZoom: Float,
+): Float? {
+    val upperBound = minOf(2.5f, maxOf(minZoom, maxZoom))
+    val clamped = suggestedZoom.coerceIn(minZoom, upperBound)
+    return if (clamped - currentZoom >= 0.12f) clamped else null
 }
 
 internal fun nextQuickZoomRatio(currentZoom: Float, maxZoom: Float): Float {

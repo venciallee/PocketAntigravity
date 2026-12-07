@@ -1453,16 +1453,29 @@ private struct SidebarDrawerPanelSlideModifier: ViewModifier {
 }
 
 #if canImport(UIKit)
-/// Resigns the active first responder and ends editing across windows; shared by shell gestures and
-/// `InteractivePopGestureSupport` so every pop/drawer path dismisses the keyboard.
+@MainActor
+private var lastActiveKeyboardDismissUptime: TimeInterval = 0
+
+/// Resigns the active first responder and ends editing across windows; shared by shell gestures,
+/// `InteractivePopGestureSupport`, and `CascadeChatViewController` with short-circuit deduplication
+/// so back-navigation pop transitions never trigger redundant full-window `endEditing(true)` walks.
 @MainActor
 func dismissActiveKeyboard(in window: UIWindow? = nil) {
-    UIApplication.shared.sendAction(
+    let resignedResponder = UIApplication.shared.sendAction(
         #selector(UIResponder.resignFirstResponder),
         to: nil,
         from: nil,
         for: nil
     )
+    let now = ProcessInfo.processInfo.systemUptime
+    if resignedResponder {
+        lastActiveKeyboardDismissUptime = now
+        return
+    }
+    if (now - lastActiveKeyboardDismissUptime) < 0.15 {
+        return
+    }
+    lastActiveKeyboardDismissUptime = now
     if let window {
         _ = window.endEditing(true)
     } else {

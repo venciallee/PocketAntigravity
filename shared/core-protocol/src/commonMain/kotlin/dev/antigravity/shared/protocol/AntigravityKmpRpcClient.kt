@@ -533,6 +533,11 @@ public class AntigravityKmpRpcClient(
     private var cachedCloudGroupedModels: List<CascadeModelConfig> = emptyList()
     private var cachedCloudModelsFetchedAtMs: Long = 0L
     private val wokenInstanceCascadeKeys = mutableSetOf<String>()
+    private data class ReadDirWorkspaceFileCacheEntry(
+        val items: List<dev.antigravity.shared.model.WorkspaceFileSearchItem>,
+        val fetchedAtMs: Long,
+    )
+    private val readDirWorkspaceFileCache = linkedMapOf<String, ReadDirWorkspaceFileCacheEntry>()
     private val pinnedInstanceByCascadeId = linkedMapOf<String, String>()
     private val capabilityProfilesByHost = linkedMapOf<String, HostCapabilityProfile>()
     @kotlin.concurrent.Volatile
@@ -14868,9 +14873,10 @@ public class AntigravityKmpRpcClient(
     }
 
     /**
-     * Searches files in the active Desktop workspace via `SearchWorkspaceFiles`.
-     * Never fails silently when the paired host does not implement this RPC: returns
-     * `isHostUnsupported = true` with an explicit user-facing explanation.
+     * Searches files in the active Desktop workspace via `SearchWorkspaceFiles`, falling back
+     * transparently to upstream `LanguageServerService/ReadDir` (with bounded 2-level BFS + 60s cache)
+     * when the paired Desktop host does not implement `SearchWorkspaceFiles` (including Google Cloud
+     * Relay's Boq HTTP 500 `[2,"Unknown Error."]` wrapper).
      */
     @Throws(Throwable::class)
     public suspend fun searchWorkspaceFiles(
@@ -14883,8 +14889,19 @@ public class AntigravityKmpRpcClient(
         if (cleanedWorkspace.startsWith("cloud://")) {
             return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
         }
-        val currentProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+        val clampedLimit = limit.coerceIn(1, 50)
+        val hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) }
+        val currentProfile = capabilityProfile(hostKey = hostKey)
         if (currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles")) {
+            searchWorkspaceFilesViaReadDir(
+                query = query,
+                workspaceUri = cleanedWorkspace,
+                limit = clampedLimit,
+                hostKey = hostKey,
+                instanceUuidOverride = instanceUuidOverride,
+            )?.let { fallbackItems ->
+                return dev.antigravity.shared.model.WorkspaceFileSearchResult(files = fallbackItems)
+            }
             return dev.antigravity.shared.model.WorkspaceFileSearchResult(
                 files = emptyList(),
                 isHostUnsupported = true,
@@ -14896,7 +14913,7 @@ public class AntigravityKmpRpcClient(
             if (cleanedWorkspace.isNotEmpty()) {
                 put("workspaceUri", cleanedWorkspace)
             }
-            put("limit", limit.coerceIn(1, 50))
+            put("limit", clampedLimit)
         }
         return try {
             val res = callUnaryJson(
@@ -14913,8 +14930,21 @@ public class AntigravityKmpRpcClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                val updatedProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+            val isUnsupported = ProtocolCompatibilityEngine.isMethodUnimplementedError(e) ||
+                (channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                    ProtocolCompatibilityEngine.isRelayUnknownMethodFallbackError(e))
+            if (isUnsupported) {
+                mutateCapabilityProfile(instanceUuidOverride) { it.recordMethodUnsupported("SearchWorkspaceFiles") }
+                searchWorkspaceFilesViaReadDir(
+                    query = query,
+                    workspaceUri = cleanedWorkspace,
+                    limit = clampedLimit,
+                    hostKey = hostKey,
+                    instanceUuidOverride = instanceUuidOverride,
+                )?.let { fallbackItems ->
+                    return dev.antigravity.shared.model.WorkspaceFileSearchResult(files = fallbackItems)
+                }
+                val updatedProfile = capabilityProfile(hostKey = hostKey)
                 dev.antigravity.shared.model.WorkspaceFileSearchResult(
                     files = emptyList(),
                     isHostUnsupported = true,
@@ -14928,6 +14958,178 @@ public class AntigravityKmpRpcClient(
             }
         }
     }
+
+    /**
+     * Bounded `LanguageServerService/ReadDir` fallback (root + up to 6 non-ignored top-level
+     * subdirectories, cached 60s per host + workspace) so `@` Mention Context works on official
+     * Antigravity Desktop over Cloud Relay without Companion Bridge's `SearchWorkspaceFiles` polyfill.
+     * Returns `null` when `ReadDir` is unavailable or does not return an `entries` array.
+     */
+    private suspend fun searchWorkspaceFilesViaReadDir(
+        query: String,
+        workspaceUri: String,
+        limit: Int,
+        hostKey: String,
+        instanceUuidOverride: String?,
+    ): List<dev.antigravity.shared.model.WorkspaceFileSearchItem>? {
+        val cleanedWs = workspaceUri.trim()
+        if (cleanedWs.isEmpty() || cleanedWs.startsWith("cloud://")) return null
+        val profile = capabilityProfile(hostKey = hostKey)
+        if (profile.isMethodKnownUnsupported("ReadDir")) return null
+
+        val workspacePath = RemoteFolderPathUtils.fileUriToPath(cleanedWs).trimEnd('/')
+        if (workspacePath.isEmpty()) return null
+        val cacheKey = "$hostKey|${workspacePath.lowercase()}"
+        val nowMs = currentTimeMillis()
+        val cachedItems = stateMutex.withLock {
+            readDirWorkspaceFileCache[cacheKey]?.takeIf { nowMs - it.fetchedAtMs < 60_000L }?.items
+        }
+        val allItems: List<dev.antigravity.shared.model.WorkspaceFileSearchItem> = if (cachedItems != null) {
+            cachedItems
+        } else {
+            val rootEntries = fetchReadDirMentionEntries(
+                dirPath = workspacePath,
+                workspaceRootPath = workspacePath,
+                instanceUuidOverride = instanceUuidOverride,
+            ) ?: return null
+            val collected = linkedMapOf<String, dev.antigravity.shared.model.WorkspaceFileSearchItem>()
+            for (item in rootEntries) {
+                val key = item.path.lowercase()
+                if (!collected.containsKey(key)) collected[key] = item
+            }
+            val subdirs = rootEntries.filter { item ->
+                item.isDirectory &&
+                    !item.displayName.startsWith(".") &&
+                    item.displayName.trimEnd('/').lowercase() !in READ_DIR_IGNORED_DIRS
+            }.take(6)
+            if (subdirs.isNotEmpty() && collected.size < 250) {
+                val childBatches = coroutineScope {
+                    subdirs.map { dir ->
+                        async {
+                            runCatching {
+                                fetchReadDirMentionEntries(
+                                    dirPath = RemoteFolderPathUtils.fileUriToPath(dir.uri).trimEnd('/'),
+                                    workspaceRootPath = workspacePath,
+                                    instanceUuidOverride = instanceUuidOverride,
+                                )
+                            }.getOrNull().orEmpty()
+                        }
+                    }.awaitAll()
+                }
+                for (batch in childBatches) {
+                    for (item in batch) {
+                        if (collected.size >= 250) break
+                        val key = item.path.lowercase()
+                        if (!collected.containsKey(key)) collected[key] = item
+                    }
+                }
+            }
+            val built = collected.values.toList()
+            stateMutex.withLock {
+                if (readDirWorkspaceFileCache.size >= 24) {
+                    readDirWorkspaceFileCache.keys.firstOrNull()?.let { readDirWorkspaceFileCache.remove(it) }
+                }
+                readDirWorkspaceFileCache[cacheKey] = ReadDirWorkspaceFileCacheEntry(built, currentTimeMillis())
+            }
+            built
+        }
+
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            return allItems.take(limit)
+        }
+        return allItems.mapNotNull { item ->
+            val rank = dev.antigravity.shared.model.MentionContextEngine.matchRank(
+                queryLower = q,
+                title = item.displayName,
+                subtitle = item.path,
+            ) ?: return@mapNotNull null
+            rank to item
+        }.sortedWith(
+            compareBy<Pair<Int, dev.antigravity.shared.model.WorkspaceFileSearchItem>> { it.first }
+                .thenBy { it.second.path.length }
+                .thenBy { it.second.path.lowercase() },
+        ).take(limit).map { it.second }
+    }
+
+    private suspend fun fetchReadDirMentionEntries(
+        dirPath: String,
+        workspaceRootPath: String,
+        instanceUuidOverride: String?,
+    ): List<dev.antigravity.shared.model.WorkspaceFileSearchItem>? {
+        val targetUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val requestUri = RemoteFolderPathUtils.pathToFileUri(dirPath)
+        val res = try {
+            callUnaryJson(
+                method = "ReadDir",
+                body = buildJsonObject {
+                    put("uri", requestUri)
+                    put("userInitiated", true)
+                },
+                instanceUuidOverride = targetUuid,
+                perCallTimeoutMs = 4_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+        val entries = res["entries"] as? JsonArray ?: return null
+        val rootPrefix = "$workspaceRootPath/"
+        return entries.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val entryUri = (obj["uri"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (entryUri.isEmpty()) return@mapNotNull null
+            val entryPath = RemoteFolderPathUtils.fileUriToPath(entryUri).trimEnd('/')
+            val entryName = RemoteFolderPathUtils.basename(entryUri)
+            if (entryName.isEmpty() || entryName == "." || entryName == ".." || entryPath == dirPath) {
+                return@mapNotNull null
+            }
+            val isDir = isDirectoryFileType(obj["fileType"] ?: obj["file_type"])
+            if (isDir && entryName.lowercase() in READ_DIR_IGNORED_DIRS) {
+                return@mapNotNull null
+            }
+            val relBase = if (entryPath.startsWith(rootPrefix)) {
+                entryPath.removePrefix(rootPrefix)
+            } else {
+                entryName
+            }
+            val relPath = if (isDir) "$relBase/" else relBase
+            val displayName = if (isDir) "$entryName/" else entryName
+            dev.antigravity.shared.model.WorkspaceFileSearchItem(
+                path = relPath,
+                displayName = displayName,
+                uri = entryUri,
+                isDirectory = isDir,
+                isRecent = false,
+            )
+        }.sortedWith(
+            compareBy<dev.antigravity.shared.model.WorkspaceFileSearchItem> { it.displayName.startsWith(".") }
+                .thenBy { !it.isDirectory }
+                .thenBy { it.displayName.lowercase() },
+        )
+    }
+
+    private val READ_DIR_IGNORED_DIRS: Set<String> = setOf(
+        ".git",
+        "node_modules",
+        ".build",
+        ".gradle",
+        "build",
+        "deriveddata",
+        ".venv",
+        "__pycache__",
+        "pods",
+        "dist",
+        "target",
+        ".idea",
+        ".swiftpm",
+        ".next",
+        ".nuxt",
+        "out",
+        "vendor",
+        ".cache",
+    )
 
     public fun close() {
         if (ownsHttpClients) {
