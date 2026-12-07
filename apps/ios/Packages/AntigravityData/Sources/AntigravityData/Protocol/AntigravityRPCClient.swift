@@ -81,6 +81,11 @@ public actor AntigravityRPCClient {
     internal var pinnedInstanceByCascadeId: [String: String] = [:]
     internal var cachedValidUpstreamModels: Set<String>?
     internal var cachedDefaultUpstreamModel: String?
+    internal var cachedDesktopModelsById: [String: CascadeModelConfig] = [:]
+    internal var cachedCloudValidUpstreamModels: Set<String> = []
+    internal var cachedCloudDefaultUpstreamModel: String? = nil
+    internal var cachedCloudGroupedModels: [CascadeModelConfig] = []
+    internal var cachedCloudModelsFetchedAt: Date? = nil
     internal var capabilityProfilesByHost: [String: HostCapabilityProfile] = [:]
     internal var repairedStepCache: [String: CascadeStep] = [:]
     internal var repairedStepCacheOrder: [String] = []
@@ -535,6 +540,11 @@ public actor AntigravityRPCClient {
     public func clearDirectCloudAccountUnavailable() {
         directOnePlatformCloudUnsupported = false
         observedDirectCloudAccountUnavailable = false
+        unsupportedDirectOnePlatformMethods.remove("ListAvailableModels")
+        cachedCloudValidUpstreamModels = []
+        cachedCloudDefaultUpstreamModel = nil
+        cachedCloudGroupedModels = []
+        cachedCloudModelsFetchedAt = nil
     }
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
@@ -3045,10 +3055,139 @@ public actor AntigravityRPCClient {
         )
     }
 
-    public func fetchModelCatalog(forceRefresh: Bool = false) async -> LiveModelCatalogResult {
+    private static let directCloudModelCatalogTTLSeconds: TimeInterval = 300.0
+
+    /// Fetches the live Antigravity Cloud model catalog via 1-hop Direct OnePlatform
+    /// `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/ListAvailableModels`.
+    public func fetchDirectCloudModelCatalog(forceRefresh: Bool = false) async -> LiveModelCatalogResult? {
+        guard channel == .cloudRelay else { return nil }
+        if !forceRefresh,
+           !cachedCloudGroupedModels.isEmpty,
+           let fetchedAt = cachedCloudModelsFetchedAt,
+           Date().timeIntervalSince(fetchedAt) >= 0,
+           Date().timeIntervalSince(fetchedAt) <= Self.directCloudModelCatalogTTLSeconds {
+            return LiveModelCatalogResult(
+                models: cachedCloudGroupedModels,
+                defaultModelId: cachedCloudDefaultUpstreamModel ?? cachedCloudGroupedModels.first(where: { !$0.isDisabled })?.modelId,
+                agents: ["Default"],
+                usageQuota: nil,
+                isFromLiveServer: true
+            )
+        }
+        if directOnePlatformCloudUnsupported || (!forceRefresh && unsupportedDirectOnePlatformMethods.contains("ListAvailableModels")) {
+            return nil
+        }
+        let reqData = DirectOnePlatformCodec.encodeListAvailableModelsRequest()
+        let res: DirectOnePlatformUnaryResult
+        do {
+            res = try await callDirectOnePlatformUnary(
+                rpcMethod: "ListAvailableModels",
+                requestBody: reqData,
+                timeoutInterval: 7.0
+            )
+        } catch {
+            return nil
+        }
+        switch res {
+        case .ok(let payload):
+            let decoded = DirectOnePlatformCodec.decodeListAvailableModelsResponse(payload)
+            guard !decoded.groupedModels.isEmpty, !decoded.validModelIds.isEmpty else {
+                return nil
+            }
+            cachedCloudValidUpstreamModels = decoded.validModelIds
+            cachedCloudDefaultUpstreamModel = decoded.defaultModelId
+            cachedCloudGroupedModels = decoded.groupedModels
+            cachedCloudModelsFetchedAt = Date()
+            return LiveModelCatalogResult(
+                models: decoded.groupedModels,
+                defaultModelId: decoded.defaultModelId ?? decoded.groupedModels.first?.modelId,
+                agents: ["Default"],
+                usageQuota: nil,
+                isFromLiveServer: true
+            )
+        case .notFound:
+            unsupportedDirectOnePlatformMethods.insert("ListAvailableModels")
+            return nil
+        case .unavailable:
+            return nil
+        }
+    }
+
+    /// Resolves a client-selected model ID to a model enum accepted by Antigravity Cloud
+    /// (`JetskiRemoteAgentProxyService/ListAvailableModels`), preventing immediate
+    /// `agent executor error: generic::not_found: model not found` failures when a Desktop-only
+    /// or synthetic fallback model ID is active in the composer.
+    internal func resolveDirectCloudModelId(
+        requestedModelId: String,
+        isModelAlias: Bool = false,
+        fetchCatalogIfMissing: Bool = true
+    ) async -> String? {
+        guard !isModelAlias else { return nil }
+        let trimmed = requestedModelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.isEmpty ? "" : Self.normalizeProtoModelEnum(trimmed)
+        if fetchCatalogIfMissing,
+           channel == .cloudRelay,
+           cachedCloudValidUpstreamModels.isEmpty,
+           !directOnePlatformCloudUnsupported,
+           !unsupportedDirectOnePlatformMethods.contains("ListAvailableModels") {
+            _ = await fetchDirectCloudModelCatalog(forceRefresh: false)
+        }
+        if cachedCloudValidUpstreamModels.isEmpty {
+            return normalized.isEmpty ? nil : normalized
+        }
+        if !normalized.isEmpty && cachedCloudValidUpstreamModels.contains(normalized) {
+            return normalized
+        }
+        let desktopInfo = cachedDesktopModelsById[trimmed] ?? cachedDesktopModelsById[normalized]
+        let targetCanonicalName = desktopInfo?.canonicalDisplayName
+            ?? Self.inferCanonicalNameFromModelId(normalized)
+        let targetEffort = desktopInfo?.effort(forVariantModelId: trimmed)
+            ?? desktopInfo?.effort(forVariantModelId: normalized)
+            ?? desktopInfo?.effort
+        if let targetCanonicalName, !targetCanonicalName.isEmpty {
+            let targetLower = targetCanonicalName.lowercased()
+            if let familyMatch = cachedCloudGroupedModels.first(where: { cloudModel in
+                let cloudLower = cloudModel.canonicalDisplayName.lowercased()
+                return cloudLower == targetLower
+                    || cloudLower.contains(targetLower)
+                    || targetLower.contains(cloudLower)
+            }) {
+                let matchedId = targetEffort.map { familyMatch.resolvedModelId(for: $0) } ?? familyMatch.modelId
+                if cachedCloudValidUpstreamModels.contains(matchedId) {
+                    return matchedId
+                }
+            }
+        }
+        if let cloudDefault = cachedCloudDefaultUpstreamModel,
+           cachedCloudValidUpstreamModels.contains(cloudDefault) {
+            return cloudDefault
+        }
+        return nil
+    }
+
+    private static func inferCanonicalNameFromModelId(_ protoName: String) -> String? {
+        let upper = protoName.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.contains("GEMINI_4_NEON") { return "Gemini 4 Neon" }
+        if upper.contains("GEMINI_4_CARBON") { return "Gemini 4 Carbon" }
+        if upper.contains("GEMINI_4_ARGON") { return "Gemini 4 Argon" }
+        if upper.contains("GEMINI_4_HYDROGEN") { return "Gemini 4 Hydrogen" }
+        if upper.contains("GEMINI_2_5_PRO") { return "Gemini 2.5 Pro" }
+        if upper.contains("GEMINI_2_5_FLASH") { return "Gemini 2.5 Flash" }
+        return nil
+    }
+
+    public func fetchModelCatalog(
+        forceRefresh: Bool = false,
+        preferCloud: Bool = false
+    ) async -> LiveModelCatalogResult {
         if forceRefresh {
             self.cachedValidUpstreamModels = nil
             self.cachedDefaultUpstreamModel = nil
+            self.cachedCloudModelsFetchedAt = nil
+        }
+        if preferCloud && channel == .cloudRelay,
+           let cloudCatalog = await fetchDirectCloudModelCatalog(forceRefresh: forceRefresh) {
+            return cloudCatalog
         }
         var parsedModels: [CascadeModelConfig] = []
         var validIds = Set<String>()
@@ -3151,9 +3290,21 @@ public actor AntigravityRPCClient {
         if !validIds.isEmpty {
             self.cachedValidUpstreamModels = validIds
             self.cachedDefaultUpstreamModel = defaultModelId ?? parsedModels.first(where: { !$0.isDisabled })?.modelId
+            self.cachedDesktopModelsById.removeAll()
+            for model in parsedModels {
+                self.cachedDesktopModelsById[model.modelId] = model
+                for (_, variantId) in model.effortVariantModelIds {
+                    self.cachedDesktopModelsById[variantId] = model
+                }
+            }
         } else {
             self.cachedValidUpstreamModels = []
             self.cachedDefaultUpstreamModel = nil
+        }
+
+        if !isFromLiveServer && !preferCloud && channel == .cloudRelay,
+           let cloudCatalog = await fetchDirectCloudModelCatalog(forceRefresh: forceRefresh) {
+            return cloudCatalog
         }
 
         if let agentResp = try? await callUnaryJSON(

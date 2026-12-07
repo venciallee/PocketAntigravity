@@ -428,13 +428,14 @@ extension AntigravitySessionStore {
     /// `selectedHostScope` so switching devices immediately updates the composer's selected repository,
     /// while preserving explicit user selections (including "No Project") across refreshes, host switches,
     /// cold launches, and Cloud Relay reconnects.
-    public func reconcileSelectedProjectForCurrentHostScope() {
+    public func reconcileSelectedProjectForCurrentHostScope(isHostScopeSwitch: Bool = false) {
         if AntigravityCloudDetector.isExplicitNoProjectSelection(selectedProjectId) {
             selectedProjectId = AntigravityCloudDetector.noProjectDisplayName
             selectedWorkspaceUri = ""
             selectedProjectIsFallback = false
             return
         }
+        let isCloudOnlyAllHosts = (selectedHostScope == .allHosts) && isCloudOnlyConnected
         let scopedNonEmpty = projects.filter { projectMatchesHostScope($0) && !$0.isNoProject }
 
         func findMatchingProject(_ rawId: String) -> ProjectWorkspace? {
@@ -466,7 +467,14 @@ extension AntigravitySessionStore {
         }
 
         let currentMatched = findMatchingProject(selectedProjectId)
-        if !selectedProjectIsFallback, let currentMatched {
+        let currentUsableInScope: Bool = {
+            guard let currentMatched else { return false }
+            if isCloudOnlyAllHosts && currentMatched.runtime != .cloud {
+                return !selectedProjectIsFallback && !isHostScopeSwitch
+            }
+            return true
+        }()
+        if !isHostScopeSwitch && !selectedProjectIsFallback, currentUsableInScope, let currentMatched {
             if selectedProjectId != currentMatched.id {
                 selectedProjectId = currentMatched.id
             }
@@ -483,7 +491,8 @@ extension AntigravitySessionStore {
                 selectedProjectIsFallback = false
                 return
             }
-            if let persistedMatched = findMatchingProject(persistedId) {
+            if let persistedMatched = findMatchingProject(persistedId),
+               (!isCloudOnlyAllHosts || persistedMatched.runtime == .cloud) {
                 selectedProjectId = persistedMatched.id
                 selectedWorkspaceUri = persistedMatched.workspaceUri
                 selectedProjectIsFallback = false
@@ -491,7 +500,7 @@ extension AntigravitySessionStore {
             }
         }
 
-        if let currentMatched {
+        if currentUsableInScope, let currentMatched {
             if selectedProjectId != currentMatched.id {
                 selectedProjectId = currentMatched.id
             }
@@ -501,7 +510,10 @@ extension AntigravitySessionStore {
             return
         }
 
-        if let preferred = scopedNonEmpty.first {
+        let preferred: ProjectWorkspace? = isCloudOnlyAllHosts
+            ? scopedNonEmpty.first(where: { $0.runtime == .cloud })
+            : scopedNonEmpty.first
+        if let preferred {
             selectedProjectId = preferred.id
             selectedWorkspaceUri = preferred.workspaceUri
             selectedProjectIsFallback = true
@@ -1884,6 +1896,7 @@ extension AntigravitySessionStore {
         }
         if result.refreshedCloud {
             refreshedHostKeys.insert("cloud")
+            lastCloudActiveSyncAt = Date()
         }
         if !refreshedHostKeys.isEmpty {
             await persistHostProjections(refreshedHostKeys: refreshedHostKeys)
@@ -1897,6 +1910,7 @@ extension AntigravitySessionStore {
     /// persists the selection, rebinds `activeHost` + `rpcClient` + push streams when a local device is chosen,
     /// and triggers a coalesced scoped refresh so rapid repeated switches to the same host never duplicate RPCs.
     public func selectHostScope(_ scope: AgentsHostFilterScope) {
+        let didChangeScope = (selectedHostScope != scope)
         selectedHostScope = scope
         persistSelectedHostScope()
 
@@ -1905,11 +1919,11 @@ extension AntigravitySessionStore {
                let matched = hosts.first(where: { $0.instanceId == id || $0.hostname == name }) {
                 activeHost = matched
             }
-            reconcileSelectedProjectForCurrentHostScope()
+            reconcileSelectedProjectForCurrentHostScope(isHostScopeSwitch: didChangeScope)
             return
         }
 
-        reconcileSelectedProjectForCurrentHostScope()
+        reconcileSelectedProjectForCurrentHostScope(isHostScopeSwitch: didChangeScope)
 
         switch scope {
         case .localHost(let id, let name):
@@ -1974,6 +1988,8 @@ extension AntigravitySessionStore {
                 }
                 _ = await self.refreshConversationsForHostScope(scope, forceFullSync: true)
                 guard self.hostSwitchGeneration == generation else { return }
+                await self.refreshModelCatalog()
+                guard self.hostSwitchGeneration == generation else { return }
                 if self.selectedTab == .automations {
                     await self.refreshAutomations()
                 }
@@ -1997,6 +2013,7 @@ extension AntigravitySessionStore {
         stepPollingTask?.cancel()
         stepPollingTask = nil
 
+        let previousScope = selectedHostScope
         selectedHostScope = .localHost(id: host.instanceId, name: host.hostname)
         persistSelectedHostScope()
 
@@ -2006,7 +2023,7 @@ extension AntigravitySessionStore {
         } else {
             hosts.insert(host, at: 0)
         }
-        reconcileSelectedProjectForCurrentHostScope()
+        reconcileSelectedProjectForCurrentHostScope(isHostScopeSwitch: previousScope != selectedHostScope)
 
         isSwitchingHost = true
         consecutiveSyncFailures = 0

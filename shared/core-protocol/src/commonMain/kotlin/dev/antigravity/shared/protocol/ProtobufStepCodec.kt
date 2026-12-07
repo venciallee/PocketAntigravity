@@ -167,7 +167,7 @@ public object ProtobufStepCodec {
 
     public fun modelEnumName(protoInt: Int): String? {
         if (protoInt <= 0) return null
-        if (protoInt in 1000..1200) return "MODEL_PLACEHOLDER_M${protoInt - 1000}"
+        if (protoInt in 1000..3000) return "MODEL_PLACEHOLDER_M${protoInt - 1000}"
         return when (protoInt) {
             246 -> "MODEL_GOOGLE_GEMINI_2_5_PRO"
             281 -> "MODEL_CLAUDE_4_SONNET"
@@ -198,7 +198,7 @@ public object ProtobufStepCodec {
         if (upper.isEmpty()) return null
         if (upper.startsWith("MODEL_PLACEHOLDER_M")) {
             val num = upper.removePrefix("MODEL_PLACEHOLDER_M").toIntOrNull()
-            if (num != null && num in 0..200) return 1000 + num
+            if (num != null && num in 0..2000) return 1000 + num
         }
         return when (upper) {
             "MODEL_GOOGLE_GEMINI_2_5_PRO" -> 246

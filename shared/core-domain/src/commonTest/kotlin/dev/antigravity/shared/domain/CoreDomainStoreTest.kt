@@ -10131,6 +10131,100 @@ class CoreDomainStoreTest {
             }
         }
     }
+
+    @Test
+    fun cloudOnlyAllHostsPrefersCloudProjectAndCrossScopeSwitchRestoresPersistedScopeProject() = runTest {
+        withContext(Dispatchers.Default) {
+            val prefs = InMemoryPreferencesStore()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = prefs,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+            )
+            try {
+                val offlineMac = RemoteHostInstance(
+                    instanceId = "uuid-offline-mac",
+                    hostname = "MacBook-Offline",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/uuid-offline-mac",
+                    isOnline = false,
+                )
+                val localRepo = ProjectWorkspace(
+                    id = "host:uuid-offline-mac:sample-svc",
+                    name = "sample-svc",
+                    pathDisplay = "~/code/sample-svc",
+                    workspaceUri = "file:///Users/dev/code/sample-svc",
+                    runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                    hostName = "MacBook-Offline",
+                    originInstanceUuid = offlineMac.instanceId,
+                )
+                val cloudRepo = ProjectWorkspace(
+                    id = "cloud:demo/cloud-app",
+                    name = "demo/cloud-app",
+                    pathDisplay = "Cloud · demo/cloud-app",
+                    workspaceUri = "cloud://demo/cloud-app",
+                    runtime = ProjectRuntimeTarget.CLOUD,
+                    hostName = "Antigravity Cloud",
+                    cloudProjectId = "cp-demo-cloud-app",
+                )
+                val localScope = AgentsHostFilterScope.LocalHost(offlineMac.instanceId, offlineMac.hostname)
+
+                coordinator.connectionStore.seedVerificationConnection(
+                    activeHost = offlineMac,
+                    knownHosts = listOf(offlineMac),
+                    statusText = "Cloud Online · Local hosts offline",
+                    isCloudOnline = true,
+                )
+                coordinator.connectionStore.syncRelayInstances(
+                    instances = listOf(
+                        RelayInstanceInfo(
+                            uuid = offlineMac.instanceId,
+                            name = offlineMac.hostname,
+                            status = RelayInstanceStatus.DISCONNECTED,
+                        ),
+                    ),
+                    latencyMs = 42,
+                    cloudSucceeded = true,
+                )
+                assertTrue(coordinator.connectionState.value.isCloudOnlyOnline)
+
+                // 1. Cloud-only AllHosts with only offline local projects defaults to "" (Cloud No Project), NOT offline localRepo
+                coordinator.conversationSyncStore.seedFixtureData(
+                    workspaces = emptyList(),
+                    projects = listOf(localRepo),
+                    summaries = emptyList(),
+                )
+                coordinator.selectHostScope(AgentsHostFilterScope.AllHosts)
+                assertEquals(
+                    "",
+                    coordinator.workspaceStore.state.value.selectedProjectId,
+                    "Cloud-only AllHosts must not auto-select an offline local Mac project when Cloud has 0 projects",
+                )
+
+                // 2. When a Cloud project exists, Cloud-only AllHosts selects the Cloud project over offline localRepo
+                coordinator.conversationSyncStore.seedFixtureData(
+                    workspaces = emptyList(),
+                    projects = listOf(localRepo, cloudRepo),
+                    summaries = emptyList(),
+                )
+                coordinator.reconcileSelectedProjectForScope(AgentsHostFilterScope.AllHosts)
+                assertEquals(cloudRepo.id, coordinator.workspaceStore.state.value.selectedProjectId)
+
+                // 3. Explicit per-scope selections survive switching LocalHost -> AntigravityCloud -> AllHosts
+                coordinator.selectHostScope(localScope)
+                coordinator.selectProjectForCurrentScope(localRepo.id)
+                assertEquals(localRepo.id, coordinator.workspaceStore.state.value.selectedProjectId)
+
+                coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
+                assertEquals(cloudRepo.id, coordinator.workspaceStore.state.value.selectedProjectId)
+
+                coordinator.selectHostScope(localScope)
+                assertEquals(localRepo.id, coordinator.workspaceStore.state.value.selectedProjectId)
+            } finally {
+                coordinator.close()
+            }
+        }
+    }
 }
 
 

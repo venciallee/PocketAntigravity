@@ -5082,8 +5082,9 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun selectHostScope(targetScope: AgentsHostFilterScope) {
+        val previousScope = connectionStore.state.value.selectedHostScope
         connectionStore.selectHostScope(targetScope)
-        reconcileSelectedProjectForScope(targetScope)
+        reconcileSelectedProjectForScope(targetScope, isHostScopeSwitch = (previousScope != targetScope))
         if (isVerificationMode) return
 
         val connState = connectionStore.state.value
@@ -5148,6 +5149,22 @@ public class AntigravityCoreCoordinator(
                     hostScope = targetScope,
                     skipRelayListRefresh = false,
                 )
+                if (isActive && hostSwitchGeneration == generation) {
+                    val latestConn = connectionStore.state.value
+                    val shouldRefreshModels = (targetScope is AgentsHostFilterScope.AntigravityCloud &&
+                        latestConn.isCloudOnline && !latestConn.requiresCloudSignIn) ||
+                        (targetScope !is AgentsHostFilterScope.AntigravityCloud &&
+                            (latestConn.isConnected || latestConn.hasAnyOnlineLocalHost || latestConn.isCloudOnlyOnline))
+                    if (shouldRefreshModels) {
+                        try {
+                            refreshModelCatalog(forceRefresh = false)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort model catalog alignment on host scope switch.
+                        }
+                    }
+                }
                 if (summaryStreamEnabled) {
                     startForegroundConnectivityLoopIfNeeded()
                 }
@@ -5182,7 +5199,10 @@ public class AntigravityCoreCoordinator(
         )
     }
 
-    public fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
+    public fun reconcileSelectedProjectForScope(
+        targetScope: AgentsHostFilterScope,
+        isHostScopeSwitch: Boolean = false,
+    ) {
         val currentId = workspaceStore.state.value.selectedProjectId
         if (AntigravityCloudDetector.isExplicitNoProjectSelection(currentId)) {
             if (currentId != AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME) {
@@ -5196,6 +5216,7 @@ public class AntigravityCoreCoordinator(
             return
         }
         val connState = connectionStore.state.value
+        val isCloudOnlyAllHosts = targetScope is AgentsHostFilterScope.AllHosts && connState.isCloudOnlyOnline
         val combined = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
         val scopedNonEmpty = combined.filter { project ->
@@ -5228,7 +5249,9 @@ public class AntigravityCoreCoordinator(
 
         val currentMatched = findMatchingProject(currentId)
         val isFallback = workspaceStore.isUsingFallbackProjectSelection()
-        if (!isFallback && currentMatched != null) {
+        val currentUsableInScope = currentMatched != null &&
+            (!isCloudOnlyAllHosts || currentMatched.runtime == ProjectRuntimeTarget.CLOUD || (!isFallback && !isHostScopeSwitch))
+        if (!isHostScopeSwitch && !isFallback && currentUsableInScope && currentMatched != null) {
             if (currentMatched.id != currentId) {
                 workspaceStore.selectProject(
                     projectId = currentMatched.id,
@@ -5252,7 +5275,9 @@ public class AntigravityCoreCoordinator(
                 return
             }
             val persistedMatch = findMatchingProject(persistedId)
-            if (persistedMatch != null) {
+            if (persistedMatch != null &&
+                (!isCloudOnlyAllHosts || persistedMatch.runtime == ProjectRuntimeTarget.CLOUD)
+            ) {
                 workspaceStore.selectProject(
                     projectId = persistedMatch.id,
                     hostScope = targetScope,
@@ -5263,7 +5288,7 @@ public class AntigravityCoreCoordinator(
             }
         }
 
-        if (currentMatched != null) {
+        if (currentUsableInScope && currentMatched != null) {
             if (currentMatched.id != currentId) {
                 workspaceStore.selectProject(
                     projectId = currentMatched.id,
@@ -5275,7 +5300,11 @@ public class AntigravityCoreCoordinator(
             return
         }
 
-        val preferred = scopedNonEmpty.firstOrNull()
+        val preferred = if (isCloudOnlyAllHosts) {
+            scopedNonEmpty.firstOrNull { it.runtime == ProjectRuntimeTarget.CLOUD }
+        } else {
+            scopedNonEmpty.firstOrNull()
+        }
         workspaceStore.selectProject(
             projectId = preferred?.id.orEmpty(),
             hostScope = targetScope,
@@ -6628,21 +6657,35 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun refreshModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult? =
+    public suspend fun refreshModelCatalog(
+        forceRefresh: Boolean = false,
+        preferCloudOverride: Boolean? = null,
+    ): LiveModelCatalogResult? =
         withContext(workDispatcher) {
             val conn = connectionStore.state.value
             if (isVerificationMode && !conn.hasPairedBackend) {
                 return@withContext null
             }
+            val canQueryCloudDirect = conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                conn.isDeviceNetworkReachable &&
+                conn.isCloudOnline &&
+                !conn.requiresCloudSignIn
             if (!forceRefresh &&
                 conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
                 !conn.isConnected &&
-                !conn.hasAnyOnlineLocalHost
+                !conn.hasAnyOnlineLocalHost &&
+                !canQueryCloudDirect
             ) {
                 return@withContext null
             }
+            val preferCloud = preferCloudOverride
+                ?: (conn.selectedHostScope is AgentsHostFilterScope.AntigravityCloud || conn.isCloudOnlyOnline)
             val client = connectionStore.activeClient() ?: return@withContext null
-            settingsStore.refreshModelCatalog(client = client, forceRefresh = forceRefresh)
+            settingsStore.refreshModelCatalog(
+                client = client,
+                forceRefresh = forceRefresh,
+                preferCloud = preferCloud,
+            )
         }
 
     /**
@@ -7966,6 +8009,19 @@ public class AntigravityCoreCoordinator(
                             } catch (_: Throwable) {
                                 // Best-effort live skills/customizations hydration on direct hosts.
                             }
+                        }
+                    }
+                } else if (host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                    connectionStore.state.value.isCloudOnline &&
+                    !connectionStore.state.value.requiresCloudSignIn
+                ) {
+                    scope.launch {
+                        try {
+                            refreshModelCatalog()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort Cloud-only model catalog hydration via ListAvailableModels.
                         }
                     }
                 }

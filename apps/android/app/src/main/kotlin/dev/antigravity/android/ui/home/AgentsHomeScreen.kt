@@ -1,8 +1,16 @@
 package dev.antigravity.android.ui.home
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -268,26 +276,39 @@ fun AgentsHomeScreen(
     val isExplicitNoProjectSelected = AntigravityCloudDetector.isExplicitNoProjectSelection(
         workspaceState.selectedProjectId,
     )
-    val selectedProject = remember(allProjects, workspaceState.selectedProjectId, hostScope, isExplicitNoProjectSelected) {
+    val isCloudOnlyOnline = !coordinator.isVerificationMode && connectionState.isCloudOnlyOnline
+    val selectedProject = remember(
+        allProjects,
+        workspaceState.selectedProjectId,
+        hostScope,
+        isExplicitNoProjectSelected,
+        isCloudOnlyOnline,
+    ) {
         if (isExplicitNoProjectSelected) {
             null
         } else {
             allProjects.firstOrNull { it.id == workspaceState.selectedProjectId }
-                ?: when (hostScope) {
-                    AgentsHostFilterScope.AntigravityCloud ->
+                ?: when {
+                    hostScope is AgentsHostFilterScope.AntigravityCloud ||
+                        (hostScope is AgentsHostFilterScope.AllHosts && isCloudOnlyOnline) ->
                         allProjects.firstOrNull { it.runtime == ProjectRuntimeTarget.CLOUD }
-                            ?: allProjects.firstOrNull()
                     else ->
                         allProjects.firstOrNull { it.runtime != ProjectRuntimeTarget.CLOUD }
                             ?: allProjects.firstOrNull()
                 }
         }
     }
-    val isCloudOnlyOnline = !coordinator.isVerificationMode && connectionState.isCloudOnlyOnline
+    val isCloudScopedForProjectPlaceholder = hostScope is AgentsHostFilterScope.AntigravityCloud ||
+        (hostScope is AgentsHostFilterScope.AllHosts && isCloudOnlyOnline)
+    val isShowingProjectLoadingPlaceholder = selectedProject == null &&
+        !isExplicitNoProjectSelected &&
+        !coordinator.isVerificationMode &&
+        syncState.isRefreshing &&
+        !(isCloudScopedForProjectPlaceholder && syncState.lastSyncedAtEpochMs > 0L)
     val selectedProjectName = when {
         isExplicitNoProjectSelected -> tr("No Project", "无项目")
         selectedProject != null -> selectedProject.name
-        !coordinator.isVerificationMode && syncState.isRefreshing -> tr("Loading...", "加载中…")
+        isShowingProjectLoadingPlaceholder -> tr("Loading...", "加载中…")
         !coordinator.isVerificationMode -> tr("No Project", "无项目")
         else -> "ledger-svc"
     }
@@ -1275,13 +1296,14 @@ fun AgentsHomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Box(modifier = Modifier.weight(1f, fill = false)) {
                                 val isNoProjectActive = isExplicitNoProjectSelected ||
-                                    (selectedProject == null && !coordinator.isVerificationMode && !syncState.isRefreshing)
+                                    (selectedProject == null && !coordinator.isVerificationMode && !isShowingProjectLoadingPlaceholder)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -1535,7 +1557,11 @@ fun AgentsHomeScreen(
                                 }
                             }
 
-                            if (selectedProject != null) {
+                            AnimatedVisibility(
+                                visible = selectedProject != null,
+                                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)),
+                                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(150)),
+                            ) {
                                 Box {
                                     val localizedBranchLabel = when (selectedBranchLabel) {
                                         "Repo default" -> tr("Repo default", "仓库默认")

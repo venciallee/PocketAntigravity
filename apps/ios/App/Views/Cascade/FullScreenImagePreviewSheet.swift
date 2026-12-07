@@ -97,11 +97,115 @@ internal enum AntigravityImageCache {
         return cache
     }()
 
+    /// Indexes already-decoded thumbnails by stable `itemId` or normalized URI so
+    /// `FullScreenImagePreviewSheet` can display the exact thumbnail on Frame 0 while
+    /// fetching the full-resolution asset.
+    private static let thumbnailByIdentityCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 128
+        return cache
+    }()
+
     private static let fullImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 24
         return cache
     }()
+
+    private static let remoteFullImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 24
+        return cache
+    }()
+
+    static func decodeBase64Data(_ raw: String?) -> Data? {
+        guard var trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.lowercased().hasPrefix("data:"),
+           let commaRange = trimmed.range(of: ",") {
+            trimmed = String(trimmed[commaRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty else { return nil }
+        return Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters)
+    }
+
+    static func decodeImage(from data: Data?) -> UIImage? {
+        guard let data, !data.isEmpty,
+              let image = UIImage(data: data),
+              image.size.width > 0 && image.size.height > 0 else {
+            return nil
+        }
+        return image
+    }
+
+    private static func normalizedIdentityURI(_ uri: String?) -> String? {
+        guard let raw = uri?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:") {
+            return raw
+        }
+        let normalized = ResolvedEmbedResource.normalizePath(raw)
+        return normalized.isEmpty ? raw : normalized
+    }
+
+    static func cacheThumbnail(_ image: UIImage, itemId: String?, uri: String?) {
+        guard image.size.width > 0 && image.size.height > 0 else { return }
+        let thumb = downsampled(image, maxPixelSide: 420)
+        if let id = itemId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            thumbnailByIdentityCache.setObject(thumb, forKey: "id:\(id)" as NSString)
+        }
+        if let normUri = normalizedIdentityURI(uri) {
+            thumbnailByIdentityCache.setObject(thumb, forKey: "uri:\(normUri)" as NSString)
+        }
+    }
+
+    static func cachedThumbnail(itemId: String, uri: String?) -> UIImage? {
+        let trimmedId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedId.isEmpty,
+           let byId = thumbnailByIdentityCache.object(forKey: "id:\(trimmedId)" as NSString) {
+            return byId
+        }
+        if let normUri = normalizedIdentityURI(uri),
+           let byUri = thumbnailByIdentityCache.object(forKey: "uri:\(normUri)" as NSString) {
+            return byUri
+        }
+        return nil
+    }
+
+    static func cachedRemoteImage(for url: URL) -> UIImage? {
+        let key = url.absoluteString as NSString
+        if let cached = remoteFullImageCache.object(forKey: key) {
+            return cached
+        }
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+        if let cachedResp = URLCache.shared.cachedResponse(for: request),
+           let image = decodeImage(from: cachedResp.data) {
+            remoteFullImageCache.setObject(image, forKey: key)
+            cacheThumbnail(image, itemId: nil, uri: url.absoluteString)
+            return image
+        }
+        return nil
+    }
+
+    static func fetchRemoteImage(url: URL, timeoutInterval: TimeInterval = 15) async throws -> UIImage? {
+        if let cached = cachedRemoteImage(for: url) {
+            return cached
+        }
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: timeoutInterval)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return nil
+        }
+        guard let image = decodeImage(from: data) else {
+            return nil
+        }
+        remoteFullImageCache.setObject(image, forKey: url.absoluteString as NSString)
+        cacheThumbnail(image, itemId: nil, uri: url.absoluteString)
+        return image
+    }
 
     static func thumbnail(
         cacheKey: String,
@@ -112,9 +216,7 @@ internal enum AntigravityImageCache {
         if let cached = thumbnailCache.object(forKey: nsKey) {
             return cached
         }
-        guard let data = binaryData,
-              !data.isEmpty,
-              let fullImage = UIImage(data: data) else {
+        guard let fullImage = decodeImage(from: binaryData) else {
             return nil
         }
         let thumb = downsampled(fullImage, maxPixelSide: maxPixelSide)
@@ -131,10 +233,8 @@ internal enum AntigravityImageCache {
         if let cached = thumbnailCache.object(forKey: nsKey) {
             return cached
         }
-        guard let b64 = base64Data?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !b64.isEmpty,
-              let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
-              let fullImage = UIImage(data: data) else {
+        guard let data = decodeBase64Data(base64Data),
+              let fullImage = decodeImage(from: data) else {
             return nil
         }
         let thumb = downsampled(fullImage, maxPixelSide: maxPixelSide)
@@ -154,12 +254,10 @@ internal enum AntigravityImageCache {
         let resolvedData: Data?
         if let binaryData, !binaryData.isEmpty {
             resolvedData = binaryData
-        } else if let b64 = base64Data?.trimmingCharacters(in: .whitespacesAndNewlines), !b64.isEmpty {
-            resolvedData = Data(base64Encoded: b64, options: .ignoreUnknownCharacters)
         } else {
-            resolvedData = nil
+            resolvedData = decodeBase64Data(base64Data)
         }
-        guard let data = resolvedData, let image = UIImage(data: data) else {
+        guard let image = decodeImage(from: resolvedData) else {
             return nil
         }
         fullImageCache.setObject(image, forKey: nsKey)
@@ -197,6 +295,9 @@ internal struct StepMediaThumbnailView: View {
 
     @Environment(\.appLanguage) private var lang
     @State private var resolved: ResolvedEmbedResource?
+    #if canImport(UIKit)
+    @State private var remoteImage: UIImage?
+    #endif
     @State private var isLoading: Bool
 
     init(
@@ -229,8 +330,19 @@ internal struct StepMediaThumbnailView: View {
             }
             return nil
         }()
+        #if canImport(UIKit)
+        let initialRemoteImage: UIImage? = {
+            guard !hasInlineB64, isHttpUri, let url = URL(string: rawUri) else { return nil }
+            return AntigravityImageCache.cachedRemoteImage(for: url)
+                ?? AntigravityImageCache.cachedThumbnail(itemId: media.id, uri: rawUri)
+        }()
+        self._remoteImage = State(initialValue: initialRemoteImage)
+        let needsRemoteFetch = !hasInlineB64 && isHttpUri && initialRemoteImage == nil
+        #else
+        let needsRemoteFetch = false
+        #endif
         self._resolved = State(initialValue: initialResolved)
-        self._isLoading = State(initialValue: !hasInlineB64 && !isHttpUri && !rawUri.isEmpty && initialResolved == nil)
+        self._isLoading = State(initialValue: (!hasInlineB64 && !isHttpUri && !rawUri.isEmpty && initialResolved == nil) || needsRemoteFetch)
     }
 
     private var inlineBase64Candidate: String? {
@@ -273,17 +385,40 @@ internal struct StepMediaThumbnailView: View {
             let hasDecodableInline: Bool = {
                 #if canImport(UIKit)
                 guard let b64 = inlineBase64Candidate else { return false }
-                return AntigravityImageCache.thumbnail(
+                if let thumb = AntigravityImageCache.thumbnail(
                     cacheKey: "\(media.id):\(b64.count)",
                     base64Data: b64,
                     maxPixelSide: max(width, height) * 2.5
-                ) != nil
+                ) {
+                    AntigravityImageCache.cacheThumbnail(thumb, itemId: media.id, uri: media.uri)
+                    return true
+                }
+                return false
                 #else
                 return inlineBase64Candidate != nil
                 #endif
             }()
-            guard !hasDecodableInline, remoteURL == nil else {
+            guard !hasDecodableInline else {
                 isLoading = false
+                return
+            }
+            if let remoteURL {
+                #if canImport(UIKit)
+                if let cached = AntigravityImageCache.cachedRemoteImage(for: remoteURL) {
+                    remoteImage = cached
+                    AntigravityImageCache.cacheThumbnail(cached, itemId: media.id, uri: remoteURL.absoluteString)
+                    isLoading = false
+                    return
+                }
+                isLoading = true
+                defer { isLoading = false }
+                if let fetched = try? await AntigravityImageCache.fetchRemoteImage(url: remoteURL) {
+                    remoteImage = fetched
+                    AntigravityImageCache.cacheThumbnail(fetched, itemId: media.id, uri: remoteURL.absoluteString)
+                }
+                #else
+                isLoading = false
+                #endif
                 return
             }
             guard let rawUri = media.uri?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUri.isEmpty else {
@@ -292,6 +427,16 @@ internal struct StepMediaThumbnailView: View {
             }
             if let cached = store?.cachedEmbedResource(for: rawUri) {
                 resolved = cached
+                #if canImport(UIKit)
+                if let data = cached.binaryData,
+                   let thumb = AntigravityImageCache.thumbnail(
+                       cacheKey: "res:\(media.id):\(data.count)",
+                       binaryData: data,
+                       maxPixelSide: max(width, height) * 2.5
+                   ) {
+                    AntigravityImageCache.cacheThumbnail(thumb, itemId: media.id, uri: rawUri)
+                }
+                #endif
                 isLoading = false
                 return
             }
@@ -302,7 +447,18 @@ internal struct StepMediaThumbnailView: View {
             isLoading = true
             defer { isLoading = false }
             if let store {
-                resolved = await store.resolveEmbedResource(uri: rawUri)
+                let fetched = await store.resolveEmbedResource(uri: rawUri)
+                resolved = fetched
+                #if canImport(UIKit)
+                if let data = fetched?.binaryData,
+                   let thumb = AntigravityImageCache.thumbnail(
+                       cacheKey: "res:\(media.id):\(data.count)",
+                       binaryData: data,
+                       maxPixelSide: max(width, height) * 2.5
+                   ) {
+                    AntigravityImageCache.cacheThumbnail(thumb, itemId: media.id, uri: rawUri)
+                }
+                #endif
             } else if rawUri.lowercased().hasPrefix("data:") {
                 resolved = ResolvedEmbedResource.decodeDataURI(rawUri)
             }
@@ -330,22 +486,10 @@ internal struct StepMediaThumbnailView: View {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFill()
-        } else if let remoteURL {
-            AsyncImage(url: remoteURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty:
-                    ProgressView()
-                        .tint(AntigravityTheme.accentPeriwinkle)
-                case .failure:
-                    fallbackPlaceholder
-                @unknown default:
-                    fallbackPlaceholder
-                }
-            }
+        } else if let remoteImage {
+            Image(uiImage: remoteImage)
+                .resizable()
+                .scaledToFill()
         } else if isLoading {
             ProgressView()
                 .tint(AntigravityTheme.accentPeriwinkle)
@@ -419,6 +563,7 @@ public struct FullScreenImagePreviewSheet: View {
                         ZoomableImagePageView(
                             item: item,
                             isActivePage: currentIndex == idx,
+                            isNearbyPage: abs(currentIndex - idx) <= 1,
                             store: store,
                             dismissDragY: $dismissDragY,
                             onDismissRequest: { dismiss() }
@@ -434,6 +579,7 @@ public struct FullScreenImagePreviewSheet: View {
                 ZoomableImagePageView(
                     item: item,
                     isActivePage: true,
+                    isNearbyPage: true,
                     store: store,
                     dismissDragY: $dismissDragY,
                     onDismissRequest: { dismiss() }
@@ -491,9 +637,16 @@ public struct FullScreenImagePreviewSheet: View {
     }
 }
 
+private enum ImagePreviewLoadPhase: Equatable {
+    case loading
+    case loaded
+    case failed
+}
+
 private struct ZoomableImagePageView: View {
     let item: ImagePreviewItem
     let isActivePage: Bool
+    let isNearbyPage: Bool
     let store: AntigravitySessionStore?
     @Binding var dismissDragY: CGFloat
     let onDismissRequest: () -> Void
@@ -501,9 +654,237 @@ private struct ZoomableImagePageView: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var resolved: ResolvedEmbedResource? = nil
-    @State private var downloadedRemoteData: Data? = nil
-    @State private var isLoading: Bool = false
+    #if canImport(UIKit)
+    @State private var fullImage: UIImage?
+    @State private var thumbnailImage: UIImage?
+    #endif
+    @State private var loadPhase: ImagePreviewLoadPhase
+    @State private var activeLoadTask: Task<Void, Never>? = nil
+    @State private var loadGeneration: Int = 0
+
+    private var fetchableURI: String? {
+        if let remote = item.remoteURL {
+            return remote.absoluteString
+        }
+        let trimmed = item.hostResourceURI?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private var hasFetchableSource: Bool {
+        fetchableURI != nil
+    }
+
+    init(
+        item: ImagePreviewItem,
+        isActivePage: Bool,
+        isNearbyPage: Bool,
+        store: AntigravitySessionStore?,
+        dismissDragY: Binding<CGFloat>,
+        onDismissRequest: @escaping () -> Void
+    ) {
+        self.item = item
+        self.isActivePage = isActivePage
+        self.isNearbyPage = isNearbyPage
+        self.store = store
+        self._dismissDragY = dismissDragY
+        self.onDismissRequest = onDismissRequest
+
+        let trimmedHostURI = item.hostResourceURI?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let canFetch = item.remoteURL != nil || !trimmedHostURI.isEmpty
+
+        #if canImport(UIKit)
+        let seededFull = Self.resolveCachedFullImage(item: item, store: store)
+        let seededThumb = seededFull == nil
+            ? Self.resolveCachedThumbnailImage(item: item)
+            : nil
+        self._fullImage = State(initialValue: seededFull)
+        self._thumbnailImage = State(initialValue: seededThumb)
+        if seededFull != nil {
+            self._loadPhase = State(initialValue: .loaded)
+        } else if canFetch {
+            self._loadPhase = State(initialValue: .loading)
+        } else if seededThumb != nil {
+            self._loadPhase = State(initialValue: .loaded)
+        } else {
+            self._loadPhase = State(initialValue: .failed)
+        }
+        #else
+        self._loadPhase = State(initialValue: canFetch ? .loading : .failed)
+        #endif
+    }
+
+    #if canImport(UIKit)
+    @MainActor
+    private static func resolveCachedFullImage(
+        item: ImagePreviewItem,
+        store: AntigravitySessionStore?
+    ) -> UIImage? {
+        if let data = item.binaryData, !data.isEmpty,
+           let img = AntigravityImageCache.fullImage(
+               cacheKey: "full:\(item.id):bin:\(data.count)",
+               binaryData: data
+           ) {
+            return img
+        }
+        if let b64 = item.inlineBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines), !b64.isEmpty,
+           let img = AntigravityImageCache.fullImage(
+               cacheKey: "full:\(item.id):b64:\(b64.count)",
+               base64Data: b64
+           ) {
+            return img
+        }
+        if let remoteURL = item.remoteURL,
+           let cached = AntigravityImageCache.cachedRemoteImage(for: remoteURL) {
+            return cached
+        }
+        if let rawUri = item.hostResourceURI?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUri.isEmpty {
+            let lower = rawUri.lowercased()
+            if (lower.hasPrefix("https://") || lower.hasPrefix("http://")),
+               let url = URL(string: rawUri),
+               let cached = AntigravityImageCache.cachedRemoteImage(for: url) {
+                return cached
+            }
+            if let cachedRes = store?.cachedEmbedResource(for: rawUri),
+               let data = cachedRes.binaryData, !data.isEmpty,
+               let img = AntigravityImageCache.fullImage(
+                   cacheKey: "full:\(item.id):res:\(data.count)",
+                   binaryData: data
+               ) {
+                return img
+            }
+            if lower.hasPrefix("data:"),
+               let decoded = ResolvedEmbedResource.decodeDataURI(rawUri)?.binaryData,
+               let img = AntigravityImageCache.fullImage(
+                   cacheKey: "full:\(item.id):data:\(decoded.count)",
+                   binaryData: decoded
+               ) {
+                return img
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func resolveCachedThumbnailImage(item: ImagePreviewItem) -> UIImage? {
+        if let b64 = item.thumbnailBase64Data?.trimmingCharacters(in: .whitespacesAndNewlines), !b64.isEmpty,
+           let thumb = AntigravityImageCache.thumbnail(
+               cacheKey: "thumb-preview:\(item.id):\(b64.count)",
+               base64Data: b64,
+               maxPixelSide: 640
+           ) {
+            AntigravityImageCache.cacheThumbnail(
+                thumb,
+                itemId: item.id,
+                uri: item.remoteURL?.absoluteString ?? item.hostResourceURI
+            )
+            return thumb
+        }
+        return AntigravityImageCache.cachedThumbnail(
+            itemId: item.id,
+            uri: item.remoteURL?.absoluteString ?? item.hostResourceURI
+        )
+    }
+    #endif
+
+    private func seedFromCacheIfAvailable() {
+        #if canImport(UIKit)
+        if fullImage == nil, let cachedFull = Self.resolveCachedFullImage(item: item, store: store) {
+            fullImage = cachedFull
+            loadPhase = .loaded
+            return
+        }
+        if fullImage == nil, thumbnailImage == nil,
+           let cachedThumb = Self.resolveCachedThumbnailImage(item: item) {
+            thumbnailImage = cachedThumb
+        }
+        #endif
+    }
+
+    private func triggerLoadIfNeeded(force: Bool) {
+        seedFromCacheIfAvailable()
+        #if canImport(UIKit)
+        if fullImage != nil {
+            loadPhase = .loaded
+            return
+        }
+        guard hasFetchableSource else {
+            loadPhase = (thumbnailImage != nil) ? .loaded : .failed
+            return
+        }
+        if activeLoadTask != nil {
+            guard force else { return }
+            activeLoadTask?.cancel()
+            activeLoadTask = nil
+        }
+        loadGeneration += 1
+        let expectedGeneration = loadGeneration
+        loadPhase = .loading
+
+        let currentItem = item
+        let currentStore = store
+        activeLoadTask = Task { @MainActor in
+            defer {
+                if loadGeneration == expectedGeneration {
+                    activeLoadTask = nil
+                }
+            }
+
+            var loadedImage: UIImage? = nil
+            do {
+                if let remoteURL = currentItem.remoteURL {
+                    loadedImage = try await AntigravityImageCache.fetchRemoteImage(url: remoteURL)
+                } else if let uri = currentItem.hostResourceURI?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty {
+                    let lower = uri.lowercased()
+                    if (lower.hasPrefix("https://") || lower.hasPrefix("http://")),
+                       let url = URL(string: uri) {
+                        loadedImage = try await AntigravityImageCache.fetchRemoteImage(url: url)
+                    } else if lower.hasPrefix("data:") {
+                        if let data = ResolvedEmbedResource.decodeDataURI(uri)?.binaryData {
+                            loadedImage = AntigravityImageCache.fullImage(
+                                cacheKey: "full:\(currentItem.id):data:\(data.count)",
+                                binaryData: data
+                            )
+                        }
+                    } else if let currentStore {
+                        let resolved = await currentStore.resolveEmbedResource(uri: uri)
+                        if Task.isCancelled || loadGeneration != expectedGeneration { return }
+                        if let data = resolved?.binaryData, !data.isEmpty {
+                            loadedImage = AntigravityImageCache.fullImage(
+                                cacheKey: "full:\(currentItem.id):res:\(data.count)",
+                                binaryData: data
+                            )
+                        } else if resolved?.source == .directNetwork,
+                                  let url = URL(string: uri) {
+                            loadedImage = try await AntigravityImageCache.fetchRemoteImage(url: url)
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                return
+            } catch {
+                loadedImage = nil
+            }
+
+            guard !Task.isCancelled && loadGeneration == expectedGeneration else { return }
+
+            if let loadedImage {
+                fullImage = loadedImage
+                AntigravityImageCache.cacheThumbnail(
+                    loadedImage,
+                    itemId: currentItem.id,
+                    uri: currentItem.remoteURL?.absoluteString ?? currentItem.hostResourceURI
+                )
+                loadPhase = .loaded
+            } else {
+                loadPhase = .failed
+            }
+        }
+        #else
+        loadPhase = .failed
+        #endif
+    }
 
     var body: some View {
         ZStack {
@@ -511,67 +892,147 @@ private struct ZoomableImagePageView: View {
             imageContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(item.id):\(item.hostResourceURI ?? ""):\(item.remoteURL?.absoluteString ?? "")") {
-            if item.binaryData != nil || !(item.inlineBase64Data?.isEmpty ?? true) {
-                return
+        .onAppear {
+            seedFromCacheIfAvailable()
+            if isActivePage || isNearbyPage {
+                triggerLoadIfNeeded(force: false)
             }
-            if let remoteURL = item.remoteURL {
-                isLoading = true
-                defer { isLoading = false }
-                if let (data, response) = try? await URLSession.shared.data(from: remoteURL),
-                   !data.isEmpty,
-                   (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true {
-                    downloadedRemoteData = data
+        }
+        .onChange(of: isActivePage) { _, active in
+            guard active else { return }
+            seedFromCacheIfAvailable()
+            #if canImport(UIKit)
+            if fullImage == nil {
+                // Auto-load or auto-retry whenever the user switches onto a page that
+                // isn't loaded yet (e.g. cancelled prefetch or transient failure).
+                if activeLoadTask == nil {
+                    triggerLoadIfNeeded(force: true)
                 }
-                return
             }
-            guard let uri = item.hostResourceURI, !uri.isEmpty else { return }
-            isLoading = true
-            defer { isLoading = false }
-            if let store {
-                resolved = await store.resolveEmbedResource(uri: uri)
-            } else if uri.lowercased().hasPrefix("data:") {
-                resolved = ResolvedEmbedResource.decodeDataURI(uri)
+            #endif
+        }
+        .onChange(of: isNearbyPage) { _, nearby in
+            guard nearby else { return }
+            seedFromCacheIfAvailable()
+            #if canImport(UIKit)
+            if fullImage == nil && activeLoadTask == nil && loadPhase != .failed {
+                triggerLoadIfNeeded(force: false)
             }
+            #endif
+        }
+        .onDisappear {
+            activeLoadTask?.cancel()
+            activeLoadTask = nil
+            #if canImport(UIKit)
+            if fullImage == nil && hasFetchableSource && loadPhase == .loading {
+                // Keep .loading state cleanly while offscreen so re-entering never flashes error.
+                loadPhase = .loading
+            }
+            #endif
         }
     }
 
     @ViewBuilder
     private var imageContent: some View {
         #if canImport(UIKit)
-        let resolvedBinary = item.binaryData ?? downloadedRemoteData ?? resolved?.binaryData
-        if let uiImg = AntigravityImageCache.fullImage(
-            cacheKey: "full:\(item.id):\(resolvedBinary?.count ?? 0):\(item.inlineBase64Data?.count ?? 0)",
-            binaryData: resolvedBinary,
-            base64Data: item.inlineBase64Data ?? item.thumbnailBase64Data
-        ) {
-            ZoomableUIKitImageView(
-                image: uiImg,
-                isActivePage: isActivePage,
-                reduceMotion: reduceMotion,
-                onDismissDragChanged: { dragY in
-                    dismissDragY = dragY
-                },
-                onDismissDragEnded: { shouldDismiss in
-                    if shouldDismiss {
-                        dismissDragY = 0
-                        onDismissRequest()
-                    } else {
-                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+        let displayImage = fullImage ?? thumbnailImage
+        let isShowingThumbnailOnly = (fullImage == nil && thumbnailImage != nil)
+
+        if let uiImg = displayImage {
+            ZStack(alignment: .bottom) {
+                ZoomableUIKitImageView(
+                    image: uiImg,
+                    isActivePage: isActivePage,
+                    reduceMotion: reduceMotion,
+                    onDismissDragChanged: { dragY in
+                        dismissDragY = dragY
+                    },
+                    onDismissDragEnded: { shouldDismiss in
+                        if shouldDismiss {
                             dismissDragY = 0
+                            onDismissRequest()
+                        } else {
+                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                dismissDragY = 0
+                            }
                         }
                     }
+                )
+                .ignoresSafeArea()
+
+                if isShowingThumbnailOnly && loadPhase == .loading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text(lang.t("Loading full image…", "正在加载原图…"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                    )
+                    .environment(\.colorScheme, .dark)
+                    .padding(.bottom, 54)
+                    .accessibilityIdentifier("image-preview-loading")
+                } else if isShowingThumbnailOnly && loadPhase == .failed && hasFetchableSource {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.orange)
+                        Text(lang.t("Full image unavailable", "原图加载失败"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.9))
+                        Button {
+                            AntigravityHaptics.selection()
+                            triggerLoadIfNeeded(force: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(lang.t("Retry", "重试"))
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                        }
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94, pressedOpacity: 0.85))
+                        .accessibilityIdentifier("image-preview-retry")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                    )
+                    .environment(\.colorScheme, .dark)
+                    .padding(.bottom, 54)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("image-preview-error")
                 }
-            )
-            .ignoresSafeArea()
-        } else if isLoading {
-            VStack(spacing: 10) {
+            }
+        } else if loadPhase == .loading {
+            VStack(spacing: 12) {
                 ProgressView()
+                    .controlSize(.regular)
                     .tint(.white)
                 Text(lang.t("Loading image…", "正在加载图片…"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.white.opacity(0.76))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.78))
             }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 16)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("image-preview-loading")
         } else {
             unavailableState
         }
@@ -581,22 +1042,59 @@ private struct ZoomableImagePageView: View {
     }
 
     private var unavailableState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "photo.badge.exclamationmark")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.65))
-            Text(lang.t("Unable to load full-resolution image", "无法加载原图"))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.85))
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.72))
+            Text(lang.t("Failed to load image", "图片加载失败"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
             if !item.title.isEmpty {
                 Text(item.title)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(Color.white.opacity(0.6))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
+            Text(
+                hasFetchableSource
+                    ? lang.t("Check host or network connection and try again.", "请检查主机或网络连接后重试。")
+                    : lang.t("Image data is unavailable.", "图片数据不可用。")
+            )
+            .font(.system(size: 12.5))
+            .foregroundStyle(Color.white.opacity(0.58))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28)
+
+            if hasFetchableSource {
+                Button {
+                    AntigravityHaptics.selection()
+                    triggerLoadIfNeeded(force: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(lang.t("Retry", "重试"))
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(Color.white.opacity(0.16), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94, pressedOpacity: 0.85))
+                .padding(.top, 4)
+                .accessibilityIdentifier("image-preview-retry")
+            }
         }
+        .padding(.horizontal, 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("image-preview-error")
     }
 }
 
@@ -789,8 +1287,10 @@ private final class ZoomableImageContainerView: UIView {
     }
 
     func setImage(_ image: UIImage) {
+        guard image.size.width > 0 && image.size.height > 0 else { return }
         if imageView.image === image { return }
         imageView.image = image
+        scrollView.transform = .identity
         lastLayoutSize = .zero
         setNeedsLayout()
         layoutIfNeeded()
@@ -802,6 +1302,7 @@ private final class ZoomableImageContainerView: UIView {
         if lastLayoutSize == bounds.size { return }
         lastLayoutSize = bounds.size
 
+        scrollView.transform = .identity
         scrollView.frame = bounds
         scrollView.zoomScale = 1.0
         scrollView.panGestureRecognizer.isEnabled = false
