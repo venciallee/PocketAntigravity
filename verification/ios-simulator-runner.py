@@ -702,8 +702,8 @@ def main() -> None:
     )
 
     t_build = time.monotonic()
-    has_xcuitests = len(cfg["xcuitests"]) > 0
-    xcode_action = "build-for-testing" if has_xcuitests else "build"
+    needs_test_bundle = len(cfg["xcuitests"]) > 0 or bool(cfg["allScreensSelected"])
+    xcode_action = "build-for-testing" if needs_test_bundle else "build"
     print(
         f"=== [3a/5] Running `xcodebuild {xcode_action}` for {sim_name} (overlapping with Simulator boot) ===",
         flush=True,
@@ -1086,17 +1086,25 @@ def main() -> None:
 
     if cfg.get("runWatchOSSim"):
         t_watch = time.monotonic()
-        print("=== [5c/5] Running Real Apple Watch Simulator Build + XCUITests + 8 Native watchOS Screens (W01–W08) ===", flush=True)
+        watch_mode_label = (
+            "Build + 8 Native watchOS Screens (W01–W08)"
+            if not cfg["xcuitests"]
+            else "Build + XCUITests + 8 Native watchOS Screens (W01–W08)"
+        )
+        print(f"=== [5c/5] Running Real Apple Watch Simulator {watch_mode_label} ===", flush=True)
         subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
+        watch_cmd = [
+            sys.executable,
+            str(repo_root / "verification" / "watchos-simulator-runner.py"),
+            "--out-dir",
+            str(out_dir / "watch"),
+            "--preferred-phone-udid",
+            udid,
+        ]
+        if not cfg["xcuitests"]:
+            watch_cmd.extend(["--skip-uitests", "--skip-device-build"])
         subprocess.run(
-            [
-                sys.executable,
-                str(repo_root / "verification" / "watchos-simulator-runner.py"),
-                "--out-dir",
-                str(out_dir / "watch"),
-                "--preferred-phone-udid",
-                udid,
-            ],
+            watch_cmd,
             cwd=repo_root,
             check=True,
         )
