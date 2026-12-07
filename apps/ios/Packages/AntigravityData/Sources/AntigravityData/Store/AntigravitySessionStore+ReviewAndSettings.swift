@@ -158,6 +158,74 @@ extension AntigravitySessionStore {
         return nil
     }
 
+    /// Fetches the next 2 MB byte chunk for a truncated remote text/code resource using
+    /// `current.nextByteOffset`, merges text off the main thread, and updates the in-memory cache.
+    public func loadMoreEmbedResource(
+        for current: ResolvedEmbedResource,
+        cascadeId: String? = nil
+    ) async -> ResolvedEmbedResource? {
+        guard current.hasMoreRemoteBytes,
+              let nextOffset = current.nextByteOffset,
+              nextOffset > 0 else {
+            return nil
+        }
+        guard (hasPairedBackend || isLiveBackendConnected),
+              isDeviceNetworkReachable,
+              !isNetworkingSuspended else {
+            return nil
+        }
+        let effectiveCascadeId = cascadeId ?? activeCascadeId
+        let engineRef = kmpEngine
+        let clientRef = rpcClient
+        let originUuid = summaries.first(where: { $0.cascadeId == effectiveCascadeId })?.originInstanceUuid
+        let targetUri = current.uri
+
+        let chunk: ResolvedEmbedResource? = await Task.detached(priority: .userInitiated) {
+            if let engineRef,
+               let kmpChunk = await engineRef.fetchEmbedResourceChunk(
+                   uri: targetUri,
+                   offset: nextOffset,
+                   cascadeId: effectiveCascadeId
+               ) {
+                return kmpChunk
+            }
+            if let clientRef {
+                return await clientRef.fetchRemoteArtifactResource(
+                    uri: targetUri,
+                    cascadeId: effectiveCascadeId,
+                    instanceUuidOverride: originUuid,
+                    startOffset: nextOffset,
+                    maxBytesOverride: ResolvedEmbedResource.textPreviewChunkBytes
+                )
+            }
+            return nil
+        }.value
+
+        guard let chunk else { return nil }
+        let merged = await Task.detached(priority: .userInitiated) {
+            let combinedText: String? = {
+                switch (current.textContent, chunk.textContent) {
+                case let (a?, b?): return a + b
+                case let (nil, b?): return b
+                case let (a?, nil): return a
+                case (nil, nil): return nil
+                }
+            }()
+            return ResolvedEmbedResource(
+                uri: current.uri,
+                normalizedPath: current.normalizedPath,
+                mimeType: current.mimeType,
+                textContent: combinedText,
+                binaryData: nil,
+                source: current.source,
+                isTruncated: chunk.isTruncated,
+                nextByteOffset: chunk.nextByteOffset
+            )
+        }.value
+        storeResolvedEmbedInCache(merged)
+        return merged
+    }
+
     public func updateDisplayOptions(_ transform: (inout AgentDisplayOptions) -> Void) {
         var updated = displayOptions
         transform(&updated)

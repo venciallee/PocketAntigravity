@@ -24,6 +24,7 @@ internal struct MarkdownAgentEmbedCardView: View {
     let kind: MarkdownEmbedKind
     let isStreamingIncomplete: Bool
     let store: AntigravitySessionStore?
+    var expandedSheetMode: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
@@ -39,13 +40,15 @@ internal struct MarkdownAgentEmbedCardView: View {
         explicitTitle: String?,
         kind: MarkdownEmbedKind,
         isStreamingIncomplete: Bool,
-        store: AntigravitySessionStore?
+        store: AntigravitySessionStore?,
+        expandedSheetMode: Bool = false
     ) {
         self.src = src
         self.explicitTitle = explicitTitle
         self.kind = kind
         self.isStreamingIncomplete = isStreamingIncomplete
         self.store = store
+        self.expandedSheetMode = expandedSheetMode
 
         let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -147,7 +150,7 @@ internal struct MarkdownAgentEmbedCardView: View {
                     .buttonStyle(.plain)
                 }
 
-                if canPresentInteractivePreview {
+                if !expandedSheetMode && canPresentInteractivePreview {
                     Button {
                         showFullScreenSheet = true
                     } label: {
@@ -190,14 +193,17 @@ internal struct MarkdownAgentEmbedCardView: View {
                     Spacer()
                 }
                 .padding(14)
-            } else if showSourceCode, let rawText = resolved?.textContent {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(String(rawText.prefix(6000)))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkLabel)
-                        .padding(12)
-                }
-                .frame(maxHeight: 280)
+            } else if showSourceCode, let res = resolved, let rawText = res.textContent {
+                ProgressiveCodePreviewView(
+                    text: rawText,
+                    hasMoreRemoteBytes: res.hasMoreRemoteBytes,
+                    loadedByteCount: Int64(res.nextByteOffset ?? Int64(rawText.utf8.count)),
+                    initialLineLimit: expandedSheetMode ? 300 : 160,
+                    fontSize: expandedSheetMode ? 12 : 11.5,
+                    fillsAvailableHeight: expandedSheetMode,
+                    onLoadMoreRemote: store != nil ? { await loadMoreRemoteChunk() } : nil
+                )
+                .frame(maxHeight: expandedSheetMode ? .infinity : 280)
                 .background(AntigravityTheme.surfaceCodeBlock)
             } else if let res = resolved, res.isHTML || res.isSVG, let htmlText = res.textContent {
                 #if canImport(WebKit) && canImport(UIKit)
@@ -288,13 +294,16 @@ internal struct MarkdownAgentEmbedCardView: View {
                 AntigravityMarkdownView(markdown: mdText, variant: .blockquote, store: store)
                     .padding(12)
             } else if let res = resolved, let rawText = res.textContent, !rawText.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(String(rawText.prefix(12_000)))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkLabel)
-                        .padding(12)
-                }
-                .frame(maxHeight: 340)
+                ProgressiveCodePreviewView(
+                    text: rawText,
+                    hasMoreRemoteBytes: res.hasMoreRemoteBytes,
+                    loadedByteCount: Int64(res.nextByteOffset ?? Int64(rawText.utf8.count)),
+                    initialLineLimit: expandedSheetMode ? 300 : 180,
+                    fontSize: expandedSheetMode ? 12 : 11.5,
+                    fillsAvailableHeight: expandedSheetMode,
+                    onLoadMoreRemote: store != nil ? { await loadMoreRemoteChunk() } : nil
+                )
+                .frame(maxHeight: expandedSheetMode ? .infinity : 340)
                 .background(AntigravityTheme.surfaceCodeBlock)
             } else if let res = resolved, res.isDocument, let data = res.binaryData, !data.isEmpty {
                 #if canImport(QuickLook) && canImport(UIKit)
@@ -318,7 +327,7 @@ internal struct MarkdownAgentEmbedCardView: View {
                 unavailableEmbedFooter(reason: nil)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: expandedSheetMode ? .infinity : nil, alignment: .topLeading)
         .background(AntigravityTheme.surfaceCard)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -393,6 +402,17 @@ internal struct MarkdownAgentEmbedCardView: View {
         }
     }
 
+    private func loadMoreRemoteChunk() async -> Bool {
+        guard let store, let current = resolved, current.hasMoreRemoteBytes else {
+            return false
+        }
+        guard let updated = await store.loadMoreEmbedResource(for: current) else {
+            return false
+        }
+        resolved = updated
+        return true
+    }
+
     @ViewBuilder
     private func unavailableEmbedFooter(reason: String?, canRetry: Bool = true) -> some View {
         let isLocalHostPath = src.lowercased().hasPrefix("file://") || src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
@@ -464,6 +484,244 @@ internal struct MarkdownAgentEmbedCardView: View {
     }
 }
 
+/// Off-main-thread chunked code/text preview with virtualized `LazyVStack` blocks,
+/// bidirectional scrolling, progressive local "Load more" / "Show all", and 2 MB offset-based
+/// remote continuation so multi-megabyte files never block the main thread.
+internal struct ProgressiveCodePreviewView: View {
+    let text: String
+    let hasMoreRemoteBytes: Bool
+    let loadedByteCount: Int64
+    let initialLineLimit: Int
+    let fontSize: CGFloat
+    let fillsAvailableHeight: Bool
+    let onLoadMoreRemote: (() async -> Bool)?
+
+    private static let linesPerBlock = 60
+    private static let localPageStepLines = 400
+
+    @Environment(\.appLanguage) private var lang
+    @State private var blocks: [String] = []
+    @State private var totalLines: Int = 0
+    @State private var visibleLineLimit: Int
+    @State private var isPreparingChunks: Bool = true
+    @State private var isLoadingRemoteMore: Bool = false
+    @State private var remoteLoadFailed: Bool = false
+
+    init(
+        text: String,
+        hasMoreRemoteBytes: Bool,
+        loadedByteCount: Int64,
+        initialLineLimit: Int = 300,
+        fontSize: CGFloat = 12,
+        fillsAvailableHeight: Bool = true,
+        onLoadMoreRemote: (() async -> Bool)? = nil
+    ) {
+        self.text = text
+        self.hasMoreRemoteBytes = hasMoreRemoteBytes
+        self.loadedByteCount = loadedByteCount
+        self.initialLineLimit = initialLineLimit
+        self.fontSize = fontSize
+        self.fillsAvailableHeight = fillsAvailableHeight
+        self.onLoadMoreRemote = onLoadMoreRemote
+        self._visibleLineLimit = State(initialValue: initialLineLimit)
+    }
+
+    private var visibleBlockCount: Int {
+        guard !blocks.isEmpty else { return 0 }
+        let needed = (visibleLineLimit + Self.linesPerBlock - 1) / Self.linesPerBlock
+        return min(blocks.count, max(1, needed))
+    }
+
+    private var displayedLineCount: Int {
+        min(totalLines, visibleBlockCount * Self.linesPerBlock)
+    }
+
+    private var hasMoreLocalLines: Bool {
+        displayedLineCount < totalLines
+    }
+
+    private var shouldShowFooter: Bool {
+        !isPreparingChunks && (hasMoreLocalLines || hasMoreRemoteBytes || isLoadingRemoteMore || remoteLoadFailed)
+    }
+
+    private var formattedLoadedSize: String {
+        ByteCountFormatter.string(fromByteCount: max(0, loadedByteCount), countStyle: .file)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isPreparingChunks && blocks.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                        .scaleEffect(0.8)
+                    Text(lang.t("Preparing code preview…", "正在准备代码预览…"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Spacer()
+                }
+                .padding(14)
+                .frame(maxHeight: fillsAvailableHeight ? .infinity : nil, alignment: .topLeading)
+            } else {
+                ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(0..<visibleBlockCount, id: \.self) { idx in
+                            Text(blocks[idx])
+                                .font(.system(size: fontSize, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkLabel)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
+            }
+
+            if shouldShowFooter {
+                Rectangle()
+                    .fill(AntigravityTheme.subtleDivider)
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(footerStatusText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 4)
+
+                        if hasMoreLocalLines {
+                            Button {
+                                visibleLineLimit += Self.localPageStepLines
+                            } label: {
+                                Text(lang.t("Load more", "加载更多"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if totalLines - displayedLineCount > Self.localPageStepLines {
+                                Button {
+                                    visibleLineLimit = totalLines
+                                } label: {
+                                    Text(lang.t("Show all", "显示全部"))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(AntigravityTheme.inkLabel)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(AntigravityTheme.surfaceElevated)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else if hasMoreRemoteBytes, onLoadMoreRemote != nil {
+                            Button {
+                                triggerLoadMoreRemote()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if isLoadingRemoteMore {
+                                        ProgressView()
+                                            .tint(AntigravityTheme.accentPeriwinkle)
+                                            .scaleEffect(0.7)
+                                    }
+                                    Text(
+                                        isLoadingRemoteMore
+                                            ? lang.t("Loading…", "加载中…")
+                                            : lang.t("Load more (+2 MB)", "加载更多 (+2 MB)")
+                                    )
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isLoadingRemoteMore)
+                        }
+                    }
+
+                    if remoteLoadFailed {
+                        Text(lang.t("Failed to load next chunk. Tap Load more to retry.", "加载下一分块失败，请点击“加载更多”重试。"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(AntigravityTheme.statusError)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(AntigravityTheme.surfaceSubtleBox)
+            }
+        }
+        .task(id: text.count) {
+            let sourceText = text
+            let linesPerBlock = Self.linesPerBlock
+            isPreparingChunks = blocks.isEmpty
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.buildChunks(from: sourceText, linesPerBlock: linesPerBlock)
+            }.value
+            guard !Task.isCancelled else { return }
+            blocks = result.blocks
+            totalLines = result.totalLines
+            isPreparingChunks = false
+        }
+    }
+
+    private var footerStatusText: String {
+        if hasMoreRemoteBytes {
+            return lang.t(
+                "\(displayedLineCount) / \(totalLines)+ lines · \(formattedLoadedSize)",
+                "已显示 \(displayedLineCount) / \(totalLines)+ 行 · \(formattedLoadedSize)"
+            )
+        }
+        return lang.t(
+            "\(displayedLineCount) / \(totalLines) lines",
+            "已显示 \(displayedLineCount) / \(totalLines) 行"
+        )
+    }
+
+    private func triggerLoadMoreRemote() {
+        guard !isLoadingRemoteMore, let onLoadMoreRemote else { return }
+        isLoadingRemoteMore = true
+        remoteLoadFailed = false
+        Task {
+            let ok = await onLoadMoreRemote()
+            isLoadingRemoteMore = false
+            if ok {
+                visibleLineLimit += Self.localPageStepLines
+            } else {
+                remoteLoadFailed = true
+            }
+        }
+    }
+
+    nonisolated private static func buildChunks(
+        from rawText: String,
+        linesPerBlock: Int
+    ) -> (blocks: [String], totalLines: Int) {
+        guard !rawText.isEmpty else { return ([], 0) }
+        let lines = rawText.split(separator: "\n", omittingEmptySubsequences: false)
+        let total = lines.count
+        var result: [String] = []
+        result.reserveCapacity((total + linesPerBlock - 1) / linesPerBlock)
+        var start = 0
+        while start < total {
+            let end = min(total, start + linesPerBlock)
+            result.append(lines[start..<end].joined(separator: "\n"))
+            start = end
+        }
+        return (result, total)
+    }
+}
+
 internal struct EmbedFullScreenModalView: View {
     let title: String
     let src: String
@@ -475,6 +733,26 @@ internal struct EmbedFullScreenModalView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
     @State private var dummyHeight: CGFloat = 600
+    @State private var currentResolved: ResolvedEmbedResource?
+
+    init(
+        title: String,
+        src: String,
+        resolved: ResolvedEmbedResource?,
+        store: AntigravitySessionStore? = nil,
+        displayPath: String = ""
+    ) {
+        self.title = title
+        self.src = src
+        self.resolved = resolved
+        self.store = store
+        self.displayPath = displayPath
+        self._currentResolved = State(initialValue: resolved)
+    }
+
+    private var activeResolved: ResolvedEmbedResource? {
+        currentResolved ?? resolved
+    }
 
     private var isDarkMode: Bool {
         colorScheme == .dark
@@ -483,7 +761,7 @@ internal struct EmbedFullScreenModalView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let res = resolved, (res.isHTML || res.isSVG), let htmlText = res.textContent {
+                if let res = activeResolved, (res.isHTML || res.isSVG), let htmlText = res.textContent {
                     #if canImport(WebKit) && canImport(UIKit)
                     let doc = res.isSVG
                         ? AntigravityEmbedHTMLWrapper.wrapSVG(htmlText, isDarkMode: isDarkMode)
@@ -498,7 +776,7 @@ internal struct EmbedFullScreenModalView: View {
                     #else
                     Text(htmlText)
                     #endif
-                } else if let res = resolved, res.source == .directNetwork, let url = URL(string: res.uri) {
+                } else if let res = activeResolved, res.source == .directNetwork, let url = URL(string: res.uri) {
                     #if canImport(WebKit) && canImport(UIKit)
                     SandboxedHTMLWidgetWebView(
                         htmlContent: nil,
@@ -510,7 +788,7 @@ internal struct EmbedFullScreenModalView: View {
                     #else
                     Text(res.uri)
                     #endif
-                } else if let res = resolved, res.isImage, let data = res.binaryData {
+                } else if let res = activeResolved, res.isImage, let data = res.binaryData {
                     #if canImport(UIKit)
                     if let img = UIImage(data: data) {
                         ScrollView([.horizontal, .vertical]) {
@@ -521,7 +799,7 @@ internal struct EmbedFullScreenModalView: View {
                         }
                     }
                     #endif
-                } else if let res = resolved, res.isVideo, (res.binaryData != nil || res.source == .directNetwork) {
+                } else if let res = activeResolved, res.isVideo, (res.binaryData != nil || res.source == .directNetwork) {
                     #if canImport(AVKit) && canImport(UIKit)
                     SandboxedVideoPlayerView(
                         binaryData: res.binaryData,
@@ -530,29 +808,36 @@ internal struct EmbedFullScreenModalView: View {
                     )
                     .background(Color.black)
                     #endif
-                } else if let res = resolved, res.isPDF, let data = res.binaryData {
+                } else if let res = activeResolved, res.isPDF, let data = res.binaryData {
                     #if canImport(PDFKit) && canImport(UIKit)
                     SandboxedPDFPreviewView(data: data)
                     #endif
-                } else if let res = resolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
+                } else if let res = activeResolved, res.isMermaid, let source = res.textContent, !source.isEmpty {
                     ScrollView {
                         AntigravityMarkdownView(markdown: "```mermaid\n\(source)\n```", store: store)
                             .padding(16)
                     }
-                } else if let res = resolved, let text = res.textContent, !text.isEmpty,
+                } else if let res = activeResolved, let text = res.textContent, !text.isEmpty,
                           MarkdownEmbedKind.detect(from: src) == .markdown {
                     ScrollView {
                         AntigravityMarkdownView(markdown: text, store: store)
                             .padding(16)
                     }
-                } else if let res = resolved, let text = res.textContent, !text.isEmpty {
-                    ScrollView([.horizontal, .vertical]) {
-                        Text(String(text.prefix(60_000)))
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(AntigravityTheme.inkLabel)
-                            .textSelection(.enabled)
-                            .padding(16)
-                    }
+                } else if let res = activeResolved, let text = res.textContent, !text.isEmpty {
+                    ProgressiveCodePreviewView(
+                        text: text,
+                        hasMoreRemoteBytes: res.hasMoreRemoteBytes,
+                        loadedByteCount: Int64(res.nextByteOffset ?? Int64(text.utf8.count)),
+                        initialLineLimit: 300,
+                        fontSize: 12,
+                        fillsAvailableHeight: true,
+                        onLoadMoreRemote: store != nil ? {
+                            guard let store, let cur = activeResolved, cur.hasMoreRemoteBytes else { return false }
+                            guard let updated = await store.loadMoreEmbedResource(for: cur) else { return false }
+                            currentResolved = updated
+                            return true
+                        } : nil
+                    )
                 } else {
                     Text(src)
                         .font(.system(size: 13, design: .monospaced))
@@ -598,17 +883,36 @@ internal struct RemoteArtifactPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLanguage) private var lang
 
+    private var isFullHeightTextFile: Bool {
+        ResolvedEmbedResource.fileCategory(for: uri) == .text
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                MarkdownAgentEmbedCardView(
-                    src: uri,
-                    explicitTitle: nil,
-                    kind: MarkdownEmbedKind.detect(from: uri),
-                    isStreamingIncomplete: false,
-                    store: store
-                )
-                .padding(14)
+            Group {
+                if isFullHeightTextFile {
+                    MarkdownAgentEmbedCardView(
+                        src: uri,
+                        explicitTitle: nil,
+                        kind: MarkdownEmbedKind.detect(from: uri),
+                        isStreamingIncomplete: false,
+                        store: store,
+                        expandedSheetMode: true
+                    )
+                    .padding(14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        MarkdownAgentEmbedCardView(
+                            src: uri,
+                            explicitTitle: nil,
+                            kind: MarkdownEmbedKind.detect(from: uri),
+                            isStreamingIncomplete: false,
+                            store: store
+                        )
+                        .padding(14)
+                    }
+                }
             }
             .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
             .navigationTitle(AntigravityMarkdownParser.humanReadableEmbedTitle(src: uri))

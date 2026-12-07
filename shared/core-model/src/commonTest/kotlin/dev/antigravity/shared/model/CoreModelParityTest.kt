@@ -614,7 +614,15 @@ class CoreModelParityTest {
         assertEquals("audio/mpeg", ResolvedEmbedResource.inferredMimeType("/Users/dev/voice-note.mp3"))
         assertEquals("text/plain", ResolvedEmbedResource.inferredMimeType("/Users/dev/unknown.bin"))
         assertEquals(16 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/voice-note.mp3"))
-        assertEquals(4 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        assertEquals(2 * 1024 * 1024, ResolvedEmbedResource.maxPreviewBytes("/Users/dev/main.py"))
+        // UTF-8 trailing boundary trimming on truncated 2 MB chunks
+        assertEquals(0, ResolvedEmbedResource.trimIncompleteTrailingUtf8Count("hello".encodeToByteArray()))
+        assertEquals(0, ResolvedEmbedResource.trimIncompleteTrailingUtf8Count("你好世界".encodeToByteArray()))
+        val cjkBytes = "你好".encodeToByteArray() // 6 bytes (3 + 3)
+        assertEquals(1, ResolvedEmbedResource.trimIncompleteTrailingUtf8Count(cjkBytes.copyOf(4)))
+        assertEquals(2, ResolvedEmbedResource.trimIncompleteTrailingUtf8Count(cjkBytes.copyOf(5)))
+        val emojiBytes = "A🚀".encodeToByteArray() // 1 + 4 bytes
+        assertEquals(3, ResolvedEmbedResource.trimIncompleteTrailingUtf8Count(emojiBytes.copyOf(4)))
         val audio = ResolvedEmbedResource(uri = "file:///Users/dev/voice-note.wav", mimeType = "text/plain", source = EmbedResourceSource.REMOTE_HOST)
         assertTrue(audio.isAudio)
         assertFalse(audio.isVideo)

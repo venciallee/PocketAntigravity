@@ -1104,6 +1104,21 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         return KmpModelConverters.toSwiftResolvedEmbedResource(kmp)
     }
 
+    public func fetchEmbedResourceChunk(
+        uri: String,
+        offset: Int64,
+        cascadeId: String?
+    ) async -> AntigravityData.ResolvedEmbedResource? {
+        guard let kmp = try? await coordinator.fetchEmbedResourceChunk(
+            uri: uri,
+            offset: offset,
+            cascadeId: cascadeId
+        ) else {
+            return nil
+        }
+        return KmpModelConverters.toSwiftResolvedEmbedResource(kmp)
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }
@@ -1115,6 +1130,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public var connectionDiagnosticsReport: String { "" }
     public var hasActiveBackendClient: Bool { false }
     public func resolveEmbedResource(uri: String, cascadeId: String?) async -> AntigravityData.ResolvedEmbedResource? { nil }
+    public func fetchEmbedResourceChunk(uri: String, offset: Int64, cascadeId: String?) async -> AntigravityData.ResolvedEmbedResource? { nil }
     public var lastHandshakeDiagnostic: String { "" }
     public func connectDirectLan(endpointURLString: String, csrfToken: String, certSHA256: String?, hostName: String, isRestoringSavedSession: Bool) async throws -> AntigravityData.BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
     public func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> AntigravityData.BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }

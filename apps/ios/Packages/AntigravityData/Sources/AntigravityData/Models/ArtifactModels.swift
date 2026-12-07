@@ -315,6 +315,8 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
     public var textContent: String?
     public var binaryData: Data?
     public var source: EmbedResourceSource
+    public var isTruncated: Bool
+    public var nextByteOffset: Int64?
 
     public init(
         uri: String,
@@ -322,7 +324,9 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         mimeType: String,
         textContent: String? = nil,
         binaryData: Data? = nil,
-        source: EmbedResourceSource
+        source: EmbedResourceSource,
+        isTruncated: Bool = false,
+        nextByteOffset: Int64? = nil
     ) {
         self.uri = uri
         self.normalizedPath = normalizedPath ?? Self.normalizePath(uri)
@@ -330,6 +334,12 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         self.textContent = textContent
         self.binaryData = binaryData
         self.source = source
+        self.isTruncated = isTruncated
+        self.nextByteOffset = nextByteOffset
+    }
+
+    public var hasMoreRemoteBytes: Bool {
+        isTruncated && (nextByteOffset ?? 0) > 0
     }
 
     public var isHTML: Bool {
@@ -450,14 +460,51 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         fileType(for: rawPathOrURI)?.mimeType ?? "text/plain"
     }
 
-    /// Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits).
+    /// Per-request chunk ceiling for text/code previews (2 MB); larger files load incrementally by byte offset.
+    public static let textPreviewChunkBytes: Int = 2 * 1024 * 1024
+
+    /// Fetch ceiling: 16 MB for media, PDFs and documents, 2 MB per chunk for text/code.
     public static func maxPreviewBytes(for rawPathOrURI: String) -> Int {
         switch fileCategory(for: rawPathOrURI) {
         case .svg, .image, .video, .audio, .pdf, .document:
             return 16 * 1024 * 1024
         default:
-            return 4 * 1024 * 1024
+            return textPreviewChunkBytes
         }
+    }
+
+    /// Returns the number of incomplete trailing UTF-8 bytes (0..3) at the end of a truncated
+    /// byte chunk so callers can slice on a clean character boundary and resume `ReadFile(offset)`
+    /// at the exact start of the split character (1:1 parity with KMP `trimIncompleteTrailingUtf8Count`).
+    public static func trimIncompleteTrailingUTF8Count(_ data: Data) -> Int {
+        guard !data.isEmpty else { return 0 }
+        let maxLookback = min(3, data.count)
+        var trailingContinuations = 0
+        var idx = data.count - 1
+        let lowerBound = data.count - maxLookback
+        while idx >= lowerBound {
+            let b = data[idx]
+            if (b & 0xC0) == 0x80 {
+                trailingContinuations += 1
+                idx -= 1
+            } else {
+                let expectedLen: Int
+                if (b & 0x80) == 0 {
+                    expectedLen = 1
+                } else if (b & 0xE0) == 0xC0 {
+                    expectedLen = 2
+                } else if (b & 0xF0) == 0xE0 {
+                    expectedLen = 3
+                } else if (b & 0xF8) == 0xF0 {
+                    expectedLen = 4
+                } else {
+                    expectedLen = 1
+                }
+                let actualLen = trailingContinuations + 1
+                return actualLen < expectedLen ? actualLen : 0
+            }
+        }
+        return 0
     }
 
     public static func isEmbeddableTextArtifactPath(_ rawPathOrURI: String) -> Bool {

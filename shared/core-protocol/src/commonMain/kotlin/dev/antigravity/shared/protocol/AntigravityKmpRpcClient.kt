@@ -11276,21 +11276,47 @@ public class AntigravityKmpRpcClient(
             lower.endsWith("+xml")
     }
 
+    private class ReadFileChunkResult(
+        val bytes: ByteArray,
+        val isTruncated: Boolean,
+        val nextByteOffset: Long?,
+    )
+
     private fun buildResolvedEmbedResource(
         uri: String,
         normalizedTarget: String,
         mime: String,
         bytes: ByteArray,
         source: EmbedResourceSource,
+        isTruncated: Boolean = false,
+        nextByteOffset: Long? = null,
     ): ResolvedEmbedResource {
-        val text = if (isTextualEmbedMime(mime)) ResolvedEmbedResource.decodePreviewTextOrNull(bytes) else null
+        val isTextual = isTextualEmbedMime(mime)
+        val trimCount = if (isTextual && isTruncated) {
+            ResolvedEmbedResource.trimIncompleteTrailingUtf8Count(bytes)
+        } else {
+            0
+        }
+        val cleanBytes = if (trimCount > 0 && trimCount < bytes.size) {
+            bytes.copyOf(bytes.size - trimCount)
+        } else {
+            bytes
+        }
+        val adjustedNextOffset = if (isTruncated && nextByteOffset != null) {
+            (nextByteOffset - trimCount.toLong()).coerceAtLeast(0L)
+        } else {
+            nextByteOffset
+        }
+        val text = if (isTextual) ResolvedEmbedResource.decodePreviewTextOrNull(cleanBytes) else null
         return ResolvedEmbedResource(
             uri = uri,
             normalizedPath = normalizedTarget,
             mimeType = mime,
             textContent = text,
-            binaryData = bytes,
+            binaryData = cleanBytes,
             source = source,
+            isTruncated = isTruncated && (adjustedNextOffset ?: 0L) > 0L,
+            nextByteOffset = adjustedNextOffset?.takeIf { isTruncated && it > 0L },
         )
     }
 
@@ -11299,10 +11325,12 @@ public class AntigravityKmpRpcClient(
         cascadeId: String,
         maxBytes: Int,
         instanceUuidOverride: String?,
-    ): ByteArray? {
+        startOffset: Long = 0L,
+    ): ReadFileChunkResult? {
         val chunks = mutableListOf<ByteArray>()
         var totalBytes = 0
-        var offset = 0L
+        var offset = startOffset.coerceAtLeast(0L)
+        var lastTruncated = false
         for (attempt in 0 until 16) {
             val res = runCatching {
                 callUnaryJson(
@@ -11327,25 +11355,35 @@ public class AntigravityKmpRpcClient(
             chunks.add(chunk)
             totalBytes += chunk.size
             val truncated = (res["truncated"] as? JsonPrimitive)?.booleanOrNull ?: false
+            lastTruncated = truncated
+            offset = startOffset.coerceAtLeast(0L) + totalBytes.toLong()
             if (!truncated || totalBytes >= maxBytes) break
-            offset = totalBytes.toLong()
         }
         if (totalBytes == 0) return null
-        if (chunks.size == 1) return chunks[0]
-        return ByteArray(totalBytes).also { out ->
-            var pos = 0
-            for (c in chunks) {
-                c.copyInto(out, pos)
-                pos += c.size
+        val merged = if (chunks.size == 1) {
+            chunks[0]
+        } else {
+            ByteArray(totalBytes).also { out ->
+                var pos = 0
+                for (c in chunks) {
+                    c.copyInto(out, pos)
+                    pos += c.size
+                }
             }
         }
+        return ReadFileChunkResult(
+            bytes = merged,
+            isTruncated = lastTruncated,
+            nextByteOffset = if (lastTruncated) offset else null,
+        )
     }
 
     private suspend fun readDirectCloudFileViaOnePlatform(
         fileUri: String,
         cascadeId: String,
         maxBytes: Int,
-    ): ByteArray? {
+        startOffset: Long = 0L,
+    ): ReadFileChunkResult? {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
         if (stateMutex.withLock { directOnePlatformCloudUnsupported }) return null
         val trimmedCid = cascadeId.trim()
@@ -11355,8 +11393,9 @@ public class AntigravityKmpRpcClient(
         for (candidate in candidates) {
             val chunks = mutableListOf<ByteArray>()
             var totalBytes = 0
-            var offset = 0L
+            var offset = startOffset.coerceAtLeast(0L)
             var foundMatch = false
+            var lastTruncated = false
             for (attempt in 0 until 16) {
                 val reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
                     uri = fileUri,
@@ -11382,8 +11421,9 @@ public class AntigravityKmpRpcClient(
                         if (decoded.content.isEmpty()) break
                         chunks.add(decoded.content)
                         totalBytes += decoded.content.size
+                        lastTruncated = decoded.truncated
+                        offset = startOffset.coerceAtLeast(0L) + totalBytes.toLong()
                         if (!decoded.truncated || totalBytes >= maxBytes) break
-                        offset = totalBytes.toLong()
                     }
                     is DirectOnePlatformUnaryResult.NotFound -> break
                     is DirectOnePlatformUnaryResult.Unavailable -> {
@@ -11394,14 +11434,22 @@ public class AntigravityKmpRpcClient(
                 if (!foundMatch) break
             }
             if (totalBytes > 0) {
-                if (chunks.size == 1) return chunks[0]
-                return ByteArray(totalBytes).also { out ->
-                    var pos = 0
-                    for (c in chunks) {
-                        c.copyInto(out, pos)
-                        pos += c.size
+                val merged = if (chunks.size == 1) {
+                    chunks[0]
+                } else {
+                    ByteArray(totalBytes).also { out ->
+                        var pos = 0
+                        for (c in chunks) {
+                            c.copyInto(out, pos)
+                            pos += c.size
+                        }
                     }
                 }
+                return ReadFileChunkResult(
+                    bytes = merged,
+                    isTruncated = lastTruncated,
+                    nextByteOffset = if (lastTruncated) offset else null,
+                )
             }
         }
         return null
@@ -11411,13 +11459,16 @@ public class AntigravityKmpRpcClient(
         uri: String,
         cascadeId: String,
         instanceUuidOverride: String? = null,
+        startOffset: Long = 0L,
+        maxBytesOverride: Int? = null,
     ): ResolvedEmbedResource? {
         val normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         if (normalizedTarget.isEmpty()) return null
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
         val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
         val mime = ResolvedEmbedResource.inferredMimeType(uri)
-        val maxBytes = ResolvedEmbedResource.maxPreviewBytes(uri)
+        val maxBytes = (maxBytesOverride ?: ResolvedEmbedResource.maxPreviewBytes(uri)).coerceAtLeast(1)
+        val safeOffset = startOffset.coerceAtLeast(0L)
         val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
             cascadeId.isNotEmpty() &&
             isKnownCloudCascade(cascadeId, isCloud = false)
@@ -11426,14 +11477,49 @@ public class AntigravityKmpRpcClient(
         var triedDirectCloud = false
         if (isKnownCloud) {
             triedDirectCloud = true
-            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
-                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                return buildResolvedEmbedResource(
+                    uri = uri,
+                    normalizedTarget = normalizedTarget,
+                    mime = mime,
+                    bytes = chunk.bytes,
+                    source = EmbedResourceSource.REMOTE_HOST,
+                    isTruncated = chunk.isTruncated,
+                    nextByteOffset = chunk.nextByteOffset,
+                )
             }
         }
 
         // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
-        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride)?.let { bytes ->
-            return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride, startOffset = safeOffset)?.let { chunk ->
+            return buildResolvedEmbedResource(
+                uri = uri,
+                normalizedTarget = normalizedTarget,
+                mime = mime,
+                bytes = chunk.bytes,
+                source = EmbedResourceSource.REMOTE_HOST,
+                isTruncated = chunk.isTruncated,
+                nextByteOffset = chunk.nextByteOffset,
+            )
+        }
+
+        // Offset-based continuation only works with `ReadFile`; never fall back to offset-unaware endpoints
+        // that would duplicate the start of the file.
+        if (safeOffset > 0L) {
+            if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
+                readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                    return buildResolvedEmbedResource(
+                        uri = uri,
+                        normalizedTarget = normalizedTarget,
+                        mime = mime,
+                        bytes = chunk.bytes,
+                        source = EmbedResourceSource.REMOTE_HOST,
+                        isTruncated = chunk.isTruncated,
+                        nextByteOffset = chunk.nextByteOffset,
+                    )
+                }
+            }
+            return null
         }
 
         // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback
@@ -11476,8 +11562,16 @@ public class AntigravityKmpRpcClient(
 
         // 5. Fallback Direct Cloud `ReadFile` on Cloud Relay if Desktop paths failed
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
-            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
-                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                return buildResolvedEmbedResource(
+                    uri = uri,
+                    normalizedTarget = normalizedTarget,
+                    mime = mime,
+                    bytes = chunk.bytes,
+                    source = EmbedResourceSource.REMOTE_HOST,
+                    isTruncated = chunk.isTruncated,
+                    nextByteOffset = chunk.nextByteOffset,
+                )
             }
         }
 

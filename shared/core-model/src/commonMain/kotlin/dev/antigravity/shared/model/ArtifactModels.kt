@@ -273,7 +273,12 @@ public data class ResolvedEmbedResource(
     public val textContent: String? = null,
     public val binaryData: ByteArray? = null,
     public val source: EmbedResourceSource,
+    public val isTruncated: Boolean = false,
+    public val nextByteOffset: Long? = null,
 ) {
+    public val hasMoreRemoteBytes: Boolean
+        get() = isTruncated && (nextByteOffset ?: 0L) > 0L
+
     public val isHtml: Boolean
         get() = mimeType.lowercase().contains("html") ||
             normalizedPath.lowercase().endsWith(".html") ||
@@ -314,7 +319,9 @@ public data class ResolvedEmbedResource(
             mimeType == other.mimeType &&
             textContent == other.textContent &&
             (binaryData?.contentEquals(other.binaryData) ?: (other.binaryData == null)) &&
-            source == other.source
+            source == other.source &&
+            isTruncated == other.isTruncated &&
+            nextByteOffset == other.nextByteOffset
     }
 
     override fun hashCode(): Int {
@@ -324,6 +331,8 @@ public data class ResolvedEmbedResource(
         result = 31 * result + (textContent?.hashCode() ?: 0)
         result = 31 * result + (binaryData?.contentHashCode() ?: 0)
         result = 31 * result + source.hashCode()
+        result = 31 * result + isTruncated.hashCode()
+        result = 31 * result + (nextByteOffset?.hashCode() ?: 0)
         return result
     }
 
@@ -392,7 +401,10 @@ public data class ResolvedEmbedResource(
 
         public fun inferredMimeType(rawPathOrUri: String): String = fileType(rawPathOrUri)?.first ?: "text/plain"
 
-        /** Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits). */
+        /** Per-request chunk ceiling for text/code previews (2 MB); larger files load incrementally by byte offset. */
+        public const val TEXT_PREVIEW_CHUNK_BYTES: Int = 2 * 1024 * 1024
+
+        /** Fetch ceiling: 16 MB for media, PDFs and documents, 2 MB per chunk for text/code. */
         public fun maxPreviewBytes(rawPathOrUri: String): Int = when (fileCategory(rawPathOrUri)) {
             EmbedFileCategory.SVG,
             EmbedFileCategory.IMAGE,
@@ -401,7 +413,37 @@ public data class ResolvedEmbedResource(
             EmbedFileCategory.PDF,
             EmbedFileCategory.DOCUMENT,
             -> 16 * 1024 * 1024
-            else -> 4 * 1024 * 1024
+            else -> TEXT_PREVIEW_CHUNK_BYTES
+        }
+
+        /**
+         * Returns the number of incomplete trailing UTF-8 bytes (0..3) at the end of a truncated
+         * byte chunk so callers can slice on a clean character boundary and resume `ReadFile(offset)`
+         * at the exact start of the split character.
+         */
+        public fun trimIncompleteTrailingUtf8Count(bytes: ByteArray): Int {
+            if (bytes.isEmpty()) return 0
+            val maxLookback = minOf(3, bytes.size)
+            var trailingContinuations = 0
+            var idx = bytes.size - 1
+            while (idx >= bytes.size - maxLookback) {
+                val b = bytes[idx].toInt() and 0xFF
+                if ((b and 0xC0) == 0x80) {
+                    trailingContinuations += 1
+                    idx -= 1
+                } else {
+                    val expectedLen = when {
+                        (b and 0x80) == 0 -> 1
+                        (b and 0xE0) == 0xC0 -> 2
+                        (b and 0xF0) == 0xE0 -> 3
+                        (b and 0xF8) == 0xF0 -> 4
+                        else -> 1
+                    }
+                    val actualLen = trailingContinuations + 1
+                    return if (actualLen < expectedLen) actualLen else 0
+                }
+            }
+            return 0
         }
 
         public fun isEmbeddableTextArtifactPath(rawPathOrUri: String): Boolean {
