@@ -27,6 +27,8 @@ public struct CustomizationsSettingsView: View {
 
     @State private var selectedTab: CustomizationTab = .skills
     @State private var searchQuery: String = ""
+    @State private var debouncedSearchQuery: String = ""
+    @State private var searchDebounceTask: Task<Void, Never>? = nil
 
     public init(
         store: AntigravitySessionStore,
@@ -85,7 +87,8 @@ public struct CustomizationsSettingsView: View {
     }
 
     private var normalizedQuery: String {
-        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let active = store.isVerificationMode ? searchQuery : debouncedSearchQuery
+        return active.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private var filteredPlugins: [PluginCatalogItem] {
@@ -142,6 +145,23 @@ public struct CustomizationsSettingsView: View {
         .task(id: connectivitySyncKey) {
             guard !store.isVerificationMode else { return }
             await store.refreshCustomizations(scope: scope)
+        }
+        .onChange(of: searchQuery) { _, newValue in
+            searchDebounceTask?.cancel()
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || store.isVerificationMode {
+                debouncedSearchQuery = newValue
+                return
+            }
+            searchDebounceTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled else { return }
+                debouncedSearchQuery = newValue
+            }
+        }
+        .onDisappear {
+            searchDebounceTask?.cancel()
+            searchDebounceTask = nil
         }
     }
 

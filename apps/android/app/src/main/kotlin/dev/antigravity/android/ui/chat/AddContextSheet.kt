@@ -46,7 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,11 +116,11 @@ fun AddContextSheetScreen(
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val workspaceState by coordinator.workspaceStore.state.collectAsState()
-    val connectionState by coordinator.connectionState.collectAsState()
-    val syncState by coordinator.syncState.collectAsState()
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
 
     val activeCascadeId = chatState.activeCascadeId
     val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
