@@ -2161,6 +2161,7 @@ public struct CascadeEvidenceGroupMetadata: Sendable, Equatable {
     public var latestFocus: String?
     public var stepPlan: StepPlanPayload?
     public var hasActiveWork: Bool
+    public var cachedWorkedDurationSeconds: Int?
 
     public static let empty = CascadeEvidenceGroupMetadata()
 
@@ -2170,7 +2171,8 @@ public struct CascadeEvidenceGroupMetadata: Sendable, Equatable {
         endedAt: Date? = nil,
         latestFocus: String? = nil,
         stepPlan: StepPlanPayload? = nil,
-        hasActiveWork: Bool = false
+        hasActiveWork: Bool = false,
+        cachedWorkedDurationSeconds: Int? = nil
     ) {
         self.absorbedThinkingSeconds = absorbedThinkingSeconds
         self.startedAt = startedAt
@@ -2178,6 +2180,22 @@ public struct CascadeEvidenceGroupMetadata: Sendable, Equatable {
         self.latestFocus = latestFocus
         self.stepPlan = stepPlan
         self.hasActiveWork = hasActiveWork
+        self.cachedWorkedDurationSeconds = cachedWorkedDurationSeconds
+    }
+
+    public static func formatWorkedDurationSeconds(_ seconds: Int) -> String {
+        let s = Swift.max(1, seconds)
+        if s < 60 {
+            return "\(s)s"
+        }
+        if s < 3600 {
+            let mins = s / 60
+            let rem = s % 60
+            return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s"
+        }
+        let hours = s / 3600
+        let mins = (s % 3600) / 60
+        return mins == 0 ? "\(hours)h" : "\(hours)h \(mins)m"
     }
 }
 
@@ -2232,7 +2250,6 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
         var result: [CascadeDisplayItem] = []
         var bufferSteps: [CascadeStep] = []
         var bufferFirstIdx: Int? = nil
-        var bufferLastIdx: Int? = nil
         var bufferCascadeId: String? = nil
         var bufferAbsorbedThinkingSec = 0
         var bufferStart: Date? = nil
@@ -2244,7 +2261,6 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
 
         func recordMeta(_ step: CascadeStep, markActiveWork: Bool = true) {
             if bufferFirstIdx == nil { bufferFirstIdx = step.stepIndex }
-            bufferLastIdx = step.stepIndex
             if bufferCascadeId == nil { bufferCascadeId = step.cascadeId }
             if step.createdAt.timeIntervalSince1970 > 1_000_000_000 {
                 if bufferStart == nil || step.createdAt < bufferStart! {
@@ -2262,7 +2278,6 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
         func resetBuffer() {
             bufferSteps.removeAll()
             bufferFirstIdx = nil
-            bufferLastIdx = nil
             bufferCascadeId = nil
             bufferAbsorbedThinkingSec = 0
             bufferStart = nil
@@ -2279,9 +2294,8 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
                 resetBuffer()
                 return
             }
-            let firstIdx = bufferSteps.first?.stepIndex ?? bufferFirstIdx ?? 0
-            let lastIdx = bufferSteps.last?.stepIndex ?? bufferLastIdx ?? firstIdx
-            let cid = bufferSteps.first?.cascadeId ?? bufferCascadeId ?? "cas"
+            let firstIdx = bufferFirstIdx ?? bufferSteps.first?.stepIndex ?? 0
+            let cid = bufferCascadeId ?? bufferSteps.first?.cascadeId ?? "cas"
             if plan != nil {
                 if let prevIdx = latestPlanGroupResultIdxInTurn,
                    prevIdx < result.count,
@@ -2292,18 +2306,22 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
                 }
                 latestPlanGroupResultIdxInTurn = result.count
             }
+            let rawMetadata = CascadeEvidenceGroupMetadata(
+                absorbedThinkingSeconds: bufferAbsorbedThinkingSec,
+                startedAt: bufferStart,
+                endedAt: bufferEnd,
+                latestFocus: bufferFocus,
+                stepPlan: plan,
+                hasActiveWork: bufferHasActiveWork
+            )
+            let cachedDuration = bufferSteps.resolveWorkedDurationSeconds(metadata: rawMetadata)
+            var metadata = rawMetadata
+            metadata.cachedWorkedDurationSeconds = cachedDuration
             result.append(
                 .evidenceGroup(
-                    id: "\(cid)-group-\(firstIdx)-\(lastIdx)",
+                    id: "\(cid)-group-\(firstIdx)",
                     steps: bufferSteps,
-                    metadata: CascadeEvidenceGroupMetadata(
-                        absorbedThinkingSeconds: bufferAbsorbedThinkingSec,
-                        startedAt: bufferStart,
-                        endedAt: bufferEnd,
-                        latestFocus: bufferFocus,
-                        stepPlan: plan,
-                        hasActiveWork: bufferHasActiveWork
-                    )
+                    metadata: metadata
                 )
             )
             resetBuffer()
@@ -2364,15 +2382,139 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
     }
 }
 
+public extension CascadeStep {
+    /// True when this step renders a visible row inside an expanded `CascadeDisplayItem.evidenceGroup`.
+    var hasVisibleEvidenceRowContent: Bool {
+        if codeAction != nil || viewFile != nil || search != nil || runCommand != nil {
+            return true
+        }
+        if let summary = displayToolSummary, !summary.isEmpty {
+            return true
+        }
+        return (isGenericToolStep || isUnrecognizedForwardStep)
+            && (status == .inProgress || status == .pending)
+    }
+}
+
+/// Corner-radius position of an individual flattened step row inside an expanded `.evidenceGroup`.
+public enum EvidenceRowPosition: Sendable, Equatable {
+    case only
+    case first
+    case middle
+    case last
+}
+
+/// Flat, viewport-virtualizable chat timeline row projected from `[CascadeDisplayItem]` and
+/// `expandedEvidenceGroupIds`. Expanding a work group with hundreds of tool steps emits one
+/// `.evidenceGroupHeader` plus individual top-level `.evidenceStepRow` items so `LazyVStack`
+/// only materializes visible viewport rows instead of one giant offscreen-clipped container.
+public enum CascadeTimelineRow: Identifiable, Sendable, Equatable {
+    case singleStep(CascadeStep, isTrailingItem: Bool)
+    case evidenceGroupHeader(
+        groupId: String,
+        stepCount: Int,
+        hasActiveStep: Bool,
+        metadata: CascadeEvidenceGroupMetadata,
+        isExpanded: Bool,
+        isTrailingItem: Bool
+    )
+    case evidenceStepRow(
+        groupId: String,
+        step: CascadeStep,
+        position: EvidenceRowPosition
+    )
+
+    public var id: String {
+        switch self {
+        case .singleStep(let step, _):
+            return "\(step.id)-\(step.type.rawValue)"
+        case .evidenceGroupHeader(let groupId, _, _, _, _, _):
+            return groupId
+        case .evidenceStepRow(let groupId, let step, _):
+            return "\(groupId)-step-\(step.id)"
+        }
+    }
+
+    public static func flatten(
+        items: [CascadeDisplayItem],
+        expandedEvidenceGroupIds: Set<String>,
+        trailingDisplayItemId: String? = nil
+    ) -> [CascadeTimelineRow] {
+        let effectiveTrailingId = trailingDisplayItemId ?? items.last?.id
+        var rows: [CascadeTimelineRow] = []
+        rows.reserveCapacity(items.count)
+
+        for item in items {
+            let isTrailing = (item.id == effectiveTrailingId)
+            switch item {
+            case .single(let step):
+                rows.append(.singleStep(step, isTrailingItem: isTrailing))
+
+            case .evidenceGroup(let groupId, let steps, let metadata):
+                let visibleSteps = steps.filter(\.hasVisibleEvidenceRowContent)
+                let isExpanded = expandedEvidenceGroupIds.contains(groupId) && !visibleSteps.isEmpty
+                let hasActiveStep = metadata.hasActiveWork
+                    || steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+                var resolvedMetadata = metadata
+                if resolvedMetadata.cachedWorkedDurationSeconds == nil {
+                    resolvedMetadata.cachedWorkedDurationSeconds = steps.resolveWorkedDurationSeconds(metadata: metadata)
+                }
+                rows.append(
+                    .evidenceGroupHeader(
+                        groupId: groupId,
+                        stepCount: visibleSteps.count,
+                        hasActiveStep: hasActiveStep,
+                        metadata: resolvedMetadata,
+                        isExpanded: isExpanded,
+                        isTrailingItem: isTrailing
+                    )
+                )
+                if isExpanded {
+                    let total = visibleSteps.count
+                    for (idx, step) in visibleSteps.enumerated() {
+                        let position: EvidenceRowPosition
+                        if total == 1 {
+                            position = .only
+                        } else if idx == 0 {
+                            position = .first
+                        } else if idx == total - 1 {
+                            position = .last
+                        } else {
+                            position = .middle
+                        }
+                        rows.append(.evidenceStepRow(groupId: groupId, step: step, position: position))
+                    }
+                }
+            }
+        }
+        return rows
+    }
+}
+
 public extension Array where Element == CascadeStep {
     func resolveWorkedDurationSeconds(metadata: CascadeEvidenceGroupMetadata = .empty) -> Int {
-        let totalMs = compactMap { $0.runCommand?.durationMs }.reduce(0, +)
-        let thinkSec = compactMap { $0.plannerResponse?.thinkingDurationSeconds }.reduce(0, +)
+        if let cached = metadata.cachedWorkedDurationSeconds, cached > 0 {
+            return cached
+        }
+        var totalMs = 0
+        var thinkSec = 0.0
+        var firstValidDate: Date? = nil
+        var lastValidDate: Date? = nil
+        for step in self {
+            if let ms = step.runCommand?.durationMs {
+                totalMs += ms
+            }
+            if let t = step.plannerResponse?.thinkingDurationSeconds {
+                thinkSec += t
+            }
+            if step.createdAt.timeIntervalSince1970 > 1_000_000_000 {
+                if firstValidDate == nil { firstValidDate = step.createdAt }
+                lastValidDate = step.createdAt
+            }
+        }
         let sumSec = (totalMs / 1000) + Int(thinkSec) + metadata.absorbedThinkingSeconds
-        let spanStart = metadata.startedAt
-            ?? first(where: { $0.createdAt.timeIntervalSince1970 > 1_000_000_000 })?.createdAt
-        let spanEnd = metadata.endedAt
-            ?? last(where: { $0.createdAt.timeIntervalSince1970 > 1_000_000_000 })?.createdAt
+        let spanStart = metadata.startedAt ?? firstValidDate
+        let spanEnd = metadata.endedAt ?? lastValidDate
         let timeDiffSec: Int
         if let spanStart, let spanEnd, spanEnd > spanStart {
             timeDiffSec = Swift.max(0, Int(spanEnd.timeIntervalSince(spanStart)))
@@ -2386,18 +2528,9 @@ public extension Array where Element == CascadeStep {
         metadata: CascadeEvidenceGroupMetadata = .empty,
         overrideSeconds: Int? = nil
     ) -> String {
-        let s = Swift.max(1, overrideSeconds ?? resolveWorkedDurationSeconds(metadata: metadata))
-        if s < 60 {
-            return "\(s)s"
-        }
-        if s < 3600 {
-            let mins = s / 60
-            let rem = s % 60
-            return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s"
-        }
-        let hours = s / 3600
-        let mins = (s % 3600) / 60
-        return mins == 0 ? "\(hours)h" : "\(hours)h \(mins)m"
+        CascadeEvidenceGroupMetadata.formatWorkedDurationSeconds(
+            overrideSeconds ?? resolveWorkedDurationSeconds(metadata: metadata)
+        )
     }
 }
 
