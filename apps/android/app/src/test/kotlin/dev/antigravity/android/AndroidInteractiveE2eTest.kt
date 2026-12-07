@@ -8790,7 +8790,8 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("ctx-menu-mentions").assertIsDisplayed()
             composeRule.onNodeWithTag("ctx-menu-actions").assertIsDisplayed()
             composeRule.onNodeWithTag("ctx-menu-browser").assertIsDisplayed()
-            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed()
+            // Drive stays hidden while the Google Drive plugin is not enabled on the host
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-drive").fetchSemanticsNodes().size)
 
             // 2. Drill into live Files picker -> SearchWorkspaceFiles RPC -> select file -> Add to message
             composeRule.onNodeWithTag("ctx-menu-files").performClick()
@@ -8854,7 +8855,7 @@ class AndroidInteractiveE2eTest {
                 },
             )
 
-            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup with Google Drive row -> select Conversation
+            // 4. Tap Mentions -> closes popover, inserts '@', opens floating MentionAutocompletePopup (unconfigured Google Drive row hidden) -> select Conversation
             composeRule.onNodeWithTag("btn-add-context").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-mentions").performClick()
@@ -8862,7 +8863,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
             composeRule.onNodeWithTag("mention-filter-plugins").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("mention-row-google-drive").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("mention-row-google-drive").fetchSemanticsNodes().size)
             composeRule.onNodeWithTag("mention-filter-conversations").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("mention-row-conv:cas-existing-auth").performClick()
@@ -8903,25 +8904,18 @@ class AndroidInteractiveE2eTest {
             assertTrue("Expected @folder URI in payload: $sentJson", sentJson.contains("internal/middleware/"))
             assertTrue("Expected typed conversation mention in payload: $sentJson", sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"))
 
-            // 8. Inside Chat: Drive [Set up] navigates directly to Global Customizations (never empty picker)
+            // 8. Inside Chat: Drive stays hidden while Google Drive plugin is disabled on host
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("add-context-picker-sheet").assertDoesNotExist()
-            composeRule.onNodeWithTag("rules-skills-screen").assertIsDisplayed()
-            composeRule.onNodeWithTag("customizations-title").assertIsDisplayed()
+            composeRule.onNodeWithTag("add-context-popover").assertIsDisplayed()
+            assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-drive").fetchSemanticsNodes().size)
 
-            // 8b. Navigate back to Chat, enable Google Drive plugin on host -> refresh -> tapping Drive inserts '@drive:' directly
-            composeRule.onNodeWithTag("btn-back").performClick()
-            composeRule.waitForIdle()
+            // 8b. Enable Google Drive plugin on host -> refresh -> Drive row appears and inserts '@drive:' directly (and shows in @ mentions)
             drivePluginEnabled.set(true)
             kotlinx.coroutines.runBlocking {
                 coordinator.refreshCustomizations(workspaceUri = null)
             }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("ctx-menu-drive").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
@@ -8929,6 +8923,15 @@ class AndroidInteractiveE2eTest {
                 "Enabled Google Drive plugin must insert @drive: into composer draft, got: ${coordinator.chatState.value.draftInputText}",
                 coordinator.chatState.value.draftInputText.contains("@drive:"),
             )
+            // Enabled Google Drive also appears in '@' MentionAutocompletePopup under Plugins filter
+            coordinator.chatStore.setDraftInputText("@")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("composer-mention-popup").assertIsDisplayed()
+            composeRule.onNodeWithTag("mention-filter-plugins").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mention-row-google-drive").assertIsDisplayed()
+            composeRule.onNodeWithTag("composer-mention-dismiss").performClick()
+            composeRule.waitForIdle()
 
             // 9. Cloud session parity: Files, Folder, and Drive are hidden in Cloud Add Context
             coordinator.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)

@@ -94,8 +94,8 @@ import kotlinx.coroutines.launch
  *   - `Files` & `Folder` (Desktop/Remote Control only) drill into live `SearchWorkspaceFiles` + `indexedFiles`
  *   - `Mentions` (`@`) & `Actions` (`/`) directly trigger the composer's live floating autocomplete popups
  *   - `Browser` activates the `/browser` workflow pill
- *   - `Drive` (Desktop/Remote Control only): shows `Set up` -> Global Customizations when the Google Drive
- *     plugin is not enabled, or triggers `@drive:` directly once enabled. Hidden on Cloud sessions.
+ *   - `Drive` (Desktop/Remote Control only): shown only when the Google Drive plugin is enabled
+ *     (triggers `@drive:` directly); hidden when unconfigured and on Cloud sessions.
  */
 @Composable
 fun AddContextSheetScreen(
@@ -385,13 +385,13 @@ fun AddContextSheetScreen(
                         )
                     }
 
-                    if (coordinator.isVerificationMode || !isCloudSession) {
+                    if (coordinator.isVerificationMode || (!isCloudSession && isGoogleDriveEnabled)) {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 6.dp),
                             color = colors.subtleDivider,
                         )
 
-                        // Drive row: shows `Set up` -> Global Customizations until the Google Drive plugin is enabled
+                        // Drive row: verification parity or live `@drive:` shortcut when the Google Drive plugin is enabled
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -403,7 +403,7 @@ fun AddContextSheetScreen(
                                         } else {
                                             drilldownCategory = ContextCandidateCategory.DRIVE
                                         }
-                                    } else if (isGoogleDriveEnabled) {
+                                    } else {
                                         if (onTriggerMentions != null) {
                                             onTriggerMentions("@drive:")
                                         } else {
@@ -414,9 +414,6 @@ fun AddContextSheetScreen(
                                                 ),
                                             )
                                         }
-                                        onDismiss()
-                                    } else {
-                                        onOpenDriveSetup?.invoke()
                                         onDismiss()
                                     }
                                 }
@@ -437,7 +434,7 @@ fun AddContextSheetScreen(
                                 color = colors.inkReading,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (coordinator.isVerificationMode || !isGoogleDriveEnabled) {
+                            if (coordinator.isVerificationMode) {
                                 Text(
                                     text = tr("Set up", "去配置"),
                                     style = MaterialTheme.typography.labelLarge.copy(
@@ -455,7 +452,9 @@ fun AddContextSheetScreen(
                                 )
                             }
                         }
+                    }
 
+                    if (coordinator.isVerificationMode || !isCloudSession) {
                         Text(
                             text = tr(
                                 "Files and folders come from $hostName",
