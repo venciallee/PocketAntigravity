@@ -54,7 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,9 +107,9 @@ fun ConversationOverviewSheet(
 ) {
     val colors = LocalAntigravityColors.current
     val uriHandler = LocalUriHandler.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
-    val reviewState by coordinator.reviewStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
+    val reviewState by coordinator.reviewStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val overview = orchState.overview
     val activeCascadeId = chatState.activeCascadeId.ifBlank {
         if (coordinator.isVerificationMode) "cas-rate-limiter" else ""
@@ -522,8 +522,8 @@ fun SideQuestionSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -766,7 +766,7 @@ fun SwarmBoardSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
     val board = orchState.swarmBoard
     val memberFilter = orchState.swarmMemberFilter
 

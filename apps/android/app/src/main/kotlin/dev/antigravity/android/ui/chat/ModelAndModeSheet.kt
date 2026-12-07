@@ -61,7 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,8 +124,8 @@ fun ModelAndModeSheetScreen(
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val connectionState by coordinator.connectionState.collectAsState()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     var showMoreModels by remember { mutableStateOf(false) }
     var showUsagePage by remember(initialShowUsagePage) { mutableStateOf(initialShowUsagePage) }
     var selectedLockedModelForNotice by remember { mutableStateOf<CascadeModelConfig?>(null) }

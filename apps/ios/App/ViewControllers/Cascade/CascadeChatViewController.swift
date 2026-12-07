@@ -3277,6 +3277,7 @@ private struct CascadeComposerDockSection<Header: View>: View {
     /// False for the static ESDD fixture view, whose sample draft must not overwrite the store draft.
     let persistsDraftToStore: Bool
     @ViewBuilder let header: () -> Header
+    @State private var draftSyncTask: Task<Void, Never>? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3318,9 +3319,26 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
         }
         .onChange(of: draftState.draftText) { _, newValue in
-            // Persist per-conversation drafts (#246); the != guards keep the two-way sync loop-free.
-            if persistsDraftToStore && store.composerDraftText != newValue {
-                store.composerDraftText = newValue
+            // Debounce per-keystroke writes to global `@Observable store.composerDraftText` (180ms)
+            // so rapid typing during pull-to-refresh or history loading never triggers global store churn.
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if persistsDraftToStore {
+                if newValue.isEmpty || store.isVerificationMode {
+                    if store.composerDraftText != newValue {
+                        store.composerDraftText = newValue
+                    }
+                } else {
+                    let pendingText = newValue
+                    draftSyncTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled else { return }
+                        draftSyncTask = nil
+                        if store.composerDraftText != pendingText {
+                            store.composerDraftText = pendingText
+                        }
+                    }
+                }
             }
             if store.isSlashPopupDismissedManually {
                 store.isSlashPopupDismissedManually = false
@@ -3333,11 +3351,16 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
-            if draftState.draftText != newValue {
+            if draftSyncTask == nil && draftState.draftText != newValue {
                 draftState.draftText = newValue
             }
         }
         .onDisappear {
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if persistsDraftToStore && store.composerDraftText != draftState.draftText {
+                store.composerDraftText = draftState.draftText
+            }
             store.flushPendingComposerDraftPersistence()
         }
     }
@@ -3499,7 +3522,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
         var isEnabled: Bool
         var onAttachScrollView: ((UIScrollView?) -> Void)?
         var action: @MainActor () async -> Void
-        let refreshControl = UIRefreshControl()
+        let refreshControl = AntigravityRefreshControl()
         weak var attachedScrollView: UIScrollView?
         private var refreshTask: Task<Void, Never>?
 
@@ -3659,7 +3682,7 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
 private final class ChatTimelineViewController: UIViewController, UICollectionViewDelegate {
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
-    private var refreshControlInstance: UIRefreshControl?
+    private var refreshControlInstance: AntigravityRefreshControl?
 
     private var entriesById: [String: ChatTimelineEntry] = [:]
     private var currentItemIds: [String] = []
@@ -3823,6 +3846,12 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                 changedExistingIds.append(entry.id)
             }
         }
+        // Short-circuit completely when neither item order/IDs nor any item payload changed:
+        // prevents redundant `dataSource.apply` + UIKit layout passes during typing, pull-to-refresh, or occlusion toggles.
+        if newIds == previousIds && changedExistingIds.isEmpty {
+            reportOcclusionIfNeeded(deferCallback: true)
+            return
+        }
         if !changedExistingIds.isEmpty {
             snapshot.reconfigureItems(changedExistingIds)
         }
@@ -3866,7 +3895,6 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
             collectionView.scrollToItem(at: indexPath, at: .bottom, animated: true)
         } else {
             UIView.performWithoutAnimation {
-                collectionView.layoutIfNeeded()
                 collectionView.scrollToItem(at: indexPath, at: .bottom, animated: false)
                 collectionView.layoutIfNeeded()
                 let minY = -collectionView.adjustedContentInset.top
@@ -3887,7 +3915,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         self.isPullToRefreshEnabled = isEnabled
         if isEnabled {
             if refreshControlInstance == nil {
-                let rc = UIRefreshControl()
+                let rc = AntigravityRefreshControl()
                 rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
                 refreshControlInstance = rc
             }
