@@ -2784,7 +2784,7 @@ extension AntigravitySessionStore {
                     files: [],
                     isHostUnsupported: false,
                     unsupportedMessage: nil,
-                    errorMessage: error.localizedDescription
+                    errorMessage: ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                 )
             }
         }

@@ -689,6 +689,21 @@ public object ProtocolCompatibilityEngine {
     }
 
     /**
+     * Returns `true` when Google Cloud Relay (`ApiService/ProxyCommand`) wraps an unimplemented
+     * optional Desktop RPC (such as `SearchWorkspaceFiles`) as Boq HTTP 500 `[2,"Unknown Error."]`.
+     */
+    public fun isRelayUnknownMethodFallbackError(error: Throwable): Boolean {
+        val http = error as? AntigravityRpcError.HttpError ?: return false
+        if (http.statusCode != 500) return false
+        val detail = unwrapErrorDetail(http.body, statusCode = 500).lowercase()
+        return detail.isEmpty() ||
+            detail == "unknown error." ||
+            detail == "unknown error" ||
+            detail == "unknown" ||
+            detail.contains("unknown error")
+    }
+
+    /**
      * Strips Google Boq JSPB error envelopes (`[5,"not_found: ..."]`), Connect JSON error envelopes,
      * and any redundant leading `HTTP <code>: ` prefixes into a clean single-line detail string.
      */

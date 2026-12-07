@@ -503,7 +503,7 @@ fun AddContextSheetScreen(
                     throw e
                 } catch (err: Throwable) {
                     WorkspaceFileSearchResult(
-                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                        errorMessage = dev.antigravity.shared.protocol.ProtocolCompatibilityEngine.formatUserFacingRpcError(err),
                     )
                 }
                 isSearchingLiveFiles = false
