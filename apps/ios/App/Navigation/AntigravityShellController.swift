@@ -453,7 +453,7 @@ public struct AntigravityRootContainerView: View {
                     detailNavigationStack
                         .inspector(isPresented: inspectorPresentedBinding) {
                             workbenchInspectorContent
-                                .inspectorColumnWidth(min: 260, ideal: 300, max: 340)
+                                .inspectorColumnWidth(min: 320, ideal: 380, max: 440)
                                 .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
                         }
                 }
@@ -587,6 +587,12 @@ public struct AntigravityRootContainerView: View {
                 dismissKeyboard()
             }
             syncActiveRoute(from: newPath)
+        }
+        .onChange(of: activeInspectorDestination) { _, newDestination in
+            guard isExpandedWorkbench else { return }
+            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                splitColumnVisibility = (newDestination != nil) ? .detailOnly : .all
+            }
         }
         .onChange(of: horizontalSizeClass) { _, newClass in
             let nowExpanded = (newClass == .regular && !store.isVerificationMode)
@@ -1376,7 +1382,7 @@ private struct AntigravityDuoVerifySceneHost<Sidebar: View, RawScene: View>: Vie
                 }
                 .navigationSplitViewStyle(.balanced)
             case .turnDiffReview:
-                NavigationSplitView(columnVisibility: $splitVisibility) {
+                NavigationSplitView(columnVisibility: .constant(.detailOnly)) {
                     sidebarBuilder()
                         .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 276)
                         .toolbar(.hidden, for: .navigationBar)
@@ -1387,7 +1393,7 @@ private struct AntigravityDuoVerifySceneHost<Sidebar: View, RawScene: View>: Vie
                     }
                     .inspector(isPresented: .constant(true)) {
                         TurnDiffReviewViewController(store: store)
-                            .inspectorColumnWidth(min: 260, ideal: 300, max: 340)
+                            .inspectorColumnWidth(min: 320, ideal: 380, max: 440)
                             .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
                     }
                 }

@@ -457,6 +457,7 @@ public struct TurnDiffReviewViewController: View {
             }
         }
         .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+        .lineLimit(1)
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
         .background(AntigravityTheme.surfacePill, in: Capsule())
@@ -464,6 +465,7 @@ public struct TurnDiffReviewViewController: View {
             Capsule()
                 .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
         )
+        .fixedSize(horizontal: true, vertical: false)
 
         if canGoToFile {
             Button {
