@@ -15,14 +15,19 @@ public struct SideQuestionSheetView: View {
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
+    private var isLiveDesktopUnsupported: Bool { !store.isVerificationMode }
 
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Image(systemName: "questionmark.bubble.fill")
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Read-only side thread · Does not mutate main conversation history", "只读旁路对话 · 不会修改主对话历史"))
+                    Image(systemName: isLiveDesktopUnsupported ? "info.circle.fill" : "questionmark.bubble.fill")
+                        .foregroundStyle(isLiveDesktopUnsupported ? AntigravityTheme.statusWaiting : AntigravityTheme.accentPeriwinkle)
+                    Text(
+                        isLiveDesktopUnsupported
+                            ? lang.t("/btw side questions are not supported by Antigravity Desktop yet.", "Antigravity 桌面端暂不支持 /btw 旁路提问。")
+                            : lang.t("Read-only side thread · Does not mutate main conversation history", "只读旁路对话 · 不会修改主对话历史")
+                    )
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                     Spacer()
@@ -122,27 +127,35 @@ public struct SideQuestionSheetView: View {
                 }
 
                 HStack(spacing: 10) {
-                    TextField(lang.t("Ask a side question...", "输入旁路问题..."), text: $draftText, axis: .vertical)
+                    TextField(
+                        isLiveDesktopUnsupported
+                            ? lang.t("Unavailable on Desktop host", "桌面端暂不支持")
+                            : lang.t("Ask a side question...", "输入旁路问题..."),
+                        text: $draftText,
+                        axis: .vertical
+                    )
                         .lineLimit(1...4)
                         .font(.system(size: 15))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14))
+                        .disabled(isLiveDesktopUnsupported)
                         .accessibilityIdentifier("input_side_question")
 
                     Button {
+                        guard !isLiveDesktopUnsupported else { return }
                         let q = draftText
                         draftText = ""
                         store.sendSideQuestion(q)
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            .foregroundStyle((isLiveDesktopUnsupported || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 ? AntigravityTheme.inkMuted
                                 : AntigravityTheme.accentPeriwinkle)
                     }
-                    .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isLiveDesktopUnsupported || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("btn_send_side_question")
                 }
                 .padding(.horizontal, 16)

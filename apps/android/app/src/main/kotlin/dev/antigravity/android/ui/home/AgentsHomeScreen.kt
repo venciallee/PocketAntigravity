@@ -89,7 +89,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +97,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -146,6 +146,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
+import dev.antigravity.android.core.ui.components.AntigravityPullToRefreshIndicator
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
@@ -188,11 +189,13 @@ import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * UE01_AGENTS_HOME (`and-new.png`): Native Material 3 New Conversation Home with top hamburger,
@@ -526,7 +529,6 @@ fun AgentsHomeScreen(
         when (cmd.command.lowercase()) {
             "/model" -> onOpenModelPicker()
             "/permissions" -> onOpenPermissionsPreset(isSelectedProjectCloud)
-            "/voice" -> onOpenVoiceMode()
             "/new" -> coordinator.workspaceStore.clearComposerChips()
             else -> return false
         }
@@ -2050,7 +2052,7 @@ fun AgentsHomeScreen(
                             throw e
                         } catch (err: Throwable) {
                             dev.antigravity.shared.model.WorkspaceFileSearchResult(
-                                errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                                errorMessage = dev.antigravity.shared.protocol.ProtocolCompatibilityEngine.formatUserFacingRpcError(err),
                             )
                         }
                         isSearchingMentionHostFiles = false
@@ -2640,18 +2642,42 @@ private fun GlobalSearchModalSheet(
         initialValue = remember(coordinator) { coordinator.chatState.value.retryingOutboxByCascadeId.keys },
     )
     val trimmedQuery = query.trim()
-    val filtered = remember(summaries, trimmedQuery) {
-        val q = trimmedQuery.lowercase()
-        val nonArchived = summaries
+    fun computeFilteredSummaries(snapshot: List<CascadeSummary>, qRaw: String): List<CascadeSummary> {
+        val q = qRaw.lowercase()
+        val nonArchived = snapshot
             .distinctBy { it.cascadeId }
             .filter { !it.isArchived && !coordinator.isUnsentLocalNewConversation(it.cascadeId) }
-        if (q.isEmpty()) {
+        return if (q.isEmpty()) {
             nonArchived.take(12)
         } else {
             nonArchived.filter { s ->
                 coordinator.displayTitleForSummary(s).lowercase().contains(q) ||
                     s.projectSlug.lowercase().contains(q) ||
                     s.statusSubtitle.lowercase().contains(q)
+            }
+        }
+    }
+    val shouldOffloadSearch = !coordinator.isVerificationMode && (summaries.size > 40 || trimmedQuery.isNotEmpty())
+    val filtered by produceState(
+        initialValue = if (shouldOffloadSearch && trimmedQuery.isNotEmpty()) {
+            emptyList()
+        } else {
+            computeFilteredSummaries(summaries, trimmedQuery)
+        },
+        key1 = summaries,
+        key2 = trimmedQuery,
+        key3 = coordinator.isVerificationMode,
+    ) {
+        val snapshot = summaries
+        val q = trimmedQuery
+        if (coordinator.isVerificationMode || (q.isEmpty() && snapshot.size <= 40)) {
+            value = computeFilteredSummaries(snapshot, q)
+        } else {
+            if (q.isNotEmpty()) {
+                delay(120)
+            }
+            value = withContext(Dispatchers.Default) {
+                computeFilteredSummaries(snapshot, q)
             }
         }
     }
@@ -3011,16 +3037,7 @@ fun AgentsSidebarDrawerContent(
             .filter { coordinator.projectMatchesHostScope(it, hostScope) }
     }
 
-    val visibleSummaries = remember(
-        syncState.summaries,
-        unsentLocalDraftIds,
-        failedCascadeIds,
-        retryingCascadeIds,
-        displayOptions,
-        hostScope,
-        connectionState.knownHosts,
-        connectionState.activeHost,
-    ) {
+    fun computeVisibleSummaries(): List<CascadeSummary> {
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
@@ -3040,10 +3057,28 @@ fun AgentsSidebarDrawerContent(
             ConversationSortField.DATE_CREATED -> compareBy { it.updatedAtEpochMs }
             ConversationSortField.TITLE -> compareBy { it.title.lowercase() }
         }
-        if (displayOptions.sortBy == ConversationSortField.TITLE) {
+        return if (displayOptions.sortBy == ConversationSortField.TITLE) {
             if (displayOptions.newestFirst) filtered.sortedWith(comparator) else filtered.sortedWith(comparator.reversed())
         } else {
             if (displayOptions.newestFirst) filtered.sortedWith(comparator.reversed()) else filtered.sortedWith(comparator)
+        }
+    }
+    val shouldOffloadDrawerProjection = !coordinator.isVerificationMode && syncState.summaries.size > 40
+    val visibleSummaries by produceState(
+        initialValue = if (shouldOffloadDrawerProjection) emptyList() else computeVisibleSummaries(),
+        syncState.summaries,
+        unsentLocalDraftIds,
+        failedCascadeIds,
+        retryingCascadeIds,
+        displayOptions,
+        hostScope,
+        connectionState.knownHosts,
+        connectionState.activeHost,
+    ) {
+        value = if (shouldOffloadDrawerProjection) {
+            withContext(Dispatchers.Default) { computeVisibleSummaries() }
+        } else {
+            computeVisibleSummaries()
         }
     }
 
@@ -3124,14 +3159,8 @@ fun AgentsSidebarDrawerContent(
         // never recompute project grouping on the settle-animation frame.
         val clipboardManager = LocalClipboardManager.current
         val groupBy = displayOptions.groupBy
-        val sections = remember(
-            allProjects,
-            visibleSummaries,
-            displayOptions,
-            workspaceState.pinnedProjectIds,
-            esddProjectAnchoredId,
-        ) {
-            if (groupBy == DisplayGroupBy.NONE) {
+        fun computeDrawerSections(): SidebarDrawerSections {
+            return if (groupBy == DisplayGroupBy.NONE) {
                 val flatItems = visibleSummaries.filter { s ->
                     displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId
                 }
@@ -3214,6 +3243,30 @@ fun AgentsSidebarDrawerContent(
                     flatItems = emptyList(),
                     recentsItems = recentsItems,
                 )
+            }
+        }
+        val sections by produceState(
+            initialValue = if (shouldOffloadDrawerProjection) {
+                SidebarDrawerSections(
+                    pinnedProjectGroups = emptyList(),
+                    unpinnedGroups = emptyList(),
+                    runtimeProjectSections = emptyList(),
+                    flatItems = emptyList(),
+                    recentsItems = emptyList(),
+                )
+            } else {
+                computeDrawerSections()
+            },
+            allProjects,
+            visibleSummaries,
+            displayOptions,
+            workspaceState.pinnedProjectIds,
+            esddProjectAnchoredId,
+        ) {
+            value = if (shouldOffloadDrawerProjection) {
+                withContext(Dispatchers.Default) { computeDrawerSections() }
+            } else {
+                computeDrawerSections()
             }
         }
         val pinnedProjectGroups = sections.pinnedProjectGroups
@@ -3443,12 +3496,11 @@ fun AgentsSidebarDrawerContent(
             onRefresh = ::triggerDrawerPullRefresh,
             state = pullRefreshState,
             indicator = {
-                PullToRefreshDefaults.Indicator(
+                AntigravityPullToRefreshIndicator(
                     state = pullRefreshState,
                     isRefreshing = isPullRefreshing,
+                    animated = !coordinator.isVerificationMode,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    containerColor = colors.surfaceElevated,
-                    color = colors.accentPeriwinkle,
                 )
             },
             modifier = Modifier
@@ -3456,6 +3508,9 @@ fun AgentsSidebarDrawerContent(
                 .fillMaxWidth()
                 .testTag("sidebar-pull-refresh"),
         ) {
+            LaunchedEffect(displayOptions.archivedOnly, displayOptions.filterScopeLabel, displayOptions.groupBy) {
+                listState.scrollToItem(0)
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -3695,6 +3750,40 @@ fun AgentsSidebarDrawerContent(
                                 ),
                                 color = colors.inkSecondary,
                             )
+                        }
+                    }
+                } else if (!hasAnyVisibleDrawerContent && (displayOptions.archivedOnly || displayOptions.filterScopeLabel != "All conversations")) {
+                    item(key = "sidebar-empty-filter-state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp, horizontal = 16.dp)
+                                .testTag("sidebar-empty-filter-state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (displayOptions.archivedOnly) {
+                                    tr("No archived conversations", "暂无已归档对话")
+                                } else {
+                                    tr("No matching conversations", "暂无符合条件的对话")
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkSecondary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    coordinator.workspaceStore.updateDisplayOptions {
+                                        it.copy(archivedOnly = false, filterScopeLabel = "All conversations")
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn-sidebar-clear-filter"),
+                            ) {
+                                Text(
+                                    text = tr("Show all conversations", "显示全部对话"),
+                                    color = colors.accentPeriwinkle,
+                                )
+                            }
                         }
                     }
                 }

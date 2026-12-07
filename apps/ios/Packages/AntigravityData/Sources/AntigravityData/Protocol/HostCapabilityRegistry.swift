@@ -103,6 +103,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case workspaceFileSearch
     case remoteDirectoryBrowser
     case forkConversation
+    case slashCommands
 
     public var displayTitle: String {
         switch self {
@@ -127,6 +128,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .workspaceFileSearch: return "Workspace File Search (@ Mentions)"
         case .remoteDirectoryBrowser: return "Remote Folder Browser"
         case .forkConversation: return "Fork Conversation"
+        case .slashCommands: return "Live Slash Commands"
         }
     }
 
@@ -139,7 +141,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .turnDiff, .gitVcs, .conversationOverview, .sideQuestion,
              .permissionPreset, .customizationsCatalog,
              .fullTextSearch, .backgroundTaskControl, .thinkingEffortExtra,
-             .orchestratorModels, .usageQuota, .workspaceFileSearch, .remoteDirectoryBrowser:
+             .orchestratorModels, .usageQuota, .workspaceFileSearch, .remoteDirectoryBrowser,
+             .slashCommands:
             return AntigravitySemVer(major: 2, minor: 33, patch: 0)
         case .revertToStep:
             return AntigravitySemVer(major: 2, minor: 15, patch: 0)
@@ -168,7 +171,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             ]
         case .conversationAnnotations: return ["UpdateConversationAnnotations", "DeleteCascadeTrajectory"]
         case .turnDiff: return ["GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
-        case .gitVcs: return ["GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
+        case .gitVcs: return ["GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
         case .revertToStep: return ["RevertToCascadeStep", "GetRevertPreview"]
@@ -181,14 +184,15 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
                 "UpdatePermissionSettings",
                 "SetPermissionPreset"
             ]
-        case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
-        case .fullTextSearch: return ["SearchAllConversations"]
-        case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
+        case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin"]
+        case .fullTextSearch: return ["SearchConversations", "SearchAllConversations"]
+        case .backgroundTaskControl: return ["CancelBackgroundTask", "ForceStopCascadeTree", "StopSubagent"]
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
         case .analyticsFeedback: return ["RecordAnalyticsEvent"]
-        case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
+        case .workspaceFileSearch: return ["SearchFiles", "SearchWorkspaceFiles"]
         case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
         case .forkConversation: return ["ForkConversation"]
+        case .slashCommands: return ["GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts"]
         case .usageQuota: return ["RetrieveUserQuotaSummary"]
         case .thinkingEffortExtra, .orchestratorModels, .streamChunking:
             return []
@@ -205,7 +209,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .conversationAnnotations
         case "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
             return .turnDiff
-        case "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
+        case "GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
             return .gitVcs
         case "GetConversationOverview":
             return .conversationOverview
@@ -220,22 +224,24 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
              "UpdatePermissionSettings",
              "SetPermissionPreset":
             return .permissionPreset
-        case "GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
+        case "GetAllPlugins", "GetCustomizationsCatalog", "RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin":
             return .customizationsCatalog
-        case "SearchAllConversations":
+        case "SearchConversations", "SearchAllConversations":
             return .fullTextSearch
-        case "CancelBackgroundTask", "StopSubagent":
+        case "CancelBackgroundTask", "ForceStopCascadeTree", "StopSubagent":
             return .backgroundTaskControl
         case "RequestAgentStatePageUpdate":
             return .agentStatePaging
         case "RecordAnalyticsEvent":
             return .analyticsFeedback
-        case "SearchWorkspaceFiles":
+        case "SearchFiles", "SearchWorkspaceFiles":
             return .workspaceFileSearch
         case "GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory":
             return .remoteDirectoryBrowser
         case "ForkConversation":
             return .forkConversation
+        case "GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts":
+            return .slashCommands
         case "RetrieveUserQuotaSummary":
             return .usageQuota
         default:
@@ -676,6 +682,20 @@ public enum ProtocolCompatibilityEngine: Sendable {
             || lower.contains("unknown method")
             || lower.contains("method not found")
             || lower.contains("not implemented")
+    }
+
+    /// Returns `true` when Google Cloud Relay (`ApiService/ProxyCommand`) wraps an unimplemented
+    /// optional Desktop RPC (such as `SearchWorkspaceFiles`) as Boq HTTP 500 `[2,"Unknown Error."]`.
+    public static func isRelayUnknownMethodFallbackError(_ error: Error) -> Bool {
+        guard case let AntigravityRPCError.httpError(code, body) = error, code == 500 else {
+            return false
+        }
+        let detail = unwrapErrorDetail(from: body, statusCode: 500).lowercased()
+        return detail.isEmpty
+            || detail == "unknown error."
+            || detail == "unknown error"
+            || detail == "unknown"
+            || detail.contains("unknown error")
     }
 
     /// Strips any redundant leading `HTTP <code>: ` prefix (e.g. from KMP/SKIE error bridging).

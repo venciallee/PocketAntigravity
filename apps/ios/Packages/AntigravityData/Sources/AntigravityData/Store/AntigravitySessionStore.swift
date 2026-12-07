@@ -52,7 +52,6 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
     case conversationOverview
     case sideQuestion
     case swarmBoard(stepIndex: Int)
-    case voiceMode
     case richArtifactViewer(artifactPath: String)
     case fileDiffPreview(filePath: String, stepIndex: Int?)
     case customizationsSettings
@@ -75,7 +74,6 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
         case .conversationOverview: return "conversation-overview"
         case .sideQuestion: return "side-question"
         case .swarmBoard(let idx): return "swarm-board-\(idx)"
-        case .voiceMode: return "voice-mode"
         case .richArtifactViewer(let path): return "rich-artifact-\(path)"
         case .fileDiffPreview(let path, let stepIndex): return "file-diff-\(path)-\(stepIndex ?? -1)"
         case .customizationsSettings: return "customizations-settings"
@@ -171,6 +169,7 @@ public final class AntigravitySessionStore {
             let oldKey = Self.canonicalDraftCascadeKey(oldValue)
             let newKey = Self.canonicalDraftCascadeKey(activeCascadeId)
             guard oldKey != newKey else { return }
+            flushPendingComposerDraftPersistence()
             guard pendingDraftConversation == nil else { return }
             withSuppressedDraftPersistence {
                 composerDraftText = savedDraft(forCascadeId: activeCascadeId)
@@ -179,15 +178,27 @@ public final class AntigravitySessionStore {
     }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
+            guard !isApplyingPrecomputedSteps else { return }
             guard !displayItemsCacheByCascadeId.isEmpty else { return }
             let cachedKeys = Array(displayItemsCacheByCascadeId.keys)
             for cid in cachedKeys {
-                if stepsByCascadeId[cid] != oldValue[cid] {
+                let newSteps = stepsByCascadeId[cid]
+                let oldSteps = oldValue[cid]
+                // Fast O(1) structural check before any deep comparison; avoids O(N) main-thread diffs on large histories.
+                let definitelyChanged = (newSteps?.count != oldSteps?.count)
+                    || (newSteps?.last?.stepIndex != oldSteps?.last?.stepIndex)
+                    || (newSteps?.last?.status != oldSteps?.last?.status)
+                    || (newSteps?.last?.plannerResponse?.response.count != oldSteps?.last?.plannerResponse?.response.count)
+                    || (newSteps?.first?.stepIndex != oldSteps?.first?.stepIndex)
+                if definitelyChanged || ((newSteps?.count ?? 0) <= 64 && newSteps != oldSteps) {
                     displayItemsCacheByCascadeId.removeValue(forKey: cid)
+                    displayItemsRevisionByCascadeId[cid] = (displayItemsRevisionByCascadeId[cid] ?? 0) &+ 1
                 }
             }
         }
     }
+    /// Monotonic revision per cascade bumped whenever precomputed `displayItems` are updated.
+    public internal(set) var displayItemsRevisionByCascadeId: [String: UInt64] = [:]
     public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]
     public var expandedThinkingStepIds: Set<String> = []
     public var expandedEvidenceGroupIds: Set<String> = []
@@ -217,6 +228,8 @@ public final class AntigravitySessionStore {
     @ObservationIgnored internal var draftCascadeOrder: [String] = []
     @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
     @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
+    @ObservationIgnored internal var composerDraftPersistDebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored internal var hasPendingComposerDraftPersist: Bool = false
     public var composerAttachments: [ComposerAttachmentChip] = []
     public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
     public var isForkingConversation: Bool = false
@@ -441,7 +454,6 @@ public final class AntigravitySessionStore {
     internal var externallyOpenedPullRequestKeys: Set<String> = []
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
-    public var voiceModeState: VoiceModeState = VoiceModeState()
     public var customizations: CustomizationsCatalog = CustomizationsCatalog.empty
     public var customizationsLoadPhase: CustomizationsLoadPhase = .idle
     public var customizationsErrorMessage: String? = nil
@@ -452,6 +464,11 @@ public final class AntigravitySessionStore {
     /// True once `customizations` has been hydrated from a real host fetch
     /// (prevents offline ESDD fixture skills from polluting live hosts' `/` slash menu).
     public var hasLiveCustomizationsCatalog: Bool = false
+    /// Live Desktop slash commands fetched from upstream `GetSlashCommands`, `GetAllWorkflows`,
+    /// and `ListMcpPrompts` (`nil` until hydrated or when offline / Cloud).
+    public var liveSlashCommands: [SlashCommandItem]? = nil
+    internal var lastSlashCommandsFetchDate: Date? = nil
+    internal var lastSlashCommandsScopeKey: String? = nil
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()
     public var diffCompareMode: DiffCompareMode = .turn
     public var gitCommitDraft: GitCommitDraft = GitCommitDraft()
@@ -866,7 +883,54 @@ public final class AntigravitySessionStore {
     internal var lastAutomationsSyncAt: Date? = nil
     internal var syncedConfigCascadeIds: Set<String> = []
     internal var stepSyncGeneration: UInt64 = 0
+    @ObservationIgnored internal let projectionEngine = SessionProjectionEngine()
     @ObservationIgnored internal var displayItemsCacheByCascadeId: [String: [CascadeDisplayItem]] = [:]
+    @ObservationIgnored internal var projectionEpochByCascadeId: [String: UInt64] = [:]
+    @ObservationIgnored internal var activeDisplayProjectionTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var isApplyingPrecomputedSteps: Bool = false
+
+    /// Schedules off-main canonicalization, `buildDisplayItems`, and embed harvesting via `SessionProjectionEngine`,
+    /// publishing the immutable snapshot back on `@MainActor` only if no newer epoch has superseded it.
+    internal func scheduleOffMainChatProjection(
+        cascadeId: String,
+        steps: [CascadeStep],
+        includeEmbedHarvest: Bool = true,
+        applyStepsToStore: Bool = true
+    ) {
+        guard !cascadeId.isEmpty else { return }
+        let nextEpoch = (projectionEpochByCascadeId[cascadeId] ?? 0) &+ 1
+        projectionEpochByCascadeId[cascadeId] = nextEpoch
+        activeDisplayProjectionTasks[cascadeId]?.cancel()
+        let engine = projectionEngine
+        activeDisplayProjectionTasks[cascadeId] = Task(priority: .userInitiated) { [weak self] in
+            guard let projection = await engine.buildChatProjection(
+                cascadeId: cascadeId,
+                steps: steps,
+                epoch: nextEpoch,
+                includeEmbedHarvest: includeEmbedHarvest
+            ) else {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                guard self.projectionEpochByCascadeId[cascadeId] == nextEpoch else { return }
+                self.displayItemsCacheByCascadeId[cascadeId] = projection.displayItems
+                if applyStepsToStore {
+                    self.isApplyingPrecomputedSteps = true
+                    self.stepsByCascadeId[cascadeId] = projection.canonicalSteps
+                    self.isApplyingPrecomputedSteps = false
+                }
+                for embed in projection.harvestedEmbeds {
+                    if self.resolvedEmbedCache[embed.normalizedPath]?.textContent != embed.textContent {
+                        self.storeResolvedEmbedInCache(embed)
+                    }
+                }
+                self.displayItemsRevisionByCascadeId[cascadeId] = projection.revision
+                self.activeDisplayProjectionTasks.removeValue(forKey: cascadeId)
+            }
+        }
+    }
     @ObservationIgnored internal var activeStepSyncCascadeId: String? = nil
     @ObservationIgnored internal var activeStepSyncPollsUntilIdle: Bool = false
     @ObservationIgnored internal var activeForegroundStepSyncCount: Int = 0
@@ -1206,6 +1270,7 @@ public final class AntigravitySessionStore {
 
     public func stopLiveChatStream() {
         flushPendingStepsPersistence(for: activeCascadeId)
+        flushPendingComposerDraftPersistence()
         kmpEngine?.stopLiveChatStream()
     }
 
@@ -1842,6 +1907,9 @@ public final class AntigravitySessionStore {
     }
 
     internal func flushPendingStepsPersistence(for cascadeId: String? = nil) {
+        if cascadeId == nil {
+            flushPendingComposerDraftPersistence()
+        }
         guard !isVerificationMode else { return }
         var targets = Set<String>()
         if let cascadeId, !cascadeId.isEmpty {
@@ -2300,7 +2368,11 @@ public final class AntigravitySessionStore {
         guard normalized != lastPersistedHomeDraft else { return }
         lastPersistedHomeDraft = normalized
         guard !isVerificationMode else { return }
-        persistComposerDraftsToPreferences()
+        if normalized == nil {
+            flushPendingComposerDraftPersistence(force: true)
+        } else {
+            scheduleDebouncedComposerDraftPersistence()
+        }
     }
 
     internal func persistActiveConversationDraftIfNeeded(_ text: String) {
@@ -2331,7 +2403,11 @@ public final class AntigravitySessionStore {
             }
         }
         if didChange && !isVerificationMode {
-            persistComposerDraftsToPreferences()
+            if normalized == nil {
+                flushPendingComposerDraftPersistence(force: true)
+            } else {
+                scheduleDebouncedComposerDraftPersistence()
+            }
         }
     }
 
@@ -2347,7 +2423,7 @@ public final class AntigravitySessionStore {
             draftCascadeOrder.append(newKey)
         }
         if !isVerificationMode {
-            persistComposerDraftsToPreferences()
+            flushPendingComposerDraftPersistence(force: true)
         }
     }
 
@@ -2364,11 +2440,14 @@ public final class AntigravitySessionStore {
             }
         }
         if removed && !isVerificationMode {
-            persistComposerDraftsToPreferences()
+            flushPendingComposerDraftPersistence(force: true)
         }
     }
 
     internal func clearAllComposerDrafts(clearPersisted: Bool) {
+        composerDraftPersistDebounceTask?.cancel()
+        composerDraftPersistDebounceTask = nil
+        hasPendingComposerDraftPersist = false
         withSuppressedDraftPersistence {
             homeDraftText = ""
             lastPersistedHomeDraft = nil
@@ -2379,6 +2458,26 @@ public final class AntigravitySessionStore {
         if clearPersisted && !isVerificationMode {
             preferencesStore.set(nil, forKey: Self.composerDraftsDefaultsKey)
         }
+    }
+
+    private func scheduleDebouncedComposerDraftPersistence() {
+        hasPendingComposerDraftPersist = true
+        composerDraftPersistDebounceTask?.cancel()
+        composerDraftPersistDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.flushPendingComposerDraftPersistence()
+        }
+    }
+
+    /// Synchronously flushes any debounced composer draft edits to `preferencesStore`
+    /// (called on conversation switch, view disappear, stream stop, or backgrounding).
+    public func flushPendingComposerDraftPersistence(force: Bool = false) {
+        composerDraftPersistDebounceTask?.cancel()
+        composerDraftPersistDebounceTask = nil
+        guard !isVerificationMode, (force || hasPendingComposerDraftPersist) else { return }
+        hasPendingComposerDraftPersist = false
+        persistComposerDraftsToPreferences()
     }
 
     private func persistComposerDraftsToPreferences() {

@@ -49,13 +49,14 @@ class CoreModelParityTest {
         val expectedBuiltIns = listOf(
             "/plan", "/grill-me", "/goal", "/compact", "/schedule", "/browser",
             "/boost", "/swarm", "/teamwork", "/run-workflow", "/learn", "/automation",
-            "/plugin", "/voice", "/new", "/model", "/permissions",
+            "/plugin", "/new", "/model", "/permissions",
             "/generative_ui", "/agy-customizations", "/antigravity-guide",
             "/conversations", "/mcp-app-development", "/migrate-agent-settings", "/migrate-workflows",
         )
         for (expected in expectedBuiltIns) {
             assertTrue(cmds.any { it.command == expected }, "Missing official slash command $expected")
         }
+        assertFalse(cmds.any { it.command == "/voice" }, "/voice must not be exposed as a fake local mock")
 
         // Remote agent filters local-only commands while keeping cloud-compatible commands
         val remoteCmds = SlashCommandItem.commands(isRemoteAgent = true)
@@ -81,7 +82,7 @@ class CoreModelParityTest {
         assertEquals("/new", SlashCommandItem.matchImmediateClientAction("/clear")?.command)
         assertEquals("/model", SlashCommandItem.matchImmediateClientAction("/model")?.command)
         assertEquals("/permissions", SlashCommandItem.matchImmediateClientAction("/permissions")?.command)
-        assertEquals("/voice", SlashCommandItem.matchImmediateClientAction("/voice")?.command)
+        assertNull(SlashCommandItem.matchImmediateClientAction("/voice"))
 
         // Trailing space & prose suppress the autocomplete popup
         assertTrue(SlashCommandItem.filterForDraft("/plan ", isRemoteAgent = false).isEmpty())

@@ -24,7 +24,6 @@ public struct AgentsHomeViewController: View {
     public typealias HostFilterTarget = AgentsHostFilterScope
 
     private let initialShowGlobalSearch: Bool
-    @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
     @State private var pendingOpenConversationId: String? = nil
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
@@ -77,39 +76,6 @@ public struct AgentsHomeViewController: View {
 
     private var usesLiveStoreData: Bool {
         !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
-    }
-
-    private var pairedLocalHosts: [RemoteHostInstance] {
-        store.pairedLocalHosts
-    }
-
-    private func selectedLocalHostResolvedName(id: String, fallback: String) -> String {
-        store.resolvedHostName(forInstanceUuid: id, fallback: fallback)
-    }
-
-    private var selectedHostDisplayName: String {
-        switch selectedHost {
-        case .antigravityCloud:
-            return "Antigravity Cloud"
-        case .localHost(let id, let name):
-            return selectedLocalHostResolvedName(id: id, fallback: name)
-        case .allHosts:
-            if store.hasPairedBackend {
-                if store.isCloudOnlyConnected {
-                    return "Antigravity Cloud"
-                }
-                return pairedLocalHosts.count > 1 ? lang.t("All Hosts", "全部主机") : store.activeHost.hostname
-            }
-            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
-        }
-    }
-
-    private func localizedBranchOptionLabel(_ raw: String) -> String {
-        switch raw {
-        case "Repo default": return lang.t("Repo default", "仓库默认")
-        case "New worktree": return lang.t("New worktree", "新建 Worktree")
-        default: return raw
-        }
     }
 
     private var waitingApprovalConversations: [CascadeSummary] {
@@ -177,41 +143,6 @@ public struct AgentsHomeViewController: View {
             return selectableProjects.first(where: { $0.runtime == .cloud })
         }
         return selectableProjects.first(where: { $0.runtime != .cloud }) ?? selectableProjects.first
-    }
-
-    private var isShowingProjectLoadingPlaceholder: Bool {
-        guard resolvedSelectedProject == nil, !isExplicitNoProjectSelected, usesLiveStoreData else {
-            return false
-        }
-        if store.isSwitchingHost {
-            return true
-        }
-        let isCloudScoped = (selectedHost == .antigravityCloud)
-            || (selectedHost == .allHosts && store.isCloudOnlyConnected)
-        if isCloudScoped && store.hasCompletedCloudSync {
-            return false
-        }
-        return store.isRefreshingSelectedHost
-    }
-
-    private var resolvedSelectedProjectTitle: String {
-        if isExplicitNoProjectSelected {
-            return lang.t("No Project", "无项目")
-        }
-        if let project = resolvedSelectedProject {
-            return project.name
-        }
-        if usesLiveStoreData {
-            if isShowingProjectLoadingPlaceholder {
-                return lang.t("Loading...", "加载中...")
-            }
-            return lang.t("No Project", "无项目")
-        }
-        return "ledger-svc"
-    }
-
-    private var projectSelectorTransitionKey: String {
-        "\(resolvedSelectedProject?.id ?? "none")|\(resolvedSelectedProjectTitle)|\(isSelectedProjectCloud)"
     }
 
     private var isSelectedProjectCloud: Bool {
@@ -753,157 +684,16 @@ public struct AgentsHomeViewController: View {
 
     private var homeComposerContainer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                let isNoProjectActive = isExplicitNoProjectSelected
-                    || (resolvedSelectedProject == nil && usesLiveStoreData && !isShowingProjectLoadingPlaceholder)
-                Menu {
-                    Button {
-                        store.selectHomeProject(
-                            AntigravityCloudDetector.noProjectDisplayName,
-                            workspaceUri: ""
-                        )
-                    } label: {
-                        if isNoProjectActive {
-                            Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
-                        } else {
-                            Label(lang.t("No Project", "无项目"), systemImage: "folder.badge.minus")
-                        }
-                    }
-                    .accessibilityIdentifier("home-project-option-no-project")
-
-                    Divider()
-
-                    if selectableProjects.isEmpty && usesLiveStoreData {
-                        Button {} label: {
-                            Text(
-                                (store.isSwitchingHost || store.isRefreshingSelectedHost)
-                                    ? lang.t("Syncing repositories...", "正在同步仓库...")
-                                    : lang.t("No repositories on \(selectedHostDisplayName)", "\(selectedHostDisplayName) 上暂无仓库")
-                            )
-                        }
-                        .disabled(true)
-
-                        Button {
-                            Task {
-                                _ = await store.refreshConversationsForHostScope(selectedHost, forceFullSync: true)
-                            }
-                        } label: {
-                            Label(lang.t("Sync Repositories", "同步仓库"), systemImage: "arrow.clockwise")
-                        }
+            HomeComposerProjectSelectorBarView(
+                store: store,
+                onOpenNewProject: {
+                    if let onOpenNewProject {
+                        onOpenNewProject()
                     } else {
-                        let localProjects = selectableProjects.filter { $0.runtime != .cloud }
-                        let cloudProjects = selectableProjects.filter { $0.runtime == .cloud }
-                        if !localProjects.isEmpty {
-                            Section(lang.t("Local", "本地")) {
-                                ForEach(localProjects) { proj in
-                                    Button {
-                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
-                                    } label: {
-                                        if proj.id == resolvedSelectedProject?.id {
-                                            Label(proj.name, systemImage: "checkmark")
-                                        } else {
-                                            Label(proj.name, systemImage: "folder")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !cloudProjects.isEmpty {
-                            Section(lang.t("Cloud", "云端")) {
-                                ForEach(cloudProjects) { proj in
-                                    Button {
-                                        store.selectHomeProject(proj.id, workspaceUri: proj.workspaceUri)
-                                    } label: {
-                                        if proj.id == resolvedSelectedProject?.id {
-                                            Label(proj.name, systemImage: "checkmark")
-                                        } else {
-                                            Label(proj.name, systemImage: "cloud")
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        activeHomeSheet = .newProject
                     }
-                    Divider()
-                    Button {
-                        if let onOpenNewProject {
-                            onOpenNewProject()
-                        } else {
-                            activeHomeSheet = .newProject
-                        }
-                    } label: {
-                        Label(lang.t("New Project...", "新建项目..."), systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(
-                            systemName: resolvedSelectedProject == nil
-                                ? "folder.badge.minus"
-                                : (isSelectedProjectCloud ? "cloud.fill" : "folder")
-                        )
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(
-                                (resolvedSelectedProject != nil && isSelectedProjectCloud)
-                                    ? AntigravityTheme.accentPeriwinkle
-                                    : AntigravityTheme.textSecondary
-                            )
-                            .fixedSize()
-                        Text(resolvedSelectedProjectTitle)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.textBody)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(-1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                            .fixedSize()
-                    }
-                    .id(projectSelectorTransitionKey)
-                    .frame(minHeight: 34)
-                    .contentShape(Rectangle())
                 }
-                .accessibilityValue(isSelectedProjectCloud ? "cloud" : "local")
-                .accessibilityIdentifier("home-project-selector")
-
-                if resolvedSelectedProject != nil {
-                    Menu {
-                        ForEach(["Repo default", "main", "New worktree"], id: \.self) { opt in
-                            Button {
-                                selectedBranchOption = opt
-                            } label: {
-                                if opt == selectedBranchOption {
-                                    Label(localizedBranchOptionLabel(opt), systemImage: "checkmark")
-                                } else {
-                                    Text(localizedBranchOptionLabel(opt))
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
-                            Text(localizedBranchOptionLabel(selectedBranchOption))
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.textBody)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
-                        }
-                        .frame(minHeight: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
-                    .accessibilityIdentifier("home-branch-selector")
-                }
-
-                Spacer(minLength: 0)
-            }
-            .animation(.snappy(duration: 0.24, extraBounce: 0), value: projectSelectorTransitionKey)
+            )
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
@@ -1060,6 +850,335 @@ public struct AgentsHomeViewController: View {
             onOpenConversation(id)
         } else {
             store.selectCascade(id)
+        }
+    }
+}
+
+/// Isolated project + branch `Menu` bar above `ChatComposerView` so unrelated Home updates
+/// (draft typing, approval banners, canvas height) never re-evaluate or diff `UIMenu`, and
+/// selecting a project or branch never destroys the `Menu` anchor mid-collapse or rebuilds
+/// the entire `AgentsHomeViewController` + `ChatComposerView` tree on the collapse frame.
+private struct HomeComposerProjectSelectorBarView: View {
+    @Bindable var store: AntigravitySessionStore
+    var onOpenNewProject: () -> Void
+
+    @State private var selectedBranchOption: String = "Repo default"
+    @State private var deferredProjectSelectTask: Task<Void, Never>?
+    @State private var deferredBranchSelectTask: Task<Void, Never>?
+
+    private var lang: AppLanguage {
+        store.appearancePreferences.language
+    }
+
+    private var selectedHost: AgentsHostFilterScope {
+        store.selectedHostScope
+    }
+
+    private var usesLiveStoreData: Bool {
+        !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
+    }
+
+    private var selectedHostDisplayName: String {
+        switch selectedHost {
+        case .antigravityCloud:
+            return "Antigravity Cloud"
+        case .localHost(let id, let name):
+            return store.resolvedHostName(forInstanceUuid: id, fallback: name)
+        case .allHosts:
+            if store.hasPairedBackend {
+                if store.isCloudOnlyConnected {
+                    return "Antigravity Cloud"
+                }
+                return store.pairedLocalHosts.count > 1 ? lang.t("All Hosts", "全部主机") : store.activeHost.hostname
+            }
+            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
+        }
+    }
+
+    private func localizedBranchOptionLabel(_ raw: String) -> String {
+        switch raw {
+        case "Repo default": return lang.t("Repo default", "仓库默认")
+        case "New worktree": return lang.t("New worktree", "新建 Worktree")
+        default: return raw
+        }
+    }
+
+    private var selectableProjects: [ProjectWorkspace] {
+        let scoped = store.projects.filter { proj in
+            !proj.isNoProject && store.projectMatchesHostScope(proj)
+        }
+        if usesLiveStoreData {
+            return scoped
+        }
+        if !scoped.isEmpty { return scoped }
+        let fallbackFixtures = [
+            ProjectWorkspace(
+                id: "ledger-svc",
+                name: "ledger-svc",
+                pathDisplay: "~/code/ledger-svc",
+                workspaceUri: "file:///Users/alex/code/ledger-svc",
+                runtime: .macBookPro,
+                hostName: "MacBook Pro",
+                activeBranch: "main"
+            ),
+            ProjectWorkspace(
+                id: "web-console",
+                name: "acme/web-console",
+                pathDisplay: "Cloud · acme/web-console",
+                workspaceUri: "cloud://acme/web-console",
+                runtime: .cloud,
+                hostName: "Antigravity Cloud",
+                activeBranch: "main"
+            )
+        ]
+        let scopedFallback = fallbackFixtures.filter { store.projectMatchesHostScope($0) }
+        return scopedFallback.isEmpty ? fallbackFixtures : scopedFallback
+    }
+
+    private var isExplicitNoProjectSelected: Bool {
+        AntigravityCloudDetector.isExplicitNoProjectSelection(store.selectedProjectId)
+    }
+
+    private var resolvedSelectedProject: ProjectWorkspace? {
+        if isExplicitNoProjectSelected {
+            return nil
+        }
+        let currentId = store.selectedProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentId.isEmpty {
+            if let match = selectableProjects.first(where: { $0.id == currentId }) {
+                return match
+            }
+            if let match = selectableProjects.first(where: { $0.name == currentId }) {
+                return match
+            }
+        }
+        if selectedHost == .antigravityCloud || (selectedHost == .allHosts && store.isCloudOnlyConnected) {
+            return selectableProjects.first(where: { $0.runtime == .cloud })
+        }
+        return selectableProjects.first(where: { $0.runtime != .cloud }) ?? selectableProjects.first
+    }
+
+    private var isShowingProjectLoadingPlaceholder: Bool {
+        guard resolvedSelectedProject == nil, !isExplicitNoProjectSelected, usesLiveStoreData else {
+            return false
+        }
+        if store.isSwitchingHost {
+            return true
+        }
+        let isCloudScoped = (selectedHost == .antigravityCloud)
+            || (selectedHost == .allHosts && store.isCloudOnlyConnected)
+        if isCloudScoped && store.hasCompletedCloudSync {
+            return false
+        }
+        return store.isRefreshingSelectedHost
+    }
+
+    private var resolvedSelectedProjectTitle: String {
+        if isExplicitNoProjectSelected {
+            return lang.t("No Project", "无项目")
+        }
+        if let project = resolvedSelectedProject {
+            return project.name
+        }
+        if usesLiveStoreData {
+            if isShowingProjectLoadingPlaceholder {
+                return lang.t("Loading...", "加载中...")
+            }
+            return lang.t("No Project", "无项目")
+        }
+        return "ledger-svc"
+    }
+
+    private var isSelectedProjectCloud: Bool {
+        if let project = resolvedSelectedProject {
+            return project.runtime == .cloud
+        }
+        return selectedHost == .antigravityCloud || (selectedHost == .allHosts && store.isCloudOnlyConnected)
+    }
+
+    /// Defers live project selection past UIKit's `UIMenu` collapse morph so the anchor label does
+    /// not resize/re-layout or run synchronous `UserDefaults` + JSON encoding mid-collapse.
+    private func selectHomeProjectAfterMenuCollapse(_ projectSlug: String, workspaceUri: String) {
+        deferredProjectSelectTask?.cancel()
+        if store.isVerificationMode {
+            store.selectHomeProject(projectSlug, workspaceUri: workspaceUri)
+            return
+        }
+        deferredProjectSelectTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            store.selectHomeProject(projectSlug, workspaceUri: workspaceUri)
+        }
+    }
+
+    private func selectBranchOptionAfterMenuCollapse(_ option: String) {
+        guard selectedBranchOption != option else { return }
+        deferredBranchSelectTask?.cancel()
+        if store.isVerificationMode {
+            selectedBranchOption = option
+            return
+        }
+        deferredBranchSelectTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            selectedBranchOption = option
+        }
+    }
+
+    var body: some View {
+        let projects = selectableProjects
+        let selectedProject = resolvedSelectedProject
+        let isCloud = isSelectedProjectCloud
+        let isNoProjectActive = isExplicitNoProjectSelected
+            || (selectedProject == nil && usesLiveStoreData && !isShowingProjectLoadingPlaceholder)
+
+        HStack(spacing: 12) {
+            Menu {
+                Button {
+                    selectHomeProjectAfterMenuCollapse(
+                        AntigravityCloudDetector.noProjectDisplayName,
+                        workspaceUri: ""
+                    )
+                } label: {
+                    if isNoProjectActive {
+                        Label(lang.t("No Project", "无项目"), systemImage: "checkmark")
+                    } else {
+                        Label(lang.t("No Project", "无项目"), systemImage: "folder.badge.minus")
+                    }
+                }
+                .accessibilityIdentifier("home-project-option-no-project")
+
+                Divider()
+
+                if projects.isEmpty && usesLiveStoreData {
+                    Button {} label: {
+                        Text(
+                            (store.isSwitchingHost || store.isRefreshingSelectedHost)
+                                ? lang.t("Syncing repositories...", "正在同步仓库...")
+                                : lang.t("No repositories on \(selectedHostDisplayName)", "\(selectedHostDisplayName) 上暂无仓库")
+                        )
+                    }
+                    .disabled(true)
+
+                    Button {
+                        Task {
+                            _ = await store.refreshConversationsForHostScope(selectedHost, forceFullSync: true)
+                        }
+                    } label: {
+                        Label(lang.t("Sync Repositories", "同步仓库"), systemImage: "arrow.clockwise")
+                    }
+                } else {
+                    let localProjects = projects.filter { $0.runtime != .cloud }
+                    let cloudProjects = projects.filter { $0.runtime == .cloud }
+                    if !localProjects.isEmpty {
+                        Section(lang.t("Local", "本地")) {
+                            ForEach(localProjects) { proj in
+                                Button {
+                                    selectHomeProjectAfterMenuCollapse(proj.id, workspaceUri: proj.workspaceUri)
+                                } label: {
+                                    if proj.id == selectedProject?.id {
+                                        Label(proj.name, systemImage: "checkmark")
+                                    } else {
+                                        Label(proj.name, systemImage: "folder")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !cloudProjects.isEmpty {
+                        Section(lang.t("Cloud", "云端")) {
+                            ForEach(cloudProjects) { proj in
+                                Button {
+                                    selectHomeProjectAfterMenuCollapse(proj.id, workspaceUri: proj.workspaceUri)
+                                } label: {
+                                    if proj.id == selectedProject?.id {
+                                        Label(proj.name, systemImage: "checkmark")
+                                    } else {
+                                        Label(proj.name, systemImage: "cloud")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    onOpenNewProject()
+                } label: {
+                    Label(lang.t("New Project...", "新建项目..."), systemImage: "folder.badge.plus")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(
+                        systemName: selectedProject == nil
+                            ? "folder.badge.minus"
+                            : (isCloud ? "cloud.fill" : "folder")
+                    )
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(
+                        (selectedProject != nil && isCloud)
+                            ? AntigravityTheme.accentPeriwinkle
+                            : AntigravityTheme.textSecondary
+                    )
+                    .fixedSize()
+                    Text(resolvedSelectedProjectTitle)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textBody)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(-1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .fixedSize()
+                }
+                .frame(minHeight: 34)
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(isCloud ? "cloud" : "local")
+            .accessibilityIdentifier("home-project-selector")
+
+            if selectedProject != nil {
+                Menu {
+                    ForEach(["Repo default", "main", "New worktree"], id: \.self) { opt in
+                        Button {
+                            selectBranchOptionAfterMenuCollapse(opt)
+                        } label: {
+                            if opt == selectedBranchOption {
+                                Label(localizedBranchOptionLabel(opt), systemImage: "checkmark")
+                            } else {
+                                Text(localizedBranchOptionLabel(opt))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                        Text(localizedBranchOptionLabel(selectedBranchOption))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textBody)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                    }
+                    .frame(minHeight: 34)
+                    .contentShape(Rectangle())
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
+                .accessibilityIdentifier("home-branch-selector")
+            }
+
+            Spacer(minLength: 0)
+        }
+        .onDisappear {
+            deferredProjectSelectTask?.cancel()
+            deferredProjectSelectTask = nil
+            deferredBranchSelectTask?.cancel()
+            deferredBranchSelectTask = nil
         }
     }
 }
@@ -1568,17 +1687,25 @@ public struct AgentsSidebarDrawerView: View {
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
                 .background {
+                    let shadowOpacity = designProfile.drawerShadowOpacity(for: colorScheme)
+                    let isRTL = (layoutDirection == .rightToLeft)
                     Rectangle()
                         .fill(AntigravityTheme.surfaceSheet)
                         .ignoresSafeArea(edges: [.vertical, .leading])
-                        .shadow(
-                            color: Color.black.opacity(
-                                designProfile.drawerShadowOpacity(for: colorScheme)
-                            ),
-                            radius: 24,
-                            x: layoutDirection == .rightToLeft ? -6 : 6,
-                            y: 0
-                        )
+                        .overlay(alignment: .trailing) {
+                            LinearGradient(
+                                colors: [
+                                    Color.black.opacity(shadowOpacity),
+                                    Color.black.opacity(shadowOpacity * 0.35),
+                                    Color.clear
+                                ],
+                                startPoint: isRTL ? .trailing : .leading,
+                                endPoint: isRTL ? .leading : .trailing
+                            )
+                            .frame(width: 24)
+                            .offset(x: isRTL ? -24 : 24)
+                            .ignoresSafeArea(edges: .vertical)
+                        }
                         .opacity(clampedProgress)
                         .allowsHitTesting(false)
                 }
@@ -1631,6 +1758,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var copiedFeedbackTask: Task<Void, Never>? = nil
     @State private var stickyTracker = DrawerStickyTracker()
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
+    @State private var drawerOpenSideEffectTask: Task<Void, Never>? = nil
 
     private static let drawerContentCoordinateSpace = "drawer-scroll-content"
 
@@ -2425,6 +2553,11 @@ public struct AgentsSidebarDrawerPanelView: View {
                 recentsDisplayName: recentsDisplayName
             )
 
+            // Reset scroll offset and sticky header state whenever filter/grouping changes so
+            // shrinking the list (e.g., enabling Archived Only while scrolled down) never leaves
+            // the LazyVStack viewport stranded on a blank offset.
+            let drawerScrollResetKey = "\(store.displayOptions.archivedOnly)|\(store.displayOptions.filterScopeLabel)|\(store.displayOptions.groupBy.rawValue)"
+
             // Single flat LazyVStack (zero nested LazyVStacks) to avoid SwiftUI iOS 18+/26 lazy virtualization
             // collapse / blank-viewport bugs while scrolling long lists. Sticky headers track per-row frames.
             ScrollView(.vertical, showsIndicators: false) {
@@ -2521,7 +2654,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                             ? !sections.flat.isEmpty
                             : (!unpinnedProjects.isEmpty || !sections.recents.isEmpty))
 
-                    if store.isDrawerSyncing && !hasAnyVisibleDrawerContent && searchQuery.isEmpty {
+                    if !hasAnyVisibleDrawerContent && searchQuery.isEmpty && store.isDrawerSyncing {
                         VStack(spacing: 10) {
                             ProgressView()
                                 .tint(AntigravityTheme.accentPeriwinkle)
@@ -2533,11 +2666,54 @@ public struct AgentsSidebarDrawerPanelView: View {
                         .padding(.vertical, 36)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("sidebar-loading-state")
+                    } else if !hasAnyVisibleDrawerContent && searchQuery.isEmpty && (store.displayOptions.archivedOnly || store.displayOptions.filterScopeLabel != "All conversations") {
+                        VStack(spacing: 10) {
+                            Image(systemName: store.displayOptions.archivedOnly ? "archivebox" : "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 22, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                            Text(
+                                store.displayOptions.archivedOnly
+                                    ? lang.t("No archived conversations", "暂无已归档对话")
+                                    : lang.t("No matching conversations", "暂无符合条件的对话")
+                            )
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            Button {
+                                store.updateDisplayOptions {
+                                    $0.archivedOnly = false
+                                    $0.filterScopeLabel = "All conversations"
+                                }
+                            } label: {
+                                Text(lang.t("Show all conversations", "显示全部对话"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule()
+                                            .fill(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-sidebar-clear-filter")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityIdentifier("sidebar-empty-filter-state")
                     }
                 }
                 .padding(.bottom, 16)
                 .coordinateSpace(name: Self.drawerContentCoordinateSpace)
+                .antigravityPullToRefresh(isEnabled: usesLiveData && store.hasPairedBackend) {
+                    guard usesLiveData, store.hasPairedBackend else { return }
+                    if store.isLiveBackendConnected || store.isCloudOnline {
+                        _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                    } else {
+                        await store.reconnectNow(userInitiated: true)
+                    }
+                }
             }
+            .id(drawerScrollResetKey)
             .onScrollGeometryChange(for: Double.self) { geometry in
                 Double(geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, offsetY in
@@ -2550,13 +2726,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 }
             }
-            .refreshable {
-                guard usesLiveData, store.hasPairedBackend else { return }
-                if store.isLiveBackendConnected || store.isCloudOnline {
-                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
-                } else {
-                    await store.reconnectNow(userInitiated: true)
-                }
+            .onChange(of: drawerScrollResetKey) { _, _ in
+                stickyTracker.reset()
             }
             .onChange(of: flatLayout.stickyIndexMap, initial: true) { _, indexMap in
                 stickyTracker.updateIndexMap(indexMap)
@@ -2731,25 +2902,24 @@ public struct AgentsSidebarDrawerPanelView: View {
             )
         }
         .onAppear {
-            store.scheduleConversationPreload()
             if isVisible {
-                Task {
-                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
-                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
-                }
+                scheduleDrawerOpenSideEffects(includeOfflineRecovery: store.isSidebarPresented)
             }
         }
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
-                store.scheduleConversationPreload()
-                store.triggerPassiveOfflineRecoveryIfNeeded()
-                Task {
-                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
-                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
-                }
+                scheduleDrawerOpenSideEffects(includeOfflineRecovery: true)
             } else {
+                drawerOpenSideEffectTask?.cancel()
+                drawerOpenSideEffectTask = nil
+                preloadCoalescer.reset()
                 stickyTracker.reset()
             }
+        }
+        .onDisappear {
+            drawerOpenSideEffectTask?.cancel()
+            drawerOpenSideEffectTask = nil
+            preloadCoalescer.reset()
         }
         .onChange(of: searchQuery) { _, _ in
             stickyTracker.reset()
@@ -2823,18 +2993,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
 
-            if store.isDrawerSyncing {
-                HStack(spacing: 5) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(AntigravityTheme.textSecondary)
-                    Text(lang.t("Syncing", "同步中"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textMuted)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
-            }
+            DrawerSyncingBadgeView(store: store, isSticky: isSticky)
 
             Spacer()
 
@@ -3472,6 +3631,42 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
     }
 
+    /// Coalesces and defers drawer-open preloads & stale network refreshes past the ~280ms
+    /// slide-in spring so Frame 0–16 never compete with `scheduleConversationPreload()` or
+    /// mid-slide `summaries`/`isDrawerSyncing` invalidations (keeps verification mode synchronous).
+    private func scheduleDrawerOpenSideEffects(includeOfflineRecovery: Bool) {
+        drawerOpenSideEffectTask?.cancel()
+        if store.isVerificationMode {
+            store.scheduleConversationPreload()
+            if includeOfflineRecovery {
+                store.triggerPassiveOfflineRecoveryIfNeeded()
+            }
+            drawerOpenSideEffectTask = Task { @MainActor in
+                await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                guard !Task.isCancelled else { return }
+                _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+            }
+            return
+        }
+        preloadCoalescer.setPresentationSettling(true) { _ in }
+        drawerOpenSideEffectTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            preloadCoalescer.setPresentationSettling(false) { ids in
+                for id in ids {
+                    store.requestPreloadForVisibleConversation(id)
+                }
+            }
+            store.scheduleConversationPreload()
+            if includeOfflineRecovery {
+                store.triggerPassiveOfflineRecoveryIfNeeded()
+            }
+            await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+            guard !Task.isCancelled else { return }
+            _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+        }
+    }
+
     private func dismissDrawer() {
         if let onClose {
             onClose()
@@ -3479,6 +3674,28 @@ public struct AgentsSidebarDrawerPanelView: View {
             withAnimation(.spring(duration: 0.28, bounce: 0.0)) {
                 store.isSidebarPresented = false
             }
+        }
+    }
+}
+
+/// Leaf badge isolating `store.isDrawerSyncing` so sync-start/finish toggles never
+/// invalidate `AgentsSidebarDrawerPanelView.body` or recompute the full sidebar snapshot.
+private struct DrawerSyncingBadgeView: View {
+    @Bindable var store: AntigravitySessionStore
+    let isSticky: Bool
+
+    var body: some View {
+        if store.isDrawerSyncing {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(AntigravityTheme.textSecondary)
+                Text(store.appearancePreferences.language.t("Syncing", "同步中"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textMuted)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
         }
     }
 }
@@ -3786,6 +4003,9 @@ private struct GlobalConversationSearchSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isSearchFieldFocused: Bool
     @State private var query: String = ""
+    @State private var debouncedMatches: [CascadeSummary] = []
+    @State private var hasComputedInitialMatches: Bool = false
+    @State private var searchTask: Task<Void, Never>? = nil
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
 
     private var lang: AppLanguage {
@@ -3796,26 +4016,68 @@ private struct GlobalConversationSearchSheet: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var matchingConversations: [CascadeSummary] {
-        let q = trimmedQuery.lowercased()
+    private func baseSearchPool() -> (summaries: [CascadeSummary], titlesById: [String: String]) {
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
         var seenIds = Set<String>()
-        let base = store.summaries.filter {
-            !$0.isArchived
-                && !store.isUnsentLocalNewConversation($0.cascadeId)
-                && (!isLive || store.summaryMatchesHostScope($0))
-                && seenIds.insert($0.id).inserted
+        var pool: [CascadeSummary] = []
+        pool.reserveCapacity(store.summaries.count)
+        var titles: [String: String] = [:]
+        titles.reserveCapacity(store.summaries.count)
+        for s in store.summaries {
+            guard !s.isArchived,
+                  !store.isUnsentLocalNewConversation(s.cascadeId),
+                  (!isLive || store.summaryMatchesHostScope(s)),
+                  seenIds.insert(s.id).inserted else {
+                continue
+            }
+            pool.append(s)
+            titles[s.cascadeId] = store.displayTitle(for: s)
         }
-        guard !q.isEmpty else { return Array(base.prefix(12)) }
-        return base.filter {
-            store.displayTitle(for: $0).lowercased().contains(q)
-                || $0.projectSlug.lowercased().contains(q)
-                || $0.statusSubtitle.lowercased().contains(q)
+        return (pool, titles)
+    }
+
+    private func scheduleOffMainSearch(immediate: Bool) {
+        searchTask?.cancel()
+        let currentQuery = trimmedQuery
+        let (pool, titlesById) = baseSearchPool()
+        if currentQuery.isEmpty {
+            debouncedMatches = Array(pool.prefix(12))
+            hasComputedInitialMatches = true
+            return
+        }
+        if immediate || store.isVerificationMode {
+            let q = currentQuery.lowercased()
+            debouncedMatches = pool.filter { s in
+                let title = titlesById[s.cascadeId] ?? s.title
+                return title.lowercased().contains(q)
+                    || s.projectSlug.lowercased().contains(q)
+                    || s.statusSubtitle.lowercased().contains(q)
+            }
+            hasComputedInitialMatches = true
+            return
+        }
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let matches = await Task.detached(priority: .userInitiated) {
+                let q = currentQuery.lowercased()
+                return pool.filter { s in
+                    let title = titlesById[s.cascadeId] ?? s.title
+                    return title.lowercased().contains(q)
+                        || s.projectSlug.lowercased().contains(q)
+                        || s.statusSubtitle.lowercased().contains(q)
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                debouncedMatches = matches
+                hasComputedInitialMatches = true
+            }
         }
     }
 
     var body: some View {
-        let results = matchingConversations
+        let results = hasComputedInitialMatches ? debouncedMatches : Array(baseSearchPool().summaries.prefix(12))
         VStack(spacing: 0) {
             AntigravityLiquidGlassSearchField(
                 text: $query,
@@ -3829,6 +4091,19 @@ private struct GlobalConversationSearchSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 20)
             .padding(.bottom, 12)
+            .onAppear {
+                scheduleOffMainSearch(immediate: true)
+            }
+            .onChange(of: query) { _, _ in
+                scheduleOffMainSearch(immediate: false)
+            }
+            .onChange(of: store.summaries.count) { _, _ in
+                scheduleOffMainSearch(immediate: trimmedQuery.isEmpty)
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
+            }
 
             if results.isEmpty {
                 VStack(spacing: 10) {

@@ -63,6 +63,11 @@ public actor AntigravityRPCClient {
     internal var cachedRelayInstances: [RelayInstanceInfo] = []
     internal var lastEndToEndVerifiedAtByUuid: [String: Date] = [:]
     internal var lastDirectCloudVerifiedAt: Date? = nil
+    internal struct ReadDirWorkspaceFileCacheEntry: Sendable {
+        let items: [WorkspaceFileSearchItem]
+        let fetchedAt: Date
+    }
+    internal var readDirWorkspaceFileCache: [String: ReadDirWorkspaceFileCacheEntry] = [:]
     internal var consecutiveTransientProbeFailuresByUuid: [String: Int] = [:]
     internal var deadInstanceUntilByUuid: [String: Date] = [:]
     internal var deadInstanceStrikesByUuid: [String: Int] = [:]

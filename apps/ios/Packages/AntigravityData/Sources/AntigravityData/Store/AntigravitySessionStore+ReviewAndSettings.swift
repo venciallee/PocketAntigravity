@@ -5,6 +5,25 @@ extension AntigravitySessionStore {
     // MARK: - Embed & Artifact Resource Resolution (`<agent-embed>`, `file:///` Images & HTML Widgets)
 
     public func harvestEmbedResources(from steps: [CascadeStep]) {
+        guard !steps.isEmpty else { return }
+        if !isVerificationMode && steps.count > 40 {
+            let snapshot = steps
+            Task { [weak self] in
+                let extracted = await Task.detached(priority: .utility) {
+                    SessionProjectionEngine.extractEmbedResources(from: snapshot)
+                }.value
+                guard !extracted.isEmpty else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    for res in extracted {
+                        if self.resolvedEmbedCache[res.normalizedPath]?.textContent != res.textContent {
+                            self.storeResolvedEmbedInCache(res)
+                        }
+                    }
+                }
+            }
+            return
+        }
         for step in steps {
             if let ca = step.codeAction, let content = ca.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(ca.targetFileUri)
@@ -1669,6 +1688,63 @@ extension AntigravitySessionStore {
                 : ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             isRefreshingCustomizations = false
             await refreshHostCapabilitiesFromClient()
+        }
+    }
+
+    /// Refreshes live Desktop slash commands from upstream `GetSlashCommands`, `GetAllWorkflows`,
+    /// and `ListMcpPrompts` (throttled per host/workspace unless `force == true`).
+    public func refreshSlashCommands(
+        workspaceUris: [String] = [],
+        cascadeId: String? = nil,
+        instanceUuidOverride: String? = nil,
+        force: Bool = false
+    ) async {
+        guard !isVerificationMode else { return }
+        let cleanedUris: [String] = {
+            let explicit = workspaceUris
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !AntigravityCloudDetector.isCloudWorkspaceURI($0) }
+            if !explicit.isEmpty { return explicit }
+            return workspaces
+                .map { $0.workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !AntigravityCloudDetector.isCloudWorkspaceURI($0) }
+                .prefix(4)
+                .map { $0 }
+        }()
+        let hostKey = instanceUuidOverride ?? activeHost.instanceId
+        let scopeKey = "\(hostKey)|\(cleanedUris.joined(separator: ","))"
+        if !force,
+           lastSlashCommandsScopeKey == scopeKey,
+           let lastDate = lastSlashCommandsFetchDate,
+           Date().timeIntervalSince(lastDate) < 60.0 {
+            return
+        }
+        do {
+            let fetched: [SlashCommandItem]?
+            if let engine = kmpEngine, engine.supportsNativeCustomizations {
+                fetched = try await engine.fetchSlashCommands(
+                    workspaceUris: cleanedUris,
+                    cascadeId: cascadeId,
+                    instanceUuidOverride: instanceUuidOverride
+                )
+            } else if let client = rpcClient {
+                fetched = try await client.fetchSlashCommands(
+                    workspaceUris: cleanedUris,
+                    cascadeId: cascadeId,
+                    instanceUuidOverride: instanceUuidOverride
+                )
+            } else {
+                fetched = nil
+            }
+            lastSlashCommandsScopeKey = scopeKey
+            lastSlashCommandsFetchDate = Date()
+            if let fetched {
+                liveSlashCommands = fetched
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            // Best-effort read; keep fallback commands cleanly.
         }
     }
 

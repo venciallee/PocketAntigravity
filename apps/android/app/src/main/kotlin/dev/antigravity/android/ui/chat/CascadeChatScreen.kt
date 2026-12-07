@@ -132,20 +132,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -182,6 +182,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
+import dev.antigravity.android.core.ui.components.AntigravityPullToRefreshIndicator
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
@@ -253,14 +254,14 @@ import dev.antigravity.shared.model.VoiceCallTranscriptSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** Deferred `/btw` side-question feature flag (kept in sync with iOS deferral). */
-private const val ENABLE_SIDE_QUESTION_BTW: Boolean = false
 
 /**
  * Pure policy governing pull-to-refresh eligibility on the conversation screen.
@@ -357,7 +358,8 @@ internal fun resolveChatTailWindow(
         val foundIdx = itemIds.indexOf(anchoredTopItemId)
         if (foundIdx >= 0) {
             val prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
-            if (prependedAboveAnchor >= 3) {
+            val previousVisibleCount = (previousTotalCount - anchoredHiddenPrefixCount).coerceAtLeast(0)
+            if (prependedAboveAnchor >= 3 && previousVisibleCount < minOf(safePageSize, 10)) {
                 val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
                 return ChatTailWindowResolution(
                     hiddenPrefixCount = startIdx,
@@ -433,7 +435,7 @@ fun CascadeChatScreen(
     onOpenOverview: () -> Unit,
     onOpenSideQuestion: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
-    onOpenVoiceMode: () -> Unit,
+    onOpenVoiceMode: () -> Unit = {},
     onOpenCustomizations: () -> Unit = {},
     onOpenConversation: (String) -> Unit = {},
     mentionTriggerNonce: Int = 0,
@@ -447,12 +449,12 @@ fun CascadeChatScreen(
     val colors = LocalAntigravityColors.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val connectionState by coordinator.connectionState.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
-    val syncState by coordinator.syncState.collectAsState()
-    val workspaceState by coordinator.workspaceStore.state.collectAsState()
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val effectiveSendScope = sendScope ?: scope
     // Keyboard dismissal on route exit is centralized in AntigravityAppRoot.navigateBack()/navigateTo()
@@ -460,6 +462,46 @@ fun CascadeChatScreen(
 
     val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
     val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
+    // Keep per-keystroke composer edits local and debounce store writes (180ms) so typing
+    // never forces full-store StateFlow emissions across unrelated chat observers on every key.
+    var localDraftText by remember(activeCascadeId) { mutableStateOf(chatState.draftInputText) }
+    var hasPendingLocalDraftEdit by remember(activeCascadeId) { mutableStateOf(false) }
+    LaunchedEffect(chatState.draftInputText) {
+        if (chatState.draftInputText != localDraftText) {
+            localDraftText = chatState.draftInputText
+            hasPendingLocalDraftEdit = false
+        }
+    }
+    LaunchedEffect(localDraftText, coordinator.isVerificationMode) {
+        if (localDraftText == coordinator.chatState.value.draftInputText) {
+            hasPendingLocalDraftEdit = false
+            return@LaunchedEffect
+        }
+        if (localDraftText.isEmpty() || coordinator.isVerificationMode) {
+            coordinator.chatStore.setDraftInputText(localDraftText)
+            hasPendingLocalDraftEdit = false
+        } else {
+            delay(180)
+            if (coordinator.chatState.value.activeCascadeId == activeCascadeId &&
+                localDraftText != coordinator.chatState.value.draftInputText
+            ) {
+                coordinator.chatStore.setDraftInputText(localDraftText)
+            }
+            hasPendingLocalDraftEdit = false
+        }
+    }
+    DisposableEffect(activeCascadeId) {
+        onDispose {
+            // Only flush unpersisted local keystrokes back to the SAME cascade when leaving the screen;
+            // when switching to another cascade or PendingDraftConversation, the store already holds the new draft.
+            if (hasPendingLocalDraftEdit &&
+                coordinator.chatState.value.activeCascadeId == activeCascadeId &&
+                localDraftText != coordinator.chatState.value.draftInputText
+            ) {
+                coordinator.chatStore.setDraftInputText(localDraftText)
+            }
+        }
+    }
     val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
     val activeSummary = if (activePendingDraft != null) {
         null
@@ -761,12 +803,13 @@ fun CascadeChatScreen(
 
     fun restoreQueuedToComposer(queued: dev.antigravity.shared.model.QueuedMessageItem) {
         coordinator.removeQueuedMessage(queued.id)
-        val existing = chatState.draftInputText.trim()
+        val existing = localDraftText.trim()
         val merged = when {
             existing.isEmpty() -> queued.text
-            queued.text.isEmpty() -> chatState.draftInputText
-            else -> "${chatState.draftInputText}\n${queued.text}"
+            queued.text.isEmpty() -> localDraftText
+            else -> "${localDraftText}\n${queued.text}"
         }
+        localDraftText = merged
         coordinator.chatStore.setDraftInputText(merged)
         queued.attachments.forEach { chip ->
             coordinator.workspaceStore.addComposerChip(chip)
@@ -863,15 +906,33 @@ fun CascadeChatScreen(
 
     fun handleChatClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
+        localDraftText = ""
+        hasPendingLocalDraftEdit = false
         coordinator.chatStore.setDraftInputText("")
         isSlashPopupDismissed = false
         when (cmd.command.lowercase()) {
             "/model" -> onOpenModelAndMode()
             "/permissions" -> onOpenPermissionsPreset()
-            "/voice" -> onOpenVoiceMode()
             "/new" -> {
                 coordinator.workspaceStore.clearComposerChips()
-                onBack()
+                val targetProjectSlug = activeSummary?.projectSlug?.takeIf { it.isNotBlank() }
+                    ?: if (resolvedIsCloud) {
+                        "cloud:${dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+                    } else {
+                        dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                    }
+                val newDraftId = coordinator.createLocalDraftConversation(
+                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    projectSlug = targetProjectSlug,
+                    title = "New Conversation",
+                    isCloud = resolvedIsCloud,
+                    cloudProjectId = activeSummary?.cloudProjectId,
+                    originInstanceUuid = activeSummary?.originInstanceUuid,
+                    originHostName = activeSummary?.originHostName,
+                    branchName = activeSummary?.branchName,
+                    localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
+                )
+                onOpenConversation(newDraftId)
             }
             else -> return false
         }
@@ -881,41 +942,25 @@ fun CascadeChatScreen(
     fun submitComposerDraft(strategyOverride: MessageDeliveryStrategy? = null) {
         voiceController.stopRecording()
         if (isPendingDraftSendBlocked) return
-        val text = chatState.draftInputText.trim()
+        val rawDraft = localDraftText
+        val text = rawDraft.trim()
         val attachments = workspaceState.attachedComposerChips
         val hasWorkflow = !chatState.composerWorkflowCommand.isNullOrBlank()
         if (text.isEmpty() && attachments.isEmpty() && !hasWorkflow) return
 
         if (!hasWorkflow) {
-            when (text.lowercase()) {
-                "/btw" -> {
-                    if (ENABLE_SIDE_QUESTION_BTW) {
-                        coordinator.chatStore.setDraftInputText("")
-                        onOpenSideQuestion()
-                    } else {
-                        coordinator.chatStore.setDraftInputText("")
-                    }
-                    return
-                }
-                "/swarm" -> {
-                    coordinator.chatStore.setDraftInputText("")
-                    onOpenSwarmBoard()
-                    return
-                }
-                else -> {
-                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
-                        return
-                    }
-                }
+            val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+            if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                return
             }
         }
 
         if (activePendingDraft != null) {
             val materialized = coordinator.materializePendingDraftForSend(
-                rawText = chatState.draftInputText,
+                rawText = rawDraft,
                 attachments = attachments,
             ) ?: return
+            localDraftText = ""
             coordinator.chatStore.setDraftInputText("")
             coordinator.workspaceStore.clearComposerChips()
             isAutoScrollPinnedToBottom = true
@@ -960,11 +1005,13 @@ fun CascadeChatScreen(
                     text = text,
                     attachments = attachments,
                 )
+                localDraftText = ""
                 coordinator.chatStore.setDraftInputText("")
                 coordinator.workspaceStore.clearComposerChips()
                 return
             }
             if (shouldSteerMidTurn) {
+                localDraftText = ""
                 coordinator.chatStore.setDraftInputText("")
                 coordinator.workspaceStore.clearComposerChips()
                 isAutoScrollPinnedToBottom = true
@@ -1000,6 +1047,7 @@ fun CascadeChatScreen(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
+        localDraftText = ""
         coordinator.chatStore.setDraftInputText("")
         coordinator.workspaceStore.clearComposerChips()
         isAutoScrollPinnedToBottom = true
@@ -1528,12 +1576,12 @@ fun CascadeChatScreen(
                 }
 
                 val voiceContextHint = remember(
-                    chatState.draftInputText,
+                    localDraftText,
                     chatState.activeSteps,
                     activeSummary?.title,
                 ) {
                     buildList {
-                        chatState.draftInputText.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                        localDraftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
                         chatState.activeSteps
                             .mapNotNull { it.userInput?.trim()?.takeIf(String::isNotEmpty) }
                             .takeLast(2)
@@ -1696,10 +1744,11 @@ fun CascadeChatScreen(
                 } else {
                     // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
                     ChatComposerCard(
-                        draftText = chatState.draftInputText,
+                        draftText = localDraftText,
                         onDraftChange = { updated ->
+                            localDraftText = updated
+                            hasPendingLocalDraftEdit = true
                             voiceController.handleUserDraftChanged(updated)
-                            coordinator.chatStore.setDraftInputText(updated)
                             isSlashPopupDismissed = false
                             isSlashPopupForced = false
                             isMentionPopupDismissed = false
@@ -1722,10 +1771,11 @@ fun CascadeChatScreen(
                         onOpenPermissionsPreset = onOpenPermissionsPreset,
                         onOpenVoice = {
                             voiceController.toggleRecording(
-                                existingDraft = coordinator.chatState.value.draftInputText,
+                                existingDraft = localDraftText,
                                 appLanguage = lang,
                                 contextTextHint = voiceContextHint,
                             ) { updated ->
+                                localDraftText = updated
                                 coordinator.chatStore.setDraftInputText(updated)
                             }
                         },
@@ -1939,7 +1989,7 @@ fun CascadeChatScreen(
                 !hasFailedSend
 
             val chatSlashMatches = remember(
-                chatState.draftInputText,
+                localDraftText,
                 isSlashPopupDismissed,
                 isSlashPopupForced,
                 resolvedIsCloud,
@@ -1959,18 +2009,18 @@ fun CascadeChatScreen(
                     )
                 } else {
                     coordinator.filteredSlashCommands(
-                        draft = chatState.draftInputText,
+                        draft = localDraftText,
                         isRemoteAgent = resolvedIsCloud,
                         isNewConversation = isBrandNewEmpty,
                     )
                 }
             }
 
-            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
+            val chatMentionContext = remember(localDraftText, isMentionPopupDismissed, chatSlashMatches) {
                 if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
                     null
                 } else {
-                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
+                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(localDraftText)
                 }
             }
             val isChatAutocompleteOpen = chatSlashMatches.isNotEmpty() || chatMentionContext != null
@@ -2625,6 +2675,12 @@ fun CascadeChatScreen(
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 var scrollToBottomJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                var lastScrollToBottomTapMs by remember(activeCascadeId, listState) { mutableStateOf(0L) }
+                DisposableEffect(activeCascadeId) {
+                    onDispose {
+                        coordinator.chatStore.flushPendingDraftPersistence()
+                    }
+                }
                 LaunchedEffect(isUserDragging) {
                     if (isUserDragging) {
                         scrollToBottomJob?.cancel()
@@ -2636,13 +2692,46 @@ fun CascadeChatScreen(
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val trailingDisplayItemId = displayItems.lastOrNull()?.id
-                val renderedRows = remember(renderedItems, chatState.expandedEvidenceGroupIds, trailingDisplayItemId) {
-                    CascadeTimelineRow.flatten(
-                        items = renderedItems,
-                        expandedEvidenceGroupIds = chatState.expandedEvidenceGroupIds,
-                        trailingDisplayItemId = trailingDisplayItemId,
-                    )
+                val shouldOffloadRowFlatten = !coordinator.isVerificationMode &&
+                    (renderedItems.size > 120 || (chatState.expandedEvidenceGroupIds.isNotEmpty() && renderedItems.size > 40))
+                val syncFlattenedRows = remember(
+                    shouldOffloadRowFlatten,
+                    renderedItems,
+                    chatState.expandedEvidenceGroupIds,
+                    trailingDisplayItemId,
+                ) {
+                    if (shouldOffloadRowFlatten) {
+                        null
+                    } else {
+                        CascadeTimelineRow.flatten(
+                            items = renderedItems,
+                            expandedEvidenceGroupIds = chatState.expandedEvidenceGroupIds,
+                            trailingDisplayItemId = trailingDisplayItemId,
+                        )
+                    }
                 }
+                val asyncFlattenedRows by produceState<List<CascadeTimelineRow>>(
+                    initialValue = syncFlattenedRows.orEmpty(),
+                    key1 = shouldOffloadRowFlatten,
+                    key2 = renderedItems,
+                    key3 = chatState.expandedEvidenceGroupIds,
+                ) {
+                    if (!shouldOffloadRowFlatten) {
+                        value = syncFlattenedRows.orEmpty()
+                        return@produceState
+                    }
+                    val expandedIds = chatState.expandedEvidenceGroupIds
+                    val trailingId = trailingDisplayItemId
+                    val itemsSnapshot = renderedItems
+                    value = withContext(Dispatchers.Default) {
+                        CascadeTimelineRow.flatten(
+                            items = itemsSnapshot,
+                            expandedEvidenceGroupIds = expandedIds,
+                            trailingDisplayItemId = trailingId,
+                        )
+                    }
+                }
+                val renderedRows = syncFlattenedRows ?: asyncFlattenedRows
                 val firstRenderedRowId = renderedRows.firstOrNull()?.id
                 val lastItemShowsActiveProgress = renderedItems.lastOrNull()
                     ?.isActivelyShowingInlineProgress(
@@ -2661,6 +2750,8 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
+                    renderedRows.lastOrNull()?.id,
+                    renderedRows.size,
                     hiddenPrefixCount > 0,
                     hasWorkingFooter,
                     isCascadeStreaming,
@@ -2674,6 +2765,8 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
+                    h = h * 31 + (renderedRows.lastOrNull()?.id?.hashCode() ?: 0)
+                    h = h * 31 + renderedRows.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
@@ -2787,7 +2880,7 @@ fun CascadeChatScreen(
                     anchoredHiddenPrefixCount = tailWindow.nextAnchoredHiddenPrefixCount
                     lastTotalDisplayItemCount = displayItems.size
 
-                    if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
+                    if (!coordinator.isVerificationMode && renderedRows.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || didBackfillHistoryPrepend || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             snapListToBottom(
@@ -3266,6 +3359,11 @@ fun CascadeChatScreen(
                         isContentOccludedBelowComposer &&
                         renderedItems.isNotEmpty(),
                     onClick = {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastScrollToBottomTapMs < 120L && scrollToBottomJob?.isActive == true) {
+                            return@AntigravityScrollToBottomOverlay
+                        }
+                        lastScrollToBottomTapMs = nowMs
                         isAutoScrollPinnedToBottom = true
                         scrollToBottomJob?.cancel()
                         scrollToBottomJob = scope.launch {
@@ -3305,14 +3403,13 @@ fun CascadeChatScreen(
             }
 
             if (pullToRefreshPolicy.isRefreshControlEnabled) {
-                PullToRefreshDefaults.Indicator(
+                AntigravityPullToRefreshIndicator(
                     state = pullRefreshState,
                     isRefreshing = isPullRefreshing,
+                    animated = !coordinator.isVerificationMode,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .testTag("chat-pull-refresh-indicator"),
-                    containerColor = colors.surfaceElevated,
-                    color = colors.accentPeriwinkle,
                 )
             }
 
@@ -3347,7 +3444,7 @@ fun CascadeChatScreen(
                     throw e
                 } catch (err: Throwable) {
                     dev.antigravity.shared.model.WorkspaceFileSearchResult(
-                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                        errorMessage = dev.antigravity.shared.protocol.ProtocolCompatibilityEngine.formatUserFacingRpcError(err),
                     )
                 }
                 isSearchingMentionHostFiles = false
@@ -3380,7 +3477,8 @@ fun CascadeChatScreen(
                     onSelectCommand = { cmd ->
                         isSlashPopupForced = false
                         if (!handleChatClientSlashAction(cmd)) {
-                            val updated = SlashCommandItem.applySelection(cmd, chatState.draftInputText)
+                            val updated = SlashCommandItem.applySelection(cmd, localDraftText)
+                            localDraftText = updated
                             coordinator.chatStore.setDraftInputText(updated)
                         }
                     },
@@ -3408,19 +3506,20 @@ fun CascadeChatScreen(
                             workspaceUri = effectiveMentionWorkspaceUri,
                         )
                         coordinator.workspaceStore.addComposerChip(chip)
-                        val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
+                        val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(localDraftText)
+                        localDraftText = updated
                         coordinator.chatStore.setDraftInputText(updated)
                     },
                     isGoogleDriveEnabled = isGoogleDriveEnabled,
                     onSelectGoogleDrive = {
                         if (isGoogleDriveEnabled) {
-                            val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
-                            coordinator.chatStore.setDraftInputText(
-                                dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
-                                    base,
-                                    token = "@drive:",
-                                ),
+                            val base = dev.antigravity.shared.model.MentionContextEngine.applySelection(localDraftText)
+                            val nextDraft = dev.antigravity.shared.model.MentionContextEngine.appendMentionTrigger(
+                                base,
+                                token = "@drive:",
                             )
+                            localDraftText = nextDraft
+                            coordinator.chatStore.setDraftInputText(nextDraft)
                             isMentionPopupDismissed = false
                         } else {
                             isMentionPopupDismissed = true

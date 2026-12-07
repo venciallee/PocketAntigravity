@@ -140,7 +140,7 @@ public enum class HostCapability(
     GIT_VCS(
         displayTitle = "Git Stage, Commit & Push",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"),
+        rpcMethods = listOf("GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"),
     ),
     CONVERSATION_OVERVIEW(
         displayTitle = "Conversation Overview",
@@ -172,17 +172,17 @@ public enum class HostCapability(
     CUSTOMIZATIONS_CATALOG(
         displayTitle = "Plugins & MCP Controls",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"),
+        rpcMethods = listOf("GetAllPlugins", "GetCustomizationsCatalog", "RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin"),
     ),
     FULL_TEXT_SEARCH(
         displayTitle = "Server Full-Text Search",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("SearchAllConversations"),
+        rpcMethods = listOf("SearchConversations", "SearchAllConversations"),
     ),
     BACKGROUND_TASK_CONTROL(
         displayTitle = "Background Task & Subagent Control",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("CancelBackgroundTask", "StopSubagent"),
+        rpcMethods = listOf("CancelBackgroundTask", "ForceStopCascadeTree", "StopSubagent"),
     ),
     THINKING_EFFORT_EXTRA(
         displayTitle = "Extra Thinking Effort (XHigh)",
@@ -217,7 +217,7 @@ public enum class HostCapability(
     WORKSPACE_FILE_SEARCH(
         displayTitle = "Workspace File Search (@ Mentions)",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("SearchWorkspaceFiles"),
+        rpcMethods = listOf("SearchFiles", "SearchWorkspaceFiles"),
     ),
     REMOTE_DIRECTORY_BROWSER(
         displayTitle = "Remote Folder Browser",
@@ -228,6 +228,11 @@ public enum class HostCapability(
         displayTitle = "Fork Conversation",
         minimumRecommendedVersion = AntigravitySemVer(2, 38, 0),
         rpcMethods = listOf("ForkConversation"),
+    ),
+    SLASH_COMMANDS(
+        displayTitle = "Live Slash Commands",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts"),
     );
 
     public companion object {
@@ -686,6 +691,21 @@ public object ProtocolCompatibilityEngine {
             lower.contains("unknown method") ||
             lower.contains("method not found") ||
             lower.contains("not implemented")
+    }
+
+    /**
+     * Returns `true` when Google Cloud Relay (`ApiService/ProxyCommand`) wraps an unimplemented
+     * optional Desktop RPC (such as `SearchWorkspaceFiles`) as Boq HTTP 500 `[2,"Unknown Error."]`.
+     */
+    public fun isRelayUnknownMethodFallbackError(error: Throwable): Boolean {
+        val http = error as? AntigravityRpcError.HttpError ?: return false
+        if (http.statusCode != 500) return false
+        val detail = unwrapErrorDetail(http.body, statusCode = 500).lowercase()
+        return detail.isEmpty() ||
+            detail == "unknown error." ||
+            detail == "unknown error" ||
+            detail == "unknown" ||
+            detail.contains("unknown error")
     }
 
     /**

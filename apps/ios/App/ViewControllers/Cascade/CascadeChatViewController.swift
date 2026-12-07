@@ -37,12 +37,14 @@ public struct CascadeChatViewController: View {
         var isForceSettlingAutoScroll: Bool = false
         #if canImport(UIKit)
         weak var attachedScrollView: UIScrollView?
+        weak var timelineController: ChatTimelineViewController?
         #endif
         var isUserScrolling: Bool = false
         var isScrollPhaseIdle: Bool = true
         var isTopPaginationSentinelVisible: Bool = false
         var isAutoScrollPinnedSnapshot: Bool = true
         var hasSettledInitialScrollSnapshot: Bool = false
+        var lastExplicitScrollToBottomUptime: TimeInterval = 0
         var deferredOlderLoadAction: (@MainActor () -> Void)? = nil
 
         func cancelAutoScrollSettle() {
@@ -63,42 +65,14 @@ public struct CascadeChatViewController: View {
 
         #if canImport(UIKit)
         func haltScrollDeceleration() {
+            if let timelineController {
+                timelineController.haltScrollDeceleration()
+                return
+            }
             guard let scrollView = attachedScrollView else { return }
             if scrollView.isDecelerating || scrollView.isDragging {
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             }
-        }
-
-        func remainingDistanceFromBottomPt() -> CGFloat {
-            guard let scrollView = attachedScrollView,
-                  scrollView.bounds.height > 0,
-                  scrollView.contentSize.height > 0 else { return 0 }
-            let insets = scrollView.adjustedContentInset
-            let minOffsetY = -insets.top
-            let maxOffsetY = max(
-                minOffsetY,
-                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
-            )
-            return max(0, maxOffsetY - scrollView.contentOffset.y)
-        }
-
-        @discardableResult
-        func snapToBottomContentOffsetIfNeeded(threshold: CGFloat = 1.0) -> Bool {
-            guard let scrollView = attachedScrollView,
-                  scrollView.bounds.height > 0,
-                  scrollView.contentSize.height > 0 else { return false }
-            let insets = scrollView.adjustedContentInset
-            let minOffsetY = -insets.top
-            let maxOffsetY = max(
-                minOffsetY,
-                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
-            )
-            guard maxOffsetY - scrollView.contentOffset.y > threshold else { return false }
-            scrollView.setContentOffset(
-                CGPoint(x: scrollView.contentOffset.x, y: maxOffsetY),
-                animated: false
-            )
-            return true
         }
         #endif
     }
@@ -157,22 +131,6 @@ public struct CascadeChatViewController: View {
 
     private var activePendingDraft: PendingDraftConversation? {
         store.activeCascadeId.isEmpty ? store.pendingDraftConversation : nil
-    }
-
-    private var localSelectableProjects: [ProjectWorkspace] {
-        let draftHostId = activePendingDraft?.originInstanceUuid ?? store.activeHost.instanceId
-        let draftHostName = activePendingDraft?.originHostName ?? store.activeHost.hostname
-        let activeHostScope = AgentsHostFilterScope.localHost(
-            id: draftHostId,
-            name: draftHostName
-        )
-        return store.projects.filter { proj in
-            guard proj.runtime != .cloud && !proj.isNoProject else { return false }
-            if store.pairedLocalHosts.count > 1 {
-                return store.projectMatchesHostScope(proj, scope: activeHostScope)
-            }
-            return true
-        }
     }
 
     private var activeProjectWorkspace: ProjectWorkspace? {
@@ -426,8 +384,18 @@ public struct CascadeChatViewController: View {
     private func performBottomScrollTarget(
         scrollProxy: ScrollViewProxy,
         alwaysTargetBottomAnchor: Bool,
-        useTrailingAnchor: Bool = false
+        useTrailingAnchor: Bool = false,
+        animated: Bool = false
     ) {
+        #if canImport(UIKit)
+        if !isStaticESDDFixtureView, let timelineController = scrollBookkeeping.timelineController {
+            let targetId: String? = useTrailingAnchor
+                ? nil
+                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: alwaysTargetBottomAnchor)
+            timelineController.scrollToBottom(targetId: targetId, animated: animated)
+            return
+        }
+        #endif
         let targetId = useTrailingAnchor
             ? "chat-bottom-anchor"
             : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: alwaysTargetBottomAnchor)
@@ -440,6 +408,15 @@ public struct CascadeChatViewController: View {
         alwaysTargetBottomAnchor: Bool = false,
         useTrailingAnchor: Bool = false
     ) {
+        #if canImport(UIKit)
+        if !isStaticESDDFixtureView, let timelineController = scrollBookkeeping.timelineController {
+            let targetId: String? = useTrailingAnchor
+                ? nil
+                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: alwaysTargetBottomAnchor)
+            timelineController.scrollToBottom(targetId: targetId, animated: false)
+            return
+        }
+        #endif
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -564,12 +541,17 @@ public struct CascadeChatViewController: View {
             lastTotalDisplayItemCount = allItemIds.count
         }
         scrollBookkeeping.olderMessagesLoadTask = Task { @MainActor in
-            if let anchorItemId {
-                await Task.yield()
-                guard !Task.isCancelled else {
-                    isLoadingOlderMessages = false
-                    return
-                }
+            await Task.yield()
+            guard !Task.isCancelled else {
+                isLoadingOlderMessages = false
+                return
+            }
+            #if canImport(UIKit)
+            let usesCollectionView = !isStaticESDDFixtureView && scrollBookkeeping.timelineController != nil
+            #else
+            let usesCollectionView = false
+            #endif
+            if !usesCollectionView, let anchorItemId {
                 var snapTx = Transaction()
                 snapTx.disablesAnimations = true
                 withTransaction(snapTx) {
@@ -586,6 +568,14 @@ public struct CascadeChatViewController: View {
         forceSettle: Bool,
         preferTrailingAnchor: Bool = false
     ) {
+        if forceSettle && preferTrailingAnchor {
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if scrollBookkeeping.isForceSettlingAutoScroll
+                && nowUptime - scrollBookkeeping.lastExplicitScrollToBottomUptime < 0.12 {
+                return
+            }
+            scrollBookkeeping.lastExplicitScrollToBottomUptime = nowUptime
+        }
         #if canImport(UIKit)
         if forceSettle {
             scrollBookkeeping.haltScrollDeceleration()
@@ -599,12 +589,7 @@ public struct CascadeChatViewController: View {
             store.isAutoScrollPinnedToBottom = true
         } else if scrollBookkeeping.isForceSettlingAutoScroll {
             // An explicit user-send / backfill / tap-to-bottom force-settle is already running;
-            // never downgrade or cancel it when `streamingFollowSignature` fires in the same frame.
-            snapToBottomEdge(
-                scrollProxy: scrollProxy,
-                alwaysTargetBottomAnchor: true,
-                useTrailingAnchor: preferTrailingAnchor
-            )
+            // let it converge instead of stacking redundant LazyVStack scrollTo passes.
             return
         }
 
@@ -612,14 +597,13 @@ public struct CascadeChatViewController: View {
         scrollBookkeeping.isSettlingAutoScroll = true
         scrollBookkeeping.isForceSettlingAutoScroll = forceSettle
         scrollBookkeeping.settlingSnapCount = 0
-        // Always snap without animation on a mutating LazyVStack so SwiftUI materializes the
-        // tail cleanly. When jumping via the scroll-to-bottom button (`preferTrailingAnchor`),
-        // target the always-mounted 1pt `chat-bottom-anchor` directly below `LazyVStack` so
-        // multi-screen tall cells never bounce back.
+        // Always materialize the concrete tail row inside LazyVStack first (never jump straight
+        // to the external 1pt `chat-bottom-anchor` or mutate UIKit `contentOffset` directly, which
+        // desyncs LazyVStack virtualization and flashes a blank viewport during history hydration).
         snapToBottomEdge(
             scrollProxy: scrollProxy,
             alwaysTargetBottomAnchor: true,
-            useTrailingAnchor: preferTrailingAnchor
+            useTrailingAnchor: false
         )
 
         scrollBookkeeping.autoScrollSettleTask?.cancel()
@@ -629,7 +613,7 @@ public struct CascadeChatViewController: View {
                 scrollBookkeeping.isForceSettlingAutoScroll = false
                 scrollBookkeeping.settlingSnapCount = 0
             }
-            let settleDelaysMs = shouldAnimateLive ? [32, 90, 180, 300] : [20, 60]
+            let settleDelaysMs = shouldAnimateLive ? [60, 180] : [20, 60]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
@@ -643,31 +627,241 @@ public struct CascadeChatViewController: View {
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
-                #if canImport(UIKit)
-                let hasRemainingScrollViewOffset = scrollBookkeeping.remainingDistanceFromBottomPt() > 2.0
-                #else
-                let hasRemainingScrollViewOffset = false
-                #endif
                 let currentlyOccluded = isContentOccludedBelowComposer
                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
-                    || hasRemainingScrollViewOffset
                 if currentlyOccluded {
                     snapToBottomEdge(
                         scrollProxy: scrollProxy,
                         alwaysTargetBottomAnchor: true,
-                        useTrailingAnchor: preferTrailingAnchor || idx > 0
+                        useTrailingAnchor: preferTrailingAnchor && idx > 0
                     )
-                    #if canImport(UIKit)
-                    if forceSettle && (preferTrailingAnchor || idx > 0) {
-                        scrollBookkeeping.snapToBottomContentOffsetIfNeeded(threshold: 1.0)
-                    }
-                    #endif
-                } else if idx > 0 || !forceSettle {
+                } else {
                     return
                 }
             }
         }
     }
+
+    #if canImport(UIKit)
+    @ViewBuilder
+    private func timelineCellView(
+        for entry: ChatTimelineEntry,
+        scrollProxy: ScrollViewProxy,
+        allItemIds: [String],
+        hiddenPrefixCount: Int,
+        firstRenderedItemId: String?
+    ) -> some View {
+        switch entry {
+        case .loadEarlier:
+            Button {
+                loadOlderMessages(
+                    scrollProxy: scrollProxy,
+                    allItemIds: allItemIds,
+                    currentHiddenPrefixCount: hiddenPrefixCount,
+                    anchorItemId: firstRenderedItemId
+                )
+            } label: {
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
+            .accessibilityIdentifier("btn-load-earlier-messages")
+        case .row(
+            let row,
+            let isFirstRow,
+            let isPlanExpanded,
+            let isTerminalExpanded,
+            let currentFeedback,
+            let isTargetHostOnline,
+            let isCloudConversation,
+            let hasWorkspace,
+            let latestConversationalStepIndex,
+            let lastUserStepIndex,
+            let isCascadeStreaming,
+            let isForkingConversation
+        ):
+            switch row {
+            case .singleStep(let step, let isTrailingItem):
+                CascadeStepCellView(
+                    store: store,
+                    step: step,
+                    isTargetHostOnline: isTargetHostOnline,
+                    isCloudConversation: isCloudConversation,
+                    isTrailingItem: isTrailingItem,
+                    precomputedHasWorkspace: hasWorkspace,
+                    precomputedLatestConversationalStepIndex: latestConversationalStepIndex,
+                    precomputedLastUserStepIndex: lastUserStepIndex,
+                    onRequestRevert: {
+                        pendingRevertStep = step
+                    }
+                )
+                .contextMenu {
+                    if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
+                        Button {
+                            store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
+                        } label: {
+                            Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
+                        }
+                    }
+                    if (step.type == .plannerResponse || step.type == .notifyUser),
+                       let responseText = step.plannerResponse?.response,
+                       !responseText.isEmpty,
+                       step.status != .inProgress,
+                       step.status != .pending,
+                       step.status != .error {
+                        Button {
+                            store.toggleStepFeedback(for: step, kind: .positive)
+                        } label: {
+                            Label(
+                                lang.t("Good Response", "赞"),
+                                systemImage: currentFeedback == .positive ? "hand.thumbsup.fill" : "hand.thumbsup"
+                            )
+                        }
+                        Button {
+                            store.toggleStepFeedback(for: step, kind: .negative)
+                        } label: {
+                            Label(
+                                lang.t("Bad Response", "踩"),
+                                systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                            )
+                        }
+                        if store.canForkStep(
+                            step,
+                            isCloudConversation: isCloudConversation,
+                            isStepActivelyStreaming: false
+                        ) {
+                            Menu {
+                                ForEach(ForkConversationResult.availableTargets(hasWorkspace: hasWorkspace), id: \.self) { target in
+                                    Button {
+                                        store.forkConversation(fromStep: step, target: target)
+                                    } label: {
+                                        Label(
+                                            target == .newWorktree
+                                                ? lang.t("Fork in New Git Worktree", "在新的 Git Worktree 中分叉")
+                                                : lang.t("Fork in Current Folder", "在当前文件夹中分叉"),
+                                            systemImage: target == .newWorktree ? "arrow.triangle.branch" : "folder"
+                                        )
+                                    }
+                                    .disabled(isForkingConversation)
+                                }
+                            } label: {
+                                Label(
+                                    lang.t("Fork Conversation", "分叉对话"),
+                                    systemImage: "arrow.triangle.branch"
+                                )
+                            }
+                        }
+                    }
+                    if store.isStepRevertible(
+                        step,
+                        isCloudConversation: isCloudConversation
+                    ) {
+                        Button(role: .destructive) {
+                            pendingRevertStep = step
+                        } label: {
+                            Label(lang.t("Undo to Here", "回退到此消息"), systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                }
+                .padding(.top, isFirstRow ? 0 : 9)
+            case .evidenceGroupHeader(
+                let groupId,
+                let stepCount,
+                let hasActiveStep,
+                let metadata,
+                let isExpanded,
+                let isTrailingItem
+            ):
+                CascadeEvidenceGroupHeaderView(
+                    groupId: groupId,
+                    stepCount: stepCount,
+                    hasActiveStep: hasActiveStep,
+                    metadata: metadata,
+                    isExpanded: isExpanded,
+                    isPlanExpanded: isPlanExpanded,
+                    isTrailingItem: isTrailingItem,
+                    isCascadeStreaming: isCascadeStreaming,
+                    shouldAnimateLive: shouldAnimateLive,
+                    lang: lang,
+                    onToggleExpanded: {
+                        store.toggleEvidenceGroupExpanded(groupId: groupId)
+                    },
+                    onTogglePlanExpanded: {
+                        store.toggleStepPlanExpanded(groupId: groupId)
+                    }
+                )
+                .equatable()
+                .padding(.top, isFirstRow ? 0 : 9)
+            case .evidenceStepRow(_, let step, let position):
+                CascadeEvidenceStepRowView(
+                    step: step,
+                    position: position,
+                    isTerminalExpanded: isTerminalExpanded,
+                    lang: lang,
+                    onOpenCodeAction: { ca, stepIdx in
+                        if ca.isArtifactFile {
+                            let lower = ca.targetFileUri.lowercased()
+                            if lower.contains("plan") && lower.hasSuffix(".md") {
+                                store.currentRoute = .planReview
+                            } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
+                                store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
+                            } else {
+                                store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                            }
+                        } else {
+                            store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                        }
+                    },
+                    onOpenViewFile: { vf, stepIdx in
+                        store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: stepIdx)
+                    },
+                    onToggleTerminalOutput: { stepId in
+                        store.toggleTerminalOutputExpanded(stepId: stepId)
+                    }
+                )
+                .equatable()
+                .padding(.top, (position == .first || position == .only) ? 8 : 0)
+            }
+        case .workingIndicator(let isFirstRow, let isAnimated):
+            AntigravityWorkingIndicatorView(
+                title: lang.t("Working…", "处理中…"),
+                isAnimated: isAnimated
+            )
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .padding(.top, isFirstRow ? 0 : 9)
+            .accessibilityIdentifier("chat-inline-working-indicator")
+        case .subagentBlockedHeader(let count):
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(AntigravityTheme.statusWaiting)
+                    .frame(width: 7, height: 7)
+                Text(
+                    count == 1
+                        ? lang.t("1 subagent blocked", "1 个子代理等待审批")
+                        : lang.t("\(count) subagents blocked", "\(count) 个子代理等待审批")
+                )
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 13)
+            .accessibilityIdentifier("chat-subagent-blocked-header")
+        case .subagentWaiting(let subStep):
+            if let req = subStep.effectiveRequestedInteraction {
+                StepInlineApprovalCardView(
+                    store: store,
+                    step: subStep,
+                    requested: req
+                )
+                .padding(.top, 8)
+            }
+        }
+    }
+    #endif
 
     public var body: some View {
         let allDisplayItems = store.displayItems
@@ -755,392 +949,207 @@ public struct CascadeChatViewController: View {
                         .scrollBounceBehavior(.always, axes: .vertical)
                         .scrollDismissesKeyboard(.interactively)
                     } else {
-                        ScrollView {
-                            Group {
-                                if isStaticESDDFixtureView {
+                        Group {
+                            #if canImport(UIKit)
+                            if !isStaticESDDFixtureView {
+                                let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
+                                    isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
+                                    isSessionStreaming: store.isCascadeStreaming
+                                ) ?? false
+                                let subagentWaitings = store.activeSubagentWaitingSteps
+                                let dockedWaitingKey: String? = {
+                                    guard !isTurnStopped,
+                                          let docked = store.pendingWaitingStep,
+                                          let dockedReq = docked.effectiveRequestedInteraction,
+                                          dockedReq.kind != .askQuestion,
+                                          dockedReq.kind != .elicitation else { return nil }
+                                    return docked.waitingInteractionKey
+                                }()
+                                let inlineSubagentWaitings = subagentWaitings.filter {
+                                    $0.waitingInteractionKey != dockedWaitingKey && $0.effectiveRequestedInteraction != nil
+                                }
+                                let timelineEntries: [ChatTimelineEntry] = {
+                                    var entries: [ChatTimelineEntry] = []
+                                    entries.reserveCapacity(renderedRows.count + inlineSubagentWaitings.count + 3)
+                                    if hiddenPrefixCount > 0 {
+                                        entries.append(.loadEarlier(hiddenCount: hiddenPrefixCount))
+                                    }
+                                    for row in renderedRows {
+                                        let isFirstRow = (row.id == firstRenderedRowId)
+                                        switch row {
+                                        case .singleStep(let step, _):
+                                            entries.append(
+                                                .row(
+                                                    row,
+                                                    isFirstRow: isFirstRow,
+                                                    isPlanExpanded: false,
+                                                    isTerminalExpanded: false,
+                                                    feedback: store.feedbackKind(for: step),
+                                                    isTargetHostOnline: isCurrentTargetHostOnline,
+                                                    isCloudConversation: isActiveSessionCloud,
+                                                    hasWorkspace: activeWorkspaceHasUri,
+                                                    latestConversationalStepIndex: latestConversationalStepIndex,
+                                                    lastUserStepIndex: lastUserStepIndex,
+                                                    isCascadeStreaming: store.isCascadeStreaming,
+                                                    isForkingConversation: store.isForkingConversation
+                                                )
+                                            )
+                                        case .evidenceGroupHeader(let groupId, _, _, _, _, _):
+                                            entries.append(
+                                                .row(
+                                                    row,
+                                                    isFirstRow: isFirstRow,
+                                                    isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
+                                                    isTerminalExpanded: false,
+                                                    feedback: nil,
+                                                    isTargetHostOnline: isCurrentTargetHostOnline,
+                                                    isCloudConversation: isActiveSessionCloud,
+                                                    hasWorkspace: activeWorkspaceHasUri,
+                                                    latestConversationalStepIndex: latestConversationalStepIndex,
+                                                    lastUserStepIndex: lastUserStepIndex,
+                                                    isCascadeStreaming: store.isCascadeStreaming,
+                                                    isForkingConversation: false
+                                                )
+                                            )
+                                        case .evidenceStepRow(_, let step, _):
+                                            entries.append(
+                                                .row(
+                                                    row,
+                                                    isFirstRow: isFirstRow,
+                                                    isPlanExpanded: false,
+                                                    isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id),
+                                                    feedback: nil,
+                                                    isTargetHostOnline: isCurrentTargetHostOnline,
+                                                    isCloudConversation: isActiveSessionCloud,
+                                                    hasWorkspace: activeWorkspaceHasUri,
+                                                    latestConversationalStepIndex: latestConversationalStepIndex,
+                                                    lastUserStepIndex: lastUserStepIndex,
+                                                    isCascadeStreaming: false,
+                                                    isForkingConversation: false
+                                                )
+                                            )
+                                        }
+                                    }
+                                    if store.isCascadeStreaming && !lastItemShowsActiveProgress {
+                                        entries.append(.workingIndicator(isFirstRow: renderedRows.isEmpty, isAnimated: shouldAnimateLive))
+                                    }
+                                    if !subagentWaitings.isEmpty {
+                                        entries.append(.subagentBlockedHeader(count: subagentWaitings.count))
+                                        for subStep in inlineSubagentWaitings {
+                                            entries.append(.subagentWaiting(subStep))
+                                        }
+                                    }
+                                    return entries
+                                }()
+                                ChatTimelineCollectionView(
+                                    cascadeId: store.activeCascadeId,
+                                    entries: timelineEntries,
+                                    isPullToRefreshEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
+                                    hiddenPrefixCount: hiddenPrefixCount,
+                                    firstRenderedItemId: renderedItems.first?.id,
+                                    isAutoScrollPinnedToBottom: store.isAutoScrollPinnedToBottom,
+                                    onAttachController: { controller in
+                                        scrollBookkeeping.timelineController = controller
+                                    },
+                                    onPullToRefresh: {
+                                        await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
+                                    },
+                                    onOcclusionChanged: { occluded in
+                                        scrollBookkeeping.latestScrollLayoutSnapshot = ChatScrollLayoutSnapshot(
+                                            contentHeight: scrollBookkeeping.latestScrollLayoutSnapshot.contentHeight,
+                                            containerHeight: max(1, scrollBookkeeping.latestScrollLayoutSnapshot.containerHeight),
+                                            isOccluded: occluded
+                                        )
+                                        if isContentOccludedBelowComposer != occluded {
+                                            isContentOccludedBelowComposer = occluded
+                                        }
+                                    },
+                                    onUserScrollingChanged: { userDriving in
+                                        scrollBookkeeping.isUserScrolling = userDriving
+                                        if userDriving {
+                                            scrollBookkeeping.cancelAutoScrollSettle()
+                                        }
+                                    },
+                                    onAutoScrollPinnedChanged: { isPinned in
+                                        scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
+                                        if store.isAutoScrollPinnedToBottom != isPinned {
+                                            store.isAutoScrollPinnedToBottom = isPinned
+                                        }
+                                    },
+                                    onTriggerLoadOlder: { anchorId in
+                                        if hasSettledInitialScroll
+                                            && !isLoadingOlderMessages
+                                            && !isPullRefreshing
+                                            && !scrollBookkeeping.isSettlingAutoScroll
+                                            && !store.isLoadingSteps
+                                            && !isAwaitingHistoricalPrefix
+                                            && !store.isAutoScrollPinnedToBottom {
+                                            loadOlderMessages(
+                                                scrollProxy: scrollProxy,
+                                                allItemIds: allItemIds,
+                                                currentHiddenPrefixCount: hiddenPrefixCount,
+                                                anchorItemId: anchorId
+                                            )
+                                        }
+                                    },
+                                    cellContent: { entry in
+                                        AnyView(
+                                            timelineCellView(
+                                                for: entry,
+                                                scrollProxy: scrollProxy,
+                                                allItemIds: allItemIds,
+                                                hiddenPrefixCount: hiddenPrefixCount,
+                                                firstRenderedItemId: renderedItems.first?.id
+                                            )
+                                            .environment(\.antigravityInspectArtifact) { uri in
+                                                inspectedArtifactURI = uri
+                                            }
+                                            .environment(\.antigravityOpenImagePreview) { presentation in
+                                                imagePreviewPresentation = presentation
+                                            }
+                                        )
+                                    }
+                                )
+                            } else {
+                                ScrollView {
                                     VStack(alignment: .leading, spacing: 9) {
                                         staticRateLimiterShowcaseBody
                                         Color.clear
                                             .frame(height: 1)
                                             .id("chat-bottom-anchor")
                                     }
-                                } else {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                    LazyVStack(alignment: .leading, spacing: 0) {
-                                        if hiddenPrefixCount > 0 {
-                                            Button {
-                                                loadOlderMessages(
-                                                    scrollProxy: scrollProxy,
-                                                    allItemIds: allItemIds,
-                                                    currentHiddenPrefixCount: hiddenPrefixCount,
-                                                    anchorItemId: renderedItems.first?.id
-                                                )
-                                            } label: {
-                                                Color.clear
-                                                    .frame(maxWidth: .infinity)
-                                                    .frame(height: 12)
-                                                    .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
-                                            .accessibilityIdentifier("btn-load-earlier-messages")
-                                            .onAppear {
-                                                scrollBookkeeping.isTopPaginationSentinelVisible = true
-                                                let triggerLoad: @MainActor () -> Void = {
-                                                    if hasSettledInitialScroll
-                                                        && !isLoadingOlderMessages
-                                                        && !isPullRefreshing
-                                                        && !scrollBookkeeping.isSettlingAutoScroll
-                                                        && !store.isLoadingSteps
-                                                        && !isAwaitingHistoricalPrefix
-                                                        && !store.isAutoScrollPinnedToBottom {
-                                                        loadOlderMessages(
-                                                            scrollProxy: scrollProxy,
-                                                            allItemIds: allItemIds,
-                                                            currentHiddenPrefixCount: hiddenPrefixCount,
-                                                            anchorItemId: renderedItems.first?.id
-                                                        )
-                                                    }
-                                                }
-                                                if scrollBookkeeping.isScrollPhaseIdle {
-                                                    scrollBookkeeping.deferredOlderLoadAction = nil
-                                                    triggerLoad()
-                                                } else {
-                                                    // Defer prepending older pages while status-bar scroll-to-top
-                                                    // (`.animating`) or fast upward deceleration is in flight so
-                                                    // UIKit glides smoothly to the top before loading earlier items.
-                                                    scrollBookkeeping.deferredOlderLoadAction = triggerLoad
-                                                }
-                                            }
-                                            .onDisappear {
-                                                scrollBookkeeping.isTopPaginationSentinelVisible = false
-                                                scrollBookkeeping.deferredOlderLoadAction = nil
-                                            }
-                                        }
-
-                                        let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
-                                            isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
-                                            isSessionStreaming: store.isCascadeStreaming
-                                        ) ?? false
-
-                                        ForEach(renderedRows) { row in
-                                            let isFirstRow = (row.id == firstRenderedRowId)
-                                            Group {
-                                                switch row {
-                                                case .singleStep(let step, let isTrailingItem):
-                                                    CascadeStepCellView(
-                                                        store: store,
-                                                        step: step,
-                                                        isTargetHostOnline: isCurrentTargetHostOnline,
-                                                        isCloudConversation: isActiveSessionCloud,
-                                                        isTrailingItem: isTrailingItem,
-                                                        precomputedHasWorkspace: activeWorkspaceHasUri,
-                                                        precomputedLatestConversationalStepIndex: latestConversationalStepIndex,
-                                                        precomputedLastUserStepIndex: lastUserStepIndex,
-                                                        onRequestRevert: {
-                                                            pendingRevertStep = step
-                                                        }
-                                                    )
-                                                        .contextMenu {
-                                                            if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
-                                                                Button {
-                                                                    store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
-                                                                } label: {
-                                                                    Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
-                                                                }
-                                                            }
-                                                            if (step.type == .plannerResponse || step.type == .notifyUser),
-                                                               let responseText = step.plannerResponse?.response,
-                                                               !responseText.isEmpty,
-                                                               step.status != .inProgress,
-                                                               step.status != .pending,
-                                                               step.status != .error {
-                                                                let currentFeedback = store.feedbackKind(for: step)
-                                                                Button {
-                                                                    store.toggleStepFeedback(for: step, kind: .positive)
-                                                                } label: {
-                                                                    Label(
-                                                                        lang.t("Good Response", "赞"),
-                                                                        systemImage: currentFeedback == .positive ? "hand.thumbsup.fill" : "hand.thumbsup"
-                                                                    )
-                                                                }
-                                                                Button {
-                                                                    store.toggleStepFeedback(for: step, kind: .negative)
-                                                                } label: {
-                                                                    Label(
-                                                                        lang.t("Bad Response", "踩"),
-                                                                        systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                                                                    )
-                                                                }
-                                                                if store.canForkStep(
-                                                                    step,
-                                                                    isCloudConversation: isActiveSessionCloud,
-                                                                    isStepActivelyStreaming: false
-                                                                ) {
-                                                                    Menu {
-                                                                        ForEach(ForkConversationResult.availableTargets(hasWorkspace: activeWorkspaceHasUri), id: \.self) { target in
-                                                                            Button {
-                                                                                store.forkConversation(fromStep: step, target: target)
-                                                                            } label: {
-                                                                                Label(
-                                                                                    target == .newWorktree
-                                                                                        ? lang.t("Fork in New Git Worktree", "在新的 Git Worktree 中分叉")
-                                                                                        : lang.t("Fork in Current Folder", "在当前文件夹中分叉"),
-                                                                                    systemImage: target == .newWorktree ? "arrow.triangle.branch" : "folder"
-                                                                                )
-                                                                            }
-                                                                            .disabled(store.isForkingConversation)
-                                                                        }
-                                                                    } label: {
-                                                                        Label(
-                                                                            lang.t("Fork Conversation", "分叉对话"),
-                                                                            systemImage: "arrow.triangle.branch"
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                            if store.isStepRevertible(
-                                                                step,
-                                                                isCloudConversation: isActiveSessionCloud
-                                                            ) {
-                                                                Button(role: .destructive) {
-                                                                    pendingRevertStep = step
-                                                                } label: {
-                                                                    Label(lang.t("Undo to Here", "回退到此消息"), systemImage: "arrow.uturn.backward")
-                                                                }
-                                                            }
-                                                        }
-                                                        .padding(.top, isFirstRow ? 0 : 9)
-                                                case .evidenceGroupHeader(
-                                                    let groupId,
-                                                    let stepCount,
-                                                    let hasActiveStep,
-                                                    let metadata,
-                                                    let isExpanded,
-                                                    let isTrailingItem
-                                                ):
-                                                    CascadeEvidenceGroupHeaderView(
-                                                        groupId: groupId,
-                                                        stepCount: stepCount,
-                                                        hasActiveStep: hasActiveStep,
-                                                        metadata: metadata,
-                                                        isExpanded: isExpanded,
-                                                        isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
-                                                        isTrailingItem: isTrailingItem,
-                                                        isCascadeStreaming: store.isCascadeStreaming,
-                                                        shouldAnimateLive: shouldAnimateLive,
-                                                        lang: lang,
-                                                        onToggleExpanded: {
-                                                            store.toggleEvidenceGroupExpanded(groupId: groupId)
-                                                        },
-                                                        onTogglePlanExpanded: {
-                                                            store.toggleStepPlanExpanded(groupId: groupId)
-                                                        }
-                                                    )
-                                                    .equatable()
-                                                    .padding(.top, isFirstRow ? 0 : 9)
-                                                case .evidenceStepRow(_, let step, let position):
-                                                    CascadeEvidenceStepRowView(
-                                                        step: step,
-                                                        position: position,
-                                                        isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id),
-                                                        lang: lang,
-                                                        onOpenCodeAction: { ca, stepIdx in
-                                                            if ca.isArtifactFile {
-                                                                let lower = ca.targetFileUri.lowercased()
-                                                                if lower.contains("plan") && lower.hasSuffix(".md") {
-                                                                    store.currentRoute = .planReview
-                                                                } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
-                                                                    store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
-                                                                } else {
-                                                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
-                                                                }
-                                                            } else {
-                                                                store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
-                                                            }
-                                                        },
-                                                        onOpenViewFile: { vf, stepIdx in
-                                                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: stepIdx)
-                                                        },
-                                                        onToggleTerminalOutput: { stepId in
-                                                            store.toggleTerminalOutputExpanded(stepId: stepId)
-                                                        }
-                                                    )
-                                                    .equatable()
-                                                    .padding(.top, (position == .first || position == .only) ? 8 : 0)
-                                                }
-                                            }
-                                            .id(row.id)
-                                        }
-
-                                        if store.isCascadeStreaming && !lastItemShowsActiveProgress {
-                                            AntigravityWorkingIndicatorView(
-                                                title: lang.t("Working…", "处理中…"),
-                                                isAnimated: shouldAnimateLive
-                                            )
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 6)
-                                            .padding(.top, renderedRows.isEmpty ? 0 : 9)
-                                            .id("chat-inline-working-indicator")
-                                            .accessibilityIdentifier("chat-inline-working-indicator")
-                                        }
-
-                                        let subagentWaitings = store.activeSubagentWaitingSteps
-                                        if !subagentWaitings.isEmpty {
-                                            VStack(alignment: .leading, spacing: 8) {
-                                                HStack(spacing: 6) {
-                                                    Circle()
-                                                        .fill(AntigravityTheme.statusWaiting)
-                                                        .frame(width: 7, height: 7)
-                                                    Text(
-                                                        subagentWaitings.count == 1
-                                                            ? lang.t("1 subagent blocked", "1 个子代理等待审批")
-                                                            : lang.t("\(subagentWaitings.count) subagents blocked", "\(subagentWaitings.count) 个子代理等待审批")
-                                                    )
-                                                    .font(.system(size: 12.5, weight: .semibold))
-                                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                                }
-                                                .padding(.horizontal, 4)
-                                                .id("chat-subagent-blocked-header")
-                                                .accessibilityIdentifier("chat-subagent-blocked-header")
-
-                                                let dockedWaitingKey: String? = {
-                                                    guard !isStaticESDDFixtureView, !isTurnStopped,
-                                                          let docked = store.pendingWaitingStep,
-                                                          let dockedReq = docked.effectiveRequestedInteraction,
-                                                          dockedReq.kind != .askQuestion,
-                                                          dockedReq.kind != .elicitation else { return nil }
-                                                    return docked.waitingInteractionKey
-                                                }()
-                                                let inlineSubagentWaitings = subagentWaitings.filter {
-                                                    $0.waitingInteractionKey != dockedWaitingKey
-                                                }
-                                                ForEach(inlineSubagentWaitings, id: \.waitingInteractionKey) { subStep in
-                                                    if let req = subStep.effectiveRequestedInteraction {
-                                                        StepInlineApprovalCardView(
-                                                            store: store,
-                                                            step: subStep,
-                                                            requested: req
-                                                        )
-                                                        .id("subagent-waiting-\(subStep.waitingInteractionKey)")
-                                                    }
-                                                }
-                                            }
-                                            .padding(.top, 13)
-                                        }
-
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                }
+                                .id("chat-scroll-esdd")
+                                .scrollBounceBehavior(.always, axes: .vertical)
+                                .scrollDismissesKeyboard(.interactively)
+                                .antigravityTrackBottomOcclusion(
+                                    isOccluded: $isContentOccludedBelowComposer,
+                                    isUserScrolling: Binding(
+                                        get: { scrollBookkeeping.isUserScrolling },
+                                        set: { scrollBookkeeping.isUserScrolling = $0 }
+                                    )
+                                ) { isPinned in
+                                    scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
+                                    if store.isAutoScrollPinnedToBottom != isPinned {
+                                        store.isAutoScrollPinnedToBottom = isPinned
                                     }
-                                    // Keep the 1pt bottom anchor outside `LazyVStack` (inside the
-                                    // enclosing `VStack`) so it is always mounted even when far
-                                    // off-screen and never suffers from tall-cell `scrollTo` bounce.
+                                }
+                            }
+                            #else
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 9) {
+                                    staticRateLimiterShowcaseBody
                                     Color.clear
-                                        .frame(maxWidth: .infinity)
                                         .frame(height: 1)
                                         .id("chat-bottom-anchor")
-                                    }
                                 }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                ChatScrollViewPullToRefreshBridge(
-                                    isEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
-                                    onAttachScrollView: { scrollView in
-                                        #if canImport(UIKit)
-                                        scrollBookkeeping.attachedScrollView = scrollView
-                                        #endif
-                                    }
-                                ) {
-                                    await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
-                                }
-                            )
-                        }
-                        .id(isStaticESDDFixtureView ? "chat-scroll-esdd" : "chat-scroll-\(store.activeCascadeId)")
-                        .scrollBounceBehavior(.always, axes: .vertical)
-                        .defaultScrollAnchor(
-                            isStaticESDDFixtureView ? nil : .bottom,
-                            for: .initialOffset
-                        )
-                        .scrollDismissesKeyboard(.interactively)
-                        .antigravityTrackBottomOcclusion(
-                            isOccluded: $isContentOccludedBelowComposer,
-                            isUserScrolling: Binding(
-                                get: { scrollBookkeeping.isUserScrolling },
-                                set: { userDriving in
-                                    scrollBookkeeping.isUserScrolling = userDriving
-                                    if userDriving {
-                                        scrollBookkeeping.cancelAutoScrollSettle()
-                                    }
-                                }
-                            )
-                        ) { isPinned in
-                            scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
-                            if store.isAutoScrollPinnedToBottom != isPinned {
-                                store.isAutoScrollPinnedToBottom = isPinned
-                            }
-                        }
-                        .onScrollPhaseChange { _, newPhase in
-                            let isIdle = (newPhase == .idle)
-                            scrollBookkeeping.isScrollPhaseIdle = isIdle
-                            if isIdle && scrollBookkeeping.isTopPaginationSentinelVisible {
-                                let deferred = scrollBookkeeping.deferredOlderLoadAction
-                                scrollBookkeeping.deferredOlderLoadAction = nil
-                                deferred?()
-                            }
-                        }
-                        .onScrollGeometryChange(for: ChatScrollLayoutSnapshot.self) { geometry in
-                            let trackContentHeight = !scrollBookkeeping.hasSettledInitialScrollSnapshot
-                                || scrollBookkeeping.isAutoScrollPinnedSnapshot
-                                || scrollBookkeeping.isSettlingAutoScroll
-                            return ChatScrollLayoutSnapshot(
-                                contentHeight: trackContentHeight ? Int(geometry.contentSize.height.rounded()) : 0,
-                                containerHeight: Int(geometry.containerSize.height.rounded()),
-                                isOccluded: AntigravityScrollOcclusionMetrics.isContentOccludedBelow(geometry)
-                            )
-                        } action: { oldSnapshot, newSnapshot in
-                            scrollBookkeeping.latestScrollLayoutSnapshot = newSnapshot
-                            if isContentOccludedBelowComposer != newSnapshot.isOccluded {
-                                isContentOccludedBelowComposer = newSnapshot.isOccluded
-                            }
-                            guard !isStaticESDDFixtureView,
-                                  newSnapshot.containerHeight > 0,
-                                  newSnapshot.contentHeight > 0,
-                                  !scrollBookkeeping.isUserScrolling,
-                                  !isLoadingOlderMessages,
-                                  store.isAutoScrollPinnedToBottom else { return }
-
-                            let viewportShrank = oldSnapshot.containerHeight > 0
-                                && newSnapshot.containerHeight < oldSnapshot.containerHeight
-                            let contentExpanded = newSnapshot.contentHeight > oldSnapshot.contentHeight
-                            if !hasSettledInitialScroll {
-                                let shouldSnapInitial = newSnapshot.isOccluded || viewportShrank
-                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 8 {
-                                    scrollBookkeeping.initialSettleSnapCount += 1
-                                    snapToBottomEdge(scrollProxy: scrollProxy)
-                                }
-                                return
-                            }
-
-                            if viewportShrank {
-                                snapToBottomEdge(
-                                    scrollProxy: scrollProxy,
-                                    alwaysTargetBottomAnchor: true,
-                                    useTrailingAnchor: true
-                                )
-                                return
-                            }
-
-                            if scrollBookkeeping.isSettlingAutoScroll
-                                && scrollBookkeeping.settlingSnapCount < 8
-                                && newSnapshot.isOccluded
-                                && (contentExpanded || !oldSnapshot.isOccluded) {
-                                scrollBookkeeping.settlingSnapCount += 1
-                                snapToBottomEdge(
-                                    scrollProxy: scrollProxy,
-                                    alwaysTargetBottomAnchor: true,
-                                    useTrailingAnchor: true
-                                )
-                            }
+                            .id(isStaticESDDFixtureView ? "chat-scroll-esdd" : "chat-scroll-\(store.activeCascadeId)")
+                            #endif
                         }
                         .onAppear {
                             windowStateCascadeId = store.activeCascadeId
@@ -1544,10 +1553,16 @@ public struct CascadeChatViewController: View {
                                 persistsDraftToStore: !isStaticESDDFixtureView
                             ) {
                                 if let draft = activePendingDraft {
-                                    draftTargetSelectorBar(draft: draft)
-                                        .padding(.horizontal, 14)
-                                        .padding(.top, 6)
-                                        .padding(.bottom, 2)
+                                    CascadeDraftTargetSelectorBarView(
+                                        store: store,
+                                        draft: draft,
+                                        activeProjectWorkspaceName: activeProjectWorkspace?.name,
+                                        activeHostDisplayName: activeHostDisplayName,
+                                        isPendingDraftSendBlocked: isPendingDraftSendBlocked
+                                    )
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 6)
+                                    .padding(.bottom, 2)
                                 }
                             }
                         }
@@ -2333,127 +2348,6 @@ public struct CascadeChatViewController: View {
         }
     }
 
-    private func draftTargetSelectorBar(draft: PendingDraftConversation) -> some View {
-        let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-        let localizedNoProject = lang.t("No Project", "无项目")
-        let currentLabel = isNoProj
-            ? localizedNoProject
-            : (activeProjectWorkspace?.name ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
-
-        return HStack(spacing: 8) {
-            Menu {
-                Button {
-                    store.updatePendingDraftProject(AntigravityCloudDetector.noProjectDisplayName)
-                } label: {
-                    if isNoProj {
-                        Label(localizedNoProject, systemImage: "checkmark")
-                    } else {
-                        Text(localizedNoProject)
-                    }
-                }
-                if !localSelectableProjects.isEmpty {
-                    Divider()
-                    ForEach(localSelectableProjects) { proj in
-                        Button {
-                            store.updatePendingDraftProject(proj.id)
-                        } label: {
-                            if !isNoProj && (draft.projectSlug == proj.id || draft.projectSlug == proj.name) {
-                                Label(proj.name, systemImage: "checkmark")
-                            } else {
-                                Text(proj.name)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(currentLabel)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .padding(.horizontal, 11)
-                .frame(minHeight: 32)
-                .background(AntigravityTheme.surfacePill)
-                .overlay(
-                    Capsule()
-                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .clipShape(Capsule())
-            }
-            .accessibilityIdentifier("draft-project-selector")
-
-            Spacer(minLength: 8)
-
-            let localHosts = store.pairedLocalHosts
-            let selectedHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
-            let selectedHostOnline = !isPendingDraftSendBlocked
-            let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
-            let hostPillLabel = HStack(spacing: 6) {
-                Circle()
-                    .fill(hostDotColor)
-                    .frame(width: 7, height: 7)
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkSecondary : AntigravityTheme.statusWaiting)
-                Text(activeHostDisplayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkReading : AntigravityTheme.statusWaiting)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if localHosts.count > 1 {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-            }
-            .padding(.horizontal, 11)
-            .frame(minHeight: 32)
-            .background(AntigravityTheme.surfacePill)
-            .overlay(
-                Capsule()
-                    .stroke(
-                        selectedHostOnline ? AntigravityTheme.cardBorder : AntigravityTheme.statusWaiting.opacity(0.36),
-                        lineWidth: 1
-                    )
-            )
-            .clipShape(Capsule())
-
-            if localHosts.count > 1 {
-                Menu {
-                    Section(lang.t("Target Device", "目标设备")) {
-                        ForEach(localHosts, id: \.instanceId) { host in
-                            let isSelected = (host.instanceId == selectedHostId)
-                                || (draft.originInstanceUuid == nil && host.hostname == activeHostDisplayName)
-                            let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
-                            Button {
-                                store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)
-                            } label: {
-                                Label {
-                                    Text(host.hostname)
-                                    Text(hostOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线"))
-                                } icon: {
-                                    Image(systemName: isSelected ? "checkmark" : (hostOnline ? "laptopcomputer" : "laptopcomputer.slash"))
-                                }
-                            }
-                            .accessibilityIdentifier("draft-host-option-\(host.instanceId)")
-                        }
-                    }
-                } label: {
-                    hostPillLabel
-                }
-                .accessibilityLabel(lang.t("Switch target device, \(activeHostDisplayName)", "切换目标设备，当前 \(activeHostDisplayName)"))
-                .accessibilityIdentifier("draft-host-selector")
-            } else {
-                hostPillLabel
-                    .accessibilityIdentifier("draft-host-selector")
-            }
-        }
-    }
-
     // MARK: - Top Navigation Bar
 
     private func chatEnvironmentBadgeLabel(isOfflineOrConnecting: Bool) -> some View {
@@ -3114,6 +3008,183 @@ private final class ChatDraftUIState {
     }
 }
 
+/// Isolated draft target (project + host) `Menu` bar so unrelated chat/composer updates
+/// never diff UIKit's `UIMenu` mid-animation, and live selections run after the collapse morph.
+private struct CascadeDraftTargetSelectorBarView: View {
+    @Bindable var store: AntigravitySessionStore
+    let draft: PendingDraftConversation
+    let activeProjectWorkspaceName: String?
+    let activeHostDisplayName: String
+    let isPendingDraftSendBlocked: Bool
+
+    @State private var deferredSelectionTask: Task<Void, Never>?
+
+    private var lang: AppLanguage {
+        store.appearancePreferences.language
+    }
+
+    private var localSelectableProjects: [ProjectWorkspace] {
+        let draftHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
+        let draftHostName = draft.originHostName ?? store.activeHost.hostname
+        let activeHostScope = AgentsHostFilterScope.localHost(
+            id: draftHostId,
+            name: draftHostName
+        )
+        return store.projects.filter { proj in
+            guard proj.runtime != .cloud && !proj.isNoProject else { return false }
+            if store.pairedLocalHosts.count > 1 {
+                return store.projectMatchesHostScope(proj, scope: activeHostScope)
+            }
+            return true
+        }
+    }
+
+    private func performAfterMenuCollapse(_ action: @escaping @MainActor () -> Void) {
+        deferredSelectionTask?.cancel()
+        if store.isVerificationMode {
+            action()
+            return
+        }
+        deferredSelectionTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            action()
+        }
+    }
+
+    var body: some View {
+        let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
+        let localizedNoProject = lang.t("No Project", "无项目")
+        let currentLabel = isNoProj
+            ? localizedNoProject
+            : (activeProjectWorkspaceName ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
+        let projects = localSelectableProjects
+
+        HStack(spacing: 8) {
+            Menu {
+                Button {
+                    performAfterMenuCollapse {
+                        store.updatePendingDraftProject(AntigravityCloudDetector.noProjectDisplayName)
+                    }
+                } label: {
+                    if isNoProj {
+                        Label(localizedNoProject, systemImage: "checkmark")
+                    } else {
+                        Text(localizedNoProject)
+                    }
+                }
+                if !projects.isEmpty {
+                    Divider()
+                    ForEach(projects) { proj in
+                        Button {
+                            performAfterMenuCollapse {
+                                store.updatePendingDraftProject(proj.id)
+                            }
+                        } label: {
+                            if !isNoProj && (draft.projectSlug == proj.id || draft.projectSlug == proj.name) {
+                                Label(proj.name, systemImage: "checkmark")
+                            } else {
+                                Text(proj.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(currentLabel)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 32)
+                .background(AntigravityTheme.surfacePill)
+                .overlay(
+                    Capsule()
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+            }
+            .accessibilityIdentifier("draft-project-selector")
+
+            Spacer(minLength: 8)
+
+            let localHosts = store.pairedLocalHosts
+            let selectedHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
+            let selectedHostOnline = !isPendingDraftSendBlocked
+            let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
+            let hostPillLabel = HStack(spacing: 6) {
+                Circle()
+                    .fill(hostDotColor)
+                    .frame(width: 7, height: 7)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkSecondary : AntigravityTheme.statusWaiting)
+                Text(activeHostDisplayName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkReading : AntigravityTheme.statusWaiting)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if localHosts.count > 1 {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 32)
+            .background(AntigravityTheme.surfacePill)
+            .overlay(
+                Capsule()
+                    .stroke(
+                        selectedHostOnline ? AntigravityTheme.cardBorder : AntigravityTheme.statusWaiting.opacity(0.36),
+                        lineWidth: 1
+                    )
+            )
+            .clipShape(Capsule())
+
+            if localHosts.count > 1 {
+                Menu {
+                    Section(lang.t("Target Device", "目标设备")) {
+                        ForEach(localHosts, id: \.instanceId) { host in
+                            let isSelected = (host.instanceId == selectedHostId)
+                                || (draft.originInstanceUuid == nil && host.hostname == activeHostDisplayName)
+                            let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
+                            Button {
+                                performAfterMenuCollapse {
+                                    store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)
+                                }
+                            } label: {
+                                Label {
+                                    Text(host.hostname)
+                                    Text(hostOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线"))
+                                } icon: {
+                                    Image(systemName: isSelected ? "checkmark" : (hostOnline ? "laptopcomputer" : "laptopcomputer.slash"))
+                                }
+                            }
+                            .accessibilityIdentifier("draft-host-option-\(host.instanceId)")
+                        }
+                    }
+                } label: {
+                    hostPillLabel
+                }
+                .accessibilityLabel(lang.t("Switch target device, \(activeHostDisplayName)", "切换目标设备，当前 \(activeHostDisplayName)"))
+                .accessibilityIdentifier("draft-host-selector")
+            } else {
+                hostPillLabel
+                    .accessibilityIdentifier("draft-host-selector")
+            }
+        }
+        .onDisappear {
+            deferredSelectionTask?.cancel()
+            deferredSelectionTask = nil
+        }
+    }
+}
+
 private struct CascadeComposerDockSection<Header: View>: View {
     @Bindable var store: AntigravitySessionStore
     @Bindable var draftState: ChatDraftUIState
@@ -3122,6 +3193,7 @@ private struct CascadeComposerDockSection<Header: View>: View {
     /// False for the static ESDD fixture view, whose sample draft must not overwrite the store draft.
     let persistsDraftToStore: Bool
     @ViewBuilder let header: () -> Header
+    @State private var draftSyncTask: Task<Void, Never>? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3163,9 +3235,26 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
         }
         .onChange(of: draftState.draftText) { _, newValue in
-            // Persist per-conversation drafts (#246); the != guards keep the two-way sync loop-free.
-            if persistsDraftToStore && store.composerDraftText != newValue {
-                store.composerDraftText = newValue
+            // Debounce per-keystroke writes to global `@Observable store.composerDraftText` (180ms)
+            // so rapid typing during pull-to-refresh or history loading never triggers global store churn.
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if persistsDraftToStore {
+                if newValue.isEmpty || store.isVerificationMode {
+                    if store.composerDraftText != newValue {
+                        store.composerDraftText = newValue
+                    }
+                } else {
+                    let pendingText = newValue
+                    draftSyncTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled else { return }
+                        draftSyncTask = nil
+                        if store.composerDraftText != pendingText {
+                            store.composerDraftText = pendingText
+                        }
+                    }
+                }
             }
             if store.isSlashPopupDismissedManually {
                 store.isSlashPopupDismissedManually = false
@@ -3178,9 +3267,17 @@ private struct CascadeComposerDockSection<Header: View>: View {
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
-            if draftState.draftText != newValue {
+            if draftSyncTask == nil && draftState.draftText != newValue {
                 draftState.draftText = newValue
             }
+        }
+        .onDisappear {
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if persistsDraftToStore && store.composerDraftText != draftState.draftText {
+                store.composerDraftText = draftState.draftText
+            }
+            store.flushPendingComposerDraftPersistence()
         }
     }
 }
@@ -3341,7 +3438,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
         var isEnabled: Bool
         var onAttachScrollView: ((UIScrollView?) -> Void)?
         var action: @MainActor () async -> Void
-        let refreshControl = UIRefreshControl()
+        let refreshControl = AntigravityRefreshControl()
         weak var attachedScrollView: UIScrollView?
         private var refreshTask: Task<Void, Never>?
 
@@ -3445,6 +3542,471 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
     static func dismantleUIView(_ uiView: ProbeView, coordinator: Coordinator) {
         uiView.onHierarchyChanged = nil
         coordinator.detach()
+    }
+}
+// MARK: - UICollectionView-Backed Live Chat Timeline (Long-Term Root-Cause Fix)
+
+/// Lightweight equatable row descriptor for `UICollectionViewDiffableDataSource` so only rows
+/// whose content or interactive state actually changed are reconfigured in place.
+private enum ChatTimelineEntry: Identifiable, Equatable {
+    case loadEarlier(hiddenCount: Int)
+    case row(
+        CascadeTimelineRow,
+        isFirstRow: Bool,
+        isPlanExpanded: Bool,
+        isTerminalExpanded: Bool,
+        feedback: MessageFeedbackKind?,
+        isTargetHostOnline: Bool,
+        isCloudConversation: Bool,
+        hasWorkspace: Bool,
+        latestConversationalStepIndex: Int?,
+        lastUserStepIndex: Int?,
+        isCascadeStreaming: Bool,
+        isForkingConversation: Bool
+    )
+    case workingIndicator(isFirstRow: Bool, isAnimated: Bool)
+    case subagentBlockedHeader(count: Int)
+    case subagentWaiting(CascadeStep)
+
+    var id: String {
+        switch self {
+        case .loadEarlier:
+            return "btn-load-earlier-messages"
+        case .row(let row, _, _, _, _, _, _, _, _, _, _, _):
+            return row.id
+        case .workingIndicator:
+            return "chat-inline-working-indicator"
+        case .subagentBlockedHeader:
+            return "chat-subagent-blocked-header"
+        case .subagentWaiting(let step):
+            return "subagent-waiting-\(step.waitingInteractionKey)"
+        }
+    }
+
+    var isContentRow: Bool {
+        if case .loadEarlier = self { return false }
+        return true
+    }
+}
+
+/// UIKit `UICollectionView` timeline controller using `UICollectionViewCompositionalLayout`,
+/// `UICollectionViewDiffableDataSource`, and iOS 16+ `UIHostingConfiguration` for true cell
+/// recycling, atomic top-prepend `contentOffset` compensation, native `UIRefreshControl`,
+/// and interactive keyboard dismissal — permanently eliminating SwiftUI `LazyVStack`
+/// virtualization blank-screen flashes and scroll-to-bottom overshoot.
+@MainActor
+private final class ChatTimelineViewController: UIViewController, UICollectionViewDelegate {
+    private var collectionView: UICollectionView!
+    private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+    private var refreshControlInstance: AntigravityRefreshControl?
+
+    private var entriesById: [String: ChatTimelineEntry] = [:]
+    private var currentItemIds: [String] = []
+    private var lastCascadeId: String = ""
+    private var isPullToRefreshEnabled: Bool = false
+    private var hiddenPrefixCount: Int = 0
+    private var firstRenderedItemId: String?
+    private var isAutoScrollPinnedToBottom: Bool = true
+    private var isUserDragging: Bool = false
+    private var lastReportedOccluded: Bool?
+    private var lastBoundsHeight: CGFloat = 0
+    private var isPerformingRefresh: Bool = false
+    private var pendingTopLoadAfterDeceleration: Bool = false
+    private var isUpdatingFromSwiftUI: Bool = false
+
+    var onPullToRefresh: (@MainActor () async -> Void)?
+    var onOcclusionChanged: (@MainActor (Bool) -> Void)?
+    var onUserScrollingChanged: (@MainActor (Bool) -> Void)?
+    var onAutoScrollPinnedChanged: (@MainActor (Bool) -> Void)?
+    var onTriggerLoadOlder: (@MainActor (String?) -> Void)?
+    var cellContentBuilder: (@MainActor (ChatTimelineEntry) -> AnyView)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        let layout = Self.makeLayout()
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        collectionView.backgroundColor = .clear
+        collectionView.alwaysBounceVertical = true
+        collectionView.keyboardDismissMode = .interactive
+        collectionView.selfSizingInvalidation = .enabledIncludingConstraints
+        collectionView.contentInsetAdjustmentBehavior = .automatic
+        collectionView.delegate = self
+        collectionView.accessibilityIdentifier = "chat-steps-list"
+        view.addSubview(collectionView)
+
+        let cellRegistration = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, itemId in
+            guard let self, let entry = self.entriesById[itemId], let builder = self.cellContentBuilder else {
+                cell.contentConfiguration = nil
+                return
+            }
+            cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
+            cell.contentConfiguration = UIHostingConfiguration {
+                builder(entry)
+            }
+            .margins(.all, 0)
+            .background(Color.clear)
+        }
+
+        dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { collectionView, indexPath, itemId in
+            collectionView.dequeueConfiguredReusableCell(using: cellRegistration, for: indexPath, item: itemId)
+        }
+    }
+
+    private static func makeLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { _, _ in
+            let itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .estimated(120)
+            )
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let groupSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .estimated(120)
+            )
+            let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
+            let section = NSCollectionLayoutSection(group: group)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
+            return section
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let currentHeight = collectionView.bounds.height
+        if lastBoundsHeight > 0
+            && currentHeight > 0
+            && currentHeight < lastBoundsHeight - 1
+            && isAutoScrollPinnedToBottom
+            && !isUserDragging {
+            scrollToBottom(targetId: nil, animated: false)
+        }
+        if currentHeight > 0 {
+            lastBoundsHeight = currentHeight
+        }
+        reportOcclusionIfNeeded(deferCallback: true)
+    }
+
+    func update(
+        cascadeId: String,
+        entries: [ChatTimelineEntry],
+        isPullToRefreshEnabled: Bool,
+        hiddenPrefixCount: Int,
+        firstRenderedItemId: String?,
+        isAutoScrollPinnedToBottom: Bool
+    ) {
+        isUpdatingFromSwiftUI = true
+        defer { isUpdatingFromSwiftUI = false }
+        self.hiddenPrefixCount = hiddenPrefixCount
+        self.firstRenderedItemId = firstRenderedItemId
+        self.isAutoScrollPinnedToBottom = isAutoScrollPinnedToBottom
+        syncRefreshControl(isEnabled: isPullToRefreshEnabled)
+
+        let newIds = entries.map(\.id)
+        var newEntriesById: [String: ChatTimelineEntry] = Dictionary(minimumCapacity: entries.count)
+        for entry in entries {
+            newEntriesById[entry.id] = entry
+        }
+
+        let previousEntriesById = self.entriesById
+        let previousIds = self.currentItemIds
+        let didSwitchCascade = (cascadeId != lastCascadeId)
+
+        self.entriesById = newEntriesById
+        self.currentItemIds = newIds
+        self.lastCascadeId = cascadeId
+
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(newIds, toSection: 0)
+
+        if didSwitchCascade || previousIds.isEmpty {
+            UIView.performWithoutAnimation {
+                dataSource.applySnapshotUsingReloadData(snapshot)
+                collectionView.layoutIfNeeded()
+                if !newIds.isEmpty {
+                    scrollToBottom(targetId: nil, animated: false)
+                }
+            }
+            reportOcclusionIfNeeded()
+            return
+        }
+
+        // Detect top prepend (loading older messages or server history backfill above viewport):
+        // if an existing visible content item shifted to a higher index while user is not pinned,
+        // lock its exact screen-Y offset across the snapshot update so the viewport never jumps or flashes.
+        let topPrependAnchor: (id: String, topOffset: CGFloat)? = {
+            guard !isAutoScrollPinnedToBottom else { return nil }
+            let visibleIndexPaths = collectionView.indexPathsForVisibleItems.sorted()
+            for indexPath in visibleIndexPaths {
+                guard let visibleId = dataSource.itemIdentifier(for: indexPath),
+                      let entry = previousEntriesById[visibleId],
+                      entry.isContentRow,
+                      let oldIdx = previousIds.firstIndex(of: visibleId),
+                      let newIdx = newIds.firstIndex(of: visibleId),
+                      newIdx > oldIdx,
+                      let attrs = collectionView.layoutAttributesForItem(at: indexPath) else {
+                    continue
+                }
+                return (visibleId, attrs.frame.minY - collectionView.contentOffset.y)
+            }
+            return nil
+        }()
+
+        // Reconfigure only items whose equatable payload actually changed.
+        var changedExistingIds: [String] = []
+        for entry in entries {
+            if let oldEntry = previousEntriesById[entry.id], oldEntry != entry {
+                changedExistingIds.append(entry.id)
+            }
+        }
+        // Short-circuit completely when neither item order/IDs nor any item payload changed:
+        // prevents redundant `dataSource.apply` + UIKit layout passes during typing, pull-to-refresh, or occlusion toggles.
+        if newIds == previousIds && changedExistingIds.isEmpty {
+            reportOcclusionIfNeeded(deferCallback: true)
+            return
+        }
+        if !changedExistingIds.isEmpty {
+            snapshot.reconfigureItems(changedExistingIds)
+        }
+
+        UIView.performWithoutAnimation {
+            dataSource.apply(snapshot, animatingDifferences: false)
+            if let anchor = topPrependAnchor {
+                collectionView.layoutIfNeeded()
+                if let newIndexPath = dataSource.indexPath(for: anchor.id),
+                   let newAttrs = collectionView.layoutAttributesForItem(at: newIndexPath) {
+                    let minOffsetY = -collectionView.adjustedContentInset.top
+                    let maxOffsetY = max(
+                        minOffsetY,
+                        collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+                    )
+                    let targetY = min(maxOffsetY, max(minOffsetY, newAttrs.frame.minY - anchor.topOffset))
+                    collectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                }
+            }
+        }
+        reportOcclusionIfNeeded()
+    }
+
+    func haltScrollDeceleration() {
+        guard let collectionView else { return }
+        if collectionView.isDecelerating || collectionView.isDragging {
+            collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+        }
+    }
+
+    func scrollToBottom(targetId: String?, animated: Bool) {
+        guard let collectionView, !currentItemIds.isEmpty else { return }
+        let resolvedId: String? = {
+            if let targetId, entriesById[targetId] != nil {
+                return targetId
+            }
+            return currentItemIds.last
+        }()
+        guard let resolvedId, let indexPath = dataSource.indexPath(for: resolvedId) else { return }
+        if animated {
+            collectionView.scrollToItem(at: indexPath, at: .bottom, animated: true)
+        } else {
+            UIView.performWithoutAnimation {
+                collectionView.scrollToItem(at: indexPath, at: .bottom, animated: false)
+                collectionView.layoutIfNeeded()
+                let minY = -collectionView.adjustedContentInset.top
+                let maxY = max(
+                    minY,
+                    collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+                )
+                if resolvedId == currentItemIds.last && maxY > collectionView.contentOffset.y + 1 {
+                    collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+                }
+            }
+        }
+        reportOcclusionIfNeeded()
+    }
+
+    private func syncRefreshControl(isEnabled: Bool) {
+        guard let collectionView else { return }
+        self.isPullToRefreshEnabled = isEnabled
+        if isEnabled {
+            if refreshControlInstance == nil {
+                let rc = AntigravityRefreshControl()
+                rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+                refreshControlInstance = rc
+            }
+            if collectionView.refreshControl !== refreshControlInstance {
+                collectionView.refreshControl = refreshControlInstance
+            }
+        } else {
+            if let rc = refreshControlInstance {
+                if rc.isRefreshing { rc.endRefreshing() }
+                if collectionView.refreshControl === rc {
+                    collectionView.refreshControl = nil
+                }
+            }
+        }
+    }
+
+    @objc private func handlePullToRefresh() {
+        guard !isPerformingRefresh, let action = onPullToRefresh else {
+            refreshControlInstance?.endRefreshing()
+            return
+        }
+        isPerformingRefresh = true
+        Task { @MainActor [weak self] in
+            defer {
+                self?.isPerformingRefresh = false
+                self?.refreshControlInstance?.endRefreshing()
+            }
+            await action()
+        }
+    }
+
+    private func reportOcclusionIfNeeded(deferCallback: Bool = false) {
+        guard let collectionView else { return }
+        let occluded = AntigravityScrollOcclusionMetrics.isContentOccludedBelow(
+            contentOffsetY: collectionView.contentOffset.y,
+            contentHeight: collectionView.contentSize.height,
+            containerHeight: collectionView.bounds.height,
+            topInset: collectionView.adjustedContentInset.top,
+            bottomInset: collectionView.adjustedContentInset.bottom
+        )
+        if lastReportedOccluded != occluded {
+            lastReportedOccluded = occluded
+            if deferCallback || isUpdatingFromSwiftUI {
+                Task { @MainActor [weak self] in
+                    guard let self, let latest = self.lastReportedOccluded else { return }
+                    self.onOcclusionChanged?(latest)
+                }
+            } else {
+                onOcclusionChanged?(occluded)
+            }
+        }
+    }
+
+    private func updatePinnedFromCurrentOffset() {
+        guard let collectionView else { return }
+        let remaining = AntigravityScrollOcclusionMetrics.distanceFromBottom(
+            contentOffsetY: collectionView.contentOffset.y,
+            contentHeight: collectionView.contentSize.height,
+            containerHeight: collectionView.bounds.height,
+            bottomInset: collectionView.adjustedContentInset.bottom
+        )
+        let isPinned = remaining <= 48
+        if isAutoScrollPinnedToBottom != isPinned {
+            isAutoScrollPinnedToBottom = isPinned
+            onAutoScrollPinnedChanged?(isPinned)
+        }
+    }
+
+    // MARK: - UIScrollViewDelegate
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isUserDragging = true
+        pendingTopLoadAfterDeceleration = false
+        onUserScrollingChanged?(true)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        reportOcclusionIfNeeded()
+        if scrollView.isDragging || scrollView.isDecelerating {
+            updatePinnedFromCurrentOffset()
+        }
+        if hiddenPrefixCount > 0
+            && !isAutoScrollPinnedToBottom
+            && scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 60 {
+            if scrollView.isDecelerating || scrollView.isDragging {
+                pendingTopLoadAfterDeceleration = true
+            } else {
+                onTriggerLoadOlder?(firstRenderedItemId)
+            }
+        }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            isUserDragging = false
+            onUserScrollingChanged?(false)
+            updatePinnedFromCurrentOffset()
+            if pendingTopLoadAfterDeceleration {
+                pendingTopLoadAfterDeceleration = false
+                if hiddenPrefixCount > 0 && !isAutoScrollPinnedToBottom {
+                    onTriggerLoadOlder?(firstRenderedItemId)
+                }
+            }
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        isUserDragging = false
+        onUserScrollingChanged?(false)
+        updatePinnedFromCurrentOffset()
+        if pendingTopLoadAfterDeceleration {
+            pendingTopLoadAfterDeceleration = false
+            if hiddenPrefixCount > 0 && !isAutoScrollPinnedToBottom {
+                onTriggerLoadOlder?(firstRenderedItemId)
+            }
+        }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        reportOcclusionIfNeeded()
+    }
+}
+
+private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
+    let cascadeId: String
+    let entries: [ChatTimelineEntry]
+    let isPullToRefreshEnabled: Bool
+    let hiddenPrefixCount: Int
+    let firstRenderedItemId: String?
+    let isAutoScrollPinnedToBottom: Bool
+    let onAttachController: @MainActor (ChatTimelineViewController?) -> Void
+    let onPullToRefresh: @MainActor () async -> Void
+    let onOcclusionChanged: @MainActor (Bool) -> Void
+    let onUserScrollingChanged: @MainActor (Bool) -> Void
+    let onAutoScrollPinnedChanged: @MainActor (Bool) -> Void
+    let onTriggerLoadOlder: @MainActor (String?) -> Void
+    let cellContent: @MainActor (ChatTimelineEntry) -> AnyView
+
+    func makeUIViewController(context: Context) -> ChatTimelineViewController {
+        let controller = ChatTimelineViewController()
+        controller.onPullToRefresh = onPullToRefresh
+        controller.onOcclusionChanged = onOcclusionChanged
+        controller.onUserScrollingChanged = onUserScrollingChanged
+        controller.onAutoScrollPinnedChanged = onAutoScrollPinnedChanged
+        controller.onTriggerLoadOlder = onTriggerLoadOlder
+        controller.cellContentBuilder = cellContent
+        onAttachController(controller)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: ChatTimelineViewController, context: Context) {
+        uiViewController.onPullToRefresh = onPullToRefresh
+        uiViewController.onOcclusionChanged = onOcclusionChanged
+        uiViewController.onUserScrollingChanged = onUserScrollingChanged
+        uiViewController.onAutoScrollPinnedChanged = onAutoScrollPinnedChanged
+        uiViewController.onTriggerLoadOlder = onTriggerLoadOlder
+        uiViewController.cellContentBuilder = cellContent
+        onAttachController(uiViewController)
+        uiViewController.update(
+            cascadeId: cascadeId,
+            entries: entries,
+            isPullToRefreshEnabled: isPullToRefreshEnabled,
+            hiddenPrefixCount: hiddenPrefixCount,
+            firstRenderedItemId: firstRenderedItemId,
+            isAutoScrollPinnedToBottom: isAutoScrollPinnedToBottom
+        )
+    }
+
+    static func dismantleUIViewController(_ uiViewController: ChatTimelineViewController, coordinator: ()) {
+        uiViewController.onPullToRefresh = nil
+        uiViewController.onOcclusionChanged = nil
+        uiViewController.onUserScrollingChanged = nil
+        uiViewController.onAutoScrollPinnedChanged = nil
+        uiViewController.onTriggerLoadOlder = nil
+        uiViewController.cellContentBuilder = nil
     }
 }
 #else

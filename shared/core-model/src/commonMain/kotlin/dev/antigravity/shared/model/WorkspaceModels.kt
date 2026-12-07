@@ -2349,15 +2349,6 @@ public data class SlashCommandItem(
             ),
             // Client-Executed Session & UI Shortcuts
             SlashCommandItem(
-                command = "/voice",
-                title = "Voice Mode",
-                summary = "Start a Gemini Live two-way interactive voice session with your agent",
-                icon = SemanticIcon.COMMAND_VOICE,
-                category = SlashCommandCategory.APP_ONLY,
-                availableInRemoteAgent = true,
-                executionKind = SlashCommandExecutionKind.CLIENT_ACTION,
-            ),
-            SlashCommandItem(
                 command = "/new",
                 title = "New Conversation",
                 summary = "Clear the current thread view and start a fresh conversation",
@@ -2458,12 +2449,28 @@ public data class SlashCommandItem(
             isRemoteAgent: Boolean,
             customSkills: List<SkillSummary> = emptyList(),
             isNewConversation: Boolean = false,
+            liveCommands: List<SlashCommandItem>? = null,
         ): List<SlashCommandItem> {
-            val builtIns = allCommands.filter { item ->
-                (!isRemoteAgent || item.availableInRemoteAgent) &&
-                    (!isNewConversation || item.availableInNewConversation)
+            val baseCommands = if (!liveCommands.isNullOrEmpty()) {
+                val filteredLive = liveCommands.filter { item ->
+                    (!isRemoteAgent || item.availableInRemoteAgent) &&
+                        (!isNewConversation || item.availableInNewConversation)
+                }
+                val liveSeen = filteredLive.map { it.command.lowercase() }.toMutableSet()
+                val localClientActions = allCommands.filter { item ->
+                    item.executionKind == SlashCommandExecutionKind.CLIENT_ACTION &&
+                        (!isRemoteAgent || item.availableInRemoteAgent) &&
+                        (!isNewConversation || item.availableInNewConversation) &&
+                        liveSeen.add(item.command.lowercase())
+                }
+                filteredLive + localClientActions
+            } else {
+                allCommands.filter { item ->
+                    (!isRemoteAgent || item.availableInRemoteAgent) &&
+                        (!isNewConversation || item.availableInNewConversation)
+                }
             }
-            val seen = builtIns.map { it.command.lowercase() }.toMutableSet()
+            val seen = baseCommands.map { it.command.lowercase() }.toMutableSet()
             val dynamicSkills = mutableListOf<SlashCommandItem>()
             for (skill in customSkills) {
                 if (!skill.isEnabled) continue
@@ -2484,8 +2491,8 @@ public data class SlashCommandItem(
                 }
             }
             // Place workspace/global/plugin skills right ahead of built-in skills so user skills stay prominent.
-            val actions = builtIns.filterNot { it.isSkillSection }
-            val builtInSkills = builtIns.filter { it.isSkillSection }
+            val actions = baseCommands.filterNot { it.isSkillSection }
+            val builtInSkills = baseCommands.filter { it.isSkillSection }
             return actions + dynamicSkills + builtInSkills
         }
 
@@ -2526,12 +2533,14 @@ public data class SlashCommandItem(
             isRemoteAgent: Boolean,
             customSkills: List<SkillSummary> = emptyList(),
             isNewConversation: Boolean = false,
+            liveCommands: List<SlashCommandItem>? = null,
         ): List<SlashCommandItem> {
             val ctx = activeSlashContext(draft) ?: return emptyList()
             val eligible = commands(
                 isRemoteAgent = isRemoteAgent,
                 customSkills = customSkills,
                 isNewConversation = isNewConversation,
+                liveCommands = liveCommands,
             ).filter { item ->
                 val lowerCmd = item.command.lowercase()
                 if (lowerCmd in ctx.precedingCommands) return@filter false

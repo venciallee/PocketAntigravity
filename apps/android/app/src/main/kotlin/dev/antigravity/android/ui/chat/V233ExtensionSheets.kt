@@ -54,7 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,9 +107,9 @@ fun ConversationOverviewSheet(
 ) {
     val colors = LocalAntigravityColors.current
     val uriHandler = LocalUriHandler.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
-    val reviewState by coordinator.reviewStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
+    val reviewState by coordinator.reviewStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val overview = orchState.overview
     val activeCascadeId = chatState.activeCascadeId.ifBlank {
         if (coordinator.isVerificationMode) "cas-rate-limiter" else ""
@@ -522,8 +522,8 @@ fun SideQuestionSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -533,6 +533,7 @@ fun SideQuestionSheet(
 
     var draft by remember { mutableStateOf("") }
     val thread = orchState.sideQuestionThread
+    val isLiveDesktopUnsupported = !coordinator.isVerificationMode
 
     Surface(
         modifier = modifier
@@ -694,14 +695,19 @@ fun SideQuestionSheet(
                     Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = tr("Ask a side question...", "输入旁路问题..."),
+                                text = if (isLiveDesktopUnsupported) {
+                                    tr("/btw side questions are not supported by Antigravity Desktop yet.", "Antigravity 桌面端暂不支持 /btw 旁路提问。")
+                                } else {
+                                    tr("Ask a side question...", "输入旁路问题...")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkMuted,
                             )
                         }
                         BasicTextField(
                             value = draft,
-                            onValueChange = { draft = it },
+                            onValueChange = { if (!isLiveDesktopUnsupported) draft = it },
+                            enabled = !isLiveDesktopUnsupported,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 14.sp,
                                 color = colors.inkReading,
@@ -715,6 +721,7 @@ fun SideQuestionSheet(
                 }
                 Surface(
                     onClick = {
+                        if (isLiveDesktopUnsupported) return@Surface
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
                             draft = ""
@@ -728,17 +735,18 @@ fun SideQuestionSheet(
                             }
                         }
                     },
+                    enabled = !isLiveDesktopUnsupported && draft.isNotBlank(),
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("btn-send-side-question"),
                     shape = CircleShape,
-                    color = if (draft.isNotBlank()) colors.accentPeriwinkle else colors.surfaceElevated,
+                    color = if (!isLiveDesktopUnsupported && draft.isNotBlank()) colors.accentPeriwinkle else colors.surfaceElevated,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowUpward,
                             contentDescription = tr("Send side question", "发送旁路问题"),
-                            tint = if (draft.isNotBlank()) colors.inkOnPrimaryCta else colors.inkMuted,
+                            tint = if (!isLiveDesktopUnsupported && draft.isNotBlank()) colors.inkOnPrimaryCta else colors.inkMuted,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -758,7 +766,7 @@ fun SwarmBoardSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
     val board = orchState.swarmBoard
     val memberFilter = orchState.swarmMemberFilter
 
@@ -900,299 +908,3 @@ fun SwarmBoardSheet(
     }
 }
 
-/**
- * Gemini Live Voice Mode Sheet with voice selector, mute/unmute, live turn entry, and
- * End Call -> persisted `VoiceCallTranscriptSummary`.
- */
-@Composable
-fun VoiceModeSheet(
-    coordinator: AntigravityCoreCoordinator,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalAntigravityColors.current
-    val appLanguage = LocalAppLanguage.current
-    val orchState by coordinator.orchestrationStore.state.collectAsState()
-    val voiceState = orchState.voiceState
-    val voiceController = rememberVoiceDictationController()
-
-    LaunchedEffect(Unit) {
-        if (!voiceState.isActive) {
-            coordinator.orchestrationStore.startVoiceMode()
-        }
-    }
-
-    var turnDraft by remember { mutableStateOf("") }
-    val voices = listOf("Kore", "Aoede", "Puck", "Charon", "Fenrir")
-
-    Surface(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("sheet-voice-mode"),
-        color = colors.canvasObsidian,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = tr("Gemini Live Voice Mode", "Gemini Live 语音模式"),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.inkReading,
-                )
-                TextButton(
-                    onClick = {
-                        voiceController.stopRecording()
-                        coordinator.orchestrationStore.endVoiceMode()
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("btn-end-voice-mode"),
-                ) {
-                    Text(tr("End Call", "结束通话"), color = colors.statusError, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            AntigravitySurfaceCard(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(18.dp),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(76.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    voiceController.isRecording -> colors.accentPeriwinkle.copy(alpha = 0.28f)
-                                    voiceState.isMuted -> colors.statusError.copy(alpha = 0.16f)
-                                    else -> colors.accentPeriwinkle.copy(alpha = 0.2f)
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
-                            contentDescription = voiceState.statusLabel,
-                            tint = if (voiceState.isMuted) colors.statusError else colors.accentPeriwinkle,
-                            modifier = Modifier.size(34.dp),
-                        )
-                    }
-                    Text(
-                        text = when {
-                            voiceController.isRecording -> tr("Listening...", "正在聆听...")
-                            voiceController.isStarting -> tr("Starting microphone...", "正在启动麦克风...")
-                            else -> voiceState.statusLabel
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkReading,
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        voices.forEach { voice ->
-                            AntigravityChip(
-                                label = voice,
-                                selected = voiceState.selectedVoice == voice,
-                                onClick = { coordinator.orchestrationStore.setVoiceOption(voice) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (orchState.voiceTranscriptTurns.isEmpty()) {
-                    Text(
-                        text = tr(
-                            "Speak or type a live turn below. Ending the call saves a collapsible Call Summary card to the conversation.",
-                            "在下方说话或输入实时对话。结束通话后会在对话中保存一张可折叠的通话摘要卡片。",
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSecondary,
-                    )
-                } else {
-                    orchState.voiceTranscriptTurns.forEach { turn ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (turn.isUser) Arrangement.End else Arrangement.Start,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (turn.isUser) colors.accentPeriwinkle else colors.surfaceCard,
-                            ) {
-                                Text(
-                                    text = turn.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (turn.isUser) colors.inkOnPrimaryCta else colors.inkReading,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            voiceController.errorMessage?.let { voiceErr ->
-                Text(
-                    text = voiceErr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.statusWaiting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { voiceController.clearError() }
-                        .testTag("voice-mode-error"),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
-                        if (turnDraft.isEmpty()) {
-                            Text(
-                                text = tr("Or type a live voice turn...", "或输入实时语音消息..."),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkMuted,
-                            )
-                        }
-                        BasicTextField(
-                            value = turnDraft,
-                            onValueChange = { updated ->
-                                voiceController.handleUserDraftChanged(updated)
-                                turnDraft = updated
-                            },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkReading),
-                            cursorBrush = SolidColor(colors.accentPeriwinkle),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        voiceController.stopRecording()
-                        val t = turnDraft.trim()
-                        if (t.isNotEmpty()) {
-                            turnDraft = ""
-                            coordinator.orchestrationStore.appendVoiceTurn(isUser = true, text = t)
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accentPeriwinkle,
-                        contentColor = colors.inkOnPrimaryCta,
-                    ),
-                ) {
-                    Text(tr("Send", "发送"))
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = {
-                        coordinator.orchestrationStore.toggleVoiceMute()
-                        if (!voiceState.isMuted) {
-                            voiceController.stopRecording()
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.surfaceElevated,
-                        contentColor = colors.inkReading,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (voiceState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(if (voiceState.isMuted) tr("Unmute", "取消静音") else tr("Mute", "静音"))
-                }
-                Button(
-                    onClick = {
-                        if (!voiceController.isRecording && !voiceController.isStarting && voiceState.isMuted) {
-                            coordinator.orchestrationStore.toggleVoiceMute()
-                        }
-                        val contextHint = buildList {
-                            turnDraft.trim().takeIf { it.isNotEmpty() }?.let(::add)
-                            orchState.voiceTranscriptTurns
-                                .takeLast(3)
-                                .map { it.text.trim() }
-                                .filter { it.isNotEmpty() }
-                                .forEach(::add)
-                        }.joinToString(" ").ifBlank { null }
-                        voiceController.toggleRecording(
-                            existingDraft = turnDraft,
-                            appLanguage = appLanguage,
-                            contextTextHint = contextHint,
-                        ) { updated ->
-                            turnDraft = updated
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                        .testTag("btn-voice-mode-speak"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (voiceController.isRecording) colors.statusError else colors.accentPeriwinkle,
-                        contentColor = colors.inkOnPrimaryCta,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (voiceController.isRecording || voiceController.isStarting) {
-                            Icons.Rounded.Stop
-                        } else {
-                            Icons.Rounded.GraphicEq
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text(
-                        when {
-                            voiceController.isRecording -> tr("Stop Mic", "停止收音")
-                            voiceController.isStarting -> tr("Starting...", "启动中...")
-                            else -> tr("Speak", "说话")
-                        },
-                    )
-                }
-            }
-        }
-    }
-}

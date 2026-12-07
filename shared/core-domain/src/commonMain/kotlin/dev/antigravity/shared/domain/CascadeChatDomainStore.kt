@@ -35,8 +35,13 @@ import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -127,7 +132,10 @@ public data class CascadeChatState(
     public val forkProgressTarget: ForkConversationTarget? = null,
     public val forkWarningText: String? = null,
     public val pendingSubagentWaitingStepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
+    public val timelineRevisionByCascadeId: Map<String, Long> = emptyMap(),
 ) {
+    public val activeTimelineRevision: Long
+        get() = timelineRevisionByCascadeId[activeCascadeId] ?: 0L
     public fun isPendingOptimisticStep(cascadeId: String, stepIndex: Int): Boolean =
         pendingOptimisticStepIndicesByCascadeId[cascadeId]?.contains(stepIndex) == true
     public val activeSteps: List<CascadeStep>
@@ -239,8 +247,16 @@ public class CascadeChatDomainStore(
     private val inFlightOutboxIds = mutableSetOf<String>()
     private val fetchMutex = Mutex()
     private val inFlightStepFetches = linkedMapOf<String, CompletableDeferred<List<CascadeStep>>>()
+    private val draftPersistenceScope = CoroutineScope(
+        SupervisorJob() + workDispatcher + CoroutineExceptionHandler { _, _ -> },
+    )
+    private var draftPersistJob: Job? = null
+    private var pendingDraftPersist: Pair<String, Map<String, String>>? = null
+    internal var draftPersistDebounceMs: Long = 400L
     private val activeSyncGenerationByCascadeId = MutableStateFlow<Map<String, Long>>(emptyMap())
     private var nextSyncGeneration: Long = 0L
+    private var nextTimelineRevision: Long = 0L
+    private var activePeekHydrationJob: Job? = null
     private val syncedMarkersByCascadeId = MutableStateFlow<Map<String, SyncedTrajectoryMarker>>(emptyMap())
     private val pendingOptimisticTurnsByCascadeId =
         MutableStateFlow<Map<String, List<PendingOptimisticUserTurn>>>(emptyMap())
@@ -261,15 +277,28 @@ public class CascadeChatDomainStore(
         markLoadingIfEmpty: Boolean = false,
         markSyncingLatest: Boolean = false,
     ) {
+        if (canonicalDraftKey(_state.value.activeCascadeId) != canonicalDraftKey(cascadeId)) {
+            flushPendingDraftPersistence()
+        }
         onActiveCascadeChanged?.invoke(cascadeId)
-        val peekedSteps = if (cascadeId.isNotBlank() && _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()) {
-            projectionStorage.peekCachedSteps(cascadeId)
-                ?.takeIf { it.isNotEmpty() }
-                ?.map { it.sanitizingLegacyCorruptedMcpStep() }
+        activePeekHydrationJob?.cancel()
+        activePeekHydrationJob = null
+        val rawPeekedSteps = if (cascadeId.isNotBlank() && _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()) {
+            projectionStorage.peekCachedSteps(cascadeId)?.takeIf { it.isNotEmpty() }
         } else {
             null
         }
+        // For large cached histories (> 40 steps) outside verification mode, offload step sanitization
+        // and `buildDisplayItems` to `workDispatcher` so tapping a conversation in the drawer never
+        // blocks the UI click / drawer-close transition frame.
+        val shouldDeferPeekBuild = rawPeekedSteps != null && !isVerificationMode && rawPeekedSteps.size > 40
+        val peekedSteps = if (shouldDeferPeekBuild) {
+            null
+        } else {
+            rawPeekedSteps?.map { it.sanitizingLegacyCorruptedMcpStep() }
+        }
         val peekedDisplayItems = peekedSteps?.let { CascadeDisplayItem.buildDisplayItems(it) }
+        val peekRevision = if (!peekedSteps.isNullOrEmpty()) (++nextTimelineRevision) else 0L
         _state.update { prev ->
             val existingInState = prev.stepsByCascadeId[cascadeId]
             val hydratedStepsMap = if (existingInState.isNullOrEmpty() && !peekedSteps.isNullOrEmpty()) {
@@ -281,6 +310,11 @@ public class CascadeChatDomainStore(
                 prev.displayItemsByCascadeId + (cascadeId to peekedDisplayItems)
             } else {
                 prev.displayItemsByCascadeId
+            }
+            val hydratedRevisionMap = if (existingInState.isNullOrEmpty() && peekRevision > 0L) {
+                prev.timelineRevisionByCascadeId + (cascadeId to peekRevision)
+            } else {
+                prev.timelineRevisionByCascadeId
             }
             val hasCachedSteps = !hydratedStepsMap[cascadeId].isNullOrEmpty()
             val isDraft = isOptimisticLocalDraftId(cascadeId)
@@ -313,6 +347,7 @@ public class CascadeChatDomainStore(
                 activeCascadeId = cascadeId,
                 stepsByCascadeId = hydratedStepsMap,
                 displayItemsByCascadeId = hydratedDisplayMap,
+                timelineRevisionByCascadeId = hydratedRevisionMap,
                 isLoadingSteps = nextLoading,
                 isSyncingLatestSteps = nextSyncingLatest,
                 stepLoadErrorText = nextErrorText,
@@ -320,6 +355,26 @@ public class CascadeChatDomainStore(
                 pendingDraftConversation = if (clearPendingDraft) null else prev.pendingDraftConversation,
                 composerWorkflowCommand = if (clearPendingDraft) null else prev.composerWorkflowCommand,
             )
+        }
+        if (shouldDeferPeekBuild && rawPeekedSteps != null) {
+            val targetCid = cascadeId
+            activePeekHydrationJob = draftPersistenceScope.launch {
+                val sanitized = CascadeStep.canonicalizeSteps(rawPeekedSteps.map { it.sanitizingLegacyCorruptedMcpStep() })
+                val built = CascadeDisplayItem.buildDisplayItems(sanitized)
+                val rev = ++nextTimelineRevision
+                _state.update { prev ->
+                    if (!prev.stepsByCascadeId[targetCid].isNullOrEmpty()) {
+                        prev
+                    } else {
+                        prev.copy(
+                            stepsByCascadeId = prev.stepsByCascadeId + (targetCid to sanitized),
+                            displayItemsByCascadeId = prev.displayItemsByCascadeId + (targetCid to built),
+                            timelineRevisionByCascadeId = prev.timelineRevisionByCascadeId + (targetCid to rev),
+                            isLoadingSteps = if (prev.activeCascadeId == targetCid) false else prev.isLoadingSteps,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -551,10 +606,12 @@ public class CascadeChatDomainStore(
         var nextHome = ""
         var nextDrafts: Map<String, String> = emptyMap()
         var shouldPersist = false
+        var isCleared = false
         _state.update { prev ->
             val prevNormalized = normalizePersistedDraft(prev.homeDraftInputText)
             val nextNormalized = normalizePersistedDraft(text)
             shouldPersist = prevNormalized != nextNormalized
+            isCleared = nextNormalized == null
             nextHome = text
             nextDrafts = prev.draftsByCascadeId
             if (prev.homeDraftInputText == text) {
@@ -564,7 +621,11 @@ public class CascadeChatDomainStore(
             }
         }
         if (shouldPersist && !isVerificationMode) {
-            persistDrafts(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            if (isCleared) {
+                persistDraftsImmediately(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            } else {
+                scheduleDebouncedDraftPersistence(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            }
         }
     }
 
@@ -572,6 +633,7 @@ public class CascadeChatDomainStore(
         var nextHome = ""
         var nextDrafts: Map<String, String> = emptyMap()
         var shouldPersist = false
+        var isCleared = false
         _state.update { prev ->
             val activeKey = if (prev.pendingDraftConversation == null) {
                 canonicalDraftKey(prev.activeCascadeId)
@@ -584,6 +646,7 @@ public class CascadeChatDomainStore(
                 prev.draftsByCascadeId
             }
             shouldPersist = activeKey.isNotEmpty() && updatedDrafts != prev.draftsByCascadeId
+            isCleared = normalizePersistedDraft(text) == null
             nextHome = prev.homeDraftInputText
             nextDrafts = updatedDrafts
             if (prev.draftInputText == text && updatedDrafts == prev.draftsByCascadeId) {
@@ -596,7 +659,11 @@ public class CascadeChatDomainStore(
             }
         }
         if (shouldPersist && !isVerificationMode) {
-            persistDrafts(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            if (isCleared) {
+                persistDraftsImmediately(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            } else {
+                scheduleDebouncedDraftPersistence(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            }
         }
     }
 
@@ -623,8 +690,54 @@ public class CascadeChatDomainStore(
             }
         }
         if (shouldPersist && !isVerificationMode) {
-            persistDrafts(homeDraft = nextHome, conversationDrafts = nextDrafts)
+            persistDraftsImmediately(homeDraft = nextHome, conversationDrafts = nextDrafts)
         }
+    }
+
+    /**
+     * Flushes any debounced composer draft write synchronously to [preferencesStore].
+     * Safe to call on conversation switch, screen exit, backgrounding, or coordinator teardown.
+     */
+    public fun flushPendingDraftPersistence() {
+        draftPersistJob?.cancel()
+        draftPersistJob = null
+        val pending = pendingDraftPersist ?: return
+        pendingDraftPersist = null
+        if (!isVerificationMode) {
+            persistDrafts(homeDraft = pending.first, conversationDrafts = pending.second)
+        }
+    }
+
+    public fun closeDraftPersistence() {
+        flushPendingDraftPersistence()
+        draftPersistenceScope.cancel()
+    }
+
+    private fun scheduleDebouncedDraftPersistence(
+        homeDraft: String,
+        conversationDrafts: Map<String, String>,
+    ) {
+        pendingDraftPersist = homeDraft to conversationDrafts
+        draftPersistJob?.cancel()
+        val debounceMs = draftPersistDebounceMs
+        if (debounceMs <= 0L) {
+            flushPendingDraftPersistence()
+            return
+        }
+        draftPersistJob = draftPersistenceScope.launch {
+            delay(debounceMs)
+            flushPendingDraftPersistence()
+        }
+    }
+
+    private fun persistDraftsImmediately(
+        homeDraft: String,
+        conversationDrafts: Map<String, String>,
+    ) {
+        draftPersistJob?.cancel()
+        draftPersistJob = null
+        pendingDraftPersist = null
+        persistDrafts(homeDraft = homeDraft, conversationDrafts = conversationDrafts)
     }
 
     public fun setComposerWorkflowCommand(command: String?) {
@@ -961,7 +1074,7 @@ public class CascadeChatDomainStore(
             )
         }
         if (shouldPersistRevertedDraft && !isVerificationMode) {
-            persistDrafts(homeDraft = revertedHome, conversationDrafts = revertedDrafts)
+            persistDraftsImmediately(homeDraft = revertedHome, conversationDrafts = revertedDrafts)
         }
         putSteps(targetCascadeId, truncated)
         var rolledBack = false
@@ -1000,7 +1113,7 @@ public class CascadeChatDomainStore(
                     )
                 }
                 if (shouldPersistRollback && !isVerificationMode) {
-                    persistDrafts(homeDraft = rollbackHome, conversationDrafts = rollbackDrafts)
+                    persistDraftsImmediately(homeDraft = rollbackHome, conversationDrafts = rollbackDrafts)
                 }
                 putSteps(targetCascadeId, previousSteps)
             },
@@ -2041,7 +2154,7 @@ public class CascadeChatDomainStore(
         return withContext(workDispatcher) {
             projectionStorage.removeFailedSend(targetCascadeId)
             if (shouldPersistClearedDraft && !isVerificationMode) {
-                persistDrafts(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
+                persistDraftsImmediately(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
             }
             // NOTE: #246's synchronous projectionStorage.saveSteps(...) here is intentionally
             // dropped. Every send path below persists the optimistic steps itself — the offline
@@ -3101,17 +3214,24 @@ public class CascadeChatDomainStore(
         pendingOptimisticTurnsByCascadeId.value = emptyMap()
         confirmedServerStepsByCascadeId.value = emptyMap()
         if (clearPersistedDrafts) {
+            draftPersistJob?.cancel()
+            draftPersistJob = null
+            pendingDraftPersist = null
             if (!isVerificationMode) {
                 preferencesStore.putString(KEY_COMPOSER_DRAFTS, null)
             }
             _state.value = CascadeChatState()
         } else if (!isVerificationMode) {
+            flushPendingDraftPersistence()
             val (persistedHome, persistedConversations) = loadPersistedDrafts(preferencesStore)
             _state.value = CascadeChatState(
                 homeDraftInputText = persistedHome,
                 draftsByCascadeId = persistedConversations,
             )
         } else {
+            draftPersistJob?.cancel()
+            draftPersistJob = null
+            pendingDraftPersist = null
             _state.value = CascadeChatState()
         }
     }
@@ -3249,10 +3369,13 @@ public class CascadeChatDomainStore(
             ?.map { it.step.stepIndex }
             ?.toSet()
             .orEmpty()
+        // Precompute merged steps and display items outside `_state.update` so CAS retries
+        // never re-run O(N) `buildDisplayItems` work.
+        val previousStepsSnapshot = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val merged = StepMediaAttachment.preserveLocalMediaAcrossSync(previousStepsSnapshot, sanitized)
+        val displayItems = CascadeDisplayItem.buildDisplayItems(merged)
+        val nextRev = ++nextTimelineRevision
         _state.update { prev ->
-            val previousSteps = prev.stepsByCascadeId[cascadeId].orEmpty()
-            val merged = StepMediaAttachment.preserveLocalMediaAcrossSync(previousSteps, sanitized)
-            val displayItems = CascadeDisplayItem.buildDisplayItems(merged)
             val nextPendingMap = if (pendingIndices.isEmpty()) {
                 prev.pendingOptimisticStepIndicesByCascadeId - cascadeId
             } else {
@@ -3261,6 +3384,7 @@ public class CascadeChatDomainStore(
             prev.copy(
                 stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to merged),
                 displayItemsByCascadeId = prev.displayItemsByCascadeId + (cascadeId to displayItems),
+                timelineRevisionByCascadeId = prev.timelineRevisionByCascadeId + (cascadeId to nextRev),
                 pendingOptimisticStepIndicesByCascadeId = nextPendingMap,
             )
         }
@@ -3356,7 +3480,7 @@ public class CascadeChatDomainStore(
             projectionStorage.saveFailedSend(migratedFailed!!)
         }
         if (shouldPersistMigratedDraft && !isVerificationMode) {
-            persistDrafts(homeDraft = migratedHome, conversationDrafts = migratedDrafts)
+            persistDraftsImmediately(homeDraft = migratedHome, conversationDrafts = migratedDrafts)
         }
         if (finalSteps.isNotEmpty()) {
             saveStepsToDisk(newId, finalSteps)

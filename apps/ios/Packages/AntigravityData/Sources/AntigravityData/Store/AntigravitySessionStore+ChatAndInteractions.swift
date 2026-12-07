@@ -40,7 +40,7 @@ extension AntigravitySessionStore {
         isSlashPopupDismissedManually = true
     }
 
-    /// Executes client-side utility slash commands (`/voice`, `/new`, `/clear`, `/model`, `/mode`, `/permissions`).
+    /// Executes client-side utility slash commands (`/new`, `/clear`, `/model`, `/mode`, `/permissions`).
     /// Returns `true` if handled locally without sending a prompt message to the backend.
     @discardableResult
     public func executeImmediateSlashClientAction(_ item: SlashCommandItem) -> Bool {
@@ -51,9 +51,6 @@ extension AntigravitySessionStore {
             return true
         case "/permissions":
             presentedSheet = .permissionsPreset
-            return true
-        case "/voice":
-            startVoiceMode()
             return true
         case "/new":
             composerAttachments.removeAll()
@@ -3555,88 +3552,6 @@ extension AntigravitySessionStore {
             ]
             activeQuestionStepIndex = 0
         }
-    }
-
-
-    // MARK: - Gemini Live Voice Mode
-
-    public func startVoiceMode() {
-        voiceModeState.isActive = true
-        voiceModeState.isMuted = false
-        voiceModeState.startedAt = Date()
-        if voiceModeState.activeTurns.isEmpty {
-            voiceModeState.activeTurns.append(
-                VoiceTranscriptTurn(
-                    isUser: false,
-                    transcript: "Connected to Gemini Live Voice Mode (\(voiceModeState.selectedVoiceId.capitalized)). How can I help with \(activeSummary?.projectSlug ?? "this workspace")?"
-                )
-            )
-        }
-        presentedSheet = .voiceMode
-    }
-
-    public func toggleVoiceMute() {
-        voiceModeState.isMuted.toggle()
-    }
-
-    public func interruptVoiceAgent() {
-        voiceModeState.isAgentSpeaking = false
-    }
-
-    public func selectVoiceOption(_ voiceId: String) {
-        voiceModeState.selectedVoiceId = voiceId
-    }
-
-    public func setVoicePlaybackSpeed(_ speed: Double) {
-        voiceModeState.playbackSpeed = min(2.0, max(0.75, speed))
-    }
-
-    public func appendVoiceTranscriptTurn(isUser: Bool, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        voiceModeState.activeTurns.append(VoiceTranscriptTurn(isUser: isUser, transcript: trimmed))
-        if isUser {
-            voiceModeState.isAgentSpeaking = true
-            let ack = "Got it — queued voice instruction: \"\(trimmed)\" on \(activeSummary?.title ?? "active conversation")."
-            voiceModeState.activeTurns.append(VoiceTranscriptTurn(isUser: false, transcript: ack))
-            voiceModeState.isAgentSpeaking = false
-        }
-    }
-
-    public func endVoiceMode() {
-        guard voiceModeState.isActive else {
-            presentedSheet = nil
-            return
-        }
-        let duration = max(1, Int(Date().timeIntervalSince(voiceModeState.startedAt ?? Date())))
-        let turns = voiceModeState.activeTurns
-        let userTurnCount = turns.filter(\.isUser).count
-        let summary = VoiceCallTranscriptSummary(
-            cascadeId: activeCascadeId,
-            durationSeconds: duration,
-            summaryText: "Voice Mode session (\(duration)s · \(userTurnCount) spoken prompts · \(voiceModeState.selectedVoiceId.capitalized))",
-            turns: turns
-        )
-        voiceModeState.lastCallSummary = summary
-        voiceModeState.isActive = false
-        voiceModeState.isAgentSpeaking = false
-        voiceModeState.activeTurns = []
-
-        if !activeCascadeId.isEmpty {
-            var currentSteps = stepsByCascadeId[activeCascadeId] ?? []
-            let nextIdx = (currentSteps.map(\.stepIndex).max() ?? 0) + 1
-            let callStep = CascadeStep(
-                cascadeId: activeCascadeId,
-                stepIndex: nextIdx,
-                type: .plannerResponse,
-                status: .done,
-                plannerResponse: PlannerResponsePayload(response: summary.summaryText),
-                voiceSummary: summary
-            )
-            currentSteps.append(callStep)
-            stepsByCascadeId[activeCascadeId] = currentSteps
-        }
-        presentedSheet = nil
     }
 
 }
