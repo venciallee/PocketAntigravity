@@ -61,9 +61,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -106,6 +103,7 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationRunStatus
 import dev.antigravity.shared.model.AutomationSectionKind
+import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.CloudTriggerAuthState
 import dev.antigravity.shared.model.TriggerCredentialExpiryStatus
 import dev.antigravity.shared.protocol.currentTimeMillis
@@ -1807,8 +1805,8 @@ fun AutomationDetailScreen(
 
 /**
  * UE06C_AUTOMATION_EDIT (`and-automation-edit.png`): Full-screen Material 3 Edit Automation
- * dialog with Name/Prompt/Project OutlinedTextFields, Trigger SegmentedButton + Repeat FilterChips,
- * Time row, Model SegmentedButton, unattended footer, and Delete automation button.
+ * dialog with Name/Prompt/Project OutlinedTextFields, read-only Trigger row + Repeat FilterChips,
+ * Time row, dynamic Model dropdown menu, unattended footer, and Delete automation button.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -1821,11 +1819,38 @@ fun AutomationEditScreen(
 ) {
     val colors = MaterialTheme.antigravityColors
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val automation = remember(workspaceState.automations, automationId) {
         workspaceState.automations.firstOrNull { it.id == automationId }
             ?: workspaceState.automations.firstOrNull()
+    }
+    val isAlwaysOnAutomation = automation?.section == AutomationSectionKind.ALWAYS_ON
+    val preservedSection = automation?.section ?: AutomationSectionKind.SCHEDULED
+
+    val catalogModels = remember(settingsState.models) {
+        settingsState.models.ifEmpty { CascadeModelConfig.liveDefaultCatalog }
+    }
+    val enabledModels = remember(catalogModels) {
+        catalogModels.filter { !it.isDisabled }
+    }
+    val defaultModel = remember(catalogModels, enabledModels, settingsState.selectedModelId) {
+        catalogModels.firstOrNull { it.containsModelId(settingsState.selectedModelId) }
+            ?: enabledModels.firstOrNull()
+    }
+    val defaultModelDisplayName = defaultModel?.displayName ?: "Gemini 4 Neon"
+    val initialMatchedModel = remember(automationId, automation?.modelLabel, enabledModels) {
+        val raw = automation?.modelLabel?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            null
+        } else {
+            enabledModels.firstOrNull {
+                it.modelId.equals(raw, ignoreCase = true) ||
+                    it.displayName.equals(raw, ignoreCase = true) ||
+                    it.canonicalDisplayName.equals(raw, ignoreCase = true)
+            }
+        }
     }
 
     var name by remember(automationId) { mutableStateOf(automation?.title ?: "Nightly dependency audit") }
@@ -1837,12 +1862,42 @@ fun AutomationEditScreen(
     }
     var projectSlug by remember(automationId) { mutableStateOf(automation?.projectSlug ?: "ledger-svc") }
     var projectMenuExpanded by remember { mutableStateOf(false) }
-    var isScheduleTrigger by remember(automationId) {
-        mutableStateOf(automation?.section != AutomationSectionKind.ALWAYS_ON)
-    }
     var repeatCadence by remember(automationId) { mutableStateOf("Every day") }
     var timeLabel by remember(automationId) { mutableStateOf(automation?.timeLabel ?: "2:00 AM") }
-    var modelChoice by remember(automationId) { mutableStateOf(automation?.modelLabel ?: "Flash") }
+    var selectedModelArg by remember(automationId) { mutableStateOf<String?>(initialMatchedModel?.modelId) }
+    var selectedModelLabel by remember(automationId) {
+        mutableStateOf(initialMatchedModel?.displayName ?: defaultModelDisplayName)
+    }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+
+    val projectChoices = remember(workspaceState.projects, projectSlug) {
+        val names = workspaceState.projects.map { it.name }.filter { it.isNotBlank() }.distinct()
+        when {
+            names.isEmpty() -> listOf("ledger-svc", "web-console")
+            projectSlug in names -> names
+            else -> listOf(projectSlug) + names
+        }
+    }
+
+    fun computeCronExpression(): String {
+        val tzId = java.util.TimeZone.getDefault().id
+        val cleaned = timeLabel.trim().uppercase()
+        val isPm = cleaned.endsWith("PM")
+        val isAm = cleaned.endsWith("AM")
+        val parts = cleaned.removeSuffix("AM").removeSuffix("PM").trim().split(":")
+        var hour = parts.firstOrNull()?.toIntOrNull() ?: 2
+        val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        if (isPm && hour < 12) hour += 12
+        if (isAm && hour == 12) hour = 0
+        val clampedHour = hour.coerceIn(0, 23)
+        val clampedMinute = minute.coerceIn(0, 59)
+        return when (repeatCadence) {
+            "Every hour" -> "CRON_TZ=$tzId $clampedMinute * * * *"
+            "Weekdays" -> "CRON_TZ=$tzId $clampedMinute $clampedHour * * 1-5"
+            "Every week" -> "CRON_TZ=$tzId $clampedMinute $clampedHour * * 1"
+            else -> "CRON_TZ=$tzId $clampedMinute $clampedHour * * *"
+        }
+    }
 
     Column(
         modifier = modifier
@@ -1851,7 +1906,7 @@ fun AutomationEditScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top Header: X | Edit automation | [Save]
+        // Top Header: X | Edit Automation | [Save]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1869,7 +1924,7 @@ fun AutomationEditScreen(
             }
 
             Text(
-                text = tr("Edit automation", "编辑自动化"),
+                text = tr("Edit Automation", "编辑自动化"),
                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp, fontWeight = FontWeight.Normal),
                 color = colors.inkReading,
                 modifier = Modifier.weight(1f),
@@ -1885,10 +1940,12 @@ fun AutomationEditScreen(
                             title = name,
                             prompt = prompt,
                             projectSlug = projectSlug,
-                            section = if (isScheduleTrigger) AutomationSectionKind.SCHEDULED else AutomationSectionKind.ALWAYS_ON,
+                            section = preservedSection,
                             repeatsLabel = repeatCadence,
                             timeLabel = timeLabel,
-                            modelLabel = modelChoice,
+                            modelLabel = selectedModelLabel,
+                            modelArg = selectedModelArg,
+                            cronExpression = computeCronExpression(),
                         )
                     }
                     onDismiss()
@@ -1971,7 +2028,7 @@ fun AutomationEditScreen(
                     onDismissRequest = { projectMenuExpanded = false },
                     containerColor = colors.surfacePopover,
                 ) {
-                    listOf("ledger-svc", "web-console").forEach { slug ->
+                    projectChoices.forEach { slug ->
                         DropdownMenuItem(
                             text = { Text(slug, color = colors.inkReading) },
                             onClick = {
@@ -1983,105 +2040,98 @@ fun AutomationEditScreen(
                 }
             }
 
-            Text(
-                text = tr("Trigger", "触发方式"),
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                color = colors.accentPeriwinkle,
-            )
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = isScheduleTrigger,
-                    onClick = { isScheduleTrigger = true },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = colors.surfaceActiveTab,
-                        activeContentColor = colors.pillActiveForeground,
-                        inactiveContainerColor = colors.canvasObsidian,
-                        inactiveContentColor = colors.inkReading,
-                        activeBorderColor = colors.cardBorder,
-                        inactiveBorderColor = colors.cardBorder,
-                    ),
-                ) { Text(tr("Schedule", "定时")) }
-
-                SegmentedButton(
-                    selected = !isScheduleTrigger,
-                    onClick = { isScheduleTrigger = false },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = colors.surfaceActiveTab,
-                        activeContentColor = colors.pillActiveForeground,
-                        inactiveContainerColor = colors.canvasObsidian,
-                        inactiveContentColor = colors.inkReading,
-                        activeBorderColor = colors.cardBorder,
-                        inactiveBorderColor = colors.cardBorder,
-                    ),
-                ) { Text(tr("Always on", "持续运行")) }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    "Every hour" to tr("Every hour", "每小时"),
-                    "Every day" to tr("Every day", "每天"),
-                    "Weekdays" to tr("Weekdays", "工作日"),
-                    "Every week" to tr("Every week", "每周"),
-                ).forEach { (option, displayLabel) ->
-                    val selected = repeatCadence == option
-                    FilterChip(
-                        selected = selected,
-                        onClick = { repeatCadence = option },
-                        label = { Text(displayLabel) },
-                        leadingIcon = if (selected) {
-                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.surfaceActiveTab,
-                            selectedLabelColor = colors.pillActiveForeground,
-                            selectedLeadingIconColor = colors.pillActiveForeground,
-                            containerColor = colors.canvasObsidian,
-                            labelColor = colors.inkReading,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = colors.cardBorder,
-                            selectedBorderColor = colors.surfaceActiveTab,
-                        ),
-                    )
-                }
-            }
-
-            // Time row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        timeLabel = if (timeLabel == "2:00 AM") "9:00 AM" else "2:00 AM"
-                    }
-                    .padding(vertical = 4.dp),
+                    .padding(top = 2.dp)
+                    .testTag("label-automation-trigger"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = colors.inkLabel, modifier = Modifier.size(21.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(tr("Time", "时间"), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp), color = colors.inkReading)
+                Text(
+                    text = tr("Trigger", "触发方式"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    color = colors.accentPeriwinkle,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (isAlwaysOnAutomation) tr("Always on", "常驻") else tr("Scheduled", "定时执行"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = colors.inkSecondary,
+                )
+            }
+
+            if (!isAlwaysOnAutomation) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "Every hour" to tr("Every hour", "每小时"),
+                        "Every day" to tr("Every day", "每天"),
+                        "Weekdays" to tr("Weekdays", "工作日"),
+                        "Every week" to tr("Every week", "每周"),
+                    ).forEach { (option, displayLabel) ->
+                        val selected = repeatCadence == option
+                        FilterChip(
+                            selected = selected,
+                            onClick = { repeatCadence = option },
+                            label = { Text(displayLabel) },
+                            leadingIcon = if (selected) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.surfaceActiveTab,
+                                selectedLabelColor = colors.pillActiveForeground,
+                                selectedLeadingIconColor = colors.pillActiveForeground,
+                                containerColor = colors.canvasObsidian,
+                                labelColor = colors.inkReading,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = colors.cardBorder,
+                                selectedBorderColor = colors.surfaceActiveTab,
+                            ),
+                        )
+                    }
+                }
+
+                // Time row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            timeLabel = if (timeLabel == "2:00 AM") "9:00 AM" else "2:00 AM"
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = null, tint = colors.inkLabel, modifier = Modifier.size(21.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(tr("Time", "时间"), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp), color = colors.inkReading)
+                        Text(
+                            text = tr(
+                                "${automation?.timezoneLabel ?: "GMT+8:00"} · from this phone",
+                                "${automation?.timezoneLabel ?: "GMT+8:00"} · 来自本机时区",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            color = colors.inkSecondary,
+                        )
+                    }
                     Text(
-                        text = tr(
-                            "${automation?.timezoneLabel ?: "GMT+8:00"} · from this phone",
-                            "${automation?.timezoneLabel ?: "GMT+8:00"} · 来自本机时区",
-                        ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = colors.inkSecondary,
+                        text = timeLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.inkReading,
                     )
                 }
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.inkReading,
-                )
             }
 
             Text(
@@ -2090,22 +2140,100 @@ fun AutomationEditScreen(
                 color = colors.accentPeriwinkle,
             )
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                val choices = listOf("Flash Lite", "Flash", "Pro")
-                choices.forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = modelChoice == label,
-                        onClick = { modelChoice = label },
-                        shape = SegmentedButtonDefaults.itemShape(idx, choices.size),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = colors.surfaceActiveTab,
-                            activeContentColor = colors.pillActiveForeground,
-                            inactiveContainerColor = colors.canvasObsidian,
-                            inactiveContentColor = colors.inkReading,
-                            activeBorderColor = colors.cardBorder,
-                            inactiveBorderColor = colors.cardBorder,
-                        ),
-                    ) { Text(label) }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                val modelFieldText = if (selectedModelArg == null) {
+                    tr("$selectedModelLabel (Default)", "$selectedModelLabel（默认）")
+                } else {
+                    selectedModelLabel
+                }
+                OutlinedTextField(
+                    value = modelFieldText,
+                    onValueChange = {},
+                    readOnly = true,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("picker-automation-model"),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accentPeriwinkle,
+                        unfocusedBorderColor = colors.cardBorder,
+                        focusedLabelColor = colors.accentPeriwinkle,
+                        unfocusedLabelColor = colors.inkSecondary,
+                    ),
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable { modelMenuExpanded = true },
+                )
+                DropdownMenu(
+                    expanded = modelMenuExpanded,
+                    onDismissRequest = { modelMenuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = tr("$defaultModelDisplayName (Default)", "$defaultModelDisplayName（默认）"),
+                                color = colors.inkReading,
+                            )
+                        },
+                        trailingIcon = if (selectedModelArg == null) {
+                            {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.accentPeriwinkle,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            selectedModelArg = null
+                            selectedModelLabel = defaultModelDisplayName
+                            modelMenuExpanded = false
+                        },
+                        modifier = Modifier.testTag("model-option-default"),
+                    )
+                    HorizontalDivider(color = colors.subtleDivider)
+                    enabledModels.forEach { model ->
+                        val isSelected = selectedModelArg == model.modelId
+                        DropdownMenuItem(
+                            text = { Text(model.displayName, color = colors.inkReading) },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.accentPeriwinkle,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                selectedModelArg = model.modelId
+                                selectedModelLabel = model.displayName
+                                modelMenuExpanded = false
+                            },
+                            modifier = Modifier.testTag("model-option-${model.modelId}"),
+                        )
+                    }
                 }
             }
 

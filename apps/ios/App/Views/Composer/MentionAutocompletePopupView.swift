@@ -113,7 +113,7 @@ public struct MentionAutocompletePopupView: View {
     }
 
     private var showsGoogleDriveRow: Bool {
-        guard !isCloudSession, onSelectGoogleDrive != nil else { return false }
+        guard !isCloudSession, isGoogleDriveEnabled, onSelectGoogleDrive != nil else { return false }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
             return "drive".hasPrefix(q) || "gdrive".hasPrefix(q) || "google drive".contains(q)

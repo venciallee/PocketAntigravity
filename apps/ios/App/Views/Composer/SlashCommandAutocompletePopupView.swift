@@ -261,7 +261,6 @@ public struct SlashCommandAutocompletePopupView: View {
         case "/learn": return "将本次会话的经验与纠偏沉淀为持久化规则和技能"
         case "/automation": return "交互式引导创建跨项目定时循环自动化任务"
         case "/plugin": return "安装、启停、管理或创建扩展插件（技能/规则/MCP）"
-        case "/voice": return "启动 Gemini Live 双向语音对话模式"
         case "/new": return "清空当前会话视图并新建一段全新对话（别名 /clear）"
         case "/model": return "打开模型与思考深度选择器"
         case "/permissions": return "切换当前对话的权限预设（审查/默认/自动/极速）"

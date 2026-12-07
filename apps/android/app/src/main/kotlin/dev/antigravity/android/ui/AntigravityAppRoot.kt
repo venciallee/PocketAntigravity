@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -75,7 +77,6 @@ import dev.antigravity.android.ui.chat.SideQuestionSheet
 import dev.antigravity.android.ui.chat.SlashMenuOverlayScreen
 import dev.antigravity.android.ui.chat.StructuredQuestionScreen
 import dev.antigravity.android.ui.chat.SwarmBoardSheet
-import dev.antigravity.android.ui.chat.VoiceModeSheet
 import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.android.ui.home.AgentsSidebarDrawerContent
 import dev.antigravity.android.ui.home.ConversationContextSheetScreen
@@ -127,7 +128,6 @@ private sealed interface AppRoute {
     data object AddContext : AppRoute
     data class SlashMenu(val includeSideQuestionPreview: Boolean = false) : AppRoute
     data object ModelAndMode : AppRoute
-    data object VoiceMode : AppRoute
     data object StructuredQuestion : AppRoute
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
@@ -153,7 +153,6 @@ private enum class ChatOverlaySheet {
     OVERVIEW,
     SIDE_QUESTION,
     SWARM_BOARD,
-    VOICE_MODE,
 }
 
 enum class AndroidShowcaseScene(val rawValue: String) {
@@ -201,7 +200,21 @@ fun AntigravityAppRoot(
 
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
+    val activeCascadeId by remember(coordinator) {
+        coordinator.chatState.map { it.activeCascadeId }.distinctUntilChanged()
+    }.collectAsState(initial = remember(coordinator) { coordinator.chatState.value.activeCascadeId })
+    val lastMigratedCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.lastMigratedCascadeIds }.distinctUntilChanged()
+    }.collectAsState(initial = remember(coordinator) { coordinator.chatState.value.lastMigratedCascadeIds })
+    val isLoadingSteps by remember(coordinator) {
+        coordinator.chatState.map { it.isLoadingSteps }.distinctUntilChanged()
+    }.collectAsState(initial = remember(coordinator) { coordinator.chatState.value.isLoadingSteps })
+    val hasStepLoadError by remember(coordinator) {
+        coordinator.chatState.map { it.stepLoadErrorText != null }.distinctUntilChanged()
+    }.collectAsState(initial = remember(coordinator) { coordinator.chatState.value.stepLoadErrorText != null })
+    val inFlightForegroundSyncCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.inFlightForegroundSyncCascadeIds }.distinctUntilChanged()
+    }.collectAsState(initial = remember(coordinator) { coordinator.chatState.value.inFlightForegroundSyncCascadeIds })
     val syncState by coordinator.syncState.collectAsState()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
     val capabilityNotice by coordinator.capabilityNotice.collectAsState()
@@ -442,18 +455,18 @@ fun AntigravityAppRoot(
         }
     }
 
-    LaunchedEffect(chatState.activeCascadeId, chatState.lastMigratedCascadeIds, currentRoute) {
+    LaunchedEffect(activeCascadeId, lastMigratedCascadeIds, currentRoute) {
         val route = currentRoute
         if (!coordinator.isVerificationMode && route is AppRoute.CascadeChat) {
-            val migratedTarget = chatState.lastMigratedCascadeIds[route.cascadeId]
+            val migratedTarget = lastMigratedCascadeIds[route.cascadeId]
             if (!migratedTarget.isNullOrBlank() && migratedTarget != route.cascadeId) {
                 currentRoute = AppRoute.CascadeChat(migratedTarget)
                 return@LaunchedEffect
             }
-            val activeCid = chatState.activeCascadeId
+            val activeCid = activeCascadeId
             if (activeCid.isNotBlank() &&
                 activeCid != route.cascadeId &&
-                !chatState.stepsByCascadeId.containsKey(route.cascadeId)
+                !coordinator.chatState.value.stepsByCascadeId.containsKey(route.cascadeId)
             ) {
                 currentRoute = AppRoute.CascadeChat(activeCid)
             }
@@ -632,16 +645,23 @@ fun AntigravityAppRoot(
         }
     }
 
-    val hasLoadedStepsForActiveChat = activeChatRouteId != null &&
-        !chatState.stepsByCascadeId[activeChatRouteId].isNullOrEmpty()
+    val hasLoadedStepsForActiveChat by remember(coordinator, activeChatRouteId) {
+        coordinator.chatState
+            .map { activeChatRouteId != null && !it.stepsByCascadeId[activeChatRouteId].isNullOrEmpty() }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = remember(coordinator, activeChatRouteId) {
+            activeChatRouteId != null && !coordinator.chatState.value.stepsByCascadeId[activeChatRouteId].isNullOrEmpty()
+        },
+    )
     val isForegroundSyncInFlight = activeChatRouteId != null &&
-        activeChatRouteId in chatState.inFlightForegroundSyncCascadeIds
+        activeChatRouteId in inFlightForegroundSyncCascadeIds
     val isInitialUncachedChatLoad = activeChatRouteId != null &&
         (isForegroundSyncInFlight ||
             (!hasLoadedStepsForActiveChat &&
-                (chatState.isLoadingSteps ||
-                    chatState.activeCascadeId != activeChatRouteId ||
-                    chatState.stepLoadErrorText != null)))
+                (isLoadingSteps ||
+                    activeCascadeId != activeChatRouteId ||
+                    hasStepLoadError)))
     val shouldRunLiveChatStream = !coordinator.isVerificationMode &&
         !activeChatRouteId.isNullOrBlank() &&
         !activeChatRouteId.startsWith("cascade-new-") &&
@@ -788,7 +808,7 @@ fun AntigravityAppRoot(
         val shouldPreMarkLoading = !coordinator.isVerificationMode &&
             canLoadOverNetwork &&
             connectionState.isDeviceNetworkReachable
-        val didChangeCascade = cascadeId != chatState.activeCascadeId
+        val didChangeCascade = cascadeId != coordinator.chatState.value.activeCascadeId
         if (didChangeCascade && !coordinator.isVerificationMode) {
             coordinator.reviewStore.resetForConversation()
             coordinator.orchestrationStore.resetForConversation()
@@ -837,7 +857,6 @@ fun AntigravityAppRoot(
             AppRoute.AddContext,
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
-            AppRoute.VoiceMode,
             AppRoute.LiveUpdatesSpec,
             -> AppRoute.NewConversationHome
 
@@ -1062,7 +1081,6 @@ fun AntigravityAppRoot(
                                 navigateTo(AppRoute.PermissionsPreset(isRemote = isRemote))
                             },
                             onOpenSlashMenu = { navigateTo(AppRoute.SlashMenu(includeSideQuestionPreview = false)) },
-                            onOpenVoiceMode = { navigateTo(AppRoute.VoiceMode) },
                             onOpenCustomizations = {
                                 navigateTo(
                                     AppRoute.RulesAndSkills(
@@ -1187,10 +1205,6 @@ fun AntigravityAppRoot(
                                 onOpenSwarmBoard = {
                                     dismissKeyboard()
                                     activeChatOverlay = ChatOverlaySheet.SWARM_BOARD
-                                },
-                                onOpenVoiceMode = {
-                                    dismissKeyboard()
-                                    activeChatOverlay = ChatOverlaySheet.VOICE_MODE
                                 },
                                 onOpenCustomizations = {
                                     dismissKeyboard()
@@ -1336,12 +1350,6 @@ fun AntigravityAppRoot(
                                     )
                                 }
 
-                                ChatOverlaySheet.VOICE_MODE -> {
-                                    VoiceModeSheet(
-                                        coordinator = coordinator,
-                                        onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
-                                    )
-                                }
                             }
 
                             previewFileDiffTarget?.let { (targetPath, targetStepIndex) ->
@@ -1413,13 +1421,6 @@ fun AntigravityAppRoot(
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                             showHomeBackdrop = true,
                             initialShowUsagePage = initialShowcaseScene == AndroidShowcaseScene.MODEL_USAGE,
-                        )
-                    }
-
-                    AppRoute.VoiceMode -> {
-                        VoiceModeSheet(
-                            coordinator = coordinator,
-                            onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                         )
                     }
 

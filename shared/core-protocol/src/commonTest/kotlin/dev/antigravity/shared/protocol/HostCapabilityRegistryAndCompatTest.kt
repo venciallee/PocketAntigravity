@@ -52,19 +52,25 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun hostCapabilityRegistryCoversCoreAndOptionalMethods() {
-        assertEquals(21, HostCapability.entries.size)
+        assertEquals(22, HostCapability.entries.size)
         assertEquals(HostCapability.TURN_DIFF, HostCapability.capabilityForMethod("GetTurnDiff"))
         assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitCommit"))
+        assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitStage"))
         assertEquals(HostCapability.SIDE_QUESTION, HostCapability.capabilityForMethod("SendSideQuestion"))
+        assertEquals(HostCapability.CUSTOMIZATIONS_CATALOG, HostCapability.capabilityForMethod("RefreshMcpServers"))
         assertEquals(HostCapability.CUSTOMIZATIONS_CATALOG, HostCapability.capabilityForMethod("RestartMcpServer"))
         assertEquals(HostCapability.AGENT_STATE_PAGING, HostCapability.capabilityForMethod("RequestAgentStatePageUpdate"))
         assertEquals(HostCapability.ANALYTICS_FEEDBACK, HostCapability.capabilityForMethod("RecordAnalyticsEvent"))
+        assertEquals(HostCapability.WORKSPACE_FILE_SEARCH, HostCapability.capabilityForMethod("SearchFiles"))
         assertEquals(HostCapability.WORKSPACE_FILE_SEARCH, HostCapability.capabilityForMethod("SearchWorkspaceFiles"))
         assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("GetLocalUserInfo"))
         assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("ReadDir"))
         assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("StatUri"))
         assertEquals(HostCapability.REMOTE_DIRECTORY_BROWSER, HostCapability.capabilityForMethod("CreateDirectory"))
         assertEquals(HostCapability.FORK_CONVERSATION, HostCapability.capabilityForMethod("ForkConversation"))
+        assertEquals(HostCapability.SLASH_COMMANDS, HostCapability.capabilityForMethod("GetSlashCommands"))
+        assertEquals(HostCapability.SLASH_COMMANDS, HostCapability.capabilityForMethod("GetAllWorkflows"))
+        assertEquals(HostCapability.SLASH_COMMANDS, HostCapability.capabilityForMethod("ListMcpPrompts"))
 
         // Core baseline methods must NEVER be permanently negative-cached
         assertFalse(HostCapability.shouldNegativeCacheOnUnimplemented("SendUserCascadeMessage"))

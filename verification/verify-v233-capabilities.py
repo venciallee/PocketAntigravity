@@ -317,7 +317,6 @@ def verify_swift_contracts_and_isolation():
         "apps/ios/App/ViewControllers/Cascade/ConversationOverviewSheetView.swift",
         "apps/ios/App/ViewControllers/Cascade/SideQuestionSheetView.swift",
         "apps/ios/App/ViewControllers/Cascade/SwarmBoardSheetView.swift",
-        "apps/ios/App/ViewControllers/Cascade/VoiceModeSheetView.swift",
         "apps/ios/App/ViewControllers/Inspector/RichArtifactViewerSheet.swift",
         "apps/ios/App/ViewControllers/Pairing/CustomizationsSettingsView.swift",
         "scripts/sync-antigravity-docs.py",

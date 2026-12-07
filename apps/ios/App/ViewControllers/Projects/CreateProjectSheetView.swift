@@ -777,12 +777,12 @@ public struct CreateProjectSheetView: View {
                 )
                 .accessibilityIdentifier("repo-search-input")
 
+                let normalizedRepoQuery = repoSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let visibleRepos = repositories.filter { repo in
-                    let q = repoSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    return q.isEmpty || repo.fullName.lowercased().contains(q)
+                    normalizedRepoQuery.isEmpty || repo.fullName.lowercased().contains(normalizedRepoQuery)
                 }
 
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     if visibleRepos.isEmpty {
                         Text(lang.t("No matching repositories", "没有匹配的仓库"))
                             .font(.system(size: 13.5, weight: .regular))

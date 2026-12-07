@@ -3033,15 +3033,6 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         ),
         // Client-Executed Session & UI Shortcuts
         SlashCommandItem(
-            command: "/voice",
-            title: "Voice Mode",
-            summary: "Start a Gemini Live two-way interactive voice session with your agent",
-            icon: .commandVoice,
-            category: .appOnly,
-            availableInRemoteAgent: true,
-            executionKind: .clientAction
-        ),
-        SlashCommandItem(
             command: "/new",
             title: "New Conversation",
             summary: "Clear the current thread view and start a fresh conversation",
@@ -3141,13 +3132,30 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
     public static func commands(
         isRemoteAgent: Bool,
         customSkills: [SkillSummary] = [],
-        isNewConversation: Bool = false
+        isNewConversation: Bool = false,
+        liveCommands: [SlashCommandItem]? = nil
     ) -> [SlashCommandItem] {
-        let builtIns = allCommands.filter { item in
-            (!isRemoteAgent || item.availableInRemoteAgent) &&
-                (!isNewConversation || item.availableInNewConversation)
+        let baseCommands: [SlashCommandItem]
+        if let liveCommands, !liveCommands.isEmpty {
+            let filteredLive = liveCommands.filter { item in
+                (!isRemoteAgent || item.availableInRemoteAgent) &&
+                    (!isNewConversation || item.availableInNewConversation)
+            }
+            var liveSeen = Set(filteredLive.map { $0.command.lowercased() })
+            let localClientActions = allCommands.filter { item in
+                item.executionKind == .clientAction &&
+                    (!isRemoteAgent || item.availableInRemoteAgent) &&
+                    (!isNewConversation || item.availableInNewConversation) &&
+                    liveSeen.insert(item.command.lowercased()).inserted
+            }
+            baseCommands = filteredLive + localClientActions
+        } else {
+            baseCommands = allCommands.filter { item in
+                (!isRemoteAgent || item.availableInRemoteAgent) &&
+                    (!isNewConversation || item.availableInNewConversation)
+            }
         }
-        var seen = Set(builtIns.map { $0.command.lowercased() })
+        var seen = Set(baseCommands.map { $0.command.lowercased() })
         var dynamicSkills: [SlashCommandItem] = []
         for skill in customSkills where skill.isEnabled {
             let trimmed = skill.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3168,8 +3176,8 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
                 )
             }
         }
-        let actions = builtIns.filter { !$0.isSkillSection }
-        let builtInSkills = builtIns.filter { $0.isSkillSection }
+        let actions = baseCommands.filter { !$0.isSkillSection }
+        let builtInSkills = baseCommands.filter { $0.isSkillSection }
         return actions + dynamicSkills + builtInSkills
     }
 
@@ -3212,13 +3220,15 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         _ draft: String,
         isRemoteAgent: Bool,
         customSkills: [SkillSummary] = [],
-        isNewConversation: Bool = false
+        isNewConversation: Bool = false,
+        liveCommands: [SlashCommandItem]? = nil
     ) -> [SlashCommandItem] {
         guard let ctx = activeSlashContext(in: draft) else { return [] }
         let eligible = commands(
             isRemoteAgent: isRemoteAgent,
             customSkills: customSkills,
-            isNewConversation: isNewConversation
+            isNewConversation: isNewConversation,
+            liveCommands: liveCommands
         ).filter { item in
             let lowerCmd = item.command.lowercased()
             if ctx.precedingCommands.contains(lowerCmd) { return false }

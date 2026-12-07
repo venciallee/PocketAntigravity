@@ -13,8 +13,8 @@ import AntigravityData
 ///       + `ws.indexedFiles` (hidden on Cloud sessions)
 ///     - `Mentions` (`@`) & `Actions` (`/`) that directly trigger the composer's live floating popups
 ///     - `Browser` quick workflow pill (`/browser`)
-///     - `Drive` (`Set up` -> Global Customizations when the official Google Drive plugin is not enabled,
-///       or `@drive:` trigger when enabled; hidden on Cloud sessions where Drive lives under Project Resources).
+///     - `Drive` (only shown on Remote Control sessions when the official Google Drive plugin is enabled
+///       on the host, inserting `@drive:`; hidden when unconfigured and on Cloud sessions).
 public struct AddContextSheetView: View {
     public enum CategoryTile: String, CaseIterable, Identifiable, Sendable {
         case files = "Files"
@@ -565,35 +565,26 @@ public struct AddContextSheetView: View {
                         }
                     }
 
-                    if !isCloudSession {
+                    if !isCloudSession && isGoogleDriveEnabled {
                         rowDivider
 
                         liveMenuActionRow(
                             icon: "externaldrive",
                             title: lang.t("Drive", "云端硬盘"),
-                            subtitle: isGoogleDriveEnabled
-                                ? lang.t("Search Google Drive with @drive:", "使用 @drive: 搜索云端硬盘文件")
-                                : lang.t("Install Google Drive plugin in Customizations", "在自定义中安装 Google Drive 插件"),
-                            trailingBadge: isGoogleDriveEnabled ? nil : lang.t("Set up", "去配置"),
-                            showsChevron: isGoogleDriveEnabled,
+                            subtitle: lang.t("Search Google Drive with @drive:", "使用 @drive: 搜索云端硬盘文件"),
+                            trailingBadge: nil,
+                            showsChevron: true,
                             testId: "ctx-menu-drive"
                         ) {
                             AntigravityHaptics.selection()
-                            if isGoogleDriveEnabled {
-                                if let onTriggerMentions {
-                                    onTriggerMentions("@drive:")
-                                } else {
-                                    store.composerDraftText = MentionAutocompleteEngine.appendMentionTrigger(
-                                        toDraft: store.composerDraftText,
-                                        token: "@drive:"
-                                    )
-                                    dismissSheet()
-                                }
-                            } else if let onOpenDriveSetup {
-                                onOpenDriveSetup()
+                            if let onTriggerMentions {
+                                onTriggerMentions("@drive:")
                             } else {
+                                store.composerDraftText = MentionAutocompleteEngine.appendMentionTrigger(
+                                    toDraft: store.composerDraftText,
+                                    token: "@drive:"
+                                )
                                 dismissSheet()
-                                store.openGlobalCustomizations()
                             }
                         }
                     }

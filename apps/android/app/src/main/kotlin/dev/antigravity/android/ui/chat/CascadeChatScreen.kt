@@ -259,8 +259,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
-/** Deferred `/btw` side-question feature flag (kept in sync with iOS deferral). */
-private const val ENABLE_SIDE_QUESTION_BTW: Boolean = false
 
 /**
  * Pure policy governing pull-to-refresh eligibility on the conversation screen.
@@ -357,7 +355,8 @@ internal fun resolveChatTailWindow(
         val foundIdx = itemIds.indexOf(anchoredTopItemId)
         if (foundIdx >= 0) {
             val prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
-            if (prependedAboveAnchor >= 3) {
+            val previousVisibleCount = (previousTotalCount - anchoredHiddenPrefixCount).coerceAtLeast(0)
+            if (prependedAboveAnchor >= 3 && previousVisibleCount < minOf(safePageSize, 10)) {
                 val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
                 return ChatTailWindowResolution(
                     hiddenPrefixCount = startIdx,
@@ -433,7 +432,7 @@ fun CascadeChatScreen(
     onOpenOverview: () -> Unit,
     onOpenSideQuestion: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
-    onOpenVoiceMode: () -> Unit,
+    onOpenVoiceMode: () -> Unit = {},
     onOpenCustomizations: () -> Unit = {},
     onOpenConversation: (String) -> Unit = {},
     mentionTriggerNonce: Int = 0,
@@ -868,10 +867,26 @@ fun CascadeChatScreen(
         when (cmd.command.lowercase()) {
             "/model" -> onOpenModelAndMode()
             "/permissions" -> onOpenPermissionsPreset()
-            "/voice" -> onOpenVoiceMode()
             "/new" -> {
                 coordinator.workspaceStore.clearComposerChips()
-                onBack()
+                val targetProjectSlug = activeSummary?.projectSlug?.takeIf { it.isNotBlank() }
+                    ?: if (resolvedIsCloud) {
+                        "cloud:${dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+                    } else {
+                        dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                    }
+                val newDraftId = coordinator.createLocalDraftConversation(
+                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    projectSlug = targetProjectSlug,
+                    title = "New Conversation",
+                    isCloud = resolvedIsCloud,
+                    cloudProjectId = activeSummary?.cloudProjectId,
+                    originInstanceUuid = activeSummary?.originInstanceUuid,
+                    originHostName = activeSummary?.originHostName,
+                    branchName = activeSummary?.branchName,
+                    localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
+                )
+                onOpenConversation(newDraftId)
             }
             else -> return false
         }
@@ -887,27 +902,9 @@ fun CascadeChatScreen(
         if (text.isEmpty() && attachments.isEmpty() && !hasWorkflow) return
 
         if (!hasWorkflow) {
-            when (text.lowercase()) {
-                "/btw" -> {
-                    if (ENABLE_SIDE_QUESTION_BTW) {
-                        coordinator.chatStore.setDraftInputText("")
-                        onOpenSideQuestion()
-                    } else {
-                        coordinator.chatStore.setDraftInputText("")
-                    }
-                    return
-                }
-                "/swarm" -> {
-                    coordinator.chatStore.setDraftInputText("")
-                    onOpenSwarmBoard()
-                    return
-                }
-                else -> {
-                    val clientAction = SlashCommandItem.matchImmediateClientAction(text)
-                    if (clientAction != null && handleChatClientSlashAction(clientAction)) {
-                        return
-                    }
-                }
+            val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+            if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                return
             }
         }
 
@@ -2625,6 +2622,12 @@ fun CascadeChatScreen(
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 var scrollToBottomJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                var lastScrollToBottomTapMs by remember(activeCascadeId, listState) { mutableStateOf(0L) }
+                DisposableEffect(activeCascadeId) {
+                    onDispose {
+                        coordinator.chatStore.flushPendingDraftPersistence()
+                    }
+                }
                 LaunchedEffect(isUserDragging) {
                     if (isUserDragging) {
                         scrollToBottomJob?.cancel()
@@ -3266,6 +3269,11 @@ fun CascadeChatScreen(
                         isContentOccludedBelowComposer &&
                         renderedItems.isNotEmpty(),
                     onClick = {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastScrollToBottomTapMs < 120L && scrollToBottomJob?.isActive == true) {
+                            return@AntigravityScrollToBottomOverlay
+                        }
+                        lastScrollToBottomTapMs = nowMs
                         isAutoScrollPinnedToBottom = true
                         scrollToBottomJob?.cancel()
                         scrollToBottomJob = scope.launch {

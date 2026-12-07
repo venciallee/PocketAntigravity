@@ -807,7 +807,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/mcp-app-development" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/swarm" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/run-workflow" }))
-        XCTAssertTrue(localCmds.contains(where: { $0.command == "/voice" }))
+        XCTAssertFalse(localCmds.contains(where: { $0.command == "/voice" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/antigravity-doc-sync" }))
 
         // Remote agent hides local-only commands; new conversation hides thread-only commands
@@ -3270,6 +3270,110 @@ final class AntigravityV233Tests: XCTestCase {
         store.applyKmpChatDeliveryState(KmpChatDeliveryStateSnapshot())
         XCTAssertEqual(store.pendingOutboxCount, 0)
         XCTAssertTrue(store.retryingOutboxByCascadeId.isEmpty)
+    }
+
+    func testParseAndMergeLiveSlashCommandsExcludesDisabledWorkflowsAndUnverifiedHardcodedEntries() {
+        let slashResp: [String: JSONValue] = [
+            "commands": .array([
+                .object([
+                    "info": .object([
+                        "name": .string("plan"),
+                        "type": .string("SLASH_COMMAND_TYPE_SYSTEM"),
+                        "displayName": .string("Implementation Plan")
+                    ]),
+                    "description": .string("Server plan description")
+                ]),
+                .object([
+                    "info": .object([
+                        "name": .string("custom-lint"),
+                        "type": .string("SLASH_COMMAND_TYPE_SKILL"),
+                        "definitionPath": .string("/workspace/.agents/skills/custom-lint/SKILL.md")
+                    ]),
+                    "description": .string("Run custom linter")
+                ])
+            ])
+        ]
+        let workflowsResp: [String: JSONValue] = [
+            "workflows": .array([
+                .object([
+                    "name": .string("deploy-check"),
+                    "description": .string("Verify release checklist"),
+                    "disableSlashCommand": .bool(false)
+                ]),
+                .object([
+                    "name": .string("hidden-workflow"),
+                    "description": .string("Should not appear"),
+                    "disableSlashCommand": .bool(true)
+                ])
+            ])
+        ]
+        let mcpResp: [String: JSONValue] = [
+            "prompts": .array([
+                .object([
+                    "serverName": .string("github"),
+                    "name": .string("pr-summary"),
+                    "title": .string("PR Summary"),
+                    "description": .string("Summarize open PR")
+                ])
+            ])
+        ]
+
+        let liveMerged = AntigravityRPCClient.mergeLiveSlashCommands(
+            slashCommands: AntigravityRPCClient.parseGetSlashCommandsResponse(slashResp),
+            workflows: AntigravityRPCClient.parseGetAllWorkflowsResponse(workflowsResp),
+            mcpPrompts: AntigravityRPCClient.parseListMcpPromptsResponse(mcpResp)
+        )
+        XCTAssertEqual(liveMerged.map(\.command), ["/plan", "/custom-lint", "/deploy-check", "/pr-summary"])
+
+        let filtered = SlashCommandItem.filterForDraft(
+            "/",
+            isRemoteAgent: false,
+            customSkills: [],
+            isNewConversation: false,
+            liveCommands: liveMerged
+        )
+        let commands = filtered.map(\.command)
+        XCTAssertTrue(commands.contains("/plan"))
+        XCTAssertTrue(commands.contains("/custom-lint"))
+        XCTAssertTrue(commands.contains("/deploy-check"))
+        XCTAssertTrue(commands.contains("/pr-summary"))
+        XCTAssertTrue(commands.contains("/new"))
+        XCTAssertTrue(commands.contains("/model"))
+        XCTAssertTrue(commands.contains("/permissions"))
+        // Unverified hardcoded commands must NOT be injected when live Desktop commands are hydrated.
+        XCTAssertFalse(commands.contains("/boost"))
+        XCTAssertFalse(commands.contains("/swarm"))
+        XCTAssertFalse(commands.contains("/teamwork"))
+    }
+
+    func testParseUpstreamSearchFilesPathScopeItem() {
+        let searchFilesResp: [String: JSONValue] = [
+            "results": .array([
+                .object([
+                    "absoluteUri": .string("file:///workspace/app/Sources/App.swift"),
+                    "workspaceUrisToRelativePaths": .object([
+                        "file:///workspace/app": .string("Sources/App.swift")
+                    ]),
+                    "numFiles": .int(0)
+                ]),
+                .object([
+                    "absoluteUri": .string("file:///workspace/app/Sources/UI"),
+                    "workspaceUrisToRelativePaths": .object([
+                        "file:///workspace/app": .string("Sources/UI")
+                    ]),
+                    "numFiles": .int(3)
+                ])
+            ])
+        ]
+        let files = AntigravityRPCClient.parseSearchWorkspaceFilesResponse(
+            searchFilesResp,
+            workspaceUri: "file:///workspace/app"
+        )
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files[0].path, "Sources/App.swift")
+        XCTAssertFalse(files[0].isDirectory)
+        XCTAssertEqual(files[1].path, "Sources/UI")
+        XCTAssertTrue(files[1].isDirectory)
     }
 }
 

@@ -1044,6 +1044,13 @@ class CoreProtocolParityTest {
         var searchHitCount = 0
         var returnUnimplemented = false
         val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/SearchFiles")) {
+                return@MockEngine respond(
+                    content = """{"code":"unimplemented","message":"Method SearchFiles is not implemented"}""",
+                    status = HttpStatusCode.NotFound,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
             if (request.url.encodedPath.endsWith("/SearchWorkspaceFiles")) {
                 searchHitCount += 1
                 if (returnUnimplemented) {
@@ -1847,5 +1854,130 @@ class CoreProtocolParityTest {
             steps = emptyList(),
         )
         assertEquals(listOf("file:///Users/dev/.gemini/antigravity/brain/cas-1/implementation_plan.md"), merged.map { it.artifactPath })
+    }
+
+    @Test
+    fun parseAndMergeLiveSlashCommandsExcludesDisabledWorkflowsAndUnverifiedHardcodedEntries() {
+        val slashResp = kotlinx.serialization.json.buildJsonObject {
+            put("commands", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("info", kotlinx.serialization.json.buildJsonObject {
+                        put("name", kotlinx.serialization.json.JsonPrimitive("plan"))
+                        put("type", kotlinx.serialization.json.JsonPrimitive("SLASH_COMMAND_TYPE_SYSTEM"))
+                        put("displayName", kotlinx.serialization.json.JsonPrimitive("Implementation Plan"))
+                    })
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Server plan description"))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("info", kotlinx.serialization.json.buildJsonObject {
+                        put("name", kotlinx.serialization.json.JsonPrimitive("custom-lint"))
+                        put("type", kotlinx.serialization.json.JsonPrimitive("SLASH_COMMAND_TYPE_SKILL"))
+                        put("definitionPath", kotlinx.serialization.json.JsonPrimitive("/workspace/.agents/skills/custom-lint/SKILL.md"))
+                    })
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Run custom linter"))
+                })
+            })
+        }
+        val workflowsResp = kotlinx.serialization.json.buildJsonObject {
+            put("workflows", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("name", kotlinx.serialization.json.JsonPrimitive("deploy-check"))
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Verify release checklist"))
+                    put("disableSlashCommand", kotlinx.serialization.json.JsonPrimitive(false))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("name", kotlinx.serialization.json.JsonPrimitive("hidden-workflow"))
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Should not appear"))
+                    put("disableSlashCommand", kotlinx.serialization.json.JsonPrimitive(true))
+                })
+            })
+        }
+        val mcpResp = kotlinx.serialization.json.buildJsonObject {
+            put("prompts", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("serverName", kotlinx.serialization.json.JsonPrimitive("github"))
+                    put("name", kotlinx.serialization.json.JsonPrimitive("pr-summary"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("PR Summary"))
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Summarize open PR"))
+                })
+            })
+        }
+
+        val liveMerged = V233RpcPayloadCodec.mergeLiveSlashCommands(
+            slashCommands = V233RpcPayloadCodec.parseGetSlashCommandsResponse(slashResp),
+            workflows = V233RpcPayloadCodec.parseGetAllWorkflowsResponse(workflowsResp),
+            mcpPrompts = V233RpcPayloadCodec.parseListMcpPromptsResponse(mcpResp),
+        )
+        assertEquals(
+            listOf("/plan", "/custom-lint", "/deploy-check", "/pr-summary"),
+            liveMerged.map { it.command },
+        )
+
+        val filtered = dev.antigravity.shared.model.SlashCommandItem.filterForDraft(
+            draft = "/",
+            isRemoteAgent = false,
+            customSkills = emptyList(),
+            isNewConversation = false,
+            liveCommands = liveMerged,
+        )
+        val commands = filtered.map { it.command }
+        assertTrue("/plan" in commands)
+        assertTrue("/custom-lint" in commands)
+        assertTrue("/deploy-check" in commands)
+        assertTrue("/pr-summary" in commands)
+        assertTrue("/new" in commands)
+        assertTrue("/model" in commands)
+        assertTrue("/permissions" in commands)
+        // Unverified hardcoded commands must NOT be injected when live Desktop commands are hydrated.
+        assertFalse("/boost" in commands)
+        assertFalse("/swarm" in commands)
+        assertFalse("/teamwork" in commands)
+    }
+
+    @Test
+    fun parseUpstreamSearchFilesPathScopeItemAndSearchConversationsResults() {
+        val searchFilesResp = kotlinx.serialization.json.buildJsonObject {
+            put("results", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("absoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///workspace/app/src/Main.kt"))
+                    put("workspaceUrisToRelativePaths", kotlinx.serialization.json.buildJsonObject {
+                        put("file:///workspace/app", kotlinx.serialization.json.JsonPrimitive("src/Main.kt"))
+                    })
+                    put("numFiles", kotlinx.serialization.json.JsonPrimitive(0))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("absoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///workspace/app/src/ui"))
+                    put("workspaceUrisToRelativePaths", kotlinx.serialization.json.buildJsonObject {
+                        put("file:///workspace/app", kotlinx.serialization.json.JsonPrimitive("src/ui"))
+                    })
+                    put("numFiles", kotlinx.serialization.json.JsonPrimitive(4))
+                })
+            })
+        }
+        val files = V233RpcPayloadCodec.parseSearchWorkspaceFilesResponse(
+            resp = searchFilesResp,
+            workspaceUri = "file:///workspace/app",
+        )
+        assertEquals(2, files.size)
+        assertEquals("src/Main.kt", files[0].path)
+        assertFalse(files[0].isDirectory)
+        assertEquals("src/ui", files[1].path)
+        assertTrue(files[1].isDirectory)
+
+        val searchConvResp = kotlinx.serialization.json.buildJsonObject {
+            put("results", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("cascadeId", kotlinx.serialization.json.JsonPrimitive("cas-search-1"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("Fix RPC alignment"))
+                    put("workspaceName", kotlinx.serialization.json.JsonPrimitive("PocketAntigravity"))
+                    put("snippet", kotlinx.serialization.json.JsonPrimitive("Aligned SearchConversations"))
+                    put("archived", kotlinx.serialization.json.JsonPrimitive(true))
+                })
+            })
+        }
+        val convs = V233RpcPayloadCodec.parseSearchConversations(searchConvResp)
+        assertEquals(1, convs.size)
+        assertEquals("PocketAntigravity", convs[0].projectSlug)
+        assertTrue(convs[0].isArchived)
     }
 }

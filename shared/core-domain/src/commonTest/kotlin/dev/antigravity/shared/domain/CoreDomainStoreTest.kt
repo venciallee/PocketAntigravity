@@ -6811,6 +6811,11 @@ class CoreDomainStoreTest {
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
+                    path.endsWith("/SearchFiles") -> respond(
+                        content = """{"code":"unimplemented","message":"SearchFiles not supported"}""",
+                        status = HttpStatusCode.NotFound,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
                     path.endsWith("/SearchWorkspaceFiles") -> {
                         searchHits += 1
                         if (returnSearchUnimplemented) {
@@ -8919,6 +8924,47 @@ class CoreDomainStoreTest {
             assertEquals("", coordinator4.chatState.value.homeDraftInputText)
             assertTrue(coordinator4.chatState.value.draftsByCascadeId.isEmpty())
             coordinator4.close()
+        }
+    }
+
+    @Test
+    fun testComposerDraftPersistenceDebouncesKeystrokesAndFlushesOnSwitchAndClose() = runTest {
+        withContext(Dispatchers.Default) {
+            var putCalls = 0
+            val backing = InMemoryPreferencesStore()
+            val countingPrefs = object : dev.antigravity.shared.platform.KeyValuePreferencesStore {
+                override fun getString(key: String): String? = backing.getString(key)
+                override fun putString(key: String, value: String?) {
+                    if (key == CascadeChatDomainStore.KEY_COMPOSER_DRAFTS) {
+                        putCalls += 1
+                    }
+                    backing.putString(key, value)
+                }
+            }
+            val store = CascadeChatDomainStore(
+                projectionStorage = InMemoryProjectionStorage(),
+                preferencesStore = countingPrefs,
+            )
+            store.setActiveCascade("cas-typing-lag")
+            for (i in 1..10) {
+                store.setDraftInputText("Typing fast #$i")
+            }
+            assertEquals(0, putCalls, "Rapid keystrokes must not synchronously serialize JSON on every character")
+            assertEquals("Typing fast #10", store.state.value.draftInputText)
+
+            // Switching conversations flushes the coalesced draft once immediately
+            store.setActiveCascade("cas-other")
+            assertEquals(1, putCalls, "Switching active cascade must flush pending draft in a single write")
+
+            val reloaded = CascadeChatDomainStore(
+                projectionStorage = InMemoryProjectionStorage(),
+                preferencesStore = countingPrefs,
+            )
+            reloaded.setActiveCascade("cas-typing-lag")
+            assertEquals("Typing fast #10", reloaded.state.value.draftInputText)
+
+            store.closeDraftPersistence()
+            reloaded.closeDraftPersistence()
         }
     }
 

@@ -65,6 +65,62 @@ struct ChatTailWindowPolicyTests {
     }
 
     @Test
+    func historyBackfillAbovePopulatedViewportPreservesAnchorWithoutJump() {
+        let initialTail = (60..<80).map { "cas-1-\($0)-assistant" }
+        let initial = ChatTailWindowPolicy.resolve(
+            itemIds: initialTail,
+            anchoredTopItemId: nil,
+            anchoredHiddenPrefixCount: 0,
+            previousTotalCount: 0,
+            pageSize: 60,
+            disableWindowing: false
+        )
+        #expect(initial.hiddenPrefixCount == 0)
+        #expect(initial.nextAnchoredTopItemId == "cas-1-60-assistant")
+
+        // Full earlier history (60 items) backfills above an already populated 20-item viewport.
+        let hydrated = (0..<80).map { "cas-1-\($0)-assistant" }
+        let afterBackfill = ChatTailWindowPolicy.resolve(
+            itemIds: hydrated,
+            anchoredTopItemId: initial.nextAnchoredTopItemId,
+            anchoredHiddenPrefixCount: initial.nextAnchoredHiddenPrefixCount,
+            previousTotalCount: initialTail.count,
+            pageSize: 60,
+            disableWindowing: false
+        )
+        #expect(!afterBackfill.didBackfillHistoryPrepend)
+        #expect(afterBackfill.hiddenPrefixCount == 60)
+        #expect(afterBackfill.nextAnchoredTopItemId == "cas-1-60-assistant")
+        #expect(afterBackfill.nextAnchoredHiddenPrefixCount == 60)
+    }
+
+    @Test
+    @MainActor
+    func composerDraftPersistenceCoalescesKeystrokesAndFlushesOnSwitch() {
+        let prefs = InMemoryPreferencesStore()
+        let store = AntigravitySessionStore.makeLiveStore(preferencesStore: prefs)
+        store.activeCascadeId = "cas-alpha"
+
+        // Rapid keystrokes update in-memory draft immediately without synchronous UserDefaults JSON writes.
+        store.composerDraftText = "H"
+        store.composerDraftText = "He"
+        store.composerDraftText = "Hello"
+        #expect(store.savedDraft(forCascadeId: "cas-alpha") == "Hello")
+        #expect(prefs.string(forKey: AntigravitySessionStore.composerDraftsDefaultsKey) == nil)
+
+        // Switching conversations synchronously flushes the debounced draft to preferences.
+        store.activeCascadeId = "cas-beta"
+        let persistedRaw = prefs.string(forKey: AntigravitySessionStore.composerDraftsDefaultsKey)
+        #expect(persistedRaw != nil)
+        #expect(persistedRaw?.contains("Hello") == true)
+
+        // Clearing a draft flushes immediately without waiting for debounce.
+        store.activeCascadeId = "cas-alpha"
+        store.composerDraftText = ""
+        #expect(prefs.string(forKey: AntigravitySessionStore.composerDraftsDefaultsKey) == nil)
+    }
+
+    @Test
     func expandOlderPagePullsAnchorEarlierAndKeepsItStableAcrossTailAppends() {
         let ids = (0..<140).map { "item-\($0)" }
         let expanded1 = ChatTailWindowPolicy.expandOlderPage(
