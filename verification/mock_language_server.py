@@ -455,6 +455,7 @@ class LiveMockServer:
                                 },
                             }
                         elif inner_method == "GetTurnDiff":
+                            _conv_id = inner_req.get("conversationId") or inner_req.get("cascadeId") or ""
                             compare_mode = inner_req.get("compareMode", "Per Turn")
                             payload_obj = {
                                 "compareMode": compare_mode,
@@ -938,6 +939,7 @@ class LiveMockServer:
 
                 if method == "GetTurnDiff":
                     outer_state.record(method, req)
+                    _conv_id = req.get("conversationId") or req.get("cascadeId") or ""
                     compare_mode = req.get("compareMode", "Per Turn")
                     self._send_json(
                         200,

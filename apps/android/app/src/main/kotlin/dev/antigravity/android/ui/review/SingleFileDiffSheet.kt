@@ -240,10 +240,16 @@ fun SingleFileDiffSheet(
                 val hasNoDiffs = coordinator.reviewStore.state.value.diffs.isEmpty()
                 if (latestResolvedDiffLines.isEmpty() && (forceTurnDiffReload || hasNoDiffs)) {
                     isLoadingRemote = true
+                    val matchedSummary = coordinator.syncStore.state.value.summaries.firstOrNull {
+                        it.cascadeId == cascadeId ||
+                            dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+                    }
                     coordinator.reviewStore.refreshTurnDiff(
                         client = coordinator.connectionStore.activeClient(),
                         cascadeId = cascadeId,
                         fallbackSteps = chatState.activeSteps,
+                        instanceUuidOverride = matchedSummary?.originInstanceUuid,
+                        isCloudHint = matchedSummary?.isCloud == true,
                     )
                 }
                 if (latestResolvedDiffLines.isEmpty() && latestResolvedTextContent == null) {

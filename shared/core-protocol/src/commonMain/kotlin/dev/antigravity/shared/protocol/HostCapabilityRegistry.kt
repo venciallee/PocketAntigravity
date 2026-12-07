@@ -135,7 +135,7 @@ public enum class HostCapability(
     TURN_DIFF(
         displayTitle = "Turn Diff Review",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"),
+        rpcMethods = listOf("GetTrajectoryFileDiffs", "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"),
     ),
     GIT_VCS(
         displayTitle = "Git Stage, Commit & Push",
