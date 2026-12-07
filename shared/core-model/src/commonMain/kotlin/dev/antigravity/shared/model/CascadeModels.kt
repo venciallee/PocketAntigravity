@@ -1778,6 +1778,7 @@ public sealed interface CascadeDisplayItem {
         public val latestFocus: String? = null,
         public val stepPlan: StepPlanPayload? = null,
         public val hasActiveWork: Boolean = false,
+        public val cachedWorkedDurationSeconds: Int? = null,
     ) : CascadeDisplayItem {
         public val isRunningWork: Boolean
             get() = hasActiveWork || steps.any {
@@ -1785,34 +1786,59 @@ public sealed interface CascadeDisplayItem {
             }
 
         public fun resolveWorkedDurationSeconds(): Int {
-            val totalMs = steps.sumOf { it.runCommand?.durationMs?.toLong() ?: 0L }
-            val stepThinkSec = steps.sumOf { (it.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong() }
-            val sumSec = ((totalMs / 1000L) + stepThinkSec + absorbedThinkingSeconds.toLong()).toInt()
-            val spanStart = when {
-                startedAtEpochMs > 1_000_000_000_000L -> startedAtEpochMs
-                else -> steps.firstOrNull { it.createdAtEpochMs > 1_000_000_000_000L }?.createdAtEpochMs ?: 0L
-            }
-            val spanEnd = when {
-                endedAtEpochMs > 1_000_000_000_000L -> endedAtEpochMs
-                else -> steps.lastOrNull { it.createdAtEpochMs > 1_000_000_000_000L }?.createdAtEpochMs ?: 0L
-            }
-            val timeDiffSec = if (spanStart > 0L && spanEnd > spanStart) {
-                ((spanEnd - spanStart) / 1000L).toInt().coerceAtLeast(0)
-            } else 0
-            return maxOf(1, maxOf(sumSec, timeDiffSec))
+            cachedWorkedDurationSeconds?.takeIf { it > 0 }?.let { return it }
+            return computeWorkedDurationSeconds(
+                steps = steps,
+                absorbedThinkingSeconds = absorbedThinkingSeconds,
+                startedAtEpochMs = startedAtEpochMs,
+                endedAtEpochMs = endedAtEpochMs,
+            )
         }
 
-        public fun formatWorkedDuration(overrideSeconds: Int? = null): String {
-            val s = maxOf(1, overrideSeconds ?: resolveWorkedDurationSeconds())
-            if (s < 60) return "${s}s"
-            if (s < 3600) {
-                val mins = s / 60
-                val rem = s % 60
-                return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+        public fun formatWorkedDuration(overrideSeconds: Int? = null): String =
+            formatDurationSeconds(overrideSeconds ?: resolveWorkedDurationSeconds())
+
+        public companion object {
+            public fun computeWorkedDurationSeconds(
+                steps: List<CascadeStep>,
+                absorbedThinkingSeconds: Int = 0,
+                startedAtEpochMs: Long = 0L,
+                endedAtEpochMs: Long = 0L,
+            ): Int {
+                var totalMs = 0L
+                var stepThinkSec = 0L
+                var firstValidTs = 0L
+                var lastValidTs = 0L
+                for (step in steps) {
+                    totalMs += step.runCommand?.durationMs?.toLong() ?: 0L
+                    stepThinkSec += (step.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong()
+                    val ts = step.createdAtEpochMs
+                    if (ts > 1_000_000_000_000L) {
+                        if (firstValidTs == 0L) firstValidTs = ts
+                        lastValidTs = ts
+                    }
+                }
+                val sumSec = ((totalMs / 1000L) + stepThinkSec + absorbedThinkingSeconds.toLong()).toInt()
+                val spanStart = if (startedAtEpochMs > 1_000_000_000_000L) startedAtEpochMs else firstValidTs
+                val spanEnd = if (endedAtEpochMs > 1_000_000_000_000L) endedAtEpochMs else lastValidTs
+                val timeDiffSec = if (spanStart > 0L && spanEnd > spanStart) {
+                    ((spanEnd - spanStart) / 1000L).toInt().coerceAtLeast(0)
+                } else 0
+                return maxOf(1, maxOf(sumSec, timeDiffSec))
             }
-            val hours = s / 3600
-            val mins = (s % 3600) / 60
-            return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
+
+            public fun formatDurationSeconds(seconds: Int): String {
+                val s = maxOf(1, seconds)
+                if (s < 60) return "${s}s"
+                if (s < 3600) {
+                    val mins = s / 60
+                    val rem = s % 60
+                    return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+                }
+                val hours = s / 3600
+                val mins = (s % 3600) / 60
+                return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
+            }
         }
     }
 
@@ -1833,7 +1859,6 @@ public sealed interface CascadeDisplayItem {
             val result = mutableListOf<CascadeDisplayItem>()
             val bufferSteps = mutableListOf<CascadeStep>()
             var bufferFirstIdx: Int? = null
-            var bufferLastIdx: Int? = null
             var bufferCascadeId: String? = null
             var bufferAbsorbedThinkingSec = 0
             var bufferStartMs = 0L
@@ -1845,7 +1870,6 @@ public sealed interface CascadeDisplayItem {
 
             fun recordMeta(step: CascadeStep, markActiveWork: Boolean = true) {
                 if (bufferFirstIdx == null) bufferFirstIdx = step.stepIndex
-                bufferLastIdx = step.stepIndex
                 if (bufferCascadeId == null) bufferCascadeId = step.cascadeId
                 val ts = step.createdAtEpochMs
                 if (ts > 1_000_000_000_000L) {
@@ -1860,7 +1884,6 @@ public sealed interface CascadeDisplayItem {
             fun resetBuffer() {
                 bufferSteps.clear()
                 bufferFirstIdx = null
-                bufferLastIdx = null
                 bufferCascadeId = null
                 bufferAbsorbedThinkingSec = 0
                 bufferStartMs = 0L
@@ -1878,9 +1901,8 @@ public sealed interface CascadeDisplayItem {
                     resetBuffer()
                     return
                 }
-                val firstIdx = bufferSteps.firstOrNull()?.stepIndex ?: bufferFirstIdx ?: 0
-                val lastIdx = bufferSteps.lastOrNull()?.stepIndex ?: bufferLastIdx ?: firstIdx
-                val cid = bufferSteps.firstOrNull()?.cascadeId ?: bufferCascadeId ?: "cas"
+                val firstIdx = bufferFirstIdx ?: bufferSteps.firstOrNull()?.stepIndex ?: 0
+                val cid = bufferCascadeId ?: bufferSteps.firstOrNull()?.cascadeId ?: "cas"
                 val plan = bufferStepPlan?.takeIf { it.steps.isNotEmpty() }
                 if (plan != null) {
                     latestPlanGroupResultIdxInTurn?.let { prevIdx ->
@@ -1891,16 +1913,24 @@ public sealed interface CascadeDisplayItem {
                     }
                     latestPlanGroupResultIdxInTurn = result.size
                 }
+                val snapshotSteps = bufferSteps.toList()
+                val cachedDurationSec = EvidenceGroup.computeWorkedDurationSeconds(
+                    steps = snapshotSteps,
+                    absorbedThinkingSeconds = bufferAbsorbedThinkingSec,
+                    startedAtEpochMs = bufferStartMs,
+                    endedAtEpochMs = bufferEndMs,
+                )
                 result.add(
                     EvidenceGroup(
-                        id = "$cid-group-$firstIdx-$lastIdx",
-                        steps = bufferSteps.toList(),
+                        id = "$cid-group-$firstIdx",
+                        steps = snapshotSteps,
                         absorbedThinkingSeconds = bufferAbsorbedThinkingSec,
                         startedAtEpochMs = bufferStartMs,
                         endedAtEpochMs = bufferEndMs,
                         latestFocus = bufferFocus,
                         stepPlan = plan,
                         hasActiveWork = bufferHasActiveWork,
+                        cachedWorkedDurationSeconds = cachedDurationSec,
                     )
                 )
                 resetBuffer()
@@ -1967,6 +1997,97 @@ public sealed interface CascadeDisplayItem {
             }
             flushBuffer()
             return result
+        }
+    }
+}
+
+/**
+ * Corner-radius position of an individual flattened step row inside an expanded [CascadeDisplayItem.EvidenceGroup].
+ */
+public enum class EvidenceRowPosition {
+    ONLY,
+    FIRST,
+    MIDDLE,
+    LAST,
+}
+
+/**
+ * Flat, viewport-virtualizable chat timeline row projected from [CascadeDisplayItem]s and
+ * `expandedEvidenceGroupIds`. Expanding a work group with hundreds of tool steps emits one
+ * [EvidenceGroupHeader] plus individual top-level [EvidenceStepRow] items so `LazyColumn` /
+ * `LazyVStack` only materialize the ~15–20 visible rows in the viewport.
+ */
+public sealed interface CascadeTimelineRow {
+    public val id: String
+
+    public data class SingleStep(
+        public val step: CascadeStep,
+        public val isTrailingItem: Boolean,
+    ) : CascadeTimelineRow {
+        override val id: String get() = "${step.id}-${step.type.rawValue}"
+    }
+
+    public data class EvidenceGroupHeader(
+        public val group: CascadeDisplayItem.EvidenceGroup,
+        public val isExpanded: Boolean,
+        public val isTrailingItem: Boolean,
+    ) : CascadeTimelineRow {
+        override val id: String get() = group.id
+    }
+
+    public data class EvidenceStepRow(
+        public val groupId: String,
+        public val step: CascadeStep,
+        public val position: EvidenceRowPosition,
+    ) : CascadeTimelineRow {
+        override val id: String get() = "$groupId-step-${step.id}"
+    }
+
+    public companion object {
+        public fun flatten(
+            items: List<CascadeDisplayItem>,
+            expandedEvidenceGroupIds: Set<String>,
+            trailingDisplayItemId: String? = items.lastOrNull()?.id,
+        ): List<CascadeTimelineRow> {
+            val out = ArrayList<CascadeTimelineRow>(items.size)
+            for (item in items) {
+                val isTrailing = item.id == trailingDisplayItemId
+                when (item) {
+                    is CascadeDisplayItem.Single -> {
+                        out.add(SingleStep(step = item.step, isTrailingItem = isTrailing))
+                    }
+
+                    is CascadeDisplayItem.EvidenceGroup -> {
+                        val isExpanded = item.id in expandedEvidenceGroupIds && item.steps.isNotEmpty()
+                        out.add(
+                            EvidenceGroupHeader(
+                                group = item,
+                                isExpanded = isExpanded,
+                                isTrailingItem = isTrailing,
+                            )
+                        )
+                        if (isExpanded) {
+                            val total = item.steps.size
+                            for (idx in 0 until total) {
+                                val pos = when {
+                                    total == 1 -> EvidenceRowPosition.ONLY
+                                    idx == 0 -> EvidenceRowPosition.FIRST
+                                    idx == total - 1 -> EvidenceRowPosition.LAST
+                                    else -> EvidenceRowPosition.MIDDLE
+                                }
+                                out.add(
+                                    EvidenceStepRow(
+                                        groupId = item.id,
+                                        step = item.steps[idx],
+                                        position = pos,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return out
         }
     }
 }

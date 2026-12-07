@@ -191,7 +191,7 @@ class CoreModelParityTest {
         assertTrue(items[0] is CascadeDisplayItem.Single)
         val group = items[1] as CascadeDisplayItem.EvidenceGroup
         assertEquals(2, group.steps.size)
-        assertEquals("cas-1-group-2-3", group.id)
+        assertEquals("cas-1-group-2", group.id)
         assertTrue(group.isRunningWork)
 
         // RUN_COMMAND grouping & duration formatting parity (Antigravity web parity)
@@ -784,5 +784,84 @@ class CoreModelParityTest {
         )
         assertEquals(2, qaItems.size)
         assertTrue(qaItems.all { it is CascadeDisplayItem.Single })
+    }
+
+    @Test
+    fun testEvidenceGroupStableIdAcrossStreamingAndFlattenedVirtualization() {
+        val cid = "cas-stream-virtualized"
+        val user = CascadeStep(cid, 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Audit repo")
+        val initialThinking = CascadeStep(
+            cid,
+            1,
+            CortexStepType.PLANNER_RESPONSE,
+            CortexStepStatus.IN_PROGRESS,
+            plannerResponse = PlannerResponsePayload(response = "", thinking = "Scanning files", thinkingDurationSeconds = 5.0),
+        )
+        val firstRead = CascadeStep(
+            cid,
+            2,
+            CortexStepType.VIEW_FILE,
+            CortexStepStatus.DONE,
+            viewFile = ViewFilePayload("file:///Users/dev/demo/A.kt", startLine = 1, endLine = 40),
+        )
+        val secondCmd = CascadeStep(
+            cid,
+            3,
+            CortexStepType.RUN_COMMAND,
+            CortexStepStatus.DONE,
+            runCommand = RunCommandPayload("cmd-1", "git status", cwd = ".", exitCode = 0, durationMs = 12_000),
+        )
+
+        val stage1 = CascadeDisplayItem.buildDisplayItems(listOf(user, initialThinking))
+        val stage2 = CascadeDisplayItem.buildDisplayItems(listOf(user, initialThinking, firstRead))
+        val stage3 = CascadeDisplayItem.buildDisplayItems(listOf(user, initialThinking, firstRead, secondCmd))
+
+        val g1 = stage1[1] as CascadeDisplayItem.EvidenceGroup
+        val g2 = stage2[1] as CascadeDisplayItem.EvidenceGroup
+        val g3 = stage3[1] as CascadeDisplayItem.EvidenceGroup
+
+        // Group ID must stay strictly invariant from initial thinking through every streamed tool append
+        assertEquals("$cid-group-1", g1.id)
+        assertEquals(g1.id, g2.id)
+        assertEquals(g1.id, g3.id)
+        assertEquals(17, g3.cachedWorkedDurationSeconds)
+        assertEquals(17, g3.resolveWorkedDurationSeconds())
+
+        // Collapsed flatten emits only SingleStep + EvidenceGroupHeader
+        val collapsedRows = CascadeTimelineRow.flatten(stage3, expandedEvidenceGroupIds = emptySet())
+        assertEquals(2, collapsedRows.size)
+        assertTrue(collapsedRows[1] is CascadeTimelineRow.EvidenceGroupHeader)
+
+        // Expanded single-step group emits ONLY position
+        val expandedSingle = CascadeTimelineRow.flatten(stage2, expandedEvidenceGroupIds = setOf(g2.id))
+        assertEquals(3, expandedSingle.size)
+        val onlyRow = expandedSingle[2] as CascadeTimelineRow.EvidenceStepRow
+        assertEquals(EvidenceRowPosition.ONLY, onlyRow.position)
+        assertEquals("${g2.id}-step-${firstRead.id}", onlyRow.id)
+
+        // Expanded 120-step group emits 1 header + 120 virtualized rows with FIRST/MIDDLE/LAST positions
+        val manySteps = mutableListOf(user, initialThinking)
+        for (i in 2..121) {
+            manySteps.add(
+                CascadeStep(
+                    cid,
+                    i,
+                    CortexStepType.VIEW_FILE,
+                    CortexStepStatus.DONE,
+                    viewFile = ViewFilePayload("file:///Users/dev/demo/File$i.kt", startLine = 1, endLine = 20),
+                )
+            )
+        }
+        val manyDisplayItems = CascadeDisplayItem.buildDisplayItems(manySteps)
+        val bigGroup = manyDisplayItems[1] as CascadeDisplayItem.EvidenceGroup
+        assertEquals("$cid-group-1", bigGroup.id)
+        val flattenedMany = CascadeTimelineRow.flatten(manyDisplayItems, expandedEvidenceGroupIds = setOf(bigGroup.id))
+        assertEquals(1 + 1 + 120, flattenedMany.size)
+        val firstEvRow = flattenedMany[2] as CascadeTimelineRow.EvidenceStepRow
+        val midEvRow = flattenedMany[60] as CascadeTimelineRow.EvidenceStepRow
+        val lastEvRow = flattenedMany[121] as CascadeTimelineRow.EvidenceStepRow
+        assertEquals(EvidenceRowPosition.FIRST, firstEvRow.position)
+        assertEquals(EvidenceRowPosition.MIDDLE, midEvRow.position)
+        assertEquals(EvidenceRowPosition.LAST, lastEvRow.position)
     }
 }

@@ -2914,11 +2914,35 @@ final class AntigravityProtocolTests: XCTestCase {
         let completedCmd2 = CascadeStep(cascadeId: "cid-demo", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
         let groupedCmdItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2])
         XCTAssertEqual(groupedCmdItems.count, 1)
-        if case .evidenceGroup(_, let steps, let meta) = groupedCmdItems[0] {
+        if case .evidenceGroup(let groupId, let steps, let meta) = groupedCmdItems[0] {
+            XCTAssertEqual(groupId, "cid-demo-group-81")
             XCTAssertEqual(steps.count, 2)
+            XCTAssertEqual(meta.cachedWorkedDurationSeconds, 61)
             XCTAssertEqual(steps.formatWorkedDuration(metadata: meta), "1m 1s")
         } else {
             XCTFail("Completed runCommands must be grouped into evidenceGroup")
+        }
+
+        // Streaming append preserves group ID invariant and flattens expanded rows for LazyVStack virtualization
+        let completedCmd3 = CascadeStep(cascadeId: "cid-demo", stepIndex: 83, type: .viewFile, status: .inProgress, viewFile: ViewFilePayload(fileUri: "file:///Users/dev/demo/App.swift", startLine: 1, endLine: 40))
+        let streamedItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2, completedCmd3])
+        XCTAssertEqual(streamedItems.first?.id, "cid-demo-group-81")
+        let collapsedRows = CascadeTimelineRow.flatten(items: streamedItems, expandedEvidenceGroupIds: [])
+        XCTAssertEqual(collapsedRows.count, 1)
+        let expandedRows = CascadeTimelineRow.flatten(items: streamedItems, expandedEvidenceGroupIds: ["cid-demo-group-81"])
+        XCTAssertEqual(expandedRows.count, 4)
+        if case .evidenceStepRow(let gId, let s0, let pos0) = expandedRows[1],
+           case .evidenceStepRow(_, let s1, let pos1) = expandedRows[2],
+           case .evidenceStepRow(_, let s2, let pos2) = expandedRows[3] {
+            XCTAssertEqual(gId, "cid-demo-group-81")
+            XCTAssertEqual(s0.stepIndex, 81)
+            XCTAssertEqual(pos0, .first)
+            XCTAssertEqual(s1.stepIndex, 82)
+            XCTAssertEqual(pos1, .middle)
+            XCTAssertEqual(s2.stepIndex, 83)
+            XCTAssertEqual(pos2, .last)
+        } else {
+            XCTFail("Expanded evidence group must flatten into individual virtualized .evidenceStepRow items")
         }
         XCTAssertEqual(cmdStep.runCommand?.commandLine, "go test ./...")
         XCTAssertEqual(cmdStep.requestedInteraction?.kind, .runCommand)
