@@ -51,7 +51,7 @@ Options:
   --rebuild-kmp                  Force rebuild of shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
   --swift-only                   Skip Gradle KMP XCFramework build and generate a pure-Swift Xcode project
   --require-kmp                  Fail instead of falling back to --swift-only if JDK/Gradle cannot build the XCFramework
-  --install-hooks                Configure git core.hooksPath=.githooks to auto-sync after git pull / checkout
+  --install-hooks                Configure git core.hooksPath=.githooks (Xcode auto-sync + pre-push history guard)
   --verify-kmp-for-xcode [path]  Xcode pre-build guardrail: fail fast if a linked KMP XCFramework is STALE
   --self-test                    Run offline self-tests (safe on Linux and macOS)
   -h, --help                     Show this help message
@@ -1075,9 +1075,9 @@ if [[ "$VERIFY_KMP_FOR_XCODE" -eq 1 ]]; then
 fi
 
 if [[ "$INSTALL_HOOKS" -eq 1 ]]; then
-  chmod +x "$ROOT_DIR/.githooks/post-merge" "$ROOT_DIR/.githooks/post-checkout" 2>/dev/null || true
+  chmod +x "$ROOT_DIR/.githooks/post-merge" "$ROOT_DIR/.githooks/post-checkout" "$ROOT_DIR/.githooks/pre-push" 2>/dev/null || true
   git config core.hooksPath .githooks
-  echo "[+] Installed Git hooks (.githooks/post-merge & post-checkout)."
+  echo "[+] Installed Git hooks (.githooks/post-merge, post-checkout & pre-push history guard)."
   echo "    Future 'git pull' / branch switches will automatically keep PocketAntigravity.xcodeproj & local signing in sync."
 fi
 

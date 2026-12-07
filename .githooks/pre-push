@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Refuse to push commits whose history is rooted outside origin/main.
+# main was re-rooted to purge a leaked key; merging origin/main into a branch that predates
+# that rewrite (`--allow-unrelated-histories`) re-uploads the purged commits, and GitHub keeps
+# every PR head ref forever. Fix: branch from origin/main and cherry-pick your own commits.
+# Also run by .github/workflows/history-guard.yml. Install with: bash scripts/sync-xcode.sh --install-hooks
+set -euo pipefail
+
+ZERO_SHA=0000000000000000000000000000000000000000
+allowed_roots="$(git rev-list --max-parents=0 refs/remotes/origin/main 2>/dev/null || true)"
+[[ -n "$allowed_roots" ]] || exit 0
+
+status=0
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+  [[ -n "${local_sha:-}" && "$local_sha" != "$ZERO_SHA" ]] || continue
+  foreign_roots="$(git rev-list --max-parents=0 "$local_sha" | grep -vxF "$allowed_roots" || true)"
+  if [[ -n "$foreign_roots" ]]; then
+    echo "[pre-push] Refusing to push $local_ref (${local_sha:0:10}): its history has root commit(s) outside origin/main:" >&2
+    printf '  %s\n' $foreign_roots >&2
+    echo "[pre-push] This is pre-rewrite (purged) history. Start a fresh branch from origin/main and cherry-pick only your own commits; never use --allow-unrelated-histories." >&2
+    status=1
+  fi
+done
+exit "$status"
