@@ -6576,19 +6576,12 @@ class AndroidInteractiveE2eTest {
 
         // 4. Once the session completes, the trailing group settles cleanly into "Worked for".
         composeRule.runOnIdle {
-            coordinator.chatStore.seedVerificationState(
-                summaries = listOf(
-                    CascadeSummary(
-                        cascadeId = cid,
-                        title = "Monitor CI Workflow",
-                        workspaceUri = "file:///Users/dev/demo-repo",
-                        status = CortexStepStatus.DONE,
-                        stepCount = gapTailSteps.size,
-                    )
-                ),
-                stepsByCascade = mapOf(cid to gapTailSteps),
-                activeCascadeId = cid,
+            coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = gapTailSteps,
+                runStatus = "CASCADE_RUN_STATUS_IDLE",
             )
+            coordinator.chatStore.applyLiveSteps(cid, gapTailSteps)
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertDoesNotExist()
