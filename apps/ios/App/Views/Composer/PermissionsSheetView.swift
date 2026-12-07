@@ -295,7 +295,6 @@ public struct PermissionsSheetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
-        .sensoryFeedback(.selection, trigger: store.effectivePermissionPreset(for: resolvedCascadeId, isRemoteOverride: resolvedIsRemote))
     }
 }
 

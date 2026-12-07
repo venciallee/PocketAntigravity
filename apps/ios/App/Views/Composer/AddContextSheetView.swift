@@ -372,7 +372,6 @@ public struct AddContextSheetView: View {
         }
         .antigravityLiquidGlassSheetSurface(isNativeSheet: isPresentedAsNativeSheet)
         .background(isPresentedAsNativeSheet ? Color.clear : AntigravityTheme.canvasObsidian)
-        .sensoryFeedback(.selection, trigger: liveSelectedIds.count)
         .task(id: liveWorkspaceSearchTaskKey) {
             guard liveWorkspaceDrilldown != nil, !isCloudSession else {
                 isSearchingWorkspace = false
@@ -756,7 +755,7 @@ public struct AddContextSheetView: View {
                         .padding(.vertical, 32)
                         .accessibilityIdentifier("ctx-workspace-empty-state")
                     } else {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(Array(candidates.enumerated()), id: \.element.id) { idx, item in
                                 liveCandidateRow(item)
                                 if idx < candidates.count - 1 {
@@ -1115,7 +1114,7 @@ public struct AddContextSheetView: View {
                                         .foregroundStyle(AntigravityTheme.inkSecondary)
                                         .padding(.horizontal, 4)
 
-                                    VStack(spacing: 0) {
+                                    LazyVStack(spacing: 0) {
                                         ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                             contextRowButton(row)
                                             if idx < rows.count - 1 {
@@ -1174,7 +1173,6 @@ public struct AddContextSheetView: View {
         }
         .antigravityLiquidGlassSheetSurface(isNativeSheet: isPresentedAsNativeSheet)
         .background(isPresentedAsNativeSheet ? Color.clear : AntigravityTheme.canvasObsidian)
-        .sensoryFeedback(.selection, trigger: selectedItemIds.count)
     }
 
     private func contextRowButton(_ row: ContextRowSpec) -> some View {

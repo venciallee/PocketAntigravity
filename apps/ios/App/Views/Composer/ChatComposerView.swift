@@ -231,18 +231,6 @@ public struct ChatComposerView: View {
         isRemoteSessionOverride ?? store.isActiveSessionCloud
     }
 
-    private var resolvedPermissionPreset: AgentPermissionPreset {
-        if isHomeComposer {
-            return store.effectivePermissionPreset(
-                for: "",
-                isRemoteOverride: resolvedIsRemoteSession
-            )
-        }
-        return store.effectivePermissionPreset(
-            for: store.activeCascadeId,
-            isRemoteOverride: resolvedIsRemoteSession
-        )
-    }
 
     private var primaryActionIconName: String {
         switch primaryActionMode {
@@ -1205,25 +1193,13 @@ public struct ChatComposerView: View {
 
                     Spacer(minLength: 8)
 
-                    let activePermissionPreset = resolvedPermissionPreset
-                    Button {
-                        openComposerSheet(.permissions)
-                    } label: {
-                        Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
-                            .font(.system(size: 14.5, weight: .regular))
-                            .foregroundStyle(
-                                activePermissionPreset == .turbo
-                                    ? AntigravityTheme.statusWaiting
-                                    : AntigravityTheme.inkSecondary
-                            )
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 32, height: 36)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
-                    .accessibilityValue(activePermissionPreset.rawValue)
-                    .accessibilityIdentifier("composer-pill-permissions")
+                    ComposerPermissionShieldButton(
+                        store: store,
+                        isHomeComposer: isHomeComposer,
+                        isRemoteSession: resolvedIsRemoteSession,
+                        lang: lang,
+                        onTap: { openComposerSheet(.permissions) }
+                    )
                 }
                 .opacity(isVoiceActive ? 0.0 : 1.0)
                 .scaleEffect(isVoiceActive ? 0.94 : 1.0)
@@ -1908,5 +1884,38 @@ private struct ComposerModelPillButton: View {
             modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
         )
         .accessibilityIdentifier("composer-pill-model")
+    }
+}
+
+/// Isolated permission shield button so changing permission presets inside `PermissionsSheetView`
+/// does not invalidate `ChatComposerView.body` or its underlying UIKit `TextViewAdaptor`.
+private struct ComposerPermissionShieldButton: View {
+    let store: AntigravitySessionStore
+    let isHomeComposer: Bool
+    let isRemoteSession: Bool
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    var body: some View {
+        let activePermissionPreset = store.effectivePermissionPreset(
+            for: isHomeComposer ? "" : store.activeCascadeId,
+            isRemoteOverride: isRemoteSession
+        )
+        Button(action: onTap) {
+            Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(
+                    activePermissionPreset == .turbo
+                        ? AntigravityTheme.statusWaiting
+                        : AntigravityTheme.inkSecondary
+                )
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 32, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
+        .accessibilityValue(activePermissionPreset.rawValue)
+        .accessibilityIdentifier("composer-pill-permissions")
     }
 }
