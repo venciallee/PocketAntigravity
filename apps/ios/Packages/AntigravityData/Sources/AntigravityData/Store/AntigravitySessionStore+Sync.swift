@@ -119,8 +119,9 @@ public enum ChatTailWindowPolicy {
         if let anchorId = anchoredTopItemId {
             if let foundIdx = itemIds.firstIndex(of: anchorId) {
                 let prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
-                if prependedAboveAnchor >= 3 {
-                    // Historical messages backfilled above the current anchor (e.g. sent while loading).
+                let previousVisibleCount = max(0, previousTotalCount - anchoredHiddenPrefixCount)
+                if prependedAboveAnchor >= 3 && previousVisibleCount < min(safePageSize, 10) {
+                    // Historical messages backfilled above a sparse/optimistic viewport (e.g. sent while loading).
                     let startIdx = max(0, itemIds.count - safePageSize)
                     return ChatTailWindowResolution(
                         hiddenPrefixCount: startIdx,

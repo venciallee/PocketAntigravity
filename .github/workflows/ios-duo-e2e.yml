@@ -1,0 +1,273 @@
+name: iPhone Duo (Xcode 27 / iOS 27) E2E & Screenshots
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/ios/SharedUI/DesignSystem/AntigravityDuoLayout.swift"
+      - "apps/ios/App/Navigation/AntigravityShellController.swift"
+      - ".github/workflows/ios-duo-e2e.yml"
+  workflow_dispatch:
+    inputs:
+      screens_csv:
+        description: "Comma-separated --ui-verify screens to capture on iPhone Duo Simulator"
+        required: false
+        default: "UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone-duo-simulator-e2e:
+    name: Xcode 27 + iPhone Duo Simulator Build, E2E & Screenshots
+    runs-on: xcode-27
+    timeout-minutes: 75
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.1+ & Inspect iPhone Duo Simulator Runtime
+        id: xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE="$(ls -d /Applications/Xcode_27*.app /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "${LATEST_XCODE}" ] && [ -d "${LATEST_XCODE}/Contents/Developer" ]; then
+            echo "Selecting Xcode: ${LATEST_XCODE}"
+            sudo xcode-select -s "${LATEST_XCODE}/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+          echo "=== Installed Runtimes ==="
+          xcrun simctl list runtimes
+          echo "=== Duo Device Types ==="
+          xcrun simctl list devicetypes | grep -iE 'duo|fold|iphone' | tail -n 20 || true
+
+          if ! xcrun simctl list devices available | grep -qi "iPhone Duo"; then
+            echo "iPhone Duo device not yet present; checking if iOS platform download is needed..."
+            if ! xcrun simctl list runtimes | grep -qE 'iOS 27\.[1-9]'; then
+              xcodebuild -downloadPlatform iOS || true
+            fi
+            xcrun simctl list runtimes
+          fi
+
+      - name: Restore Cached KMP AntigravityShared.xcframework
+        id: kmp-xcf-cache
+        uses: actions/cache@v4
+        with:
+          path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
+          key: kmp-xcframework-xcode-27-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+
+      - name: Set up JDK 21 for KMP Shared Core
+        if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble KMP AntigravityShared.xcframework
+        if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p verification/output/duo-simulator
+          chmod +x ./gradlew
+          ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/duo-simulator/kmp-xcframework.log
+
+      - name: Install XcodeGen & Pillow
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
+
+      - name: Build & Capture Real iPhone Duo Simulator Screenshots (with ANTIGRAVITY_IOS27_SDK)
+        env:
+          DUO_SCREENS_CSV: ${{ inputs.screens_csv || 'UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings' }}
+        run: |
+          set -euo pipefail
+          mkdir -p verification/output/duo-simulator
+          xcodegen generate
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          out_dir = Path("verification/output/duo-simulator")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          derived = Path(".build/DerivedDataDuo")
+          bundle_id = "com.thousandtimes.pocketagy"
+          screens = [s.strip() for s in os.environ.get("DUO_SCREENS_CSV", "").split(",") if s.strip()]
+
+          def pick_or_create_duo_simulator():
+              raw_devices = json.loads(
+                  subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+              )["devices"]
+              # 1. Prefer an existing available iPhone Duo simulator
+              for runtime in sorted(raw_devices.keys(), reverse=True):
+                  if "iOS" not in runtime:
+                      continue
+                  for dev in raw_devices[runtime]:
+                      if dev.get("isAvailable") and "duo" in dev.get("name", "").lower():
+                          return dev["udid"], dev["name"], runtime
+
+              # 2. Try creating an iPhone Duo simulator from available devicetypes + runtimes
+              raw_types = json.loads(
+                  subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"], text=True)
+              )["devicetypes"]
+              raw_runtimes = json.loads(
+                  subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"], text=True)
+              )["runtimes"]
+              duo_type = next((dt for dt in raw_types if "duo" in dt.get("name", "").lower()), None)
+              ios_runtimes = [rt for rt in raw_runtimes if rt.get("isAvailable") and "iOS" in rt.get("name", "")]
+              ios_runtimes.sort(key=lambda r: r.get("version", ""), reverse=True)
+              if duo_type and ios_runtimes:
+                  for rt in ios_runtimes:
+                      try:
+                          udid = subprocess.check_output(
+                              ["xcrun", "simctl", "create", "iPhone Duo CI", duo_type["identifier"], rt["identifier"]],
+                              text=True,
+                          ).strip()
+                          return udid, duo_type["name"], rt["identifier"]
+                      except subprocess.CalledProcessError:
+                          continue
+
+              raise RuntimeError("No iPhone Duo simulator device type or runtime available on xcode-27 runner.")
+
+          udid, sim_name, sim_runtime = pick_or_create_duo_simulator()
+          print(f"=== Selected Simulator: {sim_name} ({sim_runtime}) UDID={udid} ===", flush=True)
+
+          boot_proc = subprocess.Popen(
+              ["xcrun", "simctl", "boot", udid],
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL,
+          )
+
+          build_cmd = [
+              "xcodebuild",
+              "build",
+              "-project", "PocketAntigravity.xcodeproj",
+              "-scheme", "PocketAGY",
+              "-destination", f"id={udid}",
+              "-derivedDataPath", str(derived),
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ANTIGRAVITY_IOS27_SDK",
+              "CODE_SIGN_IDENTITY=-",
+              "CODE_SIGNING_REQUIRED=NO",
+              "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+          ]
+          build_log = out_dir / "xcodebuild-duo.log"
+          with build_log.open("w", encoding="utf-8") as fp:
+              proc = subprocess.Popen(build_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              assert proc.stdout is not None
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  fp.write(line)
+              rc = proc.wait()
+              if rc != 0:
+                  raise subprocess.CalledProcessError(rc, build_cmd)
+
+          boot_proc.wait()
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+          subprocess.run(
+              [
+                  "xcrun", "simctl", "status_bar", udid, "override",
+                  "--time", "9:41", "--batteryState", "charged", "--batteryLevel", "100",
+                  "--wifiBars", "3", "--cellularMode", "active", "--cellularBars", "4",
+              ],
+              check=False,
+          )
+
+          app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketAGY.app"))
+          subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
+
+          captured = []
+          for screen_id in screens:
+              subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
+              subprocess.run(
+                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "dark"],
+                  check=True,
+              )
+              time.sleep(2.4)
+              shot_path = out_dir / f"DUO_{screen_id}.png"
+              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
+              captured.append((screen_id, shot_path))
+              print(f"  [CAPTURED] {screen_id} -> {shot_path}", flush=True)
+
+          # Also capture Light mode for Chat & Home
+          for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER"):
+              subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
+              subprocess.run(
+                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "light"],
+                  check=True,
+              )
+              time.sleep(2.4)
+              shot_path = out_dir / f"DUO_{screen_id}_LIGHT.png"
+              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
+              captured.append((f"{screen_id}_LIGHT", shot_path))
+              print(f"  [CAPTURED] {screen_id}_LIGHT -> {shot_path}", flush=True)
+
+          # Build composite contact sheet
+          from PIL import Image, ImageDraw
+
+          cols = 3
+          rows = (len(captured) + cols - 1) // cols
+          thumb_w, thumb_h = 420, 720
+          pad_x, pad_y, header_h = 28, 64, 96
+          board = Image.new("RGB", (pad_x + cols * (thumb_w + pad_x), header_h + pad_y + rows * (thumb_h + pad_y)), (11, 12, 16))
+          draw = ImageDraw.Draw(board)
+          draw.text((pad_x, 24), f"PocketAGY — Real iPhone Duo Simulator E2E ({sim_name} · {sim_runtime})", fill=(245, 247, 250))
+          draw.text((pad_x, 54), "Built with Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
+          for idx, (label, path) in enumerate(captured):
+              if not path.is_file():
+                  continue
+              r, c = divmod(idx, cols)
+              x = pad_x + c * (thumb_w + pad_x)
+              y = header_h + r * (thumb_h + pad_y)
+              img = Image.open(path).convert("RGB")
+              img.thumbnail((thumb_w, thumb_h), Image.Resampling.LANCZOS)
+              draw.text((x, y), f"{label} ({img.width}x{img.height})", fill=(213, 216, 226))
+              board.paste(img, (x + (thumb_w - img.width) // 2, y + 24))
+          overview_path = out_dir / "IPHONE_DUO_E2E_OVERVIEW.png"
+          board.save(overview_path, format="PNG")
+          print(f"  [OVERVIEW] {overview_path}", flush=True)
+
+          (out_dir / "manifest.json").write_text(
+              json.dumps(
+                  {
+                      "simulatorName": sim_name,
+                      "simulatorRuntime": sim_runtime,
+                      "simulatorUDID": udid,
+                      "captured": [label for label, _ in captured],
+                  },
+                  indent=2,
+              ),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload iPhone Duo E2E Logs & Screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iphone-duo-e2e-screenshots
+          path: verification/output/duo-simulator/
+          retention-days: 14
+          if-no-files-found: warn

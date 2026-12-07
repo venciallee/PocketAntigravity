@@ -357,7 +357,8 @@ internal fun resolveChatTailWindow(
         val foundIdx = itemIds.indexOf(anchoredTopItemId)
         if (foundIdx >= 0) {
             val prependedAboveAnchor = foundIdx - anchoredHiddenPrefixCount
-            if (prependedAboveAnchor >= 3) {
+            val previousVisibleCount = (previousTotalCount - anchoredHiddenPrefixCount).coerceAtLeast(0)
+            if (prependedAboveAnchor >= 3 && previousVisibleCount < minOf(safePageSize, 10)) {
                 val startIdx = (itemIds.size - safePageSize).coerceAtLeast(0)
                 return ChatTailWindowResolution(
                     hiddenPrefixCount = startIdx,
@@ -2625,6 +2626,12 @@ fun CascadeChatScreen(
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 var scrollToBottomJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                var lastScrollToBottomTapMs by remember(activeCascadeId, listState) { mutableStateOf(0L) }
+                DisposableEffect(activeCascadeId) {
+                    onDispose {
+                        coordinator.chatStore.flushPendingDraftPersistence()
+                    }
+                }
                 LaunchedEffect(isUserDragging) {
                     if (isUserDragging) {
                         scrollToBottomJob?.cancel()
@@ -3266,6 +3273,11 @@ fun CascadeChatScreen(
                         isContentOccludedBelowComposer &&
                         renderedItems.isNotEmpty(),
                     onClick = {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastScrollToBottomTapMs < 120L && scrollToBottomJob?.isActive == true) {
+                            return@AntigravityScrollToBottomOverlay
+                        }
+                        lastScrollToBottomTapMs = nowMs
                         isAutoScrollPinnedToBottom = true
                         scrollToBottomJob?.cancel()
                         scrollToBottomJob = scope.launch {

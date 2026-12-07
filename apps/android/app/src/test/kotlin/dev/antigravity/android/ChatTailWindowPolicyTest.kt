@@ -116,4 +116,32 @@ class ChatTailWindowPolicyTest {
         assertEquals("item-0", resolved.nextAnchoredTopItemId)
         assertFalse(resolved.didBackfillHistoryPrepend)
     }
+
+    @Test
+    fun historyBackfillAbovePopulatedViewportPreservesAnchorWithoutJump() {
+        val partialTail = (40 until 80).map { "item-$it" }
+        val initial = resolveChatTailWindow(
+            itemIds = partialTail,
+            anchoredTopItemId = null,
+            anchoredHiddenPrefixCount = 0,
+            previousTotalCount = 0,
+            pageSize = 60,
+            disableWindowing = false,
+        )
+        assertEquals(0, initial.hiddenPrefixCount)
+        assertEquals("item-40", initial.nextAnchoredTopItemId)
+
+        val fullHistory = (0 until 80).map { "item-$it" }
+        val afterBackfill = resolveChatTailWindow(
+            itemIds = fullHistory,
+            anchoredTopItemId = initial.nextAnchoredTopItemId,
+            anchoredHiddenPrefixCount = initial.nextAnchoredHiddenPrefixCount,
+            previousTotalCount = partialTail.size,
+            pageSize = 60,
+            disableWindowing = false,
+        )
+        assertFalse(afterBackfill.didBackfillHistoryPrepend)
+        assertEquals(40, afterBackfill.hiddenPrefixCount)
+        assertEquals("item-40", afterBackfill.nextAnchoredTopItemId)
+    }
 }
