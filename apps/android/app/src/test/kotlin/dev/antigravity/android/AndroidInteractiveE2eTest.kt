@@ -5656,6 +5656,14 @@ class AndroidInteractiveE2eTest {
             )
         }
         composeRule.waitForIdle()
+        // The preset write hops to the coordinator's work dispatcher (#314), so the pill recomposes a
+        // frame after waitForIdle() can return; wait for the rendered state instead of racing it.
+        fun awaitPermissionPill(state: String) {
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodes(hasTestTag("composer-pill-permissions") and hasStateDescription(state))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+        }
 
         // Starts in Default policy
         composeRule.onNodeWithTag("composer-pill-permissions")
@@ -5667,22 +5675,19 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("auto"))
+        awaitPermissionPill("auto")
         composeRule.onNodeWithContentDescription("Permissions Auto").assertIsDisplayed()
 
         // Switch to Turbo -> composer permissions trigger updates live
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("turbo"))
+        awaitPermissionPill("turbo")
         composeRule.onNodeWithContentDescription("Permissions Turbo").assertIsDisplayed()
 
         // Switch to Request Review -> composer permissions trigger updates live
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("request_review"))
+        awaitPermissionPill("request_review")
         composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
