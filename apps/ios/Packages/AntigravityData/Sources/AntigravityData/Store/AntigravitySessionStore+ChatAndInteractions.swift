@@ -135,6 +135,8 @@ extension AntigravitySessionStore {
                 composerWorkflowCommand = nil
                 composerDraftText = ""
                 composerAttachments.removeAll()
+                isAutoScrollPinnedToBottom = true
+                userScrollToBottomNonce &+= 1
                 return true
             }
             resolvedDeliveryStrategy = .nextInvocation
@@ -366,6 +368,7 @@ extension AntigravitySessionStore {
         }
 
         // Only synthesize ESDD offline mock response when NO backend is paired (`!hasPairedBackend && !isLiveBackendConnected`)
+        var optimisticAssistantStep: CascadeStep? = nil
         if !hasPairedBackend && !isLiveBackendConnected {
             let assistantStep = CascadeStep(
                 cascadeId: activeCascadeId,
@@ -380,9 +383,24 @@ extension AntigravitySessionStore {
                     referencedFiles: composerAttachments.map(\.targetUri)
                 )
             )
+            optimisticAssistantStep = assistantStep
             currentSteps.append(assistantStep)
         }
         stepsByCascadeId[activeCascadeId] = currentSteps
+        if var cachedItems = displayItemsCacheByCascadeId[activeCascadeId] {
+            let userDisplayItem = CascadeDisplayItem.single(userStep)
+            if cachedItems.last?.id != userDisplayItem.id {
+                cachedItems.append(userDisplayItem)
+            }
+            if let assistantStep = optimisticAssistantStep {
+                let assistantDisplayItem = CascadeDisplayItem.single(assistantStep)
+                if cachedItems.last?.id != assistantDisplayItem.id {
+                    cachedItems.append(assistantDisplayItem)
+                }
+            }
+            displayItemsCacheByCascadeId[activeCascadeId] = cachedItems
+            displayItemsRevisionByCascadeId[activeCascadeId] = (displayItemsRevisionByCascadeId[activeCascadeId] ?? 0) &+ 1
+        }
         locallyCreatedEmptyCascadeIds.remove(activeCascadeId)
 
         if materializedDirectly && displayOptions.autoPinOnMessage {

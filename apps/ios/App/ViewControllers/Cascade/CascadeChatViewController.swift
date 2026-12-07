@@ -388,9 +388,9 @@ public struct CascadeChatViewController: View {
     ) {
         #if canImport(UIKit)
         if !isStaticESDDFixtureView, let timelineController = scrollBookkeeping.timelineController {
-            let targetId: String? = useTrailingAnchor
+            let targetId: String? = (useTrailingAnchor || alwaysTargetBottomAnchor || store.pendingWaitingStep == nil)
                 ? nil
-                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: alwaysTargetBottomAnchor)
+                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: false)
             timelineController.scrollToBottom(targetId: targetId, animated: animated)
             return
         }
@@ -409,9 +409,9 @@ public struct CascadeChatViewController: View {
     ) {
         #if canImport(UIKit)
         if !isStaticESDDFixtureView, let timelineController = scrollBookkeeping.timelineController {
-            let targetId: String? = useTrailingAnchor
+            let targetId: String? = (useTrailingAnchor || alwaysTargetBottomAnchor || store.pendingWaitingStep == nil)
                 ? nil
-                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: alwaysTargetBottomAnchor)
+                : primaryBottomScrollTargetId(alwaysTargetBottomAnchor: false)
             timelineController.scrollToBottom(targetId: targetId, animated: false)
             return
         }
@@ -1068,6 +1068,7 @@ public struct CascadeChatViewController: View {
                                     hiddenPrefixCount: hiddenPrefixCount,
                                     firstRenderedItemId: renderedItems.first?.id,
                                     isAutoScrollPinnedToBottom: store.isAutoScrollPinnedToBottom,
+                                    scrollToBottomNonce: store.userScrollToBottomNonce,
                                     onAttachController: { controller in
                                         scrollBookkeeping.timelineController = controller
                                     },
@@ -3640,6 +3641,28 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
     }
 }
 
+/// Minimal `UICollectionView` subclass that notifies `ChatTimelineViewController` whenever
+/// `contentSize` or `bounds.size` changes (for example, `UIHostingConfiguration` self-sizing
+/// or composer height changes) so bottom-pinned timelines stay flush and occlusion never goes stale.
+private final class TimelineCollectionView: UICollectionView {
+    private var lastReportedContentSize: CGSize = .zero
+    private var lastReportedBoundsSize: CGSize = .zero
+    var onLayoutMetricsChanged: (@MainActor (_ contentSizeChanged: Bool, _ boundsSizeChanged: Bool) -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let contentSizeChanged = abs(contentSize.width - lastReportedContentSize.width) > 0.5
+            || abs(contentSize.height - lastReportedContentSize.height) > 0.5
+        let boundsSizeChanged = abs(bounds.size.width - lastReportedBoundsSize.width) > 0.5
+            || abs(bounds.size.height - lastReportedBoundsSize.height) > 0.5
+        if contentSizeChanged || boundsSizeChanged {
+            lastReportedContentSize = contentSize
+            lastReportedBoundsSize = bounds.size
+            onLayoutMetricsChanged?(contentSizeChanged, boundsSizeChanged)
+        }
+    }
+}
+
 /// UIKit `UICollectionView` timeline controller using `UICollectionViewCompositionalLayout`,
 /// `UICollectionViewDiffableDataSource`, and iOS 16+ `UIHostingConfiguration` for true cell
 /// recycling, atomic top-prepend `contentOffset` compensation, native `UIRefreshControl`,
@@ -3647,7 +3670,7 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
 /// virtualization blank-screen flashes and scroll-to-bottom overshoot.
 @MainActor
 private final class ChatTimelineViewController: UIViewController, UICollectionViewDelegate {
-    private var collectionView: UICollectionView!
+    private var collectionView: TimelineCollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var refreshControlInstance: AntigravityRefreshControl?
 
@@ -3655,10 +3678,13 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     private var currentItemIds: [String] = []
     private var lastCascadeId: String = ""
     private var lastRenderFingerprint: Int = 0
+    private var lastScrollToBottomNonce: Int = 0
     private var isPullToRefreshEnabled: Bool = false
     private var hiddenPrefixCount: Int = 0
     private var firstRenderedItemId: String?
     private var isAutoScrollPinnedToBottom: Bool = true
+    private var shouldPinToBottomOnLayout: Bool = false
+    private var isAdjustingContentOffset: Bool = false
     private var isUserDragging: Bool = false
     private var lastReportedOccluded: Bool?
     private var lastBoundsHeight: CGFloat = 0
@@ -3678,7 +3704,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         view.backgroundColor = .clear
 
         let layout = Self.makeLayout()
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView = TimelineCollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
@@ -3687,6 +3713,12 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         collectionView.contentInsetAdjustmentBehavior = .automatic
         collectionView.delegate = self
         collectionView.accessibilityIdentifier = "chat-steps-list"
+        collectionView.onLayoutMetricsChanged = { [weak self] contentSizeChanged, boundsSizeChanged in
+            self?.handleLayoutMetricsChanged(
+                contentSizeChanged: contentSizeChanged,
+                boundsSizeChanged: boundsSizeChanged
+            )
+        }
         view.addSubview(collectionView)
 
         let cellRegistration = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, itemId in
@@ -3728,17 +3760,53 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let currentHeight = collectionView.bounds.height
-        if lastBoundsHeight > 0
-            && currentHeight > 0
-            && currentHeight < lastBoundsHeight - 1
-            && isAutoScrollPinnedToBottom
-            && !isUserDragging {
-            scrollToBottom(targetId: nil, animated: false)
+        let boundsHeightChanged = abs(currentHeight - lastBoundsHeight) > 0.5
+        if currentHeight > 0
+            && !isUserDragging
+            && !isAdjustingContentOffset
+            && !currentItemIds.isEmpty
+            && (shouldPinToBottomOnLayout || (isAutoScrollPinnedToBottom && boundsHeightChanged)) {
+            if lastBoundsHeight == 0 {
+                scrollToBottom(targetId: nil, animated: false)
+            } else {
+                snapContentOffsetFlushToBottomIfNeeded()
+            }
         }
         if currentHeight > 0 {
             lastBoundsHeight = currentHeight
         }
         reportOcclusionIfNeeded(deferCallback: true)
+    }
+
+    private func handleLayoutMetricsChanged(contentSizeChanged: Bool, boundsSizeChanged: Bool) {
+        guard let collectionView else { return }
+        if !isAdjustingContentOffset
+            && !isUserDragging
+            && !currentItemIds.isEmpty
+            && collectionView.bounds.height > 0
+            && (shouldPinToBottomOnLayout || (isAutoScrollPinnedToBottom && (contentSizeChanged || boundsSizeChanged))) {
+            snapContentOffsetFlushToBottomIfNeeded()
+        }
+        reportOcclusionIfNeeded(deferCallback: true)
+    }
+
+    private func snapContentOffsetFlushToBottomIfNeeded() {
+        guard let collectionView,
+              !isAdjustingContentOffset,
+              !isUserDragging,
+              !currentItemIds.isEmpty,
+              collectionView.bounds.height > 0 else {
+            return
+        }
+        let minY = -collectionView.adjustedContentInset.top
+        let maxY = max(
+            minY,
+            collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+        )
+        guard abs(collectionView.contentOffset.y - maxY) > 0.5 else { return }
+        isAdjustingContentOffset = true
+        defer { isAdjustingContentOffset = false }
+        collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
     }
 
     func update(
@@ -3748,7 +3816,8 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         isPullToRefreshEnabled: Bool,
         hiddenPrefixCount: Int,
         firstRenderedItemId: String?,
-        isAutoScrollPinnedToBottom: Bool
+        isAutoScrollPinnedToBottom: Bool,
+        scrollToBottomNonce: Int
     ) {
         isUpdatingFromSwiftUI = true
         defer { isUpdatingFromSwiftUI = false }
@@ -3757,11 +3826,23 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         self.isAutoScrollPinnedToBottom = isAutoScrollPinnedToBottom
         syncRefreshControl(isEnabled: isPullToRefreshEnabled)
 
+        let isFirstUpdate = lastCascadeId.isEmpty
         let didSwitchCascade = (cascadeId != lastCascadeId)
+        let didRequestExplicitScroll = !isFirstUpdate && (scrollToBottomNonce != lastScrollToBottomNonce)
+        self.lastScrollToBottomNonce = scrollToBottomNonce
+
+        if !isAutoScrollPinnedToBottom && !didRequestExplicitScroll {
+            shouldPinToBottomOnLayout = false
+        }
+
         // O(1) fast-path: skip dictionary building and O(N) deep `ChatTimelineEntry` equality
         // when unrelated store updates (e.g. summaries reconnect, keyboard frames, loading pills)
         // re-invoke `updateUIViewController` without altering the active timeline.
-        if !didSwitchCascade && !currentItemIds.isEmpty && renderFingerprint == lastRenderFingerprint && entries.count == currentItemIds.count {
+        if !didSwitchCascade
+            && !didRequestExplicitScroll
+            && !currentItemIds.isEmpty
+            && renderFingerprint == lastRenderFingerprint
+            && entries.count == currentItemIds.count {
             reportOcclusionIfNeeded(deferCallback: true)
             return
         }
@@ -3785,14 +3866,20 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         snapshot.appendItems(newIds, toSection: 0)
 
         if didSwitchCascade || previousIds.isEmpty {
+            if didRequestExplicitScroll {
+                haltScrollDeceleration()
+                shouldPinToBottomOnLayout = true
+            } else {
+                shouldPinToBottomOnLayout = isAutoScrollPinnedToBottom
+            }
             UIView.performWithoutAnimation {
                 dataSource.applySnapshotUsingReloadData(snapshot)
                 collectionView.layoutIfNeeded()
-                if !newIds.isEmpty {
+                if !newIds.isEmpty && (didRequestExplicitScroll || isAutoScrollPinnedToBottom) {
                     scrollToBottom(targetId: nil, animated: false)
                 }
             }
-            reportOcclusionIfNeeded()
+            reportOcclusionIfNeeded(deferCallback: true)
             return
         }
 
@@ -3800,7 +3887,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         // if an existing visible content item shifted to a higher index while user is not pinned,
         // lock its exact screen-Y offset across the snapshot update so the viewport never jumps or flashes.
         let topPrependAnchor: (id: String, topOffset: CGFloat)? = {
-            guard !isAutoScrollPinnedToBottom else { return nil }
+            guard !isAutoScrollPinnedToBottom && !didRequestExplicitScroll else { return nil }
             let visibleIndexPaths = collectionView.indexPathsForVisibleItems.sorted()
             guard !visibleIndexPaths.isEmpty else { return nil }
             var previousIndexById: [String: Int] = Dictionary(minimumCapacity: previousIds.count)
@@ -3832,11 +3919,42 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         // Short-circuit completely when neither item order/IDs nor any item payload changed:
         // prevents redundant `dataSource.apply` + UIKit layout passes during typing, pull-to-refresh, or occlusion toggles.
         if newIds == previousIds && changedExistingIds.isEmpty {
-            reportOcclusionIfNeeded(deferCallback: true)
+            if didRequestExplicitScroll {
+                haltScrollDeceleration()
+                shouldPinToBottomOnLayout = true
+                scrollToBottom(targetId: nil, animated: false)
+            } else {
+                reportOcclusionIfNeeded(deferCallback: true)
+            }
             return
         }
         if !changedExistingIds.isEmpty {
             snapshot.reconfigureItems(changedExistingIds)
+        }
+
+        let didTailChange: Bool = {
+            guard topPrependAnchor == nil, !newIds.isEmpty else { return false }
+            if newIds.last != previousIds.last {
+                return true
+            }
+            let tailWindowCount = min(4, newIds.count)
+            for id in newIds.suffix(tailWindowCount) {
+                if previousEntriesById[id] == nil || previousEntriesById[id] != newEntriesById[id] {
+                    return true
+                }
+            }
+            return false
+        }()
+
+        let shouldSnapToBottomAfterApply = didRequestExplicitScroll
+            || (isAutoScrollPinnedToBottom && !isUserDragging && didTailChange)
+        if didRequestExplicitScroll {
+            haltScrollDeceleration()
+        }
+        if topPrependAnchor != nil {
+            shouldPinToBottomOnLayout = false
+        } else if shouldSnapToBottomAfterApply {
+            shouldPinToBottomOnLayout = true
         }
 
         UIView.performWithoutAnimation {
@@ -3853,9 +3971,12 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                     let targetY = min(maxOffsetY, max(minOffsetY, newAttrs.frame.minY - anchor.topOffset))
                     collectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
                 }
+            } else if shouldSnapToBottomAfterApply {
+                collectionView.layoutIfNeeded()
+                scrollToBottom(targetId: nil, animated: false)
             }
         }
-        reportOcclusionIfNeeded()
+        reportOcclusionIfNeeded(deferCallback: true)
     }
 
     func haltScrollDeceleration() {
@@ -3863,10 +3984,24 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         if collectionView.isDecelerating || collectionView.isDragging {
             collectionView.setContentOffset(collectionView.contentOffset, animated: false)
         }
+        if !collectionView.isDragging && isUserDragging {
+            isUserDragging = false
+            if isUpdatingFromSwiftUI {
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isUserDragging else { return }
+                    self.onUserScrollingChanged?(false)
+                }
+            } else {
+                onUserScrollingChanged?(false)
+            }
+        }
     }
 
     func scrollToBottom(targetId: String?, animated: Bool) {
         guard let collectionView, !currentItemIds.isEmpty else { return }
+        if targetId == nil && !isUserDragging {
+            shouldPinToBottomOnLayout = true
+        }
         let resolvedId: String? = {
             if let targetId, entriesById[targetId] != nil {
                 return targetId
@@ -3877,20 +4012,26 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         if animated {
             collectionView.scrollToItem(at: indexPath, at: .bottom, animated: true)
         } else {
+            let wasAdjusting = isAdjustingContentOffset
+            isAdjustingContentOffset = true
+            defer { isAdjustingContentOffset = wasAdjusting }
             UIView.performWithoutAnimation {
                 collectionView.scrollToItem(at: indexPath, at: .bottom, animated: false)
                 collectionView.layoutIfNeeded()
-                let minY = -collectionView.adjustedContentInset.top
-                let maxY = max(
-                    minY,
-                    collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
-                )
-                if resolvedId == currentItemIds.last && maxY > collectionView.contentOffset.y + 1 {
-                    collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+                if resolvedId == currentItemIds.last, collectionView.bounds.height > 0 {
+                    let minY = -collectionView.adjustedContentInset.top
+                    let maxY = max(
+                        minY,
+                        collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+                    )
+                    if maxY > collectionView.contentOffset.y + 0.5
+                        || (abs(maxY - collectionView.contentOffset.y) > 0.5 && shouldPinToBottomOnLayout) {
+                        collectionView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+                    }
                 }
             }
         }
-        reportOcclusionIfNeeded()
+        reportOcclusionIfNeeded(deferCallback: isUpdatingFromSwiftUI)
     }
 
     private func syncRefreshControl(isEnabled: Bool) {
@@ -3961,6 +4102,9 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
             bottomInset: collectionView.adjustedContentInset.bottom
         )
         let isPinned = remaining <= 48
+        if !isPinned {
+            shouldPinToBottomOnLayout = false
+        }
         if isAutoScrollPinnedToBottom != isPinned {
             isAutoScrollPinnedToBottom = isPinned
             onAutoScrollPinnedChanged?(isPinned)
@@ -3971,12 +4115,15 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         isUserDragging = true
+        shouldPinToBottomOnLayout = false
         pendingTopLoadAfterDeceleration = false
         onUserScrollingChanged?(true)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        reportOcclusionIfNeeded()
+        if !isAdjustingContentOffset {
+            reportOcclusionIfNeeded()
+        }
         if scrollView.isDragging || scrollView.isDecelerating {
             updatePinnedFromCurrentOffset()
         }
@@ -4030,6 +4177,7 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
     let hiddenPrefixCount: Int
     let firstRenderedItemId: String?
     let isAutoScrollPinnedToBottom: Bool
+    let scrollToBottomNonce: Int
     let onAttachController: @MainActor (ChatTimelineViewController?) -> Void
     let onPullToRefresh: @MainActor () async -> Void
     let onOcclusionChanged: @MainActor (Bool) -> Void
@@ -4065,7 +4213,8 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
             isPullToRefreshEnabled: isPullToRefreshEnabled,
             hiddenPrefixCount: hiddenPrefixCount,
             firstRenderedItemId: firstRenderedItemId,
-            isAutoScrollPinnedToBottom: isAutoScrollPinnedToBottom
+            isAutoScrollPinnedToBottom: isAutoScrollPinnedToBottom,
+            scrollToBottomNonce: scrollToBottomNonce
         )
     }
 

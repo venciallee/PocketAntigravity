@@ -186,12 +186,25 @@ public final class AntigravitySessionStore {
                 let oldSteps = oldValue[cid]
                 // Fast O(1) structural check before any deep comparison; avoids O(N) main-thread diffs on large histories.
                 let definitelyChanged = (newSteps?.count != oldSteps?.count)
-                    || (newSteps?.last?.stepIndex != oldSteps?.last?.stepIndex)
-                    || (newSteps?.last?.status != oldSteps?.last?.status)
-                    || (newSteps?.last?.plannerResponse?.response.count != oldSteps?.last?.plannerResponse?.response.count)
+                    || (newSteps?.last != oldSteps?.last)
                     || (newSteps?.first?.stepIndex != oldSteps?.first?.stepIndex)
                 if definitelyChanged || ((newSteps?.count ?? 0) <= 64 && newSteps != oldSteps) {
-                    displayItemsCacheByCascadeId.removeValue(forKey: cid)
+                    if let newSteps, !newSteps.isEmpty, !isVerificationMode, newSteps.count > 40 {
+                        // Stale-while-revalidating: keep serving cached items so live chats with > 40
+                        // steps never flash `displayItems == []` and unmount `ChatTimelineCollectionView`
+                        // while off-main projection computes the updated snapshot.
+                        scheduleOffMainChatProjection(
+                            cascadeId: cid,
+                            steps: newSteps,
+                            includeEmbedHarvest: false,
+                            applyStepsToStore: false
+                        )
+                    } else {
+                        activeDisplayProjectionTasks[cid]?.cancel()
+                        activeDisplayProjectionTasks.removeValue(forKey: cid)
+                        projectionEpochByCascadeId[cid] = (projectionEpochByCascadeId[cid] ?? 0) &+ 1
+                        displayItemsCacheByCascadeId.removeValue(forKey: cid)
+                    }
                     displayItemsRevisionByCascadeId[cid] = (displayItemsRevisionByCascadeId[cid] ?? 0) &+ 1
                 }
             }
@@ -926,7 +939,7 @@ public final class AntigravitySessionStore {
                         self.storeResolvedEmbedInCache(embed)
                     }
                 }
-                self.displayItemsRevisionByCascadeId[cascadeId] = projection.revision
+                self.displayItemsRevisionByCascadeId[cascadeId] = (self.displayItemsRevisionByCascadeId[cascadeId] ?? 0) &+ 1
                 self.activeDisplayProjectionTasks.removeValue(forKey: cascadeId)
             }
         }
