@@ -198,35 +198,82 @@ jobs:
           app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketAGY.app"))
           subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
 
+          import re
+          from PIL import Image, ImageDraw, ImageStat
+
+          def discover_displays(sim_udid):
+              probe_path = out_dir / "_display_probe.png"
+              probe = subprocess.run(
+                  ["xcrun", "simctl", "io", sim_udid, "screenshot", str(probe_path)],
+                  capture_output=True,
+                  text=True,
+              )
+              probe_path.unlink(missing_ok=True)
+              if probe.returncode == 0:
+                  return [(None, "MAIN")]
+              combined = (probe.stdout or "") + "\n" + (probe.stderr or "")
+              matches = re.findall(r"--display=(\d+)\s+.*?(\d+)x(\d+)", combined)
+              if not matches:
+                  raise RuntimeError(f"Failed to probe simulator displays:\n{combined}")
+              parsed = sorted(
+                  [(int(d), int(w), int(h)) for d, w, h in matches],
+                  key=lambda item: item[1] * item[2],
+                  reverse=True,
+              )
+              labeled = []
+              for idx, (disp_id, w, h) in enumerate(parsed):
+                  tag = "INNER" if idx == 0 and len(parsed) > 1 else ("OUTER" if idx == 1 else f"DISP{disp_id}")
+                  labeled.append((str(disp_id), f"{tag}_{w}x{h}"))
+              print(f"=== Discovered iPhone Duo Displays: {labeled} ===", flush=True)
+              return labeled
+
+          def is_non_blank_png(path: Path) -> bool:
+              if not path.is_file():
+                  return False
+              stat = ImageStat.Stat(Image.open(path).convert("RGB"))
+              return max(stat.stddev) > 1.5
+
+          displays = discover_displays(udid)
           captured = []
-          for screen_id in screens:
+
+          def capture_screen(screen_id: str, appearance: str):
               subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
               subprocess.run(
-                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "dark"],
+                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", appearance],
                   check=True,
               )
               time.sleep(2.4)
-              shot_path = out_dir / f"DUO_{screen_id}.png"
-              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
-              captured.append((screen_id, shot_path))
-              print(f"  [CAPTURED] {screen_id} -> {shot_path}", flush=True)
+              suffix = "" if appearance == "dark" else f"_{appearance.upper()}"
+              screen_hits = 0
+              for disp_id, disp_tag in displays:
+                  shot_path = out_dir / f"DUO_{screen_id}{suffix}_{disp_tag}.png"
+                  cmd = ["xcrun", "simctl", "io", udid, "screenshot"]
+                  if disp_id is not None:
+                      cmd.append(f"--display={disp_id}")
+                  cmd.append(str(shot_path))
+                  res = subprocess.run(cmd, capture_output=True, text=True)
+                  if res.returncode == 0 and is_non_blank_png(shot_path):
+                      label = f"{screen_id}{suffix} [{disp_tag}]"
+                      captured.append((label, shot_path))
+                      screen_hits += 1
+                      print(f"  [CAPTURED] {label} -> {shot_path}", flush=True)
+                  else:
+                      shot_path.unlink(missing_ok=True)
+                      print(
+                          f"  [SKIPPED] {screen_id}{suffix} [{disp_tag}] rc={res.returncode} {res.stderr.strip()}",
+                          flush=True,
+                      )
+              if screen_hits == 0:
+                  raise RuntimeError(f"No non-blank display screenshot captured for {screen_id} ({appearance})")
+
+          for screen_id in screens:
+              capture_screen(screen_id, "dark")
 
           # Also capture Light mode for Chat & Home
           for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER"):
-              subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
-              subprocess.run(
-                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "light"],
-                  check=True,
-              )
-              time.sleep(2.4)
-              shot_path = out_dir / f"DUO_{screen_id}_LIGHT.png"
-              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
-              captured.append((f"{screen_id}_LIGHT", shot_path))
-              print(f"  [CAPTURED] {screen_id}_LIGHT -> {shot_path}", flush=True)
+              capture_screen(screen_id, "light")
 
           # Build composite contact sheet
-          from PIL import Image, ImageDraw
-
           cols = 3
           rows = (len(captured) + cols - 1) // cols
           thumb_w, thumb_h = 420, 720
@@ -255,6 +302,7 @@ jobs:
                       "simulatorName": sim_name,
                       "simulatorRuntime": sim_runtime,
                       "simulatorUDID": udid,
+                      "displays": [{"id": d, "tag": t} for d, t in displays],
                       "captured": [label for label, _ in captured],
                   },
                   indent=2,
