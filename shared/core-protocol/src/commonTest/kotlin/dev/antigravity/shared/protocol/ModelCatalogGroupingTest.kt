@@ -273,6 +273,84 @@ class ModelCatalogGroupingTest {
         assertEquals("2h 4m", synthesized.geminiFiveHourResetLabel)
         assertEquals("6d 21h", synthesized.partnerWeeklyResetLabel)
         assertEquals("2h 47m", synthesized.partnerFiveHourResetLabel)
+
+        // 3. `parseClientModelConfigsResponse` preserves distinct weekly vs 5h percentages from `detailed`
+        val parsedSlice = V233RpcPayloadCodec.parseClientModelConfigsResponse(modelConfigsPayload)
+        assertNotNull(parsedSlice?.quota)
+        assertEquals(87, parsedSlice?.quota?.geminiWeeklyPercent)
+        assertEquals(64, parsedSlice?.quota?.geminiFiveHourPercent)
+        assertEquals(88, parsedSlice?.quota?.partnerWeeklyPercent)
+        assertEquals(75, parsedSlice?.quota?.partnerFiveHourPercent)
+    }
+
+    @Test
+    fun testParseRetrieveUserQuotaSummaryResponseExtractsDistinctWeeklyAndFiveHourPools() {
+        val nowMs = 1_764_800_000_000L // 2025-12-03T22:13:20Z
+        val payload = Json.parseToJsonElement(
+            """
+            {
+              "response": {
+                "groups": [
+                  {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                      {
+                        "bucketId": "gemini-weekly",
+                        "displayName": "Weekly limit",
+                        "window": "weekly",
+                        "remainingFraction": 0.36,
+                        "resetTime": "2025-12-09T19:13:20Z"
+                      },
+                      {
+                        "bucketId": "gemini-5h",
+                        "displayName": "5h limit",
+                        "window": "5h",
+                        "remainingFraction": 0.82,
+                        "resetTime": "2025-12-03T22:53:20Z"
+                      }
+                    ]
+                  },
+                  {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                      {
+                        "bucketId": "partner-weekly",
+                        "displayName": "Weekly limit",
+                        "window": "weekly",
+                        "remainingFraction": 0.02,
+                        "resetTime": "2025-12-07T09:13:20Z"
+                      },
+                      {
+                        "bucketId": "partner-5h",
+                        "displayName": "5h limit",
+                        "window": "5h",
+                        "remainingFraction": 1.0,
+                        "resetTime": "2025-12-04T03:12:20Z"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val quota = V233RpcPayloadCodec.parseRetrieveUserQuotaSummaryResponse(
+            resp = payload,
+            fallbackPlanName = "Google AI Ultra",
+            nowEpochMs = nowMs,
+        )
+        assertNotNull(quota)
+        assertEquals("Google AI Ultra", quota.planTierLabel)
+        assertEquals(36, quota.geminiWeeklyPercent)
+        assertEquals(82, quota.geminiFiveHourPercent)
+        assertEquals(2, quota.partnerWeeklyPercent)
+        assertEquals(100, quota.partnerFiveHourPercent)
+        assertEquals("5d 21h", quota.geminiWeeklyResetLabel)
+        assertEquals("40m", quota.geminiFiveHourResetLabel)
+        assertEquals("3d 11h", quota.partnerWeeklyResetLabel)
+        assertEquals("4h 59m", quota.partnerFiveHourResetLabel)
+        assertEquals(true, quota.isQuotaWarning)
     }
 
     @Test

@@ -197,7 +197,7 @@ public enum class HostCapability(
     USAGE_QUOTA(
         displayTitle = "Model Usage Quota",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = emptyList(),
+        rpcMethods = listOf("RetrieveUserQuotaSummary"),
     ),
     STREAM_CHUNKING(
         displayTitle = "Chunked Relay Streaming",

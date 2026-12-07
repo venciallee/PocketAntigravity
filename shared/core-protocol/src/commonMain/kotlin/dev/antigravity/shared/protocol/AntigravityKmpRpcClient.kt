@@ -222,6 +222,7 @@ public class AntigravityKmpRpcClient(
             "GetCascadeTrajectorySteps",
             "GetCascadeTrajectory",
             "GetUserStatus",
+            "RetrieveUserQuotaSummary",
             "GetPermissionSettings",
             "GetCascadeModelConfigs",
             "GetAvailableModels",
@@ -237,6 +238,7 @@ public class AntigravityKmpRpcClient(
         )
         internal val NON_CRITICAL_METADATA_RPC_METHODS: Set<String> = setOf(
             "GetUserStatus",
+            "RetrieveUserQuotaSummary",
             "GetCascadeModelConfigs",
             "GetCascadeModelConfigData",
             "GetAvailableModels",
@@ -10998,9 +11000,57 @@ public class AntigravityKmpRpcClient(
                 cachedCloudModelsFetchedAtMs = 0L
             }
         }
+        suspend fun callCatalogRpc(
+            method: String,
+            body: JsonObject,
+            respectNegativeCache: Boolean = false,
+        ): JsonObject? = try {
+            callUnaryJson(
+                method = method,
+                body = body,
+                allowCrossHostFailover = true,
+                respectNegativeCache = respectNegativeCache,
+                perCallTimeoutMs = 7_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+        val quotaSummaryReq = buildJsonObject {
+            put("request", JsonObject(emptyMap()))
+            put("forceRefresh", forceRefresh)
+        }
+
         if (preferCloud && channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            fetchDirectCloudModelCatalog(forceRefresh = forceRefresh)?.let { cloudCatalog ->
-                return cloudCatalog
+            val (cloudCatalog, quotaResp) = coroutineScope {
+                val cloudDeferred = async { fetchDirectCloudModelCatalog(forceRefresh = forceRefresh) }
+                val quotaDeferred = async {
+                    if (currentActiveRelayInstance() != null || currentCachedRelayInstances().any { it.status.isReachable }) {
+                        callCatalogRpc(
+                            method = "RetrieveUserQuotaSummary",
+                            body = quotaSummaryReq,
+                            respectNegativeCache = !forceRefresh,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                cloudDeferred.await() to quotaDeferred.await()
+            }
+            if (cloudCatalog != null) {
+                val parsedSummaryQuota = quotaResp?.let {
+                    V233RpcPayloadCodec.parseRetrieveUserQuotaSummaryResponse(
+                        resp = it,
+                        fallbackPlanName = cloudCatalog.accountPlanDisplayName,
+                    )
+                }
+                return if (parsedSummaryQuota != null) {
+                    cloudCatalog.copy(quota = parsedSummaryQuota)
+                } else {
+                    cloudCatalog
+                }
             }
         }
 
@@ -11024,20 +11074,6 @@ public class AntigravityKmpRpcClient(
             put("metadata", metadataObj)
         }
 
-        suspend fun callCatalogRpc(method: String, body: JsonObject): JsonObject? = try {
-            callUnaryJson(
-                method = method,
-                body = body,
-                allowCrossHostFailover = true,
-                respectNegativeCache = false,
-                perCallTimeoutMs = 7_000L,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-
         fun adoptSlice(slice: V233RpcPayloadCodec.DecodedModelCatalogSlice) {
             parsedModels.clear()
             parsedModels.addAll(slice.models)
@@ -11055,22 +11091,34 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        // 1. Query `GetUserStatus` first: on real Antigravity Language Server it returns BOTH
-        // account tier (`userTier`/`planStatus`) AND `userStatus.cascadeModelConfigData.clientModelConfigs`
-        // (including disabled / Paid Pro models and per-model quotaInfo) in a single roundtrip.
+        // 1. Query `GetUserStatus`, `RetrieveUserQuotaSummary` (authoritative weekly + 5h dual-pool
+        // quota with `forceRefresh` support), and `GetAllCustomAgentConfigs` IN PARALLEL so
+        // initial load and Refresh complete in a single round-trip.
+        val (statusResp, quotaSummaryResp, agentResp) = coroutineScope {
+            val statusDef = async { callCatalogRpc(method = "GetUserStatus", body = cleanMetaReq) }
+            val quotaDef = async {
+                callCatalogRpc(
+                    method = "RetrieveUserQuotaSummary",
+                    body = quotaSummaryReq,
+                    respectNegativeCache = !forceRefresh,
+                )
+            }
+            val agentsDef = async { callCatalogRpc(method = "GetAllCustomAgentConfigs", body = JsonObject(emptyMap())) }
+            Triple(statusDef.await(), quotaDef.await(), agentsDef.await())
+        }
+
         var userStatusSlice: V233RpcPayloadCodec.DecodedModelCatalogSlice? = null
-        callCatalogRpc(method = "GetUserStatus", body = cleanMetaReq)?.let { statusResp ->
-            accountTier = V233RpcPayloadCodec.parseUserAccountTierInfo(statusResp)
+        statusResp?.let { resp ->
+            accountTier = V233RpcPayloadCodec.parseUserAccountTierInfo(resp)
             userStatusSlice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
-                obj = statusResp,
+                obj = resp,
                 accountTier = accountTier,
             )
         }
 
-        // 2. If `GetUserStatus` didn't embed `cascadeModelConfigData` (e.g. older LS / Companion Bridge / mock)
-        // or the user explicitly triggered a forced refresh, query `GetCascadeModelConfigData` (clean protojson
-        // payload without unknown `forceRefresh`) and then `GetCascadeModelConfigs` / `GetAvailableModels`.
-        if (userStatusSlice == null || userStatusSlice?.models.isNullOrEmpty() || forceRefresh) {
+        // 2. Only fall back to `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels`
+        // when `GetUserStatus` did not embed `cascadeModelConfigData` (e.g. older LS / Companion Bridge / mock).
+        if (userStatusSlice == null || userStatusSlice?.models.isNullOrEmpty()) {
             var fetchedSlice: V233RpcPayloadCodec.DecodedModelCatalogSlice? = null
 
             callCatalogRpc(method = "GetCascadeModelConfigData", body = cleanMetaReq)?.let { cfgObj ->
@@ -11117,6 +11165,16 @@ public class AntigravityKmpRpcClient(
             userStatusSlice?.let(::adoptSlice)
         }
 
+        // Prefer authoritative `RetrieveUserQuotaSummary` over synthesized 5h-only per-model fallback.
+        quotaSummaryResp?.let { qResp ->
+            V233RpcPayloadCodec.parseRetrieveUserQuotaSummaryResponse(
+                resp = qResp,
+                fallbackPlanName = accountTier?.planDisplayName ?: parsedQuota?.planTierLabel,
+            )?.let { authoritativeQuota ->
+                parsedQuota = authoritativeQuota
+            }
+        }
+
         val isFromLiveServer = parsedModels.isNotEmpty()
 
         stateMutex.withLock {
@@ -11139,12 +11197,12 @@ public class AntigravityKmpRpcClient(
 
         if (!isFromLiveServer && !preferCloud && channel == RemoteConnectionChannel.CLOUD_RELAY) {
             fetchDirectCloudModelCatalog(forceRefresh = forceRefresh)?.let { cloudCatalog ->
-                return cloudCatalog
+                return if (parsedQuota != null) cloudCatalog.copy(quota = parsedQuota) else cloudCatalog
             }
         }
 
-        callCatalogRpc(method = "GetAllCustomAgentConfigs", body = JsonObject(emptyMap()))?.let { agentResp ->
-            for (name in V233RpcPayloadCodec.parseCustomAgentNames(agentResp)) {
+        agentResp?.let { resp ->
+            for (name in V233RpcPayloadCodec.parseCustomAgentNames(resp)) {
                 if (name !in agents) agents.add(name)
             }
         }
