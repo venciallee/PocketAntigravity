@@ -1295,6 +1295,139 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc24e_imagePreviewShowsThumbnailAndLoadingOnEntryAndAutoLoadsAndRetriesOnSwitch() {
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
+        val samplePngBytes = android.util.Base64.decode(samplePngBase64, android.util.Base64.DEFAULT)
+        val firstFullDeferred = kotlinx.coroutines.CompletableDeferred<dev.antigravity.shared.model.ResolvedEmbedResource?>()
+        var page2Attempts = 0
+        var page3Attempts = 0
+
+        val items = listOf(
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "progressive-img-1",
+                title = "hero-1.png",
+                mimeType = "image/png",
+                thumbnailBase64Data = samplePngBase64,
+                uri = "file:///Users/dev/demo-repo/hero-1.png",
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "retry-img-2",
+                title = "hero-2.png",
+                mimeType = "image/png",
+                uri = "file:///Users/dev/demo-repo/hero-2.png",
+            ),
+            dev.antigravity.android.core.ui.components.ImagePreviewItem(
+                id = "auto-reload-img-3",
+                title = "hero-3.png",
+                mimeType = "image/png",
+                uri = "file:///Users/dev/demo-repo/hero-3.png",
+            ),
+        )
+
+        val resolver: suspend (String) -> dev.antigravity.shared.model.ResolvedEmbedResource? = { uri ->
+            when {
+                uri.endsWith("hero-1.png") -> firstFullDeferred.await()
+                uri.endsWith("hero-2.png") -> {
+                    page2Attempts += 1
+                    if (page2Attempts == 1) {
+                        null
+                    } else {
+                        dev.antigravity.shared.model.ResolvedEmbedResource(
+                            uri = uri,
+                            normalizedPath = "/Users/dev/demo-repo/hero-2.png",
+                            mimeType = "image/png",
+                            textContent = null,
+                            binaryData = samplePngBytes,
+                            source = dev.antigravity.shared.model.EmbedResourceSource.REMOTE_HOST,
+                        )
+                    }
+                }
+                uri.endsWith("hero-3.png") -> {
+                    page3Attempts += 1
+                    if (page3Attempts == 1) {
+                        null
+                    } else {
+                        dev.antigravity.shared.model.ResolvedEmbedResource(
+                            uri = uri,
+                            normalizedPath = "/Users/dev/demo-repo/hero-3.png",
+                            mimeType = "image/png",
+                            textContent = null,
+                            binaryData = samplePngBytes,
+                            source = dev.antigravity.shared.model.EmbedResourceSource.REMOTE_HOST,
+                        )
+                    }
+                }
+                else -> null
+            }
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver provides resolver,
+                ) {
+                    dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog(
+                        items = items,
+                        initialIndex = 0,
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. On initial entry while full-res fetch is in flight, both thumbnail AND loading indicator are visible.
+        composeRule.onNodeWithTag("image-preview-thumbnail").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-loading").assertIsDisplayed()
+
+        // Complete full-res fetch for page 1 -> upgrades cleanly to full image and hides loading pill.
+        firstFullDeferred.complete(
+            dev.antigravity.shared.model.ResolvedEmbedResource(
+                uri = "file:///Users/dev/demo-repo/hero-1.png",
+                normalizedPath = "/Users/dev/demo-repo/hero-1.png",
+                mimeType = "image/png",
+                textContent = null,
+                binaryData = samplePngBytes,
+                source = dev.antigravity.shared.model.EmbedResourceSource.REMOTE_HOST,
+            ),
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("image-preview-loading").fetchSemanticsNodes().size)
+
+        // 2. Swipe to page 2 -> first attempt fails -> explicit error state + Retry button shown; tapping Retry succeeds.
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("image-preview-error").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("image-preview-title").assertTextContains("hero-2.png")
+        composeRule.onNodeWithTag("image-preview-error").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-preview-retry").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
+        assertEquals(2, page2Attempts)
+
+        // 3. Swipe to page 3 -> first attempt fails -> swipe back to page 2 and forward to page 3 -> auto-loads and succeeds!
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("image-preview-error").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, page3Attempts)
+
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            page3Attempts >= 2 && composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
+    }
+
+    @Test
     fun atc24c_embedCardHeaderShowsWorkspaceRelativePathAndLongPressCopiesFullPath() {
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
