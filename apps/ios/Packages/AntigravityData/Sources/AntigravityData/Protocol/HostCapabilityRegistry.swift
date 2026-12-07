@@ -189,7 +189,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
         case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
         case .forkConversation: return ["ForkConversation"]
-        case .thinkingEffortExtra, .orchestratorModels, .usageQuota, .streamChunking:
+        case .usageQuota: return ["RetrieveUserQuotaSummary"]
+        case .thinkingEffortExtra, .orchestratorModels, .streamChunking:
             return []
         }
     }
@@ -235,6 +236,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .remoteDirectoryBrowser
         case "ForkConversation":
             return .forkConversation
+        case "RetrieveUserQuotaSummary":
+            return .usageQuota
         default:
             return nil
         }

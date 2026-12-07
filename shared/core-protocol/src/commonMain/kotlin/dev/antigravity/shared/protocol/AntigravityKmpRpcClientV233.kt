@@ -444,14 +444,16 @@ internal object V233RpcPayloadCodec {
                 accountTier = effectiveTier,
             )
             when {
-                base != null && detailed != null -> base.copy(
-                    geminiWeeklyResetLabel = base.geminiWeeklyResetLabel.ifEmpty { detailed.geminiWeeklyResetLabel },
-                    geminiFiveHourResetLabel = base.geminiFiveHourResetLabel.ifEmpty { detailed.geminiFiveHourResetLabel },
-                    partnerWeeklyResetLabel = base.partnerWeeklyResetLabel.ifEmpty { detailed.partnerWeeklyResetLabel },
-                    partnerFiveHourResetLabel = base.partnerFiveHourResetLabel.ifEmpty { detailed.partnerFiveHourResetLabel },
+                base != null && detailed != null -> detailed.copy(
+                    planTierLabel = base.planTierLabel.ifBlank { detailed.planTierLabel },
+                    refreshCountdownLabel = detailed.refreshCountdownLabel.ifEmpty { base.refreshCountdownLabel },
+                    geminiWeeklyResetLabel = detailed.geminiWeeklyResetLabel.ifEmpty { base.geminiWeeklyResetLabel },
+                    geminiFiveHourResetLabel = detailed.geminiFiveHourResetLabel.ifEmpty { base.geminiFiveHourResetLabel },
+                    partnerWeeklyResetLabel = detailed.partnerWeeklyResetLabel.ifEmpty { base.partnerWeeklyResetLabel },
+                    partnerFiveHourResetLabel = detailed.partnerFiveHourResetLabel.ifEmpty { base.partnerFiveHourResetLabel },
                 )
-                base != null -> base
-                else -> detailed
+                detailed != null -> detailed
+                else -> base
             }
         }
 
@@ -708,6 +710,171 @@ internal object V233RpcPayloadCodec {
             partnerWeeklyRemaining = partnerWeekly,
             partnerFiveHourRemaining = partnerFiveHour,
             aiCreditOveragesEnabled = overages,
+            geminiWeeklyResetLabel = geminiWeeklyReset,
+            geminiFiveHourResetLabel = geminiFiveHourReset,
+            partnerWeeklyResetLabel = partnerWeeklyReset,
+            partnerFiveHourResetLabel = partnerFiveHourReset,
+        )
+    }
+
+    /**
+     * Parses upstream `exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`
+     * (`google.internal.cloud.code.v1internal.RetrieveUserQuotaSummaryResponse`), extracting
+     * authoritative dual-pool (`Gemini Models` / `Claude and GPT models`) weekly and 5h quotas
+     * and reset countdowns.
+     */
+    fun parseRetrieveUserQuotaSummaryResponse(
+        resp: JsonObject,
+        fallbackPlanName: String? = null,
+        nowEpochMs: Long = currentTimeMillis(),
+    ): ModelUsageQuota? {
+        val root = resp.obj("response") ?: resp.obj("quotaSummary") ?: resp.obj("quota_summary") ?: resp
+        var geminiWeekly: Double? = null
+        var geminiFiveHour: Double? = null
+        var partnerWeekly: Double? = null
+        var partnerFiveHour: Double? = null
+        var geminiWeeklyReset = ""
+        var geminiFiveHourReset = ""
+        var partnerWeeklyReset = ""
+        var partnerFiveHourReset = ""
+        var foundAny = false
+
+        fun isPartnerToken(text: String): Boolean {
+            val l = text.lowercase()
+            return l.contains("claude") ||
+                l.contains("gpt") ||
+                l.contains("openai") ||
+                l.contains("anthropic") ||
+                l.contains("partner") ||
+                l.contains("opus") ||
+                l.contains("sonnet")
+        }
+
+        fun isGeminiToken(text: String): Boolean {
+            val l = text.lowercase()
+            return l.contains("gemini") ||
+                l.contains("neon") ||
+                l.contains("carbon") ||
+                l.contains("argon") ||
+                l.contains("hydrogen") ||
+                l.contains("google")
+        }
+
+        fun isWeeklyBucket(window: String, displayName: String, bucketId: String): Boolean {
+            val w = window.trim().lowercase()
+            if (w == "weekly" || w == "7d" || w == "1w") return true
+            val combined = "$displayName $bucketId".lowercase()
+            return combined.contains("weekly") || combined.contains("7d") || combined.contains("week")
+        }
+
+        fun isFiveHourOrShortBucket(window: String, displayName: String, bucketId: String): Boolean {
+            val w = window.trim().lowercase()
+            if (w == "5h" || w == "daily") return true
+            if (w.length >= 2) {
+                val amount = w.dropLast(1)
+                val unit = w.last()
+                if (amount.all { it.isDigit() } && (unit == 's' || unit == 'm' || unit == 'h' || unit == 'd')) {
+                    return w != "7d"
+                }
+            }
+            val combined = "$displayName $bucketId".lowercase()
+            return combined.contains("5h") || combined.contains("hour") || combined.contains("daily")
+        }
+
+        fun ingestBucket(bucket: JsonObject, groupDisplayName: String) {
+            if (bucket.bool("disabled") == true) return
+            val bucketId = nonEmpty(bucket.str("bucketId")) ?: nonEmpty(bucket.str("bucket_id")) ?: ""
+            val displayName = nonEmpty(bucket.str("displayName")) ?: nonEmpty(bucket.str("display_name")) ?: ""
+            val window = nonEmpty(bucket.str("window")) ?: ""
+
+            val isPartner = when {
+                groupDisplayName.isNotEmpty() && isPartnerToken(groupDisplayName) -> true
+                groupDisplayName.isNotEmpty() && isGeminiToken(groupDisplayName) -> false
+                isPartnerToken(displayName) || isPartnerToken(bucketId) -> true
+                else -> false
+            }
+            val isGemini = !isPartner && (
+                isGeminiToken(groupDisplayName) ||
+                    isGeminiToken(displayName) ||
+                    isGeminiToken(bucketId) ||
+                    groupDisplayName.isEmpty()
+                )
+            if (!isGemini && !isPartner) return
+
+            val remainingObj = bucket.obj("remaining")
+            val remFrac = bucket.dbl("remainingFraction")
+                ?: bucket.dbl("remaining_fraction")
+                ?: remainingObj?.dbl("remainingFraction")
+                ?: remainingObj?.dbl("remaining_fraction")
+                ?: remainingObj?.dbl("value")
+
+            val resetLabel = parseResetLabelField(
+                directLabel = nonEmpty(bucket.str("resetLabel")) ?: nonEmpty(bucket.str("reset_label")),
+                timestampValue = bucket["resetTime"] ?: bucket["reset_time"] ?: bucket["resetTimeMs"] ?: bucket["reset_time_ms"],
+                nowEpochMs = nowEpochMs,
+            )
+            if (remFrac == null && resetLabel.isEmpty()) return
+            val clamped = remFrac?.coerceIn(0.0, 1.0)
+            foundAny = true
+
+            val weekly = isWeeklyBucket(window, displayName, bucketId)
+            val fiveHour = !weekly && isFiveHourOrShortBucket(window, displayName, bucketId)
+            if (isGemini) {
+                if (weekly) {
+                    if (clamped != null) geminiWeekly = geminiWeekly?.let { minOf(it, clamped) } ?: clamped
+                    if (geminiWeeklyReset.isEmpty() && resetLabel.isNotEmpty()) geminiWeeklyReset = resetLabel
+                } else if (fiveHour || geminiFiveHour == null) {
+                    if (clamped != null) geminiFiveHour = geminiFiveHour?.let { minOf(it, clamped) } ?: clamped
+                    if (geminiFiveHourReset.isEmpty() && resetLabel.isNotEmpty()) geminiFiveHourReset = resetLabel
+                }
+            } else {
+                if (weekly) {
+                    if (clamped != null) partnerWeekly = partnerWeekly?.let { minOf(it, clamped) } ?: clamped
+                    if (partnerWeeklyReset.isEmpty() && resetLabel.isNotEmpty()) partnerWeeklyReset = resetLabel
+                } else if (fiveHour || partnerFiveHour == null) {
+                    if (clamped != null) partnerFiveHour = partnerFiveHour?.let { minOf(it, clamped) } ?: clamped
+                    if (partnerFiveHourReset.isEmpty() && resetLabel.isNotEmpty()) partnerFiveHourReset = resetLabel
+                }
+            }
+        }
+
+        val groups = root.arr("groups")
+        if (groups != null) {
+            for (grpEl in groups) {
+                val grpObj = grpEl as? JsonObject ?: continue
+                val grpName = nonEmpty(grpObj.str("displayName")) ?: nonEmpty(grpObj.str("display_name")) ?: ""
+                for (bucketEl in grpObj.arr("buckets") ?: JsonArray(emptyList())) {
+                    val bucketObj = bucketEl as? JsonObject ?: continue
+                    ingestBucket(bucketObj, grpName)
+                }
+            }
+        }
+        val topBuckets = root.arr("buckets")
+        if (topBuckets != null) {
+            for (bucketEl in topBuckets) {
+                val bucketObj = bucketEl as? JsonObject ?: continue
+                ingestBucket(bucketObj, "")
+            }
+        }
+        if (!foundAny) return null
+
+        val gw = (geminiWeekly ?: geminiFiveHour ?: 1.0).coerceIn(0.0, 1.0)
+        val g5 = (geminiFiveHour ?: geminiWeekly ?: 1.0).coerceIn(0.0, 1.0)
+        val pw = (partnerWeekly ?: partnerFiveHour ?: 1.0).coerceIn(0.0, 1.0)
+        val p5 = (partnerFiveHour ?: partnerWeekly ?: 1.0).coerceIn(0.0, 1.0)
+        val planName = nonEmpty(fallbackPlanName) ?: "Google AI"
+        return ModelUsageQuota(
+            planTierLabel = planName,
+            usedPercent = ((1.0 - gw) * 100.0).coerceIn(0.0, 100.0),
+            refreshCountdownLabel = geminiFiveHourReset.ifEmpty { geminiWeeklyReset },
+            creditsRemaining = null,
+            isQuotaWarning = gw < 0.15 || g5 < 0.15 || pw < 0.15 || p5 < 0.15,
+            updatedAtEpochMs = nowEpochMs,
+            geminiWeeklyRemaining = gw,
+            geminiFiveHourRemaining = g5,
+            partnerWeeklyRemaining = pw,
+            partnerFiveHourRemaining = p5,
+            aiCreditOveragesEnabled = false,
             geminiWeeklyResetLabel = geminiWeeklyReset,
             geminiFiveHourResetLabel = geminiFiveHourReset,
             partnerWeeklyResetLabel = partnerWeeklyReset,

@@ -201,6 +201,72 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(synthesized?.partnerFiveHourPercent, 75)
         XCTAssertEqual(synthesized?.geminiWeeklyResetLabel, "6d 16h")
         XCTAssertEqual(synthesized?.partnerFiveHourResetLabel, "2h 47m")
+
+        let slice = AntigravityRPCClient.parseClientModelConfigsResponse(["clientModelConfigs": .array(rawConfigs)])
+        XCTAssertEqual(slice?.usageQuota?.geminiWeeklyPercent, 87)
+        XCTAssertEqual(slice?.usageQuota?.geminiFiveHourPercent, 64)
+        XCTAssertEqual(slice?.usageQuota?.partnerWeeklyPercent, 88)
+        XCTAssertEqual(slice?.usageQuota?.partnerFiveHourPercent, 75)
+
+        let summaryPayload: [String: JSONValue] = [
+            "response": .object([
+                "groups": .array([
+                    .object([
+                        "displayName": .string("Gemini Models"),
+                        "buckets": .array([
+                            .object([
+                                "bucketId": .string("gemini-weekly"),
+                                "displayName": .string("Weekly limit"),
+                                "window": .string("weekly"),
+                                "remainingFraction": .double(0.36),
+                                "resetTime": .string("2025-12-09T19:13:20Z")
+                            ]),
+                            .object([
+                                "bucketId": .string("gemini-5h"),
+                                "displayName": .string("5h limit"),
+                                "window": .string("5h"),
+                                "remainingFraction": .double(0.82),
+                                "resetTime": .string("2025-12-03T22:53:20Z")
+                            ])
+                        ])
+                    ]),
+                    .object([
+                        "displayName": .string("Claude and GPT models"),
+                        "buckets": .array([
+                            .object([
+                                "bucketId": .string("partner-weekly"),
+                                "displayName": .string("Weekly limit"),
+                                "window": .string("weekly"),
+                                "remainingFraction": .double(0.02),
+                                "resetTime": .string("2025-12-07T09:13:20Z")
+                            ]),
+                            .object([
+                                "bucketId": .string("partner-5h"),
+                                "displayName": .string("5h limit"),
+                                "window": .string("5h"),
+                                "remainingFraction": .double(1.0),
+                                "resetTime": .string("2025-12-04T03:12:20Z")
+                            ])
+                        ])
+                    ])
+                ])
+            ])
+        ]
+        let parsedSummary = AntigravityRPCClient.parseRetrieveUserQuotaSummaryResponse(
+            summaryPayload,
+            fallbackPlanName: "Google AI Ultra",
+            now: fixedNow
+        )
+        XCTAssertNotNil(parsedSummary)
+        XCTAssertEqual(parsedSummary?.planDisplayName, "Google AI Ultra")
+        XCTAssertEqual(parsedSummary?.geminiWeeklyPercent, 36)
+        XCTAssertEqual(parsedSummary?.geminiFiveHourPercent, 82)
+        XCTAssertEqual(parsedSummary?.partnerWeeklyPercent, 2)
+        XCTAssertEqual(parsedSummary?.partnerFiveHourPercent, 100)
+        XCTAssertEqual(parsedSummary?.geminiWeeklyResetLabel, "5d 21h")
+        XCTAssertEqual(parsedSummary?.geminiFiveHourResetLabel, "40m")
+        XCTAssertEqual(parsedSummary?.partnerWeeklyResetLabel, "3d 11h")
+        XCTAssertEqual(parsedSummary?.partnerFiveHourResetLabel, "4h 59m")
     }
 
     // MARK: - TC-19: Protobuf Step Decoder v2.33 Steps & Real Permission Fields

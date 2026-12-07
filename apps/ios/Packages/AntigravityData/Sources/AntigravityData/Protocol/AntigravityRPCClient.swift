@@ -2863,21 +2863,23 @@ public actor AntigravityRPCClient {
         let resolvedQuota: ModelUsageQuota? = {
             if let explicitQuota { return explicitQuota }
             let detailed = Self.synthesizeUsageQuota(fromClientModelConfigs: configs)
-            if var base = Self.synthesizeQuotaFromModels(
+            let base = Self.synthesizeQuotaFromModels(
                 geminiFractions: enabledGeminiFractions,
                 partnerFractions: enabledPartnerFractions,
                 hasAnyPartnerModel: hasAnyPartnerModel,
                 accountTier: effectiveTier
-            ) {
-                if let detailed {
-                    if base.geminiWeeklyResetLabel.isEmpty { base.geminiWeeklyResetLabel = detailed.geminiWeeklyResetLabel }
-                    if base.geminiFiveHourResetLabel.isEmpty { base.geminiFiveHourResetLabel = detailed.geminiFiveHourResetLabel }
-                    if base.partnerWeeklyResetLabel.isEmpty { base.partnerWeeklyResetLabel = detailed.partnerWeeklyResetLabel }
-                    if base.partnerFiveHourResetLabel.isEmpty { base.partnerFiveHourResetLabel = detailed.partnerFiveHourResetLabel }
+            )
+            if var detailed {
+                if let base {
+                    if !base.planDisplayName.isEmpty { detailed.planDisplayName = base.planDisplayName }
+                    if detailed.geminiWeeklyResetLabel.isEmpty { detailed.geminiWeeklyResetLabel = base.geminiWeeklyResetLabel }
+                    if detailed.geminiFiveHourResetLabel.isEmpty { detailed.geminiFiveHourResetLabel = base.geminiFiveHourResetLabel }
+                    if detailed.partnerWeeklyResetLabel.isEmpty { detailed.partnerWeeklyResetLabel = base.partnerWeeklyResetLabel }
+                    if detailed.partnerFiveHourResetLabel.isEmpty { detailed.partnerFiveHourResetLabel = base.partnerFiveHourResetLabel }
                 }
-                return base
+                return detailed
             }
-            return detailed
+            return base
         }()
         return DecodedModelCatalogSlice(
             models: groupedModels,
@@ -3185,9 +3187,39 @@ public actor AntigravityRPCClient {
             self.cachedDefaultUpstreamModel = nil
             self.cachedCloudModelsFetchedAt = nil
         }
-        if preferCloud && channel == .cloudRelay,
-           let cloudCatalog = await fetchDirectCloudModelCatalog(forceRefresh: forceRefresh) {
-            return cloudCatalog
+        let quotaSummaryReq: [String: JSONValue] = [
+            "request": .object([:]),
+            "forceRefresh": .bool(forceRefresh)
+        ]
+
+        if preferCloud && channel == .cloudRelay {
+            async let cloudCatalogTask = fetchDirectCloudModelCatalog(forceRefresh: forceRefresh)
+            async let quotaSummaryTask: [String: JSONValue]? = try? callUnaryJSON(
+                method: "RetrieveUserQuotaSummary",
+                body: quotaSummaryReq,
+                allowCrossHostFailover: true,
+                timeoutInterval: 7.0,
+                respectNegativeCache: !forceRefresh
+            )
+            let (cloudCatalog, quotaResp) = await (cloudCatalogTask, quotaSummaryTask)
+            if let cloudCatalog {
+                let parsedSummaryQuota = quotaResp.flatMap {
+                    Self.parseRetrieveUserQuotaSummaryResponse($0, fallbackPlanName: cloudCatalog.accountPlanDisplayName)
+                }
+                if let parsedSummaryQuota {
+                    return LiveModelCatalogResult(
+                        models: cloudCatalog.models,
+                        defaultModelId: cloudCatalog.defaultModelId,
+                        agents: cloudCatalog.agents,
+                        usageQuota: parsedSummaryQuota,
+                        isFromLiveServer: cloudCatalog.isFromLiveServer,
+                        accountPlanDisplayName: cloudCatalog.accountPlanDisplayName,
+                        isStarterOrFreeTier: cloudCatalog.isStarterOrFreeTier,
+                        upgradeSubscriptionUri: cloudCatalog.upgradeSubscriptionUri
+                    )
+                }
+                return cloudCatalog
+            }
         }
         var parsedModels: [CascadeModelConfig] = []
         var validIds = Set<String>()
@@ -3224,21 +3256,40 @@ public actor AntigravityRPCClient {
             }
         }
 
-        // 1. Query `GetUserStatus` first: returns account tier + `userStatus.cascadeModelConfigData`
-        var userStatusSlice: DecodedModelCatalogSlice? = nil
-        if let statusResp = try? await callUnaryJSON(
+        // 1. Query `GetUserStatus`, `RetrieveUserQuotaSummary` (authoritative weekly + 5h dual-pool
+        // quota with `forceRefresh` support), and `GetAllCustomAgentConfigs` IN PARALLEL.
+        async let statusTask: [String: JSONValue]? = try? callUnaryJSON(
             method: "GetUserStatus",
             body: cleanMetaReq,
             allowCrossHostFailover: true,
             timeoutInterval: 7.0,
             respectNegativeCache: false
-        ) {
+        )
+        async let quotaSummaryTask: [String: JSONValue]? = try? callUnaryJSON(
+            method: "RetrieveUserQuotaSummary",
+            body: quotaSummaryReq,
+            allowCrossHostFailover: true,
+            timeoutInterval: 7.0,
+            respectNegativeCache: !forceRefresh
+        )
+        async let agentsTask: [String: JSONValue]? = try? callUnaryJSON(
+            method: "GetAllCustomAgentConfigs",
+            body: [:],
+            allowCrossHostFailover: true,
+            timeoutInterval: 5.0
+        )
+
+        let (statusResp, quotaSummaryResp, agentResp) = await (statusTask, quotaSummaryTask, agentsTask)
+
+        var userStatusSlice: DecodedModelCatalogSlice? = nil
+        if let statusResp {
             accountTier = Self.parseUserAccountTierInfo(statusResp)
             userStatusSlice = Self.parseClientModelConfigsResponse(statusResp, accountTier: accountTier)
         }
 
-        // 2. Fetch `GetCascadeModelConfigData` (clean protojson) / `GetCascadeModelConfigs` / `GetAvailableModels`
-        if userStatusSlice == nil || userStatusSlice?.models.isEmpty == true || forceRefresh {
+        // 2. Only fall back to `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels`
+        // when `GetUserStatus` did not embed `cascadeModelConfigData`.
+        if userStatusSlice == nil || userStatusSlice?.models.isEmpty == true {
             var fetchedSlice: DecodedModelCatalogSlice? = nil
 
             if let obj = try? await callUnaryJSON(
@@ -3285,6 +3336,15 @@ public actor AntigravityRPCClient {
             adoptSlice(userStatusSlice)
         }
 
+        // Prefer authoritative `RetrieveUserQuotaSummary` over synthesized 5h-only per-model fallback.
+        if let quotaSummaryResp,
+           let authoritativeQuota = Self.parseRetrieveUserQuotaSummaryResponse(
+               quotaSummaryResp,
+               fallbackPlanName: accountTier?.planDisplayName ?? parsedQuota?.planDisplayName
+           ) {
+            parsedQuota = authoritativeQuota
+        }
+
         let isFromLiveServer = !parsedModels.isEmpty
 
         if !validIds.isEmpty {
@@ -3304,15 +3364,22 @@ public actor AntigravityRPCClient {
 
         if !isFromLiveServer && !preferCloud && channel == .cloudRelay,
            let cloudCatalog = await fetchDirectCloudModelCatalog(forceRefresh: forceRefresh) {
+            if let parsedQuota {
+                return LiveModelCatalogResult(
+                    models: cloudCatalog.models,
+                    defaultModelId: cloudCatalog.defaultModelId,
+                    agents: cloudCatalog.agents,
+                    usageQuota: parsedQuota,
+                    isFromLiveServer: cloudCatalog.isFromLiveServer,
+                    accountPlanDisplayName: cloudCatalog.accountPlanDisplayName,
+                    isStarterOrFreeTier: cloudCatalog.isStarterOrFreeTier,
+                    upgradeSubscriptionUri: cloudCatalog.upgradeSubscriptionUri
+                )
+            }
             return cloudCatalog
         }
 
-        if let agentResp = try? await callUnaryJSON(
-            method: "GetAllCustomAgentConfigs",
-            body: [:],
-            allowCrossHostFailover: true,
-            timeoutInterval: 5.0
-        ) {
+        if let agentResp {
             let rawAgents = agentResp["customAgentConfigs"]?.arrayValue
                 ?? agentResp["agents"]?.arrayValue
                 ?? agentResp["configs"]?.arrayValue
@@ -3429,6 +3496,171 @@ public actor AntigravityRPCClient {
             partnerFiveHourRemaining: partnerFiveHour,
             aiCreditOveragesEnabled: obj["aiCreditOveragesEnabled"]?.boolValue ?? obj["hasExtraCredits"]?.boolValue ?? false,
             planDisplayName: obj["planDisplayName"]?.stringValue ?? obj["planTier"]?.stringValue ?? fallbackPlanName ?? "Google AI Ultra",
+            updatedAt: now,
+            geminiWeeklyResetLabel: geminiWeeklyReset,
+            geminiFiveHourResetLabel: geminiFiveHourReset,
+            partnerWeeklyResetLabel: partnerWeeklyReset,
+            partnerFiveHourResetLabel: partnerFiveHourReset
+        )
+    }
+
+    internal static func parseRetrieveUserQuotaSummaryResponse(
+        _ resp: [String: JSONValue],
+        fallbackPlanName: String? = nil,
+        now: Date = Date()
+    ) -> ModelUsageQuota? {
+        let root = resp["response"]?.objectValue
+            ?? resp["quotaSummary"]?.objectValue
+            ?? resp["quota_summary"]?.objectValue
+            ?? resp
+
+        var geminiWeekly: Double?
+        var geminiFiveHour: Double?
+        var partnerWeekly: Double?
+        var partnerFiveHour: Double?
+        var geminiWeeklyReset = ""
+        var geminiFiveHourReset = ""
+        var partnerWeeklyReset = ""
+        var partnerFiveHourReset = ""
+        var foundAny = false
+
+        func isPartnerToken(_ text: String) -> Bool {
+            let l = text.lowercased()
+            return l.contains("claude") ||
+                l.contains("gpt") ||
+                l.contains("openai") ||
+                l.contains("anthropic") ||
+                l.contains("partner") ||
+                l.contains("opus") ||
+                l.contains("sonnet")
+        }
+
+        func isGeminiToken(_ text: String) -> Bool {
+            let l = text.lowercased()
+            return l.contains("gemini") ||
+                l.contains("neon") ||
+                l.contains("carbon") ||
+                l.contains("argon") ||
+                l.contains("hydrogen") ||
+                l.contains("google")
+        }
+
+        func isWeeklyBucket(window: String, displayName: String, bucketId: String) -> Bool {
+            let w = window.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if w == "weekly" || w == "7d" || w == "1w" { return true }
+            let combined = "\(displayName) \(bucketId)".lowercased()
+            return combined.contains("weekly") || combined.contains("7d") || combined.contains("week")
+        }
+
+        func isFiveHourOrShortBucket(window: String, displayName: String, bucketId: String) -> Bool {
+            let w = window.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if w == "5h" || w == "daily" { return true }
+            if w.count >= 2, let unit = w.last, ["s", "m", "h", "d"].contains(unit) {
+                let amount = w.dropLast()
+                if amount.allSatisfy(\.isNumber) {
+                    return w != "7d"
+                }
+            }
+            let combined = "\(displayName) \(bucketId)".lowercased()
+            return combined.contains("5h") || combined.contains("hour") || combined.contains("daily")
+        }
+
+        func ingestBucket(_ bucket: [String: JSONValue], groupDisplayName: String) {
+            if bucket["disabled"]?.boolValue == true { return }
+            let bucketId = Self.nonEmptyString(bucket["bucketId"]?.stringValue)
+                ?? Self.nonEmptyString(bucket["bucket_id"]?.stringValue) ?? ""
+            let displayName = Self.nonEmptyString(bucket["displayName"]?.stringValue)
+                ?? Self.nonEmptyString(bucket["display_name"]?.stringValue) ?? ""
+            let window = Self.nonEmptyString(bucket["window"]?.stringValue) ?? ""
+
+            let isPartner: Bool
+            if !groupDisplayName.isEmpty && isPartnerToken(groupDisplayName) {
+                isPartner = true
+            } else if !groupDisplayName.isEmpty && isGeminiToken(groupDisplayName) {
+                isPartner = false
+            } else {
+                isPartner = isPartnerToken(displayName) || isPartnerToken(bucketId)
+            }
+            let isGemini = !isPartner && (
+                isGeminiToken(groupDisplayName) ||
+                    isGeminiToken(displayName) ||
+                    isGeminiToken(bucketId) ||
+                    groupDisplayName.isEmpty
+            )
+            guard isGemini || isPartner else { return }
+
+            let remainingObj = bucket["remaining"]?.objectValue
+            let remFrac = bucket["remainingFraction"]?.doubleValue
+                ?? bucket["remaining_fraction"]?.doubleValue
+                ?? remainingObj?["remainingFraction"]?.doubleValue
+                ?? remainingObj?["remaining_fraction"]?.doubleValue
+                ?? remainingObj?["value"]?.doubleValue
+
+            let resetLabel = Self.parseResetLabelField(
+                directLabel: Self.nonEmptyString(bucket["resetLabel"]?.stringValue)
+                    ?? Self.nonEmptyString(bucket["reset_label"]?.stringValue),
+                timestampValue: bucket["resetTime"]
+                    ?? bucket["reset_time"]
+                    ?? bucket["resetTimeMs"]
+                    ?? bucket["reset_time_ms"],
+                now: now
+            )
+            guard remFrac != nil || !resetLabel.isEmpty else { return }
+            let clamped = remFrac.map { min(1.0, max(0.0, $0)) }
+            foundAny = true
+
+            let weekly = isWeeklyBucket(window: window, displayName: displayName, bucketId: bucketId)
+            let fiveHour = !weekly && isFiveHourOrShortBucket(window: window, displayName: displayName, bucketId: bucketId)
+            if isGemini {
+                if weekly {
+                    if let clamped { geminiWeekly = geminiWeekly.map { min($0, clamped) } ?? clamped }
+                    if geminiWeeklyReset.isEmpty && !resetLabel.isEmpty { geminiWeeklyReset = resetLabel }
+                } else if fiveHour || geminiFiveHour == nil {
+                    if let clamped { geminiFiveHour = geminiFiveHour.map { min($0, clamped) } ?? clamped }
+                    if geminiFiveHourReset.isEmpty && !resetLabel.isEmpty { geminiFiveHourReset = resetLabel }
+                }
+            } else {
+                if weekly {
+                    if let clamped { partnerWeekly = partnerWeekly.map { min($0, clamped) } ?? clamped }
+                    if partnerWeeklyReset.isEmpty && !resetLabel.isEmpty { partnerWeeklyReset = resetLabel }
+                } else if fiveHour || partnerFiveHour == nil {
+                    if let clamped { partnerFiveHour = partnerFiveHour.map { min($0, clamped) } ?? clamped }
+                    if partnerFiveHourReset.isEmpty && !resetLabel.isEmpty { partnerFiveHourReset = resetLabel }
+                }
+            }
+        }
+
+        if let groups = root["groups"]?.arrayValue {
+            for grpEl in groups {
+                guard let grpObj = grpEl.objectValue else { continue }
+                let grpName = Self.nonEmptyString(grpObj["displayName"]?.stringValue)
+                    ?? Self.nonEmptyString(grpObj["display_name"]?.stringValue) ?? ""
+                for bucketEl in grpObj["buckets"]?.arrayValue ?? [] {
+                    guard let bucketObj = bucketEl.objectValue else { continue }
+                    ingestBucket(bucketObj, groupDisplayName: grpName)
+                }
+            }
+        }
+        if let topBuckets = root["buckets"]?.arrayValue {
+            for bucketEl in topBuckets {
+                guard let bucketObj = bucketEl.objectValue else { continue }
+                ingestBucket(bucketObj, groupDisplayName: "")
+            }
+        }
+        guard foundAny else { return nil }
+
+        let gw = min(1.0, max(0.0, geminiWeekly ?? geminiFiveHour ?? 1.0))
+        let g5 = min(1.0, max(0.0, geminiFiveHour ?? geminiWeekly ?? 1.0))
+        let pw = min(1.0, max(0.0, partnerWeekly ?? partnerFiveHour ?? 1.0))
+        let p5 = min(1.0, max(0.0, partnerFiveHour ?? partnerWeekly ?? 1.0))
+        let planName = Self.nonEmptyString(fallbackPlanName) ?? "Google AI"
+        return ModelUsageQuota(
+            geminiWeeklyRemaining: gw,
+            geminiFiveHourRemaining: g5,
+            partnerWeeklyRemaining: pw,
+            partnerFiveHourRemaining: p5,
+            aiCreditOveragesEnabled: false,
+            planDisplayName: planName,
             updatedAt: now,
             geminiWeeklyResetLabel: geminiWeeklyReset,
             geminiFiveHourResetLabel: geminiFiveHourReset,

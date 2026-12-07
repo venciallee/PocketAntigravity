@@ -25,12 +25,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -364,18 +366,67 @@ fun ModelAndModeSheetScreen(
                                 fiveHourResetText = quota.resolvedPartnerFiveHourResetText(lang),
                                 tagPrefix = "usage-partner",
                             )
-                            Text(
-                                text = tr(
-                                    "Plan: $resolvedPlanName",
-                                    "套餐：$resolvedPlanName",
-                                ),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkMuted,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "Plan: $resolvedPlanName",
+                                        "套餐：$resolvedPlanName",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isLivePairedMode) {
+                                    TextButton(
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                try {
+                                                    coordinator.refreshModelCatalog(forceRefresh = true)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    // Non-fatal refresh failure.
+                                                }
+                                            }
+                                        },
+                                        enabled = !settingsState.isRefreshingModels,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("btn-usage-refresh"),
+                                    ) {
+                                        if (settingsState.isRefreshingModels) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.8.dp,
+                                                color = colors.accentPeriwinkle,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                tint = colors.accentPeriwinkle,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = tr("Refresh", "刷新"),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         Column(
