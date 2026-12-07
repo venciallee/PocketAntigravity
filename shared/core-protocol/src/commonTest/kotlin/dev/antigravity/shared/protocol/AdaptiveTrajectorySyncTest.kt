@@ -10,6 +10,7 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.RunCommandPayload
+import dev.antigravity.shared.model.ThinkingEffortLevel
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -6977,7 +6978,7 @@ class AdaptiveTrajectorySyncTest {
                         )
                     }
                     path.endsWith("/StartCascade") -> {
-                        val bodyBytes = request.body.toByteArray()
+                        val bodyBytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
                         extractConfigOverrideModelEnum(bodyBytes)?.let { observedStartModelEnums.add(it) }
                         val startResp = pbStringField(1, "3p:cloud-session-model-ok")
                         respond(

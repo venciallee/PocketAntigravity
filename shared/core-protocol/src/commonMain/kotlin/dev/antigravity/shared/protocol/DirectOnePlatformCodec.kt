@@ -4,6 +4,7 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationSectionKind
+import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
 import dev.antigravity.shared.model.CloudTriggerAuthState
@@ -17,6 +18,7 @@ import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RequestedInteraction
+import dev.antigravity.shared.model.ThinkingEffortLevel
 import kotlin.math.max
 
 /**
@@ -1970,7 +1972,7 @@ public object DirectOnePlatformCodec {
                 lower.contains("argon") ||
                 lower.contains("hydrogen") ||
                 lower.contains("opus")
-            val parsedEffort = CascadeModelConfig.stripEffortSuffix(opt.displayName)?.second
+            val parsedEffort = CascadeModelConfig.stripEffortSuffix(opt.displayName)?.effort
                 ?: when {
                     lower.contains("xhigh") || lower.contains("extra") -> ThinkingEffortLevel.EXTRA
                     lower.contains("low") -> ThinkingEffortLevel.LOW

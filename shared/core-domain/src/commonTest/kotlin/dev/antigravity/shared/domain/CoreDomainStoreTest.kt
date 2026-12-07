@@ -10173,7 +10173,7 @@ class CoreDomainStoreTest {
                     activeHost = offlineMac,
                     knownHosts = listOf(offlineMac),
                     statusText = "Cloud Online · Local hosts offline",
-                    isConnected = false,
+                    isCloudOnline = true,
                 )
                 coordinator.connectionStore.syncRelayInstances(
                     instances = listOf(
