@@ -1614,6 +1614,12 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
             if view is UISlider || view is UISwitch || view is UITextField || view is UITextView {
                 return true
             }
+            if let button = view as? UIButton, button.showsMenuAsPrimaryAction {
+                return true
+            }
+            if view.interactions.contains(where: { $0 is UIContextMenuInteraction }) {
+                return true
+            }
             current = view.superview
         }
         return false

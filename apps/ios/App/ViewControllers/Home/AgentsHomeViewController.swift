@@ -12,8 +12,6 @@ import UIKit
 ///   project/branch selector wrapping `ChatComposerView`.
 public struct AgentsHomeViewController: View {
     @Bindable public var store: AntigravitySessionStore
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorScheme) private var colorScheme
 
     public var onSelectTab: ((ShellTab) -> Void)?
     public var onOpenSidebar: (() -> Void)?
@@ -88,31 +86,6 @@ public struct AgentsHomeViewController: View {
         store.resolvedHostName(forInstanceUuid: id, fallback: fallback)
     }
 
-    private func isLocalHostOnline(_ host: RemoteHostInstance) -> Bool {
-        store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
-    }
-
-    private var isSelectedHostOnline: Bool {
-        switch selectedHost {
-        case .antigravityCloud:
-            guard store.isDeviceNetworkReachable else { return false }
-            if store.activeHost.channel == .cloudRelay {
-                return !store.hasPairedBackend || (store.isCloudOnline && !store.isCloudReauthRequired)
-            }
-            return !store.hasPairedBackend || (store.isLiveBackendConnected && store.activeHost.isOnline)
-        case .localHost(let id, let name):
-            if !store.hasPairedBackend { return true }
-            return store.isLocalHostOnline(instanceId: id, hostname: name)
-        case .allHosts:
-            if !store.hasPairedBackend { return true }
-            guard store.isDeviceNetworkReachable else { return false }
-            if store.hasAnyOnlineLocalHost {
-                return true
-            }
-            return store.isCloudOnlyConnected
-        }
-    }
-
     private var selectedHostDisplayName: String {
         switch selectedHost {
         case .antigravityCloud:
@@ -130,154 +103,12 @@ public struct AgentsHomeViewController: View {
         }
     }
 
-    private var isConnectingToHost: Bool {
-        if selectedHost == .antigravityCloud && store.activeHost.channel == .cloudRelay && store.isCloudOnline && !store.isCloudReauthRequired {
-            return false
-        }
-        return !store.isVerificationMode
-            && store.hasPairedBackend
-            && store.isDeviceNetworkReachable
-            && !store.isLiveBackendConnected
-            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
-    }
-
-    private var hostSwitcherDotColor: Color {
-        switch selectedHost {
-        case .antigravityCloud:
-            return isSelectedHostOnline ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusError
-        case .allHosts:
-            if store.hasPairedBackend {
-                if store.isCloudOnlyConnected {
-                    return AntigravityTheme.accentPeriwinkle
-                }
-                return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
-            }
-            return AntigravityTheme.statusDone
-        case .localHost:
-            if store.hasPairedBackend {
-                return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
-            }
-            return AntigravityTheme.statusDone
-        }
-    }
-
-    private var hostSwitcherLabelText: String {
-        if store.hasPairedBackend && !store.isDeviceNetworkReachable {
-            return lang.t("No Network", "无网络")
-        }
-        switch selectedHost {
-        case .antigravityCloud:
-            if store.hasPairedBackend && !isConnectingToHost && !isSelectedHostOnline {
-                return lang.t("Antigravity · Offline", "Antigravity · 离线")
-            }
-            return "Antigravity"
-        case .localHost(let id, let fallbackName):
-            let resolved = selectedLocalHostResolvedName(id: id, fallback: fallbackName)
-            if store.hasPairedBackend && !isConnectingToHost {
-                return isSelectedHostOnline ? resolved : lang.t("\(resolved) · Offline", "\(resolved) · 离线")
-            }
-            return resolved
-        case .allHosts:
-            if store.hasPairedBackend {
-                if !isConnectingToHost && store.isCloudOnlyConnected {
-                    return lang.t("Cloud Only", "仅云端")
-                }
-                if pairedLocalHosts.count > 1 {
-                    if isConnectingToHost { return lang.t("All Hosts", "全部主机") }
-                    return isSelectedHostOnline ? lang.t("All Hosts", "全部主机") : lang.t("All Hosts · Offline", "全部主机 · 离线")
-                }
-                if isConnectingToHost { return store.activeHost.hostname }
-                return isSelectedHostOnline
-                    ? store.activeHost.hostname
-                    : lang.t("\(store.activeHost.hostname) · Offline", "\(store.activeHost.hostname) · 离线")
-            }
-            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
-        }
-    }
-
-    private var hostSwitcherAccessibilityValue: String {
-        if isConnectingToHost {
-            return lang.t("Connecting", "连接中")
-        }
-        if store.isRefreshingSelectedHost || store.isSwitchingHost {
-            return lang.t("Syncing", "同步中")
-        }
-        if store.hasPairedBackend && !store.isDeviceNetworkReachable {
-            return lang.t("No Network", "无网络")
-        }
-        if store.hasPairedBackend && !isSelectedHostOnline {
-            return lang.t("Offline", "离线")
-        }
-        return lang.t("Online", "在线")
-    }
-
-    private var offlineMenuSummaryText: String? {
-        guard !store.isVerificationMode, store.hasPairedBackend, !isSelectedHostOnline, !isConnectingToHost else {
-            return nil
-        }
-        let isZh = (lang == .zhHans)
-        let reason = ConnectionPowerPolicy.formatConciseOfflineReason(
-            isDeviceNetworkReachable: store.isDeviceNetworkReachable,
-            requiresCloudSignIn: store.isCloudReauthRequired,
-            errorText: store.connectionErrorText,
-            isChinese: isZh
-        )
-        if !store.isDeviceNetworkReachable || store.isCloudReauthRequired {
-            return reason
-        }
-        let remainingSec: Int? = {
-            if let nextAt = store.nextReconnectAt {
-                return max(0, Int(ceil(nextAt.timeIntervalSinceNow)))
-            }
-            if case .offlineBackoff(_, let nextRetrySeconds) = store.connectionLifecyclePhase {
-                return max(0, Int(ceil(nextRetrySeconds)))
-            }
-            return nil
-        }()
-        if let remainingSec {
-            let retryLabel = ConnectionPowerPolicy.formatRetryCountdownLabel(
-                remainingSeconds: remainingSec,
-                isChinese: isZh
-            )
-            return "\(reason) · \(retryLabel)"
-        }
-        return reason
-    }
-
     private func localizedBranchOptionLabel(_ raw: String) -> String {
         switch raw {
         case "Repo default": return lang.t("Repo default", "仓库默认")
         case "New worktree": return lang.t("New worktree", "新建 Worktree")
         default: return raw
         }
-    }
-
-    private func isHostSelected(_ target: HostFilterTarget) -> Bool {
-        switch (selectedHost, target) {
-        case (.allHosts, .allHosts), (.antigravityCloud, .antigravityCloud):
-            return true
-        case (.localHost(let lhsId, let lhsName), .localHost(let rhsId, let rhsName)):
-            return lhsId == rhsId || lhsName == rhsName
-        default:
-            return false
-        }
-    }
-
-    @ViewBuilder
-    private func deviceStatusMenuIcon(isOnline: Bool, isSelected: Bool) -> some View {
-        #if canImport(UIKit)
-        Image(
-            uiImage: DeviceStatusMenuIconRenderer.image(
-                isOnline: isOnline,
-                isSelected: isSelected,
-                isDark: colorScheme == .dark,
-                scale: displayScale
-            )
-        )
-        .renderingMode(.original)
-        #else
-        Image(systemName: isOnline ? "laptopcomputer" : "laptopcomputer.slash")
-        #endif
     }
 
     private var waitingApprovalConversations: [CascadeSummary] {
@@ -484,7 +315,6 @@ public struct AgentsHomeViewController: View {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
-                .antigravityDismissKeyboardOnTap()
 
             // Main Home Canvas: Status/Error Banners + Centered Hero Greeting (`Main.png`).
             // Avoid wrapping the docked composer in a `GeometryReader` + fixed-frame `ZStack`
@@ -685,7 +515,11 @@ public struct AgentsHomeViewController: View {
             }
         }
         .onChange(of: store.selectedHostScope) { _, _ in
-            syncSelectedProjectWithLiveStore()
+            // Live `store.selectHostScope(_:)` already reconciles the selected project synchronously;
+            // avoid running a duplicate `UserDefaults` decode & project scan on the same frame.
+            if !usesLiveStoreData {
+                syncSelectedProjectWithLiveStore()
+            }
         }
         .onChange(of: store.activeHost.instanceId) { _, _ in
             syncSelectedProjectWithLiveStore()
@@ -824,173 +658,15 @@ public struct AgentsHomeViewController: View {
             .accessibilityLabel(lang.t("Open sidebar", "打开侧边栏"))
             .accessibilityIdentifier("btn-sidebar")
 
-            // Centered Host Switcher Capsule (strictly bounded between sidebar & search buttons)
-            Menu {
-                Section {
-                    if store.hasPairedBackend {
-                        if !isSelectedHostOnline && store.isCloudReauthRequired {
-                            Button {
-                                activeHomeSheet = .googleSignIn
-                            } label: {
-                                Label(
-                                    lang.t("Sign in with Google", "重新登录 Google"),
-                                    systemImage: "person.crop.circle.badge.exclamationmark"
-                                )
-                            }
-                        }
-                        Button {
-                            Task {
-                                if isSelectedHostOnline {
-                                    _ = await store.refreshConversationsForHostScope(selectedHost, forceFullSync: true)
-                                } else {
-                                    await store.reconnectNow(userInitiated: true)
-                                }
-                            }
-                        } label: {
-                            Label(
-                                isSelectedHostOnline
-                                    ? (selectedHost == .allHosts
-                                        ? lang.t("Sync Desktop & Cloud Now", "立即同步桌面端与云端")
-                                        : lang.t("Sync \(selectedHostDisplayName) Now", "立即同步 \(selectedHostDisplayName)"))
-                                    : lang.t("Reconnect \(selectedHostDisplayName)", "重新连接 \(selectedHostDisplayName)"),
-                                systemImage: isSelectedHostOnline ? "arrow.clockwise" : "bolt.horizontal.circle"
-                            )
-                        }
-                    } else {
-                        Button {
-                            if let onOpenSettings {
-                                onOpenSettings()
-                            } else {
-                                store.activeRoute = .pairingSettings
-                            }
-                        } label: {
-                            Label(lang.t("Pair Mac / Cloud Host...", "配对 Mac / 云端主机..."), systemImage: "qrcode.viewfinder")
-                        }
-                    }
-                } header: {
-                    if let offlineHint = offlineMenuSummaryText {
-                        Text(offlineHint)
-                    }
-                }
-
-                Section {
-                    let isAllHostsSelected = isHostSelected(.allHosts)
-                    Button {
-                        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
-                            store.selectHostScope(.allHosts)
-                        }
-                    } label: {
-                        Label(
-                            lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"),
-                            systemImage: isAllHostsSelected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
-                        )
-                    }
-                    .accessibilityAddTraits(isAllHostsSelected ? .isSelected : [])
-
-                    let isCloudSelected = isHostSelected(.antigravityCloud)
-                    Button {
-                        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
-                            store.selectHostScope(.antigravityCloud)
-                        }
-                    } label: {
-                        Label(
-                            lang.t("Antigravity (Cloud)", "Antigravity（云端）"),
-                            systemImage: isCloudSelected ? "cloud.fill" : "cloud"
-                        )
-                    }
-                    .accessibilityAddTraits(isCloudSelected ? .isSelected : [])
-
-                    if store.hasPairedBackend {
-                        ForEach(pairedLocalHosts, id: \.instanceId) { host in
-                            let target = HostFilterTarget.localHost(id: host.instanceId, name: host.hostname)
-                            let online = isLocalHostOnline(host)
-                            let selected = isHostSelected(target)
-                            let statusLabel = online ? lang.t("Online", "在线") : lang.t("Offline", "离线")
-                            let versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, language: lang)
-                            let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, language: lang)
-                            let subtitleText = versionBadge.map { "\(statusLabel) · \($0)" } ?? statusLabel
-                            Button {
-                                withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
-                                    store.selectHostScope(target)
-                                }
-                            } label: {
-                                Label {
-                                    Text(host.hostname)
-                                    Text(subtitleText)
-                                } icon: {
-                                    deviceStatusMenuIcon(isOnline: online, isSelected: selected)
-                                }
-                            }
-                            .accessibilityLabel(
-                                [host.hostname, statusLabel, versionA11y]
-                                    .compactMap { $0 }
-                                    .joined(separator: ", ")
-                            )
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    } else {
-                        let fallbackHostName = store.isVerificationMode
-                            ? store.activeHost.hostname
-                            : lang.t("Desktop", "桌面设备")
-                        let fallbackTarget = HostFilterTarget.localHost(id: store.activeHost.instanceId, name: fallbackHostName)
-                        let selected = isHostSelected(fallbackTarget)
-                        Button {
-                            store.selectHostScope(fallbackTarget)
-                        } label: {
-                            Label {
-                                Text(fallbackHostName)
-                            } icon: {
-                                deviceStatusMenuIcon(isOnline: true, isSelected: selected)
-                            }
-                        }
-                        .accessibilityLabel("\(fallbackHostName), \(lang.t("Online", "在线"))")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if isConnectingToHost || store.isSwitchingHost {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(AntigravityTheme.accentPeriwinkle)
-                            .fixedSize()
-                            .accessibilityHidden(true)
-                    } else {
-                        Circle()
-                            .fill(hostSwitcherDotColor)
-                            .frame(width: 8, height: 8)
-                            .fixedSize()
-                            .accessibilityHidden(true)
-                    }
-                    Text(hostSwitcherLabelText)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(-1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 38)
-                .background(Capsule().fill(AntigravityTheme.surfaceCard))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-            }
-            .accessibilityIdentifier("host-switcher-pill")
-            .accessibilityValue(hostSwitcherAccessibilityValue)
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    store.triggerPassiveOfflineRecoveryIfNeeded()
-                }
+            // Centered Host Switcher Capsule isolated in its own view so unrelated Home
+            // updates (summaries, draft edits, composer height) never rebuild or diff `UIMenu`.
+            HomeHostSwitcherMenuView(
+                store: store,
+                onOpenGoogleSignIn: {
+                    activeHomeSheet = .googleSignIn
+                },
+                onOpenSettings: onOpenSettings
             )
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
 
             Button {
                 activeHomeSheet = .globalSearch
@@ -1378,6 +1054,406 @@ public struct AgentsHomeViewController: View {
             onOpenConversation(id)
         } else {
             store.selectCascade(id)
+        }
+    }
+}
+
+/// Isolated top Host Switcher `Menu` pill so unrelated `AgentsHomeViewController` updates
+/// (conversation summaries, composer drafts, autocomplete geometry) never re-evaluate or diff
+/// UIKit's `UIMenu` during Liquid Glass expand/collapse morph animations.
+private struct HomeHostSwitcherMenuView: View {
+    @Bindable var store: AntigravitySessionStore
+    var onOpenGoogleSignIn: () -> Void
+    var onOpenSettings: (() -> Void)?
+
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var deferredSwitchTask: Task<Void, Never>?
+
+    private var lang: AppLanguage {
+        store.appearancePreferences.language
+    }
+
+    private var selectedHost: AgentsHostFilterScope {
+        store.selectedHostScope
+    }
+
+    private var pairedLocalHosts: [RemoteHostInstance] {
+        store.pairedLocalHosts
+    }
+
+    private func selectedLocalHostResolvedName(id: String, fallback: String) -> String {
+        store.resolvedHostName(forInstanceUuid: id, fallback: fallback)
+    }
+
+    private func isLocalHostOnline(_ host: RemoteHostInstance) -> Bool {
+        store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
+    }
+
+    private var isSelectedHostOnline: Bool {
+        switch selectedHost {
+        case .antigravityCloud:
+            guard store.isDeviceNetworkReachable else { return false }
+            if store.activeHost.channel == .cloudRelay {
+                return !store.hasPairedBackend || (store.isCloudOnline && !store.isCloudReauthRequired)
+            }
+            return !store.hasPairedBackend || (store.isLiveBackendConnected && store.activeHost.isOnline)
+        case .localHost(let id, let name):
+            if !store.hasPairedBackend { return true }
+            return store.isLocalHostOnline(instanceId: id, hostname: name)
+        case .allHosts:
+            if !store.hasPairedBackend { return true }
+            guard store.isDeviceNetworkReachable else { return false }
+            if store.hasAnyOnlineLocalHost {
+                return true
+            }
+            return store.isCloudOnlyConnected
+        }
+    }
+
+    private var selectedHostDisplayName: String {
+        switch selectedHost {
+        case .antigravityCloud:
+            return "Antigravity Cloud"
+        case .localHost(let id, let name):
+            return selectedLocalHostResolvedName(id: id, fallback: name)
+        case .allHosts:
+            if store.hasPairedBackend {
+                if store.isCloudOnlyConnected {
+                    return "Antigravity Cloud"
+                }
+                return pairedLocalHosts.count > 1 ? lang.t("All Hosts", "全部主机") : store.activeHost.hostname
+            }
+            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
+        }
+    }
+
+    private var isConnectingToHost: Bool {
+        if selectedHost == .antigravityCloud && store.activeHost.channel == .cloudRelay && store.isCloudOnline && !store.isCloudReauthRequired {
+            return false
+        }
+        return !store.isVerificationMode
+            && store.hasPairedBackend
+            && store.isDeviceNetworkReachable
+            && !store.isLiveBackendConnected
+            && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting)
+    }
+
+    private var hostSwitcherDotColor: Color {
+        switch selectedHost {
+        case .antigravityCloud:
+            return isSelectedHostOnline ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusError
+        case .allHosts:
+            if store.hasPairedBackend {
+                if store.isCloudOnlyConnected {
+                    return AntigravityTheme.accentPeriwinkle
+                }
+                return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
+            }
+            return AntigravityTheme.statusDone
+        case .localHost:
+            if store.hasPairedBackend {
+                return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
+            }
+            return AntigravityTheme.statusDone
+        }
+    }
+
+    private var hostSwitcherLabelText: String {
+        if store.hasPairedBackend && !store.isDeviceNetworkReachable {
+            return lang.t("No Network", "无网络")
+        }
+        switch selectedHost {
+        case .antigravityCloud:
+            if store.hasPairedBackend && !isConnectingToHost && !isSelectedHostOnline {
+                return lang.t("Antigravity · Offline", "Antigravity · 离线")
+            }
+            return "Antigravity"
+        case .localHost(let id, let fallbackName):
+            let resolved = selectedLocalHostResolvedName(id: id, fallback: fallbackName)
+            if store.hasPairedBackend && !isConnectingToHost {
+                return isSelectedHostOnline ? resolved : lang.t("\(resolved) · Offline", "\(resolved) · 离线")
+            }
+            return resolved
+        case .allHosts:
+            if store.hasPairedBackend {
+                if !isConnectingToHost && store.isCloudOnlyConnected {
+                    return lang.t("Cloud Only", "仅云端")
+                }
+                if pairedLocalHosts.count > 1 {
+                    if isConnectingToHost { return lang.t("All Hosts", "全部主机") }
+                    return isSelectedHostOnline ? lang.t("All Hosts", "全部主机") : lang.t("All Hosts · Offline", "全部主机 · 离线")
+                }
+                if isConnectingToHost { return store.activeHost.hostname }
+                return isSelectedHostOnline
+                    ? store.activeHost.hostname
+                    : lang.t("\(store.activeHost.hostname) · Offline", "\(store.activeHost.hostname) · 离线")
+            }
+            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
+        }
+    }
+
+    private var hostSwitcherAccessibilityValue: String {
+        if isConnectingToHost {
+            return lang.t("Connecting", "连接中")
+        }
+        if store.isRefreshingSelectedHost || store.isSwitchingHost {
+            return lang.t("Syncing", "同步中")
+        }
+        if store.hasPairedBackend && !store.isDeviceNetworkReachable {
+            return lang.t("No Network", "无网络")
+        }
+        if store.hasPairedBackend && !isSelectedHostOnline {
+            return lang.t("Offline", "离线")
+        }
+        return lang.t("Online", "在线")
+    }
+
+    private var offlineMenuSummaryText: String? {
+        guard !store.isVerificationMode, store.hasPairedBackend, !isSelectedHostOnline, !isConnectingToHost else {
+            return nil
+        }
+        let isZh = (lang == .zhHans)
+        let reason = ConnectionPowerPolicy.formatConciseOfflineReason(
+            isDeviceNetworkReachable: store.isDeviceNetworkReachable,
+            requiresCloudSignIn: store.isCloudReauthRequired,
+            errorText: store.connectionErrorText,
+            isChinese: isZh
+        )
+        if !store.isDeviceNetworkReachable || store.isCloudReauthRequired {
+            return reason
+        }
+        let remainingSec: Int? = {
+            if let nextAt = store.nextReconnectAt {
+                return max(0, Int(ceil(nextAt.timeIntervalSinceNow)))
+            }
+            if case .offlineBackoff(_, let nextRetrySeconds) = store.connectionLifecyclePhase {
+                return max(0, Int(ceil(nextRetrySeconds)))
+            }
+            return nil
+        }()
+        if let remainingSec {
+            let retryLabel = ConnectionPowerPolicy.formatRetryCountdownLabel(
+                remainingSeconds: remainingSec,
+                isChinese: isZh
+            )
+            return "\(reason) · \(retryLabel)"
+        }
+        return reason
+    }
+
+    private func isHostSelected(_ target: AgentsHostFilterScope) -> Bool {
+        switch (selectedHost, target) {
+        case (.allHosts, .allHosts), (.antigravityCloud, .antigravityCloud):
+            return true
+        case (.localHost(let lhsId, let lhsName), .localHost(let rhsId, let rhsName)):
+            return lhsId == rhsId || lhsName == rhsName
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private func deviceStatusMenuIcon(isOnline: Bool, isSelected: Bool) -> some View {
+        #if canImport(UIKit)
+        Image(
+            uiImage: DeviceStatusMenuIconRenderer.image(
+                isOnline: isOnline,
+                isSelected: isSelected,
+                isDark: colorScheme == .dark,
+                scale: displayScale
+            )
+        )
+        .renderingMode(.original)
+        #else
+        Image(systemName: isOnline ? "laptopcomputer" : "laptopcomputer.slash")
+        #endif
+    }
+
+    /// Defers live host-scope switching past UIKit's `UIMenu` collapse morph so the source capsule
+    /// does not resize/swap to a spinner or run synchronous `UserDefaults` + stream teardown mid-collapse.
+    private func selectHostScopeAfterMenuCollapse(_ target: AgentsHostFilterScope) {
+        guard store.selectedHostScope != target else { return }
+        deferredSwitchTask?.cancel()
+        if store.isVerificationMode {
+            store.selectHostScope(target)
+            return
+        }
+        deferredSwitchTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            store.selectHostScope(target)
+        }
+    }
+
+    var body: some View {
+        Menu {
+            Section {
+                if store.hasPairedBackend {
+                    if !isSelectedHostOnline && store.isCloudReauthRequired {
+                        Button {
+                            onOpenGoogleSignIn()
+                        } label: {
+                            Label(
+                                lang.t("Sign in with Google", "重新登录 Google"),
+                                systemImage: "person.crop.circle.badge.exclamationmark"
+                            )
+                        }
+                    }
+                    Button {
+                        Task {
+                            if isSelectedHostOnline {
+                                _ = await store.refreshConversationsForHostScope(selectedHost, forceFullSync: true)
+                            } else {
+                                await store.reconnectNow(userInitiated: true)
+                            }
+                        }
+                    } label: {
+                        Label(
+                            isSelectedHostOnline
+                                ? (selectedHost == .allHosts
+                                    ? lang.t("Sync Desktop & Cloud Now", "立即同步桌面端与云端")
+                                    : lang.t("Sync \(selectedHostDisplayName) Now", "立即同步 \(selectedHostDisplayName)"))
+                                : lang.t("Reconnect \(selectedHostDisplayName)", "重新连接 \(selectedHostDisplayName)"),
+                            systemImage: isSelectedHostOnline ? "arrow.clockwise" : "bolt.horizontal.circle"
+                        )
+                    }
+                } else {
+                    Button {
+                        if let onOpenSettings {
+                            onOpenSettings()
+                        } else {
+                            store.activeRoute = .pairingSettings
+                        }
+                    } label: {
+                        Label(lang.t("Pair Mac / Cloud Host...", "配对 Mac / 云端主机..."), systemImage: "qrcode.viewfinder")
+                    }
+                }
+            } header: {
+                if let offlineHint = offlineMenuSummaryText {
+                    Text(offlineHint)
+                }
+            }
+
+            Section {
+                let isAllHostsSelected = isHostSelected(.allHosts)
+                Button {
+                    selectHostScopeAfterMenuCollapse(.allHosts)
+                } label: {
+                    Label(
+                        lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"),
+                        systemImage: isAllHostsSelected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
+                    )
+                }
+                .accessibilityAddTraits(isAllHostsSelected ? .isSelected : [])
+
+                let isCloudSelected = isHostSelected(.antigravityCloud)
+                Button {
+                    selectHostScopeAfterMenuCollapse(.antigravityCloud)
+                } label: {
+                    Label(
+                        lang.t("Antigravity (Cloud)", "Antigravity（云端）"),
+                        systemImage: isCloudSelected ? "cloud.fill" : "cloud"
+                    )
+                }
+                .accessibilityAddTraits(isCloudSelected ? .isSelected : [])
+
+                if store.hasPairedBackend {
+                    ForEach(pairedLocalHosts, id: \.instanceId) { host in
+                        let target = AgentsHostFilterScope.localHost(id: host.instanceId, name: host.hostname)
+                        let online = isLocalHostOnline(host)
+                        let selected = isHostSelected(target)
+                        let statusLabel = online ? lang.t("Online", "在线") : lang.t("Offline", "离线")
+                        let versionBadge = RemoteHostInstance.formatHostVersionBadge(host.version, language: lang)
+                        let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, language: lang)
+                        let subtitleText = versionBadge.map { "\(statusLabel) · \($0)" } ?? statusLabel
+                        Button {
+                            selectHostScopeAfterMenuCollapse(target)
+                        } label: {
+                            Label {
+                                Text(host.hostname)
+                                Text(subtitleText)
+                            } icon: {
+                                deviceStatusMenuIcon(isOnline: online, isSelected: selected)
+                            }
+                        }
+                        .accessibilityLabel(
+                            [host.hostname, statusLabel, versionA11y]
+                                .compactMap { $0 }
+                                .joined(separator: ", ")
+                        )
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                } else {
+                    let fallbackHostName = store.isVerificationMode
+                        ? store.activeHost.hostname
+                        : lang.t("Desktop", "桌面设备")
+                    let fallbackTarget = AgentsHostFilterScope.localHost(id: store.activeHost.instanceId, name: fallbackHostName)
+                    let selected = isHostSelected(fallbackTarget)
+                    Button {
+                        selectHostScopeAfterMenuCollapse(fallbackTarget)
+                    } label: {
+                        Label {
+                            Text(fallbackHostName)
+                        } icon: {
+                            deviceStatusMenuIcon(isOnline: true, isSelected: selected)
+                        }
+                    }
+                    .accessibilityLabel("\(fallbackHostName), \(lang.t("Online", "在线"))")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if isConnectingToHost || store.isSwitchingHost {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                } else {
+                    Circle()
+                        .fill(hostSwitcherDotColor)
+                        .frame(width: 8, height: 8)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                Text(hostSwitcherLabelText)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .background(Capsule().fill(AntigravityTheme.surfaceCard))
+            .overlay(
+                Capsule()
+                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            )
+            .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+        }
+        .accessibilityIdentifier("host-switcher-pill")
+        .accessibilityValue(hostSwitcherAccessibilityValue)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
+        .task(id: "\(colorScheme == .dark)-\(Int((displayScale * 10).rounded()))") {
+            #if canImport(UIKit)
+            let isDark = (colorScheme == .dark)
+            _ = DeviceStatusMenuIconRenderer.image(isOnline: true, isSelected: false, isDark: isDark, scale: displayScale)
+            _ = DeviceStatusMenuIconRenderer.image(isOnline: true, isSelected: true, isDark: isDark, scale: displayScale)
+            _ = DeviceStatusMenuIconRenderer.image(isOnline: false, isSelected: false, isDark: isDark, scale: displayScale)
+            _ = DeviceStatusMenuIconRenderer.image(isOnline: false, isSelected: true, isDark: isDark, scale: displayScale)
+            #endif
+        }
+        .onDisappear {
+            deferredSwitchTask?.cancel()
+            deferredSwitchTask = nil
         }
     }
 }
