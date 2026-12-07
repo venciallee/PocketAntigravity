@@ -965,7 +965,7 @@ class LiveMockServer:
                     )
                     return
 
-                if method in ("GitStageFile", "GitUnstageFile", "GitDiscardFile"):
+                if method in ("GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile"):
                     outer_state.record(method, req)
                     self._send_json(200, {"ok": True, "method": method, "filePath": req.get("filePath", "")})
                     return
@@ -1182,6 +1182,7 @@ class LiveMockServer:
 
                 if method in (
                     "CancelBackgroundTask",
+                    "ForceStopCascadeTree",
                     "StopSubagent",
                     "SetPermissionPreset",
                     "RecordAnalyticsEvent",
@@ -1297,7 +1298,7 @@ class LiveMockServer:
                     )
                     return
 
-                if method in ("RestartMcpServer", "TogglePlugin", "InstallPlugin"):
+                if method in ("RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin"):
                     outer_state.record(method, req)
                     self._send_json(200, {"ok": True, "method": method})
                     return

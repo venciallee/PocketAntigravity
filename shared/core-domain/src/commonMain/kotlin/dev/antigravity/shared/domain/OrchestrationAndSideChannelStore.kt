@@ -9,7 +9,6 @@ import dev.antigravity.shared.model.SideQuestionMessage
 import dev.antigravity.shared.model.SideQuestionThread
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
-import dev.antigravity.shared.model.VoiceModeState
 import dev.antigravity.shared.model.VoiceTranscriptTurn
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.HostCapability
