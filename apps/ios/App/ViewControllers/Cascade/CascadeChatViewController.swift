@@ -159,22 +159,6 @@ public struct CascadeChatViewController: View {
         store.activeCascadeId.isEmpty ? store.pendingDraftConversation : nil
     }
 
-    private var localSelectableProjects: [ProjectWorkspace] {
-        let draftHostId = activePendingDraft?.originInstanceUuid ?? store.activeHost.instanceId
-        let draftHostName = activePendingDraft?.originHostName ?? store.activeHost.hostname
-        let activeHostScope = AgentsHostFilterScope.localHost(
-            id: draftHostId,
-            name: draftHostName
-        )
-        return store.projects.filter { proj in
-            guard proj.runtime != .cloud && !proj.isNoProject else { return false }
-            if store.pairedLocalHosts.count > 1 {
-                return store.projectMatchesHostScope(proj, scope: activeHostScope)
-            }
-            return true
-        }
-    }
-
     private var activeProjectWorkspace: ProjectWorkspace? {
         if let draft = activePendingDraft {
             if AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug) {
@@ -1544,10 +1528,16 @@ public struct CascadeChatViewController: View {
                                 persistsDraftToStore: !isStaticESDDFixtureView
                             ) {
                                 if let draft = activePendingDraft {
-                                    draftTargetSelectorBar(draft: draft)
-                                        .padding(.horizontal, 14)
-                                        .padding(.top, 6)
-                                        .padding(.bottom, 2)
+                                    CascadeDraftTargetSelectorBarView(
+                                        store: store,
+                                        draft: draft,
+                                        activeProjectWorkspaceName: activeProjectWorkspace?.name,
+                                        activeHostDisplayName: activeHostDisplayName,
+                                        isPendingDraftSendBlocked: isPendingDraftSendBlocked
+                                    )
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 6)
+                                    .padding(.bottom, 2)
                                 }
                             }
                         }
@@ -2333,127 +2323,6 @@ public struct CascadeChatViewController: View {
         }
     }
 
-    private func draftTargetSelectorBar(draft: PendingDraftConversation) -> some View {
-        let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-        let localizedNoProject = lang.t("No Project", "无项目")
-        let currentLabel = isNoProj
-            ? localizedNoProject
-            : (activeProjectWorkspace?.name ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
-
-        return HStack(spacing: 8) {
-            Menu {
-                Button {
-                    store.updatePendingDraftProject(AntigravityCloudDetector.noProjectDisplayName)
-                } label: {
-                    if isNoProj {
-                        Label(localizedNoProject, systemImage: "checkmark")
-                    } else {
-                        Text(localizedNoProject)
-                    }
-                }
-                if !localSelectableProjects.isEmpty {
-                    Divider()
-                    ForEach(localSelectableProjects) { proj in
-                        Button {
-                            store.updatePendingDraftProject(proj.id)
-                        } label: {
-                            if !isNoProj && (draft.projectSlug == proj.id || draft.projectSlug == proj.name) {
-                                Label(proj.name, systemImage: "checkmark")
-                            } else {
-                                Text(proj.name)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(currentLabel)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .padding(.horizontal, 11)
-                .frame(minHeight: 32)
-                .background(AntigravityTheme.surfacePill)
-                .overlay(
-                    Capsule()
-                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .clipShape(Capsule())
-            }
-            .accessibilityIdentifier("draft-project-selector")
-
-            Spacer(minLength: 8)
-
-            let localHosts = store.pairedLocalHosts
-            let selectedHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
-            let selectedHostOnline = !isPendingDraftSendBlocked
-            let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
-            let hostPillLabel = HStack(spacing: 6) {
-                Circle()
-                    .fill(hostDotColor)
-                    .frame(width: 7, height: 7)
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkSecondary : AntigravityTheme.statusWaiting)
-                Text(activeHostDisplayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkReading : AntigravityTheme.statusWaiting)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if localHosts.count > 1 {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-            }
-            .padding(.horizontal, 11)
-            .frame(minHeight: 32)
-            .background(AntigravityTheme.surfacePill)
-            .overlay(
-                Capsule()
-                    .stroke(
-                        selectedHostOnline ? AntigravityTheme.cardBorder : AntigravityTheme.statusWaiting.opacity(0.36),
-                        lineWidth: 1
-                    )
-            )
-            .clipShape(Capsule())
-
-            if localHosts.count > 1 {
-                Menu {
-                    Section(lang.t("Target Device", "目标设备")) {
-                        ForEach(localHosts, id: \.instanceId) { host in
-                            let isSelected = (host.instanceId == selectedHostId)
-                                || (draft.originInstanceUuid == nil && host.hostname == activeHostDisplayName)
-                            let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
-                            Button {
-                                store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)
-                            } label: {
-                                Label {
-                                    Text(host.hostname)
-                                    Text(hostOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线"))
-                                } icon: {
-                                    Image(systemName: isSelected ? "checkmark" : (hostOnline ? "laptopcomputer" : "laptopcomputer.slash"))
-                                }
-                            }
-                            .accessibilityIdentifier("draft-host-option-\(host.instanceId)")
-                        }
-                    }
-                } label: {
-                    hostPillLabel
-                }
-                .accessibilityLabel(lang.t("Switch target device, \(activeHostDisplayName)", "切换目标设备，当前 \(activeHostDisplayName)"))
-                .accessibilityIdentifier("draft-host-selector")
-            } else {
-                hostPillLabel
-                    .accessibilityIdentifier("draft-host-selector")
-            }
-        }
-    }
-
     // MARK: - Top Navigation Bar
 
     private func chatEnvironmentBadgeLabel(isOfflineOrConnecting: Bool) -> some View {
@@ -3111,6 +2980,183 @@ private final class ChatDraftUIState {
 
     init(draftText: String) {
         self.draftText = draftText
+    }
+}
+
+/// Isolated draft target (project + host) `Menu` bar so unrelated chat/composer updates
+/// never diff UIKit's `UIMenu` mid-animation, and live selections run after the collapse morph.
+private struct CascadeDraftTargetSelectorBarView: View {
+    @Bindable var store: AntigravitySessionStore
+    let draft: PendingDraftConversation
+    let activeProjectWorkspaceName: String?
+    let activeHostDisplayName: String
+    let isPendingDraftSendBlocked: Bool
+
+    @State private var deferredSelectionTask: Task<Void, Never>?
+
+    private var lang: AppLanguage {
+        store.appearancePreferences.language
+    }
+
+    private var localSelectableProjects: [ProjectWorkspace] {
+        let draftHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
+        let draftHostName = draft.originHostName ?? store.activeHost.hostname
+        let activeHostScope = AgentsHostFilterScope.localHost(
+            id: draftHostId,
+            name: draftHostName
+        )
+        return store.projects.filter { proj in
+            guard proj.runtime != .cloud && !proj.isNoProject else { return false }
+            if store.pairedLocalHosts.count > 1 {
+                return store.projectMatchesHostScope(proj, scope: activeHostScope)
+            }
+            return true
+        }
+    }
+
+    private func performAfterMenuCollapse(_ action: @escaping @MainActor () -> Void) {
+        deferredSelectionTask?.cancel()
+        if store.isVerificationMode {
+            action()
+            return
+        }
+        deferredSelectionTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            action()
+        }
+    }
+
+    var body: some View {
+        let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
+        let localizedNoProject = lang.t("No Project", "无项目")
+        let currentLabel = isNoProj
+            ? localizedNoProject
+            : (activeProjectWorkspaceName ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
+        let projects = localSelectableProjects
+
+        HStack(spacing: 8) {
+            Menu {
+                Button {
+                    performAfterMenuCollapse {
+                        store.updatePendingDraftProject(AntigravityCloudDetector.noProjectDisplayName)
+                    }
+                } label: {
+                    if isNoProj {
+                        Label(localizedNoProject, systemImage: "checkmark")
+                    } else {
+                        Text(localizedNoProject)
+                    }
+                }
+                if !projects.isEmpty {
+                    Divider()
+                    ForEach(projects) { proj in
+                        Button {
+                            performAfterMenuCollapse {
+                                store.updatePendingDraftProject(proj.id)
+                            }
+                        } label: {
+                            if !isNoProj && (draft.projectSlug == proj.id || draft.projectSlug == proj.name) {
+                                Label(proj.name, systemImage: "checkmark")
+                            } else {
+                                Text(proj.name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(currentLabel)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 32)
+                .background(AntigravityTheme.surfacePill)
+                .overlay(
+                    Capsule()
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+            }
+            .accessibilityIdentifier("draft-project-selector")
+
+            Spacer(minLength: 8)
+
+            let localHosts = store.pairedLocalHosts
+            let selectedHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
+            let selectedHostOnline = !isPendingDraftSendBlocked
+            let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
+            let hostPillLabel = HStack(spacing: 6) {
+                Circle()
+                    .fill(hostDotColor)
+                    .frame(width: 7, height: 7)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkSecondary : AntigravityTheme.statusWaiting)
+                Text(activeHostDisplayName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkReading : AntigravityTheme.statusWaiting)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if localHosts.count > 1 {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 32)
+            .background(AntigravityTheme.surfacePill)
+            .overlay(
+                Capsule()
+                    .stroke(
+                        selectedHostOnline ? AntigravityTheme.cardBorder : AntigravityTheme.statusWaiting.opacity(0.36),
+                        lineWidth: 1
+                    )
+            )
+            .clipShape(Capsule())
+
+            if localHosts.count > 1 {
+                Menu {
+                    Section(lang.t("Target Device", "目标设备")) {
+                        ForEach(localHosts, id: \.instanceId) { host in
+                            let isSelected = (host.instanceId == selectedHostId)
+                                || (draft.originInstanceUuid == nil && host.hostname == activeHostDisplayName)
+                            let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
+                            Button {
+                                performAfterMenuCollapse {
+                                    store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)
+                                }
+                            } label: {
+                                Label {
+                                    Text(host.hostname)
+                                    Text(hostOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线"))
+                                } icon: {
+                                    Image(systemName: isSelected ? "checkmark" : (hostOnline ? "laptopcomputer" : "laptopcomputer.slash"))
+                                }
+                            }
+                            .accessibilityIdentifier("draft-host-option-\(host.instanceId)")
+                        }
+                    }
+                } label: {
+                    hostPillLabel
+                }
+                .accessibilityLabel(lang.t("Switch target device, \(activeHostDisplayName)", "切换目标设备，当前 \(activeHostDisplayName)"))
+                .accessibilityIdentifier("draft-host-selector")
+            } else {
+                hostPillLabel
+                    .accessibilityIdentifier("draft-host-selector")
+            }
+        }
+        .onDisappear {
+            deferredSelectionTask?.cancel()
+            deferredSelectionTask = nil
+        }
     }
 }
 
