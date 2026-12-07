@@ -988,8 +988,24 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return (copy, didRemove)
     }
 
+    private static let foldableRichItemFields: Set<String> = [
+        "file",
+        "directory",
+        "rule",
+        "conversation",
+        "plugin",
+        "slashCommand",
+        "terminal",
+        "fileLineRange",
+        "textBlock",
+        "googleDrive",
+        "codeQuote",
+        "mention",
+        "media"
+    ]
+
     private static func foldRichItemIfStripping(_ entry: JSONValue, fieldName: String) -> JSONValue? {
-        guard fieldName == "codeQuote" || fieldName == "mention" || fieldName == "media",
+        guard foldableRichItemFields.contains(fieldName),
               let entryObj = entry.objectValue else {
             return nil
         }
@@ -997,12 +1013,24 @@ public enum ProtocolCompatibilityEngine: Sendable {
         guard let strippedObj = container[fieldName]?.objectValue else {
             return nil
         }
+        let infoObj = strippedObj["info"]?.objectValue
         let label = strippedObj["label"]?.stringValue
+            ?? strippedObj["title"]?.stringValue
+            ?? strippedObj["displayName"]?.stringValue
+            ?? strippedObj["ruleName"]?.stringValue
+            ?? strippedObj["name"]?.stringValue
+            ?? infoObj?["displayName"]?.stringValue
+            ?? infoObj?["name"]?.stringValue
+            ?? strippedObj["absoluteUri"]?.stringValue
+            ?? strippedObj["rulePath"]?.stringValue
+            ?? strippedObj["id"]?.stringValue
             ?? strippedObj["uri"]?.stringValue
             ?? strippedObj["targetUri"]?.stringValue
             ?? strippedObj["filePath"]?.stringValue
+            ?? strippedObj["processId"]?.stringValue
             ?? fieldName
-        if let snippet = strippedObj["snippet"]?.stringValue, !snippet.isEmpty {
+        let snippet = strippedObj["snippet"]?.stringValue ?? strippedObj["content"]?.stringValue
+        if let snippet, !snippet.isEmpty {
             return .object(["text": .string("[Context: \(label)]\n\(snippet)")])
         }
         return .object(["text": .string("[Attached \(fieldName): \(label)]")])

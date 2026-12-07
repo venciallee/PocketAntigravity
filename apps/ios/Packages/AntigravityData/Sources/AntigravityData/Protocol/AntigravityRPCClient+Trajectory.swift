@@ -5807,51 +5807,123 @@ extension AntigravityRPCClient {
                 continue
             }
             switch chip.kind {
-            case .imageScreenshot, .audioRecording, .videoClip, .pdfDocument, .archiveZip, .genericFile:
+            case .imageScreenshot, .audioRecording, .videoClip, .pdfDocument, .archiveZip, .genericFile, .fileMention:
                 items.append(
                     .object([
                         "item": .object([
                             "file": .object([
-                                "absoluteUri": .string(chip.targetUri),
-                                "label": .string(chip.label)
+                                "absoluteUri": .string(chip.targetUri)
                             ])
                         ])
                     ])
                 )
+            case .folder:
+                items.append(
+                    .object([
+                        "item": .object([
+                            "directory": .object([
+                                "absoluteUri": .string(chip.targetUri)
+                            ])
+                        ])
+                    ])
+                )
+            case .ruleMention:
+                var ruleName = chip.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if ruleName.hasPrefix("@rule:") {
+                    ruleName = String(ruleName.dropFirst("@rule:".count))
+                } else if ruleName.hasPrefix("@") {
+                    ruleName = String(ruleName.dropFirst())
+                }
+                ruleName = ruleName.trimmingCharacters(in: .whitespacesAndNewlines)
+                var ruleObj: [String: JSONValue] = ["rulePath": .string(chip.targetUri)]
+                if !ruleName.isEmpty { ruleObj["ruleName"] = .string(ruleName) }
+                items.append(.object(["item": .object(["rule": .object(ruleObj)])]))
+            case .conversationMention:
+                var convTitle = chip.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if convTitle.hasPrefix("@") { convTitle = String(convTitle.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
+                var convObj: [String: JSONValue] = ["id": .string(chip.targetUri)]
+                if !convTitle.isEmpty { convObj["title"] = .string(convTitle) }
+                items.append(.object(["item": .object(["conversation": .object(convObj)])]))
+            case .pluginMention:
+                var displayName = chip.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if displayName.hasPrefix("@") { displayName = String(displayName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
+                let rawPluginName = chip.targetUri.hasPrefix("plugin://")
+                    ? String(chip.targetUri.dropFirst("plugin://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    : chip.targetUri.trimmingCharacters(in: .whitespacesAndNewlines)
+                let pluginName = rawPluginName.isEmpty ? displayName : rawPluginName
+                var pluginObj: [String: JSONValue] = [
+                    "name": .string(pluginName),
+                    "path": .string(chip.targetUri)
+                ]
+                if !displayName.isEmpty { pluginObj["displayName"] = .string(displayName) }
+                items.append(.object(["item": .object(["plugin": .object(pluginObj)])]))
+            case .skill, .action:
+                var cmdName = chip.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if cmdName.hasPrefix("/") || cmdName.hasPrefix("@") {
+                    cmdName = String(cmdName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                let cmdType = chip.kind == .skill ? "SLASH_COMMAND_TYPE_SKILL" : "SLASH_COMMAND_TYPE_SYSTEM"
+                items.append(
+                    .object([
+                        "item": .object([
+                            "slashCommand": .object([
+                                "info": .object([
+                                    "name": .string(cmdName.isEmpty ? chip.targetUri : cmdName),
+                                    "type": .string(cmdType)
+                                ])
+                            ])
+                        ])
+                    ])
+                )
+            case .terminalLog:
+                let procId = chip.targetUri.hasPrefix("terminal://")
+                    ? String(chip.targetUri.dropFirst("terminal://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    : chip.targetUri.trimmingCharacters(in: .whitespacesAndNewlines)
+                let termName = chip.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                var termObj: [String: JSONValue] = [:]
+                if !procId.isEmpty { termObj["processId"] = .string(procId) }
+                if !termName.isEmpty { termObj["name"] = .string(termName) }
+                items.append(.object(["item": .object(["terminal": .object(termObj)])]))
             case .codeQuote:
-                items.append(
-                    .object([
-                        "item": .object([
-                            "codeQuote": .object([
-                                "uri": .string(chip.targetUri),
-                                "label": .string(chip.label)
+                let rawUri = chip.targetUri
+                var baseUri = rawUri
+                var startLine: Int? = nil
+                var endLine: Int? = nil
+                if let regex = try? NSRegularExpression(pattern: #"^(.*?)(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+))?)$"#),
+                   let match = regex.firstMatch(in: rawUri, range: NSRange(rawUri.startIndex..., in: rawUri)) {
+                    if let r = Range(match.range(at: 1), in: rawUri), !rawUri[r].isEmpty {
+                        baseUri = String(rawUri[r])
+                    }
+                    if let r = Range(match.range(at: 2), in: rawUri), let v = Int(rawUri[r]) {
+                        startLine = v
+                    } else if let r = Range(match.range(at: 4), in: rawUri), let v = Int(rawUri[r]) {
+                        startLine = v
+                    }
+                    if let r = Range(match.range(at: 3), in: rawUri), let v = Int(rawUri[r]) {
+                        endLine = v
+                    } else if let r = Range(match.range(at: 5), in: rawUri), let v = Int(rawUri[r]) {
+                        endLine = v
+                    } else {
+                        endLine = startLine
+                    }
+                }
+                if baseUri.hasPrefix("file://") || baseUri.hasPrefix("/") {
+                    var rangeObj: [String: JSONValue] = ["absoluteUri": .string(baseUri)]
+                    if let startLine { rangeObj["startLine"] = .int(startLine) }
+                    if let endLine { rangeObj["endLine"] = .int(endLine) }
+                    items.append(.object(["item": .object(["fileLineRange": .object(rangeObj)])]))
+                } else {
+                    items.append(
+                        .object([
+                            "item": .object([
+                                "textBlock": .object([
+                                    "label": .string(chip.label),
+                                    "content": .string(rawUri)
+                                ])
                             ])
                         ])
-                    ])
-                )
-            case .pluginMention, .ruleMention, .skill, .conversationMention, .action:
-                items.append(
-                    .object([
-                        "item": .object([
-                            "mention": .object([
-                                "kind": .string(chip.kind.rawValue),
-                                "targetUri": .string(chip.targetUri),
-                                "label": .string(chip.label)
-                            ])
-                        ])
-                    ])
-                )
-            case .fileMention, .folder, .terminalLog:
-                items.append(
-                    .object([
-                        "item": .object([
-                            "file": .object([
-                                "absoluteUri": .string(chip.targetUri),
-                                "label": .string(chip.label)
-                            ])
-                        ])
-                    ])
-                )
+                    )
+                }
             }
         }
 

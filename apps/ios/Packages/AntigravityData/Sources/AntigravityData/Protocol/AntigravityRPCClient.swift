@@ -2209,17 +2209,23 @@ public actor AntigravityRPCClient {
                         if let fileObj = itemObj["file"]?.objectValue,
                            let absUri = fileObj["absoluteUri"]?.stringValue ?? fileObj["absolutePathUri"]?.stringValue,
                            !absUri.isEmpty {
-                            var cleanFile: [String: JSONValue] = ["absoluteUri": .string(absUri)]
-                            if let label = fileObj["label"]?.stringValue, !label.isEmpty {
-                                cleanFile["label"] = .string(label)
+                            cleanItems.append(.object(["item": .object(["file": .object(["absoluteUri": .string(absUri)])])]))
+                        } else if let dirObj = itemObj["directory"]?.objectValue,
+                                  let absUri = dirObj["absoluteUri"]?.stringValue ?? dirObj["absolutePathUri"]?.stringValue,
+                                  !absUri.isEmpty {
+                            cleanItems.append(.object(["item": .object(["directory": .object(["absoluteUri": .string(absUri)])])]))
+                        } else {
+                            let passthroughKeys = [
+                                "rule", "conversation", "plugin", "slashCommand",
+                                "terminal", "fileLineRange", "textBlock", "googleDrive",
+                                "media", "codeQuote", "mention"
+                            ]
+                            for key in passthroughKeys {
+                                if let subObj = itemObj[key]?.objectValue {
+                                    cleanItems.append(.object(["item": .object([key: .object(subObj)])]))
+                                    break
+                                }
                             }
-                            cleanItems.append(.object(["item": .object(["file": .object(cleanFile)])]))
-                        } else if let mediaObj = itemObj["media"]?.objectValue {
-                            cleanItems.append(.object(["item": .object(["media": .object(mediaObj)])]))
-                        } else if let quoteObj = itemObj["codeQuote"]?.objectValue {
-                            cleanItems.append(.object(["item": .object(["codeQuote": .object(quoteObj)])]))
-                        } else if let mentionObj = itemObj["mention"]?.objectValue {
-                            cleanItems.append(.object(["item": .object(["mention": .object(mentionObj)])]))
                         }
                     }
                 }
