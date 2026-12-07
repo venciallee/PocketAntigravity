@@ -49,7 +49,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.antigravity.android.core.ui.theme.AntigravityColors
+import dev.antigravity.android.core.ui.theme.AntigravityExtendedColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.shared.model.ParsedUserPrompt
 import dev.antigravity.shared.model.PromptCapsule
@@ -66,7 +66,7 @@ internal data class PromptCapsuleVisualColors(
 
 internal fun resolvePromptCapsuleColors(
     kind: PromptCapsuleKind,
-    colors: AntigravityColors,
+    colors: AntigravityExtendedColors,
 ): PromptCapsuleVisualColors {
     return if (kind.isSlashStyle) {
         if (colors.isDark) {
@@ -206,7 +206,7 @@ internal fun UserPromptInlineText(
 
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = 15.5.sp,
-        lineHeight = 23.sp,
+        lineHeight = 26.sp,
     )
     val slashTextStyle = MaterialTheme.typography.labelMedium.copy(
         fontSize = 12.5.sp,
@@ -244,18 +244,20 @@ internal fun UserPromptInlineText(
                             style = pillStyle,
                             maxLines = 1,
                         )
-                        val maxPillWidthPx = with(density) { 236.dp.toPx() }
+                        val maxPillWidthPx = with(density) { 240.dp.toPx() }
+                        val outerHorizontalPx = with(density) { 4.dp.toPx() } // 2.dp breathing margin on each side
+                        val outerVerticalPx = with(density) { 3.dp.toPx() }   // 1.5.dp breathing margin top & bottom
                         val iconExtraPx = with(density) { if (icon != null) (12.dp + 4.dp).toPx() else 0f }
                         val horizontalPaddingPx = with(density) {
                             (if (icon != null) 7.dp else 8.5.dp).toPx() + 8.5.dp.toPx()
                         }
                         // Add a tiny safety cushion (+3dp) so font rendering differences never trigger premature ellipsis
-                        val rawWidthPx = measured.size.width + iconExtraPx + horizontalPaddingPx + with(density) { 3.dp.toPx() }
+                        val rawWidthPx = measured.size.width + iconExtraPx + horizontalPaddingPx + outerHorizontalPx + with(density) { 3.dp.toPx() }
                         val clampedWidthPx = rawWidthPx.coerceAtMost(maxPillWidthPx)
                         val pillHeightPx = maxOf(
-                            measured.size.height + with(density) { 6.dp.toPx() },
-                            with(density) { 22.dp.toPx() },
-                        )
+                            measured.size.height + with(density) { 5.5.dp.toPx() },
+                            with(density) { 21.5.dp.toPx() },
+                        ) + outerVerticalPx
 
                         val widthSp = with(density) { clampedWidthPx.toSp() }
                         val heightSp = with(density) { pillHeightPx.toSp() }
@@ -269,40 +271,46 @@ internal fun UserPromptInlineText(
                         ) {
                             val liveColors = LocalAntigravityColors.current
                             val palette = resolvePromptCapsuleColors(capsule.kind, liveColors)
-                            Surface(
-                                shape = CircleShape,
-                                color = palette.fill,
-                                border = BorderStroke(0.85.dp, palette.border),
-                                modifier = Modifier.fillMaxSize(),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 2.dp, vertical = 1.5.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(
-                                            start = if (icon != null) 6.5.dp else 8.dp,
-                                            end = 8.dp,
-                                        ),
-                                    contentAlignment = Alignment.CenterStart,
+                                Surface(
+                                    shape = CircleShape,
+                                    color = palette.fill,
+                                    border = BorderStroke(0.85.dp, palette.border),
+                                    modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(
+                                                start = if (icon != null) 6.5.dp else 8.dp,
+                                                end = 8.dp,
+                                            ),
+                                        contentAlignment = Alignment.CenterStart,
                                     ) {
-                                        if (icon != null) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = palette.iconTint,
-                                                modifier = Modifier.size(12.dp),
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (icon != null) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = palette.iconTint,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = capsule.label,
+                                                style = pillStyle,
+                                                color = palette.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        Text(
-                                            text = capsule.label,
-                                            style = pillStyle,
-                                            color = palette.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
                                     }
                                 }
                             }

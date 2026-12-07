@@ -197,22 +197,32 @@ private final class InlinePromptCapsuleImageCache: @unchecked Sendable {
         let leftPad: CGFloat = symbolImage != nil ? 7.0 : 8.5
         let rightPad: CGFloat = 8.5
         let iconGap: CGFloat = symbolImage != nil ? 4.5 : 0.0
+        let outerHorizontalInset: CGFloat = 2.0
+        let outerVerticalInset: CGFloat = 1.5
         let iconSize = symbolImage?.size ?? .zero
         let maxTextWidth = max(44.0, maxPillWidth - leftPad - rightPad - iconSize.width - iconGap)
 
         let rawTextSize = (capsule.label as NSString).size(withAttributes: attrs)
         let textWidth = min(ceil(rawTextSize.width), maxTextWidth)
-        let pillHeight = ceil(max(pillFont.lineHeight + 6.0, iconSize.height + 7.0))
+        let pillHeight = ceil(max(pillFont.lineHeight + 5.5, iconSize.height + 6.5))
         let pillWidth = ceil(leftPad + iconSize.width + iconGap + textWidth + rightPad)
-        let canvasSize = CGSize(width: pillWidth, height: pillHeight)
+        let canvasSize = CGSize(
+            width: pillWidth + outerHorizontalInset * 2.0,
+            height: pillHeight + outerVerticalInset * 2.0
+        )
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = false
 
-        let image = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
-            let inset: CGFloat = 0.5
-            let pillRect = CGRect(origin: .zero, size: canvasSize).insetBy(dx: inset, dy: inset)
+        let image = UIGraphicsImageRenderer(size: canvasSize, format: format).image { _ in
+            let strokeInset: CGFloat = 0.5
+            let pillRect = CGRect(
+                x: outerHorizontalInset + strokeInset,
+                y: outerVerticalInset + strokeInset,
+                width: pillWidth - strokeInset * 2.0,
+                height: pillHeight - strokeInset * 2.0
+            )
             let path = UIBezierPath(roundedRect: pillRect, cornerRadius: pillRect.height / 2.0)
 
             palette.fill.setFill()
@@ -222,14 +232,14 @@ private final class InlinePromptCapsuleImageCache: @unchecked Sendable {
             path.lineWidth = 0.85
             path.stroke()
 
-            var cursorX = leftPad
+            var cursorX = outerHorizontalInset + leftPad
             if let symbolImage {
-                let iconY = (pillHeight - iconSize.height) / 2.0
+                let iconY = outerVerticalInset + (pillHeight - iconSize.height) / 2.0
                 symbolImage.draw(in: CGRect(x: cursorX, y: iconY, width: iconSize.width, height: iconSize.height))
                 cursorX += iconSize.width + iconGap
             }
 
-            let textY = (pillHeight - pillFont.lineHeight) / 2.0
+            let textY = outerVerticalInset + (pillHeight - pillFont.lineHeight) / 2.0
             let textRect = CGRect(x: cursorX, y: textY, width: textWidth, height: pillFont.lineHeight)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
@@ -244,9 +254,9 @@ private final class InlinePromptCapsuleImageCache: @unchecked Sendable {
         }
 
         // Align the pill text's baseline exactly with the surrounding body text baseline.
-        let textY = (pillHeight - pillFont.lineHeight) / 2.0
+        let textY = outerVerticalInset + (pillHeight - pillFont.lineHeight) / 2.0
         let baselineFromTop = textY + pillFont.ascender
-        let baselineFromBottom = pillHeight - baselineFromTop
+        let baselineFromBottom = canvasSize.height - baselineFromTop
         let rendered = RenderedCapsule(image: image, baselineOffset: -baselineFromBottom)
         cache.setObject(CacheEntry(rendered), forKey: key)
         return rendered
@@ -259,7 +269,7 @@ private final class InlinePromptCapsuleImageCache: @unchecked Sendable {
 internal struct UserPromptInlineTextView: View {
     let parsed: ParsedUserPrompt
     var fontSize: CGFloat = 15.0
-    var lineSpacing: CGFloat = 3.5
+    var lineSpacing: CGFloat = 5.5
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
