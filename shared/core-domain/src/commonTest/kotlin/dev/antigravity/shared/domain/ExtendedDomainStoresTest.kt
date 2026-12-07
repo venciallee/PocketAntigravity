@@ -153,15 +153,6 @@ class ExtendedDomainStoresTest {
         orch.removeQueuedMessage(qId)
         assertTrue(orch.state.value.queuedMessages.isEmpty())
 
-        // Voice mode lifecycle -> generates persisted Call Summary
-        orch.startVoiceMode()
-        assertTrue(orch.state.value.voiceState.isActive)
-        orch.appendVoiceTurn(isUser = true, text = "Approve the vegeta test and watch latency.")
-        val summary = orch.endVoiceMode()
-        assertFalse(orch.state.value.voiceState.isActive)
-        assertNotNull(summary)
-        assertTrue(summary.turns.isNotEmpty())
-
         // Settings: Model/Mode/Effort + Orchestrator effort lock + Dynamic Color
         settings.selectMode(CascadeExecutionMode.FAST)
         assertEquals(CascadeExecutionMode.FAST, settings.state.value.selectedMode)

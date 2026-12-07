@@ -567,6 +567,9 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                     ]
                 ]
             ]
+        } else if path.hasSuffix("/SearchFiles") {
+            let errData = Data("{\"code\":\"unimplemented\",\"message\":\"SearchFiles not implemented\"}".utf8)
+            return (404, "application/json", errData)
         } else if path.hasSuffix("/SearchWorkspaceFiles") {
             let query = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: .whitespacesAndNewlines)

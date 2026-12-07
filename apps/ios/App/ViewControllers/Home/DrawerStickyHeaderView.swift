@@ -109,17 +109,18 @@ final class DrawerStickyTracker {
 }
 
 /// Non-`@Observable` coalescer that defers visible conversation preload requests while the
-/// drawer `ScrollView` is actively dragging/decelerating, avoiding `@MainActor` store storms
-/// and `body` re-evaluations during vertical flings.
+/// drawer `ScrollView` is actively dragging/decelerating OR while the drawer slide-in spring
+/// is settling, avoiding `@MainActor` store storms and `body` re-evaluations during open/scroll.
 @MainActor
 final class DrawerScrollPreloadCoalescer {
     private var isScrolling: Bool = false
+    private var isPresentationSettling: Bool = false
     private var queuedIds: [String] = []
     private var queuedSet: Set<String> = []
     private let maxQueuedCount: Int = 16
 
     func handleVisible(id: String, immediatePreload: (String) -> Void) {
-        if !isScrolling {
+        if !isScrolling && !isPresentationSettling {
             immediatePreload(id)
             return
         }
@@ -134,7 +135,23 @@ final class DrawerScrollPreloadCoalescer {
 
     func setScrolling(_ scrolling: Bool, flush: ([String]) -> Void) {
         isScrolling = scrolling
-        guard !scrolling, !queuedIds.isEmpty else { return }
+        flushIfReady(flush)
+    }
+
+    func setPresentationSettling(_ settling: Bool, flush: ([String]) -> Void) {
+        isPresentationSettling = settling
+        flushIfReady(flush)
+    }
+
+    func reset() {
+        isScrolling = false
+        isPresentationSettling = false
+        queuedIds.removeAll(keepingCapacity: true)
+        queuedSet.removeAll(keepingCapacity: true)
+    }
+
+    private func flushIfReady(_ flush: ([String]) -> Void) {
+        guard !isScrolling, !isPresentationSettling, !queuedIds.isEmpty else { return }
         let ids = queuedIds
         queuedIds.removeAll(keepingCapacity: true)
         queuedSet.removeAll(keepingCapacity: true)

@@ -624,8 +624,6 @@ public struct AntigravityRootContainerView: View {
                         SideQuestionSheetView(store: store)
                     case .swarmBoard(let stepIndex):
                         SwarmBoardSheetView(store: store, stepIndex: stepIndex)
-                    case .voiceMode:
-                        VoiceModeSheetView(store: store)
                     case .richArtifactViewer(let artifactPath):
                         RichArtifactViewerSheet(store: store, artifactPath: artifactPath)
                     case .fileDiffPreview(let filePath, let stepIndex):
@@ -1418,19 +1416,27 @@ private struct SidebarDrawerShadowBackdropView: View {
 
     var body: some View {
         let clampedProgress = min(max(motion.progress, 0.0), 1.0)
-        // Keep shadow color constant and fade the layer via `.opacity(clampedProgress)` so
-        // CoreAnimation never re-rasterizes the 24pt blur shadow on each drag frame.
+        let shadowOpacity = designProfile.drawerShadowOpacity(for: colorScheme)
+        let isRTL = (layoutDirection == .rightToLeft)
+        // Use a GPU-composited trailing gradient strip instead of a full-height 24pt `.shadow(...)`
+        // so CoreAnimation never performs an offscreen Gaussian blur pass on Frame 0 of cold mount.
         Rectangle()
             .fill(AntigravityTheme.surfaceSheet)
             .ignoresSafeArea(edges: [.vertical, .leading])
-            .shadow(
-                color: Color.black.opacity(
-                    designProfile.drawerShadowOpacity(for: colorScheme)
-                ),
-                radius: 24,
-                x: layoutDirection == .rightToLeft ? -6 : 6,
-                y: 0
-            )
+            .overlay(alignment: .trailing) {
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(shadowOpacity),
+                        Color.black.opacity(shadowOpacity * 0.35),
+                        Color.clear
+                    ],
+                    startPoint: isRTL ? .trailing : .leading,
+                    endPoint: isRTL ? .leading : .trailing
+                )
+                .frame(width: 24)
+                .offset(x: isRTL ? -24 : 24)
+                .ignoresSafeArea(edges: .vertical)
+            }
             .opacity(clampedProgress)
             .allowsHitTesting(false)
     }

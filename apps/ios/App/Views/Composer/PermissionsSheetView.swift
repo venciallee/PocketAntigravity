@@ -546,7 +546,8 @@ public struct SlashCommandMenuOverlayView: View {
         return SlashCommandItem.commands(
             isRemoteAgent: isRemote,
             customSkills: store.effectiveCustomSkillsForSlashMenu,
-            isNewConversation: store.activeRoute == .tabRoot
+            isNewConversation: store.activeRoute == .tabRoot,
+            liveCommands: (isRemote || store.isVerificationMode) ? nil : store.liveSlashCommands
         )
         .filter { !$0.isSkillSection }
         .map { ($0.command, $0.summary) }
@@ -565,7 +566,8 @@ public struct SlashCommandMenuOverlayView: View {
         return SlashCommandItem.commands(
             isRemoteAgent: isRemote,
             customSkills: store.effectiveCustomSkillsForSlashMenu,
-            isNewConversation: store.activeRoute == .tabRoot
+            isNewConversation: store.activeRoute == .tabRoot,
+            liveCommands: (isRemote || store.isVerificationMode) ? nil : store.liveSlashCommands
         )
         .filter { $0.isSkillSection }
         .map { ($0.command, $0.summary) }
