@@ -970,17 +970,45 @@ public object ProtocolCompatibilityEngine {
         return JsonObject(mutable) to didRemove
     }
 
+    private val FOLDABLE_RICH_ITEM_FIELDS: Set<String> = setOf(
+        "file",
+        "directory",
+        "rule",
+        "conversation",
+        "plugin",
+        "slashCommand",
+        "terminal",
+        "fileLineRange",
+        "textBlock",
+        "googleDrive",
+        "codeQuote",
+        "mention",
+        "media",
+    )
+
     private fun foldRichItemIfStripping(entry: JsonElement, fieldName: String): JsonElement? {
-        if (fieldName != "codeQuote" && fieldName != "mention" && fieldName != "media") return null
+        if (fieldName !in FOLDABLE_RICH_ITEM_FIELDS) return null
         val entryObj = entry as? JsonObject ?: return null
         val container = (entryObj["item"] as? JsonObject) ?: entryObj
         val strippedObj = container[fieldName] as? JsonObject ?: return null
+        val infoObj = strippedObj["info"] as? JsonObject
         val label = (strippedObj["label"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["title"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["displayName"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["ruleName"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["name"] as? JsonPrimitive)?.contentOrNull
+            ?: (infoObj?.get("displayName") as? JsonPrimitive)?.contentOrNull
+            ?: (infoObj?.get("name") as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["absoluteUri"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["rulePath"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["id"] as? JsonPrimitive)?.contentOrNull
             ?: (strippedObj["uri"] as? JsonPrimitive)?.contentOrNull
             ?: (strippedObj["targetUri"] as? JsonPrimitive)?.contentOrNull
             ?: (strippedObj["filePath"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["processId"] as? JsonPrimitive)?.contentOrNull
             ?: fieldName
         val snippet = (strippedObj["snippet"] as? JsonPrimitive)?.contentOrNull
+            ?: (strippedObj["content"] as? JsonPrimitive)?.contentOrNull
         return if (!snippet.isNullOrEmpty()) {
             buildJsonObject { put("text", "[Context: $label]\n$snippet") }
         } else {
