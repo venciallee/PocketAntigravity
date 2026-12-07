@@ -454,6 +454,19 @@ class LiveMockServer:
                                     "partnerFiveHourResetLabel": "2h 47m",
                                 },
                             }
+                        elif inner_method == "GetTrajectoryFileDiffs":
+                            payload_obj = {
+                                "diffs": [
+                                    {
+                                        "uri": "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
+                                        "originalContent": "func (l *Limiter) Allow(tenant string) bool {\n    const ttl = 5 * time.Minute\n    return true\n}\n",
+                                        "modifiedContent": "func (l *Limiter) Allow(tenant string) bool {\n    const ttl = cfg.BucketTTL\n    now := l.clock.Now()\n    return now.Unix() > 0\n}\n",
+                                        "isArtifactFile": False,
+                                        "isKnowledgeFile": False,
+                                        "isNoop": False,
+                                    }
+                                ]
+                            }
                         elif inner_method == "GetTurnDiff":
                             _conv_id = inner_req.get("conversationId") or inner_req.get("cascadeId") or ""
                             compare_mode = inner_req.get("compareMode", "Per Turn")
@@ -933,6 +946,25 @@ class LiveMockServer:
                                 "partnerWeeklyResetLabel": "6d 21h",
                                 "partnerFiveHourResetLabel": "2h 47m",
                             },
+                        },
+                    )
+                    return
+
+                if method == "GetTrajectoryFileDiffs":
+                    outer_state.record(method, req)
+                    self._send_json(
+                        200,
+                        {
+                            "diffs": [
+                                {
+                                    "uri": "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
+                                    "originalContent": "func (l *Limiter) Allow(tenant string) bool {\n    const ttl = 5 * time.Minute\n    return true\n}\n",
+                                    "modifiedContent": "func (l *Limiter) Allow(tenant string) bool {\n    const ttl = cfg.BucketTTL\n    now := l.clock.Now()\n    return now.Unix() > 0\n}\n",
+                                    "isArtifactFile": False,
+                                    "isKnowledgeFile": False,
+                                    "isNoop": False,
+                                }
+                            ]
                         },
                     )
                     return

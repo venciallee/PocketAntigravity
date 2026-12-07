@@ -44,6 +44,7 @@ from verify_compat_guardrails import inspect_compatibility_guardrails  # noqa: E
 
 
 LEGACY_UNSUPPORTED_METHODS = {
+    "GetTrajectoryFileDiffs",
     "GetTurnDiff",
     "RevertDiffHunk",
     "SendDiffReviewComments",
