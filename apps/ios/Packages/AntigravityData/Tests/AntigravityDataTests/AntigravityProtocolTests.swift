@@ -7559,6 +7559,63 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testResolveWaitingStepRejectWithGuidanceSendsFollowUpAndPreservesComposerDraft() async {
+        let store = AntigravitySessionStore.makeLiveStore()
+        let cid = "cas-reject-guidance"
+        let waitingStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 4,
+            type: .generic,
+            status: .waiting,
+            requestedInteraction: RequestedInteraction(
+                kind: .permission,
+                permission: PermissionInteractionSpec(
+                    action: "command",
+                    target: "gh pr create --base main",
+                    suggestedPersistPattern: "gh pr create",
+                    persistSuggestionType: .suggested,
+                    reason: "Creates a non-draft pull request.",
+                    actionDescription: "Create PR"
+                ),
+                rawMemberKey: "permission"
+            )
+        )
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "PR Approval Test",
+                projectSlug: "demo-repo",
+                workspaceUri: "file:///Users/dev/code/demo-repo",
+                branchName: "main",
+                status: .waiting,
+                stepCount: 1,
+                currentStepIndex: 4,
+                totalSteps: 5,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Approval needed"
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = [waitingStep]
+        store.composerDraftText = "Keep my unrelated draft"
+
+        store.resolveWaitingStep(
+            stepIndex: 4,
+            decision: .reject,
+            denialFeedback: "Create a draft PR instead"
+        )
+
+        XCTAssertEqual(store.lastDispatchedInteraction?.permission?.allow, false)
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.first(where: { $0.stepIndex == 4 })?.status, .cancelled)
+        XCTAssertTrue(
+            store.stepsByCascadeId[cid]?.contains(where: { $0.userInput?.contains("Create a draft PR instead") == true }) == true,
+            "Rejecting with inline guidance should dispatch a follow-up user message"
+        )
+        XCTAssertEqual(store.composerDraftText, "Keep my unrelated draft", "Unrelated composer draft must be preserved")
+    }
+
+    @MainActor
     func testViewingConversationDoesNotMutateHomeProjectAndPersistedSelectionSurvivesRestoreAndRotation() async {
         let sharedPrefs = InMemoryPreferencesStore()
         let hostAV1 = RemoteHostInstance(

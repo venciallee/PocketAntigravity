@@ -7589,11 +7589,13 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Live mode renders a single docked Antigravity-Browser-style approval card above the composer
-            //    with numbered options and ZERO duplicate amber approval strip.
+            // 1. Live mode renders a single composer-takeover approval card with numbered options,
+            //    Stop pill, ZERO duplicate amber approval strip, and replaces the normal composer.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
             composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
             composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
+            composeRule.onNodeWithTag("composer-pill-model").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-approval-stop-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
@@ -7615,6 +7617,90 @@ class AndroidInteractiveE2eTest {
             assertEquals(
                 CortexStepStatus.DONE,
                 coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 10 }?.status,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73b_liveApprovalTakeoverRejectWithGuidanceDispatchesRejectAndFollowUp() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-live-perm-reject-guidance"
+        val longCommand = "gh pr create -R venciallee/PocketAntigravity --base main --head ux/approval-takeover-card --title \"feat(approval,ios,android): native composer-takeover approval card\" --body \"## Summary\\nDetailed description\""
+        val waitingPermStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 12,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.PERMISSION,
+                permission = dev.antigravity.shared.model.PermissionInteractionSpec(
+                    action = "command",
+                    target = longCommand,
+                    suggestedPersistPattern = "gh pr create",
+                    persistSuggestionType = dev.antigravity.shared.model.PersistSuggestionType.SUGGESTED,
+                    actionDescription = "Create PR",
+                    reason = "Creates a non-draft pull request on GitHub.",
+                ),
+                rawMemberKey = "permission",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, listOf(waitingPermStep))
+
+        try {
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Expand button appears for long commands and opens full detail bottom sheet
+            composeRule.onNodeWithTag("btn-approval-expand-12").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-expand-12").performClick()
+            composeRule.onNodeWithTag("approval-command-detail-sheet").assertIsDisplayed()
+            composeRule.onNodeWithTag("approval-command-sheet-scrim").performClick()
+            composeRule.waitForIdle()
+
+            // Select "No", type alternative guidance, and submit
+            composeRule.onNodeWithTag("btn-approval-option-deny-12").performClick()
+            composeRule.onNodeWithTag("field-approval-reject-reason-12").performTextInput("Create a draft PR instead")
+            composeRule.onNodeWithTag("btn-generic-gate-allow-12").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastDispatchedInteraction != null
+            }
+            composeRule.waitForIdle()
+            assertEquals(
+                false,
+                coordinator.chatState.value.lastDispatchedInteraction?.permission?.allow,
+            )
+            assertEquals(
+                CortexStepStatus.CANCELLED,
+                coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 12 }?.status,
+            )
+            assertTrue(
+                "Rejecting with inline guidance should dispatch alternative instruction as follow-up",
+                coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+                    .any { it.userInput?.contains("Create a draft PR instead") == true },
             )
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }

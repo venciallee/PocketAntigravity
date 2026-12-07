@@ -296,16 +296,22 @@ public struct StepInlineApprovalCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let step: CascadeStep
     public let requested: RequestedInteraction
+    public var onStopTurn: (() -> Void)?
 
     public init(
         store: AntigravitySessionStore,
         step: CascadeStep,
-        requested: RequestedInteraction
+        requested: RequestedInteraction,
+        onStopTurn: (() -> Void)? = nil
     ) {
         self.store = store
         self.step = step
         self.requested = requested
+        self.onStopTurn = onStopTurn
     }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
@@ -337,6 +343,8 @@ public struct StepInlineApprovalCardView: View {
 
     @State private var selectedOption: ApprovalOptionKind = .allowOnce
     @State private var rejectReasonText: String = ""
+    @State private var isCommandDetailSheetPresented: Bool = false
+    @FocusState private var isRejectReasonFocused: Bool
 
     private var descriptor: CardDescriptor {
         switch requested.kind {
@@ -579,6 +587,7 @@ public struct StepInlineApprovalCardView: View {
     }
 
     private func submitSelectedOption() {
+        isRejectReasonFocused = false
         switch selectedOption {
         case .allowOnce:
             store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
@@ -589,11 +598,12 @@ public struct StepInlineApprovalCardView: View {
         case .reject:
             let feedback = rejectReasonText.trimmingCharacters(in: .whitespacesAndNewlines)
             rejectReasonText = ""
-            store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
-            if !feedback.isEmpty {
-                store.composerDraftText = feedback
-                store.sendCurrentDraft(bypassStreamingQueue: true)
-            }
+            store.resolveWaitingStep(
+                stepIndex: step.stepIndex,
+                decision: .reject,
+                stepOverride: step,
+                denialFeedback: feedback.isEmpty ? nil : feedback
+            )
         }
     }
 
@@ -706,6 +716,9 @@ public struct StepInlineApprovalCardView: View {
         } else {
             let info = descriptor
             let optionRows = options(for: info)
+            let canExpandDetail = info.detail.count > 84 || info.detail.contains("\n")
+            let cardShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
             VStack(alignment: .leading, spacing: 10) {
                 if let subRole = step.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !subRole.isEmpty {
                     HStack(spacing: 6) {
@@ -719,62 +732,111 @@ public struct StepInlineApprovalCardView: View {
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
                     Image(systemName: info.icon)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(info.iconTintIsWarning ? AntigravityTheme.statusWaiting : AntigravityTheme.inkSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(info.iconTintIsWarning ? AntigravityTheme.surfaceAmberTint : AntigravityTheme.surfaceSubtleBox)
+                        )
+                        .accessibilityHidden(true)
+
                     Text(info.title)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(2)
-                    Spacer(minLength: 4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 2)
+
+                    if canExpandDetail {
+                        Button {
+                            AntigravityHaptics.lightImpact()
+                            isCommandDetailSheetPresented = true
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(AntigravityTheme.surfaceSubtleBox, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.92))
+                        .accessibilityLabel(lang.t("Expand full command", "展开完整命令"))
+                        .accessibilityIdentifier("btn-approval-expand-\(step.stepIndex)")
+                    }
                 }
 
-                Text(info.detail)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineSpacing(2)
-                    .lineLimit(4)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-                    )
-
-                if let note = info.secondaryNote, !note.isEmpty {
-                    Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .lineLimit(2)
+                // Reason / unsandboxed risk note directly below title (natural Browser 2.38.0 reading order)
+                if let note = info.secondaryNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                    if info.iconTintIsWarning {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.statusWaiting)
+                                .padding(.top, 1)
+                            Text(note)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AntigravityTheme.surfaceAmberTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        Text(note)
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+
+                // Scrollable, selectable monospaced target/command box (never hard-truncated)
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(info.detail)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineSpacing(2.5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                }
+                .frame(maxHeight: 104)
+                .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
 
                 VStack(spacing: 4) {
                     ForEach(optionRows) { option in
                         let isSelected = (selectedOption == option.kind)
+                        let rowShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
                         Button {
-                            withAnimation(.easeInOut(duration: 0.14)) {
+                            AntigravityHaptics.selection()
+                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
                                 selectedOption = option.kind
                             }
+                            if option.kind == .reject {
+                                isRejectReasonFocused = true
+                            } else {
+                                isRejectReasonFocused = false
+                            }
                         } label: {
-                            HStack(spacing: 10) {
+                            HStack(alignment: .top, spacing: 10) {
                                 Text("\(option.number)")
-                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
-                                    .frame(width: 21, height: 21)
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(isSelected ? Color.white : AntigravityTheme.inkSecondary)
+                                    .frame(width: 20, height: 20)
                                     .background(
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(isSelected ? AntigravityTheme.surfaceElevated : AntigravityTheme.surfaceCodeBlock)
+                                            .fill(isSelected ? AntigravityTheme.accentCobaltCTA : AntigravityTheme.surfaceSheetChip)
                                     )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .stroke(
-                                                isSelected ? AntigravityTheme.accentPeriwinkle.opacity(0.45) : AntigravityTheme.glassHairline,
-                                                lineWidth: 1
-                                            )
-                                    )
+                                    .padding(.top, 1)
 
                                 HStack(spacing: 4) {
                                     Text(option.title)
@@ -791,24 +853,30 @@ public struct StepInlineApprovalCardView: View {
                                 .multilineTextAlignment(.leading)
 
                                 Spacer(minLength: 4)
+
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(AntigravityTheme.accentCobaltCTA)
+                                        .padding(.top, 3)
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                             .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(isSelected ? AntigravityTheme.surfaceSelectionTint : Color.clear)
+                                rowShape.fill(isSelected ? AntigravityTheme.surfaceSheetSelectionWash : Color.clear)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(
-                                        isSelected ? AntigravityTheme.accentPeriwinkle.opacity(0.28) : Color.clear,
-                                        lineWidth: 1
-                                    )
+                                rowShape.strokeBorder(
+                                    isSelected ? AntigravityTheme.borderEffortSelection : Color.clear,
+                                    lineWidth: 1
+                                )
                             )
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityIdentifier(option.accessibilityId)
                     }
                 }
@@ -816,16 +884,19 @@ public struct StepInlineApprovalCardView: View {
                 if selectedOption == .reject {
                     TextField(
                         lang.t("Tell the agent what to do instead (optional)", "告诉 Agent 改怎么做（可选）"),
-                        text: $rejectReasonText
+                        text: $rejectReasonText,
+                        axis: .vertical
                     )
                     .font(.system(size: 13.5))
                     .foregroundStyle(AntigravityTheme.inkReading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .lineLimit(1...3)
+                    .focused($isRejectReasonFocused)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
                     )
                     .submitLabel(.send)
                     .onSubmit {
@@ -834,8 +905,32 @@ public struct StepInlineApprovalCardView: View {
                     .accessibilityIdentifier("field-approval-reject-reason-\(step.stepIndex)")
                 }
 
-                HStack(spacing: 10) {
-                    if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
+                Rectangle()
+                    .fill(AntigravityTheme.subtleDivider)
+                    .frame(height: 1)
+
+                HStack(spacing: 8) {
+                    if let onStopTurn {
+                        Button {
+                            AntigravityHaptics.lightImpact()
+                            isRejectReasonFocused = false
+                            onStopTurn()
+                        } label: {
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(AntigravityTheme.composerStopIcon)
+                                    .frame(width: 8.5, height: 8.5)
+                                Text(lang.t("Stop", "停止"))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 38)
+                            .background(AntigravityTheme.surfaceSubtleBox, in: Capsule())
+                        }
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
+                        .accessibilityIdentifier("btn-approval-stop-\(step.stepIndex)")
+                    } else if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
                         Button {
                             store.currentRoute = .planReview
                         } label: {
@@ -854,6 +949,8 @@ public struct StepInlineApprovalCardView: View {
                     Spacer(minLength: 4)
 
                     Button {
+                        AntigravityHaptics.softImpact()
+                        isRejectReasonFocused = false
                         rejectReasonText = ""
                         store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
@@ -864,10 +961,11 @@ public struct StepInlineApprovalCardView: View {
                             .frame(minHeight: 38)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.95))
                     .accessibilityIdentifier("btn-step-deny-\(step.stepIndex)")
 
                     Button {
+                        AntigravityHaptics.lightImpact()
                         submitSelectedOption()
                     } label: {
                         HStack(spacing: 5) {
@@ -875,30 +973,121 @@ public struct StepInlineApprovalCardView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                             Image(systemName: "return")
                                 .font(.system(size: 11.5, weight: .semibold))
+                                .opacity(0.84)
                         }
-                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                        .foregroundStyle(Color.white)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 38)
-                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
+                        .background(AntigravityTheme.accentCobaltCTA, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.95))
                     .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
                 }
             }
             .padding(14)
-            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(cardShape.fill(AntigravityTheme.surfaceCard))
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                cardShape.strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 3)
+            .shadow(
+                color: colorScheme == .light ? AntigravityTheme.glassShadow : .clear,
+                radius: colorScheme == .light ? 12 : 0,
+                x: 0,
+                y: colorScheme == .light ? 3 : 0
+            )
             .onChange(of: step.stepIndex) { _, _ in
                 selectedOption = .allowOnce
                 rejectReasonText = ""
+                isRejectReasonFocused = false
+            }
+            .sheet(isPresented: $isCommandDetailSheetPresented) {
+                ApprovalCommandDetailSheet(
+                    title: info.title,
+                    commandText: info.detail,
+                    reasonText: info.secondaryNote,
+                    lang: lang
+                )
+                .antigravityAdaptiveSheet(detents: [.medium, .large])
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("card-step-approval-\(step.stepIndex)")
         }
+    }
+}
+
+/// Native iOS adaptive sheet showing the full, selectable command/detail text for long approvals.
+private struct ApprovalCommandDetailSheet: View {
+    let title: String
+    let commandText: String
+    let reasonText: String?
+    let lang: AppLanguage
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var didCopy: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Text(title)
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button {
+                    #if canImport(UIKit)
+                    UIPasteboard.general.string = commandText
+                    #endif
+                    AntigravityHaptics.lightImpact()
+                    didCopy = true
+                } label: {
+                    Label(
+                        didCopy ? lang.t("Copied", "已复制") : lang.t("Copy", "复制"),
+                        systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentCobaltCTA)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(AntigravityTheme.surfaceSheetSelectionWash, in: Capsule())
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(AntigravityTheme.surfaceSheetChip, in: Circle())
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.92))
+            }
+
+            if let reasonText, !reasonText.isEmpty {
+                Text(reasonText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ScrollView {
+                Text(commandText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            )
+        }
+        .padding(16)
+        .antigravitySheetContentBackground(isPresentedAsNativeSheet: true)
     }
 }
 
@@ -912,12 +1101,12 @@ internal struct InlineGenericInteractionCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: interaction.kind == .askQuestion ? "questionmark.bubble.fill" : "hand.raised.fill")
+                Image(systemName: interaction.kind == .askQuestion ? "questionmark.bubble" : "checkmark.shield")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
                 Text(interaction.kind == .askQuestion ? lang.t("Agent needs your input", "Agent 需要你的输入") : lang.t("Permission required", "需要权限审批"))
                     .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .foregroundStyle(AntigravityTheme.inkReading)
                 Spacer()
             }
 
@@ -929,13 +1118,13 @@ internal struct InlineGenericInteractionCardView: View {
                     store.presentedSheet = .askQuestion(stepIndex: step.stepIndex)
                 } label: {
                     Text(lang.t("Review & Answer", "查看并回答"))
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(AntigravityTheme.statusWaiting)
+                        .background(AntigravityTheme.accentCobaltCTA)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97))
             } else {
                 let targetText = interaction.filePermission?.absolutePathUri
                     ?? interaction.permission?.target
@@ -955,36 +1144,28 @@ internal struct InlineGenericInteractionCardView: View {
                             .background(AntigravityTheme.surfaceElevated)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
 
                     Button {
                         store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .allowOnce, stepOverride: step)
                     } label: {
                         Text(lang.t("Allow Once", "仅允许一次"))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.white)
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(AntigravityTheme.statusWaiting)
+                            .background(AntigravityTheme.accentCobaltCTA)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                 }
             }
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(AntigravityTheme.surfaceCard)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(AntigravityTheme.surfaceAmberTint)
-                )
-        )
+        .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(AntigravityTheme.statusWaiting.opacity(0.30), lineWidth: 1)
+                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 

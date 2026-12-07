@@ -50,9 +50,9 @@ public struct InteractionGateSheetController: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                             .frame(width: 32, height: 32)
-                            .background(AntigravityTheme.surfaceElevated, in: Circle())
+                            .background(AntigravityTheme.surfaceSheetChip, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.92))
                     .accessibilityIdentifier("btn-close-approval-sheet")
                 }
 
@@ -71,9 +71,8 @@ public struct InteractionGateSheetController: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .antigravitySheetContentBackground(isPresentedAsNativeSheet: true)
+            .antigravityAdaptiveSheet(detents: [.medium, .large])
 
         case .askQuestion:
             StructuredQuestionCardView(store: store)

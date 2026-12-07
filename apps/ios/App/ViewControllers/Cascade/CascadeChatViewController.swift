@@ -1265,44 +1265,77 @@ public struct CascadeChatViewController: View {
 
                 // Above-Composer Approval Dock / Status Strip:
                 // - In static ESDD verification mode: keep legacy status strip for pixel-locked fixtures.
-                // - In live mode: dock a single Antigravity-Browser-style approval card directly above the
-                //   composer (eliminating the duplicate amber strip + inline card double stack).
-                //   Question/elicitation gates keep the compact strip that opens the structured question sheet.
+                // - In live mode: non-question approvals take over the bottom composer dock directly
+                //   (matching Antigravity Browser 2.38.0 `interaction-takeover-card`), reclaiming vertical
+                //   transcript space instead of double-stacking card + full composer.
+                let activeLiveApprovalTakeover: (step: CascadeStep, req: RequestedInteraction)? = {
+                    guard !isStaticESDDFixtureView,
+                          activePendingDraft == nil,
+                          !isTurnStopped,
+                          let waitingStep = store.pendingWaitingStep,
+                          let waitingReq = waitingStep.effectiveRequestedInteraction,
+                          waitingReq.kind != .askQuestion,
+                          waitingReq.kind != .elicitation else { return nil }
+                    return (waitingStep, waitingReq)
+                }()
+
                 if isStaticESDDFixtureView {
                     waitingStatusStrip(scrollProxy: scrollProxy)
                         .padding(.horizontal, 14)
                         .padding(.top, 4)
                 } else if activePendingDraft == nil,
                           !isTurnStopped,
+                          activeLiveApprovalTakeover == nil,
                           let waitingStep = store.pendingWaitingStep,
-                          let waitingReq = waitingStep.effectiveRequestedInteraction {
-                    let isQuestionGate = (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation)
-                    if isQuestionGate {
-                        waitingStatusStrip(scrollProxy: scrollProxy)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 4)
-                    } else {
-                        StepInlineApprovalCardView(store: store, step: waitingStep, requested: waitingReq)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 6)
-                            .padding(.bottom, 2)
-                    }
+                          let waitingReq = waitingStep.effectiveRequestedInteraction,
+                          (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation) {
+                    waitingStatusStrip(scrollProxy: scrollProxy)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 4)
                 }
             }
 
-                        // Docked Bottom Composer (isolated in child view so typing never invalidates the message list)
-                        CascadeComposerDockSection(
-                            store: store,
-                            draftState: draftState,
-                            isActiveSessionCloud: isActiveSessionCloud,
-                            isSendBlocked: isPendingDraftSendBlocked,
-                            persistsDraftToStore: !isStaticESDDFixtureView
-                        ) {
-                            if let draft = activePendingDraft {
-                                draftTargetSelectorBar(draft: draft)
-                                    .padding(.horizontal, 14)
-                                    .padding(.top, 6)
-                                    .padding(.bottom, 2)
+                        // Docked Bottom Area: live approval takeover card (Option A) OR normal Chat Composer.
+                        let bottomTakeover: (step: CascadeStep, req: RequestedInteraction)? = {
+                            guard !isStaticESDDFixtureView,
+                                  activePendingDraft == nil,
+                                  !isTurnStopped,
+                                  let waitingStep = store.pendingWaitingStep,
+                                  let waitingReq = waitingStep.effectiveRequestedInteraction,
+                                  waitingReq.kind != .askQuestion,
+                                  waitingReq.kind != .elicitation else { return nil }
+                            return (waitingStep, waitingReq)
+                        }()
+
+                        if let takeover = bottomTakeover {
+                            StepInlineApprovalCardView(
+                                store: store,
+                                step: takeover.step,
+                                requested: takeover.req,
+                                onStopTurn: {
+                                    isTurnStopped = true
+                                    store.stopActiveCascadeStreaming()
+                                }
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.top, 6)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else {
+                            // Docked Bottom Composer (isolated in child view so typing never invalidates the message list)
+                            CascadeComposerDockSection(
+                                store: store,
+                                draftState: draftState,
+                                isActiveSessionCloud: isActiveSessionCloud,
+                                isSendBlocked: isPendingDraftSendBlocked,
+                                persistsDraftToStore: !isStaticESDDFixtureView
+                            ) {
+                                if let draft = activePendingDraft {
+                                    draftTargetSelectorBar(draft: draft)
+                                        .padding(.horizontal, 14)
+                                        .padding(.top, 6)
+                                        .padding(.bottom, 2)
+                                }
                             }
                         }
                     }

@@ -22,7 +22,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import dev.antigravity.android.core.ui.motion.antigravityTactilePress
+import dev.antigravity.android.core.ui.theme.AndroidDesignLanguage
+import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -638,7 +645,20 @@ fun CascadeChatScreen(
             ?: chatState.activeSteps.lastOrNull { it.isWaitingForUser }
     }
 
-    fun dispatchWaitingInteractionDecision(step: CascadeStep, decision: InteractionDecision) {
+    var approvalCommandDetailPreview by remember(activeCascadeId) {
+        mutableStateOf<ApprovalCommandDetailPreview?>(null)
+    }
+
+    fun dispatchWaitingInteractionDecision(
+        step: CascadeStep,
+        decision: InteractionDecision,
+        denialFeedback: String? = null,
+    ) {
+        val trimmedFeedback = if (decision == InteractionDecision.Reject) {
+            denialFeedback?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val effective = step.effectiveRequestedInteraction
         if (effective?.isUnrecognizedWireMember == true && effective.rawMemberKey.isNullOrBlank()) {
             return
@@ -689,16 +709,44 @@ fun CascadeChatScreen(
                 // CascadeChatDomainStore rolls back step status and sets stepLoadErrorText = "Approval failed: ..."
             }
             if (!approvalFailed) {
-                try {
-                    coordinator.forceSyncSteps(
-                        cascadeId = activeCascadeId,
-                        isCloud = resolvedIsCloud,
-                        instanceUuidOverride = activeSummary?.originInstanceUuid,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    onRetryLoadSteps()
+                if (trimmedFeedback != null && activeCascadeId.isNotBlank()) {
+                    isAutoScrollPinnedToBottom = true
+                    userSendScrollNonce += 1
+                    try {
+                        coordinator.sendMessage(
+                            cascadeId = activeCascadeId,
+                            message = trimmedFeedback,
+                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            attachments = emptyList(),
+                            modelId = settingsState.selectedModelId,
+                            effort = settingsState.selectedEffort,
+                            mode = settingsState.selectedMode,
+                            agentPersona = settingsState.selectedAgentPersona,
+                            isCloud = resolvedIsCloud,
+                            cloudProjectId = activeSummary?.cloudProjectId,
+                            permissionPreset = activePermissionPreset,
+                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                            isOptimisticDraft = false,
+                            localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
+                            deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Surfaced via chatStore.stepLoadErrorText
+                    }
+                } else {
+                    try {
+                        coordinator.forceSyncSteps(
+                            cascadeId = activeCascadeId,
+                            isCloud = resolvedIsCloud,
+                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        onRetryLoadSteps()
+                    }
                 }
             }
         }
@@ -1504,112 +1552,62 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
-                // Docked Antigravity-Browser-style Approval Card (live mode):
-                // Renders a single neutral approval card directly above the composer (no duplicate amber strip).
-                // Structured question/elicitation gates keep a compact strip to open the question sheet.
-                val waitingForDock = if (!coordinator.isVerificationMode) pendingWaitingStep else null
-                if (waitingForDock != null) {
-                    val dockInteraction = waitingForDock.effectiveRequestedInteraction
-                    val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
-                        dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
-                    if (dockInteraction != null && !isQuestionGate) {
-                        Box(
+                // Composer-Takeover Approval Card (Option A — Antigravity Browser 2.38.0 parity):
+                // In live mode, non-question approval gates take over the bottom composer dock directly
+                // (reclaiming vertical transcript space instead of double-stacking card + full composer).
+                val waitingForDock = if (!coordinator.isVerificationMode && activePendingDraft == null) {
+                    pendingWaitingStep
+                } else {
+                    null
+                }
+                val dockInteraction = waitingForDock?.effectiveRequestedInteraction
+                val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                    dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
+                val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
+
+                if (waitingForDock != null && isQuestionGate) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("chat-waiting-approval-strip"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            GenericFallbackInteractionCard(
-                                step = waitingForDock,
-                                requested = dockInteraction,
-                                onResolve = { decision ->
-                                    dispatchWaitingInteractionDecision(
-                                        step = waitingForDock,
-                                        decision = decision,
-                                    )
-                                },
-                                onRejectWithFeedback = { feedback ->
-                                    dispatchWaitingInteractionDecision(
-                                        step = waitingForDock,
-                                        decision = InteractionDecision.Reject,
-                                    )
-                                    val trimmed = feedback.trim()
-                                    if (trimmed.isNotEmpty() && activeCascadeId.isNotBlank()) {
-                                        isAutoScrollPinnedToBottom = true
-                                        userSendScrollNonce += 1
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                            try {
-                                                coordinator.sendMessage(
-                                                    cascadeId = activeCascadeId,
-                                                    message = trimmed,
-                                                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                                                    attachments = emptyList(),
-                                                    modelId = settingsState.selectedModelId,
-                                                    effort = settingsState.selectedEffort,
-                                                    mode = settingsState.selectedMode,
-                                                    agentPersona = settingsState.selectedAgentPersona,
-                                                    isCloud = resolvedIsCloud,
-                                                    cloudProjectId = activeSummary?.cloudProjectId,
-                                                    permissionPreset = activePermissionPreset,
-                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                                    isOptimisticDraft = false,
-                                                    localProjectId = activeSummary?.localProjectId,
-                                                    deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
-                                                )
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (_: Throwable) {
-                                                // Surfaced via chatStore.stepLoadErrorText
-                                            }
-                                        }
-                                    }
-                                },
-                                onRefresh = { onRetryLoadSteps() },
-                            )
-                        }
-                    } else if (isQuestionGate) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .testTag("chat-waiting-approval-strip"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.surfaceCard,
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                        ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accentPeriwinkle),
-                                )
-                                Text(
-                                    text = tr(
-                                        "Question pending · Step ${waitingForDock.stepIndex + 1}",
-                                        "待回答问题 · 第 ${waitingForDock.stepIndex + 1} 步",
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = colors.inkReading,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentCobaltCta),
+                            )
+                            Text(
+                                text = tr(
+                                    "Question pending · Step ${waitingForDock.stepIndex + 1}",
+                                    "待回答问题 · 第 ${waitingForDock.stepIndex + 1} 步",
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkReading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
 
                 // Dimmed right-aligned queued message bubble (tap -> native M3 menu -> Bottom Sheet)
-                if (activeQueuedMessages.isNotEmpty()) {
+                if (!isComposerTakenOverByApproval && activeQueuedMessages.isNotEmpty()) {
                     QueuedMessagesTray(
                         items = activeQueuedMessages,
                         isStreaming = isCascadeStreaming,
@@ -1650,61 +1648,116 @@ fun CascadeChatScreen(
                     )
                 }
 
-                // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
-                ChatComposerCard(
-                    draftText = chatState.draftInputText,
-                    onDraftChange = { updated ->
-                        voiceController.handleUserDraftChanged(updated)
-                        coordinator.chatStore.setDraftInputText(updated)
-                        isSlashPopupDismissed = false
-                        isSlashPopupForced = false
-                        isMentionPopupDismissed = false
-                    },
-                    chips = workspaceState.attachedComposerChips,
-                    onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
-                    workflowCommand = chatState.composerWorkflowCommand,
-                    onRemoveWorkflowCommand = { coordinator.chatStore.setComposerWorkflowCommand(null) },
-                    isSendBlocked = isPendingDraftSendBlocked,
-                    modelParts = modelPillParts,
-                    permissionPreset = activePermissionPreset,
-                    permissionLabel = permissionLabel,
-                    voiceController = voiceController,
-                    voiceContextHint = voiceContextHint,
-                    isCascadeStreaming = isCascadeStreaming,
-                    isMidTurnStreaming = isMidTurnStreaming,
-                    defaultMidTurnIsSteer = defaultMidTurnIsSteer,
-                    onAddContext = onOpenAddContext,
-                    onOpenModelAndMode = onOpenModelAndMode,
-                    onOpenPermissionsPreset = onOpenPermissionsPreset,
-                    onOpenVoice = {
-                        voiceController.toggleRecording(
-                            existingDraft = coordinator.chatState.value.draftInputText,
-                            appLanguage = lang,
-                            contextTextHint = voiceContextHint,
-                        ) { updated ->
-                            coordinator.chatStore.setDraftInputText(updated)
-                        }
-                    },
-                    onStop = {
-                        voiceController.stopRecording()
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            try {
-                                coordinator.cancelActiveTurn(
-                                    cascadeId = activeCascadeId,
-                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                if (isComposerTakenOverByApproval) {
+                    val takeoverStep = waitingForDock!!
+                    val takeoverInteraction = dockInteraction!!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        GenericFallbackInteractionCard(
+                            step = takeoverStep,
+                            requested = takeoverInteraction,
+                            onResolve = { decision ->
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                dispatchWaitingInteractionDecision(
+                                    step = takeoverStep,
+                                    decision = decision,
                                 )
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                // Best-effort cancel; local state already transitioned to cancelled.
+                            },
+                            onRejectWithFeedback = { feedback ->
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                dispatchWaitingInteractionDecision(
+                                    step = takeoverStep,
+                                    decision = InteractionDecision.Reject,
+                                    denialFeedback = feedback,
+                                )
+                            },
+                            onRefresh = { onRetryLoadSteps() },
+                            onStopTurn = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                voiceController.stopRecording()
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    try {
+                                        coordinator.cancelActiveTurn(
+                                            cascadeId = activeCascadeId,
+                                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                        )
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Best-effort cancel; local state already transitioned to cancelled.
+                                    }
+                                }
+                            },
+                            onExpandCommandDetail = { preview ->
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                approvalCommandDetailPreview = preview
+                            },
+                        )
+                    }
+                } else {
+                    // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
+                    ChatComposerCard(
+                        draftText = chatState.draftInputText,
+                        onDraftChange = { updated ->
+                            voiceController.handleUserDraftChanged(updated)
+                            coordinator.chatStore.setDraftInputText(updated)
+                            isSlashPopupDismissed = false
+                            isSlashPopupForced = false
+                            isMentionPopupDismissed = false
+                        },
+                        chips = workspaceState.attachedComposerChips,
+                        onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
+                        workflowCommand = chatState.composerWorkflowCommand,
+                        onRemoveWorkflowCommand = { coordinator.chatStore.setComposerWorkflowCommand(null) },
+                        isSendBlocked = isPendingDraftSendBlocked,
+                        modelParts = modelPillParts,
+                        permissionPreset = activePermissionPreset,
+                        permissionLabel = permissionLabel,
+                        voiceController = voiceController,
+                        voiceContextHint = voiceContextHint,
+                        isCascadeStreaming = isCascadeStreaming,
+                        isMidTurnStreaming = isMidTurnStreaming,
+                        defaultMidTurnIsSteer = defaultMidTurnIsSteer,
+                        onAddContext = onOpenAddContext,
+                        onOpenModelAndMode = onOpenModelAndMode,
+                        onOpenPermissionsPreset = onOpenPermissionsPreset,
+                        onOpenVoice = {
+                            voiceController.toggleRecording(
+                                existingDraft = coordinator.chatState.value.draftInputText,
+                                appLanguage = lang,
+                                contextTextHint = voiceContextHint,
+                            ) { updated ->
+                                coordinator.chatStore.setDraftInputText(updated)
                             }
-                        }
-                    },
-                    onSendWithStrategy = { overrideStrategy ->
-                        submitComposerDraft(overrideStrategy)
-                    },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                        },
+                        onStop = {
+                            voiceController.stopRecording()
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    coordinator.cancelActiveTurn(
+                                        cascadeId = activeCascadeId,
+                                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                    )
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Best-effort cancel; local state already transitioned to cancelled.
+                                }
+                            }
+                        },
+                        onSendWithStrategy = { overrideStrategy ->
+                            submitComposerDraft(overrideStrategy)
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -3723,6 +3776,13 @@ fun CascadeChatScreen(
                 showQueuedMessagesSheet = false
             },
             onDismiss = { showQueuedMessagesSheet = false },
+        )
+    }
+
+    approvalCommandDetailPreview?.let { preview ->
+        ApprovalCommandDetailBottomSheet(
+            preview = preview,
+            onDismiss = { approvalCommandDetailPreview = null },
         )
     }
     }
@@ -5839,9 +5899,8 @@ private fun CommandApprovalCard(
         ?: step.effectiveRequestedInteraction?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
         ?: tr("Confirm pending terminal command", "确认待执行的终端命令")
 
-    val containerColor = if (isWaiting) colors.surfaceAmberTint else colors.surfaceCard
+    val containerColor = colors.surfaceCard
     val borderColor = when {
-        isWaiting -> colors.statusWaiting.copy(alpha = 0.28f)
         isApproved -> colors.statusDone.copy(alpha = 0.35f)
         else -> colors.cardBorder
     }
@@ -5864,7 +5923,6 @@ private fun CommandApprovalCard(
                 imageVector = Icons.Rounded.Terminal,
                 contentDescription = null,
                 tint = when {
-                    isWaiting -> colors.statusWaiting
                     isApproved -> colors.statusDone
                     else -> colors.inkSecondary
                 },
@@ -5879,10 +5937,9 @@ private fun CommandApprovalCard(
                 },
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                 ),
                 color = when {
-                    isWaiting -> colors.statusWaiting
                     isApproved -> colors.statusDone
                     else -> colors.inkReading
                 },
@@ -5895,6 +5952,7 @@ private fun CommandApprovalCard(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             color = colors.surfaceCodeBlock,
+            border = BorderStroke(1.dp, colors.cardBorder),
         ) {
             Text(
                 text = commandText,
@@ -5923,7 +5981,7 @@ private fun CommandApprovalCard(
                     shape = RoundedCornerShape(100.dp),
                     border = if (colors.isDark) null else BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = if (colors.isDark) Color(0xFF352F26) else colors.surfaceCard,
+                        containerColor = colors.surfaceElevated,
                         contentColor = colors.inkReading,
                     ),
                     contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
@@ -5944,8 +6002,8 @@ private fun CommandApprovalCard(
                         .testTag("btn-command-allow-biometric"),
                     shape = RoundedCornerShape(100.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.statusWaiting,
-                        contentColor = colors.inkOnAmberCta,
+                        containerColor = colors.accentCobaltCta,
+                        contentColor = Color.White,
                     ),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                 ) {
@@ -5984,8 +6042,11 @@ private fun GenericFallbackInteractionCard(
     onResolve: (InteractionDecision) -> Unit,
     onRejectWithFeedback: (String) -> Unit = { onResolve(InteractionDecision.Reject) },
     onRefresh: () -> Unit = {},
+    onStopTurn: (() -> Unit)? = null,
+    onExpandCommandDetail: ((ApprovalCommandDetailPreview) -> Unit)? = null,
 ) {
     val colors = LocalAntigravityColors.current
+    val profile = LocalAntigravityDesignProfile.current
     val isZh = LocalAppLanguage.current.isChinese
 
     if (requested.isUnrecognizedWireMember && requested.rawMemberKey.isNullOrBlank()) {
@@ -6304,271 +6365,410 @@ private fun GenericFallbackInteractionCard(
         }
     }
 
-    AntigravitySurfaceCard(
+    val containerRadius = if (profile.designLanguage == AndroidDesignLanguage.ANDROID_10_LEGACY_FALLBACK) {
+        20.dp
+    } else {
+        24.dp
+    }
+    val canExpandDetail = onExpandCommandDetail != null && (detail.length > 84 || detail.contains('\n'))
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("card-generic-gate-${step.stepIndex}"),
-        containerColor = colors.surfaceCard,
-        borderColor = colors.cardBorder,
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(14.dp),
+        shape = RoundedCornerShape(containerRadius),
+        color = colors.surfaceCard,
+        tonalElevation = if (profile.usesExpressiveMotion) 3.dp else 1.dp,
+        shadowElevation = if (colors.isDark) 0.dp else 4.dp,
+        border = BorderStroke(1.dp, colors.cardBorder),
     ) {
-        val subRole = step.subagentRole?.trim().orEmpty()
-        if (subRole.isNotEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val subRole = step.subagentRole?.trim().orEmpty()
+            if (subRole.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (step.subagentTypeName.equals("browser", ignoreCase = true)) {
+                            Icons.Rounded.Public
+                        } else {
+                            Icons.Rounded.DeviceHub
+                        },
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = subRole,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = if (step.subagentTypeName.equals("browser", ignoreCase = true)) {
-                        Icons.Rounded.Public
-                    } else {
-                        Icons.Rounded.DeviceHub
-                    },
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = subRole,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = cardIcon,
-                contentDescription = null,
-                tint = if (isUnsandboxedPerm) colors.statusWaiting else colors.inkSecondary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = colors.inkReading,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = colors.surfaceCodeBlock,
-            border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                ),
-                color = colors.inkReading,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-        }
-
-        if (!secondaryNote.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = secondaryNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            choices.forEach { option ->
-                val isSelected = selectedOption == option.key
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { selectedOption = option.key }
-                        .testTag(option.tag),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) colors.surfaceSelectionTint else Color.Transparent,
-                    border = if (isSelected) {
-                        BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.28f))
-                    } else {
-                        null
-                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isUnsandboxedPerm) colors.surfaceAmberTint else colors.surfaceSubtleBox,
+                    modifier = Modifier.size(28.dp),
                 ) {
-                    Row(
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = cardIcon,
+                            contentDescription = null,
+                            tint = if (isUnsandboxedPerm) colors.statusWaiting else colors.inkSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.inkReading,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 2.dp),
+                )
+                if (canExpandDetail) {
+                    IconButton(
+                        onClick = {
+                            onExpandCommandDetail?.invoke(
+                                ApprovalCommandDetailPreview(
+                                    title = title,
+                                    detail = detail,
+                                    reason = secondaryNote,
+                                ),
+                            )
+                        },
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceSubtleBox)
+                            .testTag("btn-approval-expand-${step.stepIndex}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = tr("Expand full command", "展开完整命令"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+
+            if (!secondaryNote.isNullOrBlank()) {
+                if (isUnsandboxedPerm) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceAmberTint,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = colors.statusWaiting,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(14.dp),
+                            )
+                            Text(
+                                text = secondaryNote,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkReading,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = secondaryNote,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceCodeBlock,
+                border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+                SelectionContainer {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .heightIn(max = 104.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
                     ) {
-                        Surface(
-                            modifier = Modifier.size(21.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (isSelected) colors.surfaceElevated else colors.surfaceCodeBlock,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) colors.accentPeriwinkle.copy(alpha = 0.45f) else colors.cardBorder,
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.5.sp,
                             ),
+                            color = colors.inkReading,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                choices.forEach { option ->
+                    val isSelected = selectedOption == option.key
+                    val rowBg by animateColorAsState(
+                        targetValue = if (isSelected) colors.surfaceSelectionTint else Color.Transparent,
+                        label = "approvalChoiceBg",
+                    )
+                    val rowBorder by animateColorAsState(
+                        targetValue = if (isSelected) colors.accentPeriwinkle.copy(alpha = 0.40f) else Color.Transparent,
+                        label = "approvalChoiceBorder",
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { selectedOption = option.key },
+                            )
+                            .testTag(option.tag),
+                        shape = RoundedCornerShape(11.dp),
+                        color = rowBg,
+                        border = BorderStroke(1.dp, rowBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) colors.accentCobaltCta else colors.surfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
                                     text = option.number.toString(),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
-                                    color = if (isSelected) colors.inkReading else colors.inkSecondary,
+                                    color = if (isSelected) Color.White else colors.inkSecondary,
                                 )
                             }
-                        }
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                                ),
-                                color = colors.inkReading,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!option.hint.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Text(
-                                    text = option.hint,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = colors.inkReading,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!option.hint.isNullOrBlank()) {
+                                    Text(
+                                        text = option.hint,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = colors.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.accentCobaltCta,
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (selectedOption == 3) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
+            if (selectedOption == 3) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(11.dp),
+                    color = colors.surfaceCodeBlock,
+                    border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.40f)),
+                ) {
+                    BasicTextField(
+                        value = rejectReasonText,
+                        onValueChange = { rejectReasonText = it },
+                        maxLines = 3,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            color = colors.inkReading,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 11.dp, vertical = 9.dp)
+                            .testTag("field-approval-reject-reason-${step.stepIndex}"),
+                        decorationBox = { innerTextField ->
+                            if (rejectReasonText.isEmpty()) {
+                                Text(
+                                    text = tr(
+                                        "Tell the agent what to do instead (optional)",
+                                        "告诉 Agent 改怎么做（可选）",
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.subtleDivider, thickness = 1.dp)
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceCodeBlock,
-                border = BorderStroke(1.dp, colors.cardBorder),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicTextField(
-                    value = rejectReasonText,
-                    onValueChange = { rejectReasonText = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.5.sp,
-                        color = colors.inkReading,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
-                        .testTag("field-approval-reject-reason-${step.stepIndex}"),
-                    decorationBox = { innerTextField ->
-                        if (rejectReasonText.isEmpty()) {
+                if (onStopTurn != null) {
+                    val stopInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = onStopTurn,
+                        interactionSource = stopInteraction,
+                        shape = RoundedCornerShape(100.dp),
+                        color = colors.surfaceSubtleBox,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
+                            .antigravityTactilePress(stopInteraction)
+                            .testTag("btn-approval-stop-${step.stepIndex}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colors.composerStopIcon),
+                            )
                             Text(
-                                text = tr(
-                                    "Tell the agent what to do instead (optional)",
-                                    "告诉 Agent 改怎么做（可选）",
+                                text = tr("Stop", "停止"),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
                                 ),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = colors.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                color = colors.inkSecondary,
                             )
                         }
-                        innerTextField()
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                TextButton(
+                    onClick = {
+                        rejectReasonText = ""
+                        onResolve(InteractionDecision.Reject)
                     },
-                )
-            }
-        }
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 38.dp)
+                        .testTag("btn-generic-gate-deny-${step.stepIndex}"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = tr("Deny", "拒绝"),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkSecondary,
+                    )
+                }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                onClick = {
-                    rejectReasonText = ""
-                    onResolve(InteractionDecision.Reject)
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 38.dp)
-                    .testTag("btn-generic-gate-deny-${step.stepIndex}"),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = tr("Deny", "拒绝"),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
+                val submitInteraction = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { submitSelection() },
+                    interactionSource = submitInteraction,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 38.dp)
+                        .antigravityTactilePress(submitInteraction)
+                        .testTag("btn-generic-gate-allow-${step.stepIndex}"),
+                    shape = RoundedCornerShape(100.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentCobaltCta,
+                        contentColor = Color.White,
                     ),
-                    color = colors.inkSecondary,
-                )
-            }
-
-            Button(
-                onClick = { submitSelection() },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 38.dp)
-                    .testTag("btn-generic-gate-allow-${step.stepIndex}"),
-                shape = RoundedCornerShape(100.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accentPeriwinkle,
-                    contentColor = colors.inkOnPrimaryCta,
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = if (selectedOption == 3) tr("Send", "发送") else tr("Submit", "提交"),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                )
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (selectedOption == 3) tr("Send", "发送") else tr("Submit", "提交"),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

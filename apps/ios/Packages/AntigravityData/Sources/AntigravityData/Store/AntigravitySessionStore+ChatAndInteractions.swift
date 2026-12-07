@@ -2256,8 +2256,12 @@ extension AntigravitySessionStore {
     public func resolveWaitingStep(
         stepIndex: Int,
         decision: InteractionDecision,
-        stepOverride: CascadeStep? = nil
+        stepOverride: CascadeStep? = nil,
+        denialFeedback: String? = nil
     ) {
+        let trimmedFeedback = (decision == .reject)
+            ? (denialFeedback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : ""
         lastNotifiedAlertSignatureByCascadeId.removeValue(forKey: activeCascadeId)
         stepConfirmedWaitingCascadeIds.remove(activeCascadeId)
         let currentSubagentWaitings = pendingSubagentWaitingSteps(for: activeCascadeId)
@@ -2470,7 +2474,31 @@ extension AntigravitySessionStore {
                     self.syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
                     self.syncStepsForCascade(cid, pollUntilIdle: !isRejection, forceRefresh: true)
                 }
+                if interactionError == nil && isRejection && !trimmedFeedback.isEmpty && self.activeCascadeId == cid {
+                    self.sendApprovalRejectionFeedback(trimmedFeedback)
+                }
             }
+        } else if decision == .reject && !trimmedFeedback.isEmpty {
+            sendApprovalRejectionFeedback(trimmedFeedback)
+        }
+    }
+
+    private func sendApprovalRejectionFeedback(_ feedback: String) {
+        let savedDraft = composerDraftText
+        let savedAttachments = composerAttachments
+        let savedWorkflow = composerWorkflowCommand
+        composerDraftText = feedback
+        composerAttachments = []
+        composerWorkflowCommand = nil
+        _ = sendCurrentDraft(bypassStreamingQueue: true)
+        if !savedDraft.isEmpty {
+            composerDraftText = savedDraft
+        }
+        if !savedAttachments.isEmpty {
+            composerAttachments = savedAttachments
+        }
+        if let savedWorkflow, !savedWorkflow.isEmpty {
+            composerWorkflowCommand = savedWorkflow
         }
     }
 
