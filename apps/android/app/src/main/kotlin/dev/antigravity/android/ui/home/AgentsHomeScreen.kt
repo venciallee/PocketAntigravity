@@ -227,7 +227,36 @@ fun AgentsHomeScreen(
     val lang = LocalAppLanguage.current
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
-    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val homeDraftInputText by remember(coordinator) {
+        coordinator.chatState.map { it.homeDraftInputText }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.homeDraftInputText },
+    )
+    val composerWorkflowCommand by remember(coordinator) {
+        coordinator.chatState.map { it.composerWorkflowCommand }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.composerWorkflowCommand },
+    )
+    val hasFailedSend by remember(coordinator) {
+        coordinator.chatState.map { it.lastFailedSendByCascadeId.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.lastFailedSendByCascadeId.isNotEmpty() },
+    )
+    val unsentLocalDraftIds by remember(coordinator) {
+        combine(coordinator.chatState, coordinator.syncState) { _, sync ->
+            sync.summaries.asSequence()
+                .map { it.cascadeId }
+                .filter { coordinator.isUnsentLocalNewConversation(it) }
+                .toSet()
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) {
+            coordinator.syncState.value.summaries.asSequence()
+                .map { it.cascadeId }
+                .filter { coordinator.isUnsentLocalNewConversation(it) }
+                .toSet()
+        },
+    )
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -242,7 +271,7 @@ fun AgentsHomeScreen(
     var overrideDraftText by rememberSaveable(composerDraftOverride) {
         mutableStateOf(composerDraftOverride ?: "")
     }
-    val draftText = if (composerDraftOverride != null) overrideDraftText else chatState.homeDraftInputText
+    val draftText = if (composerDraftOverride != null) overrideDraftText else homeDraftInputText
     fun updateHomeDraft(updated: String) {
         if (composerDraftOverride != null) {
             overrideDraftText = updated
@@ -410,13 +439,13 @@ fun AgentsHomeScreen(
 
     val scopedSummaries = remember(
         syncState.summaries,
-        chatState.stepsByCascadeId,
+        unsentLocalDraftIds,
         hostScope,
         connectionState.knownHosts,
         connectionState.activeHost,
     ) {
         syncState.summaries.filter {
-            !coordinator.isUnsentLocalNewConversation(it.cascadeId) &&
+            it.cascadeId !in unsentLocalDraftIds &&
                 coordinator.summaryMatchesHostScope(it, hostScope)
         }
     }
@@ -511,7 +540,7 @@ fun AgentsHomeScreen(
             coordinator.chatState.value.homeDraftInputText
         }
         val rawText = latestDraft.trim()
-        val workflowPrefix = chatState.composerWorkflowCommand?.trim().orEmpty()
+        val workflowPrefix = coordinator.chatState.value.composerWorkflowCommand?.trim().orEmpty()
         val attachments = workspaceState.attachedComposerChips
         if (rawText.isEmpty() && attachments.isEmpty() && workflowPrefix.isEmpty()) return
         val text = when {
@@ -649,7 +678,7 @@ fun AgentsHomeScreen(
                             tint = colors.inkReading,
                             modifier = Modifier.size(24.dp),
                         )
-                        if (chatState.lastFailedSendByCascadeId.isNotEmpty()) {
+                        if (hasFailedSend) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -1704,7 +1733,7 @@ fun AgentsHomeScreen(
                                     )
                                 }
 
-                                val cleanHomeWorkflow = chatState.composerWorkflowCommand?.trim().orEmpty()
+                                val cleanHomeWorkflow = composerWorkflowCommand?.trim().orEmpty()
                                 if (cleanHomeWorkflow.isNotEmpty()) {
                                     val workflowName = cleanHomeWorkflow.removePrefix("/")
                                     Row(
@@ -1812,7 +1841,7 @@ fun AgentsHomeScreen(
 
                                 val canSendHome = draftText.isNotBlank() ||
                                     workspaceState.attachedComposerChips.isNotEmpty() ||
-                                    !chatState.composerWorkflowCommand.isNullOrBlank()
+                                    !composerWorkflowCommand.isNullOrBlank()
                                 val homeVoiceContextHint = remember(draftText, scopedSummaries) {
                                     buildList {
                                         draftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -2020,7 +2049,7 @@ fun AgentsHomeScreen(
                             throw e
                         } catch (err: Throwable) {
                             dev.antigravity.shared.model.WorkspaceFileSearchResult(
-                                errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                                errorMessage = dev.antigravity.shared.protocol.ProtocolCompatibilityEngine.formatUserFacingRpcError(err),
                             )
                         }
                         isSearchingMentionHostFiles = false
@@ -2195,7 +2224,21 @@ private fun HomePendingApprovalsSheet(
 ) {
     val colors = MaterialTheme.antigravityColors
     val colorScheme = MaterialTheme.colorScheme
-    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val questionOnlyIds by remember(coordinator, summaries) {
+        coordinator.chatState.map {
+            summaries.asSequence()
+                .filter { coordinator.isWaitingConversationQuestionOnly(it) }
+                .map { it.cascadeId }
+                .toSet()
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator, summaries) {
+            summaries.asSequence()
+                .filter { coordinator.isWaitingConversationQuestionOnly(it) }
+                .map { it.cascadeId }
+                .toSet()
+        },
+    )
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var resolvingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -2207,8 +2250,8 @@ private fun HomePendingApprovalsSheet(
         }
     }
 
-    val directApprovableSummaries = remember(summaries, chatState.stepsByCascadeId) {
-        summaries.filter { !coordinator.isWaitingConversationQuestionOnly(it) }
+    val directApprovableSummaries = remember(summaries, questionOnlyIds) {
+        summaries.filter { it.cascadeId !in questionOnlyIds }
     }
 
     AntigravityMaterialSheetContainer(
@@ -2346,7 +2389,7 @@ private fun HomePendingApprovalsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(summaries, key = { it.cascadeId }) { summary ->
-                val isQuestionOnly = coordinator.isWaitingConversationQuestionOnly(summary)
+                val isQuestionOnly = summary.cascadeId in questionOnlyIds
                 val isResolving = summary.cascadeId in resolvingIds || (isApprovingAll && !isQuestionOnly)
                 val previewText = coordinator.waitingApprovalPreview(summary).orEmpty()
                 val displayTitle = coordinator.displayTitleForSummary(summary)
@@ -2585,7 +2628,16 @@ private fun GlobalSearchModalSheet(
     val colors = MaterialTheme.antigravityColors
     val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
-    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val failedCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.lastFailedSendByCascadeId.keys }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.lastFailedSendByCascadeId.keys },
+    )
+    val retryingCascadeIds by remember(coordinator) {
+        coordinator.chatState.map { it.retryingOutboxByCascadeId.keys }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.retryingOutboxByCascadeId.keys },
+    )
     val trimmedQuery = query.trim()
     val filtered = remember(summaries, trimmedQuery) {
         val q = trimmedQuery.lowercase()
@@ -2602,6 +2654,20 @@ private fun GlobalSearchModalSheet(
             }
         }
     }
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState, filtered, coordinator.isVerificationMode) {
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (!scrolling) {
+                    for (item in listState.layoutInfo.visibleItemsInfo) {
+                        filtered.getOrNull(item.index)?.let {
+                            coordinator.prioritizeConversationPreload(it.cascadeId)
+                        }
+                    }
+                }
+            }
+    }
 
     AntigravityMaterialSheetContainer(
         onDismiss = onDismiss,
@@ -2610,6 +2676,7 @@ private fun GlobalSearchModalSheet(
             .fillMaxHeight(0.84f)
             .testTag("global-search-sheet"),
         scrimTestTag = "global-search-scrim",
+        shadowElevation = 0.dp,
     ) {
         AntigravityMaterialSearchBarPill(
             query = query,
@@ -2666,6 +2733,7 @@ private fun GlobalSearchModalSheet(
             )
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -2677,11 +2745,6 @@ private fun GlobalSearchModalSheet(
                         rawSlug = item.projectSlug,
                         fallback = tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
                     )
-                    LaunchedEffect(item.cascadeId, item.hasResolvedTitle) {
-                        if (!coordinator.isVerificationMode) {
-                            coordinator.prioritizeConversationPreload(item.cascadeId)
-                        }
-                    }
 
                     Column(modifier = Modifier.fillMaxWidth()) {
                         ListItem(
@@ -2712,14 +2775,14 @@ private fun GlobalSearchModalSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     when {
-                                        item.cascadeId in chatState.lastFailedSendByCascadeId -> {
+                                        item.cascadeId in failedCascadeIds -> {
                                             DrawerFailedSendDot(
                                                 cascadeId = item.cascadeId,
                                                 tagPrefix = "search-failed-dot",
                                                 outerSize = 16.dp,
                                             )
                                         }
-                                        item.cascadeId in chatState.retryingOutboxByCascadeId -> {
+                                        item.cascadeId in retryingCascadeIds -> {
                                             MiniProgressRing(
                                                 color = colors.statusWaiting,
                                                 trackColor = colors.ringTrack,

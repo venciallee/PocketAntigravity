@@ -330,134 +330,100 @@ public struct AntigravityLiveActivityWidget: Widget {
                 : nil
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    if isStale {
-                        ZStack {
-                            Circle()
-                                .fill(LiveActivityPalette.staleMuted.opacity(0.18))
-                                .frame(width: 26, height: 26)
-                            AntigravityBrandCoreGlyph(
-                                tint: LiveActivityPalette.staleBrandInk,
-                                size: 13
+                    Group {
+                        if isStale {
+                            ZStack {
+                                Circle()
+                                    .fill(LiveActivityPalette.staleMuted.opacity(0.18))
+                                    .frame(width: 26, height: 26)
+                                AntigravityBrandCoreGlyph(
+                                    tint: LiveActivityPalette.staleBrandInk,
+                                    size: 13
+                                )
+                            }
+                        } else if context.state.phase == .waitingApproval {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(LiveActivityPalette.warmAmber.opacity(0.18))
+                                    .frame(width: 28, height: 28)
+                                Image(systemName: context.state.pendingApprovalCommand != nil ? "terminal" : "hand.raised.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(LiveActivityPalette.warmAmber)
+                            }
+                        } else if context.state.phase == .completed {
+                            ZStack {
+                                Circle()
+                                    .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
+                                    .frame(width: 26, height: 26)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(LiveActivityPalette.emeraldDone)
+                            }
+                        } else {
+                            AntigravityProgressRingGlyph(
+                                progress: ringProgress,
+                                tint: runningTint,
+                                size: 26
                             )
                         }
-                    } else if context.state.phase == .waitingApproval {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(LiveActivityPalette.warmAmber.opacity(0.18))
-                                .frame(width: 28, height: 28)
-                            Image(systemName: context.state.pendingApprovalCommand != nil ? "terminal" : "hand.raised.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(LiveActivityPalette.warmAmber)
-                        }
-                    } else if context.state.phase == .completed {
-                        ZStack {
-                            Circle()
-                                .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
-                                .frame(width: 26, height: 26)
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(LiveActivityPalette.emeraldDone)
-                        }
-                    } else {
-                        AntigravityProgressRingGlyph(
-                            progress: ringProgress,
-                            tint: runningTint,
-                            size: 26
-                        )
                     }
-                }
-
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if isStale {
-                            Text(focusTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.82))
-                                .lineLimit(1)
-                            Text(LiveActivityLocale.t(
-                                "Not live in bg · Agent continues",
-                                "后台未实时同步 · 远端任务不受影响",
-                                isChinese: isZh
-                            ))
-                                .font(.system(size: 11))
-                                .foregroundStyle(LiveActivityPalette.staleMuted)
-                                .lineLimit(1)
-                        } else if context.state.phase == .waitingApproval {
-                            let waitingHeader: String = {
-                                if context.state.effectiveWaitingCount > 1 {
-                                    return LiveActivityLocale.t(
-                                        "\(context.state.effectiveWaitingCount) tasks need confirmation",
-                                        "\(context.state.effectiveWaitingCount) 项任务待你确认",
-                                        isChinese: isZh
-                                    )
-                                }
-                                if context.state.pendingApprovalCommand != nil {
-                                    return LiveActivityLocale.t("Run this command?", "需要确认执行", isChinese: isZh)
-                                }
-                                return LiveActivityLocale.t("Needs your confirmation", "需要你确认", isChinese: isZh)
-                            }()
-                            Text(waitingHeader)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(LiveActivityPalette.warmAmber)
-                                .lineLimit(1)
-                            Text("\(focusTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.white.opacity(0.65))
-                                .lineLimit(1)
-                        } else {
-                            Text(focusTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            let subtitle = context.state.portfolioSummaryLabel(isChinese: isZh)
-                                ?? "\(context.attributes.workspaceName) · \(context.attributes.hostName)"
-                            Text(subtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(
-                                    context.state.hasCompletedAndActiveBatch
-                                        ? LiveActivityPalette.emeraldDone.opacity(0.9)
-                                        : Color.white.opacity(0.6)
-                                )
-                                .lineLimit(1)
-                        }
-                    }
+                    .padding(.leading, 4)
+                    .padding(.top, 2)
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    if isStale {
-                        Text(
-                            context.state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
-                                ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
-                        )
-                            .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(LiveActivityPalette.staleMuted)
-                            .multilineTextAlignment(.trailing)
-                    } else if context.state.shouldShowLiveTimer(isStale: false), let startedAt = context.state.startedAt {
-                        Text(startedAt, style: .timer)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(Color.white.opacity(0.65))
-                            .multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 48, alignment: .trailing)
-                    } else if context.state.phase != .waitingApproval {
-                        Text(context.state.formattedElapsed)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.65))
+                    Group {
+                        if isStale {
+                            Text(
+                                context.state.effectiveCompactTrailingText(isChinese: isZh, isStale: true)
+                                    ?? LiveActivityLocale.t("1 task", "1 任务", isChinese: isZh)
+                            )
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(LiveActivityPalette.staleMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else if context.state.shouldShowLiveTimer(isStale: false), let startedAt = context.state.startedAt {
+                            Text(startedAt, style: .timer)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.white.opacity(0.65))
+                                .multilineTextAlignment(.trailing)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: 52, alignment: .trailing)
+                        } else if context.state.phase != .waitingApproval {
+                            Text(context.state.formattedElapsed)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.65))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
+                    .padding(.trailing, 6)
+                    .padding(.top, 4)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
                     if isStale {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(LiveActivityLocale.t(
-                                "Open Pocket AGY to check latest status.",
-                                "打开 Pocket AGY 查看最新执行状态",
-                                isChinese: isZh
-                            ))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(LiveActivityPalette.staleMuted)
-                                .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(focusTitle)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(1)
+                                Text(LiveActivityLocale.t(
+                                    "Not live in bg · Agent continues",
+                                    "后台未实时同步 · 远端任务不受影响",
+                                    isChinese: isZh
+                                ))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LiveActivityPalette.staleMuted)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
                             Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                 Text(LiveActivityLocale.t("Check Status", "查看最新状态", isChinese: isZh))
@@ -469,8 +435,34 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
                         }
                     } else if context.state.phase == .waitingApproval {
-                        if let cmd = context.state.pendingApprovalCommand, !cmd.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
+                        let waitingHeader: String = {
+                            if context.state.effectiveWaitingCount > 1 {
+                                return LiveActivityLocale.t(
+                                    "\(context.state.effectiveWaitingCount) tasks need confirmation",
+                                    "\(context.state.effectiveWaitingCount) 项任务待你确认",
+                                    isChinese: isZh
+                                )
+                            }
+                            if context.state.pendingApprovalCommand != nil {
+                                return LiveActivityLocale.t("Run this command?", "需要确认执行", isChinese: isZh)
+                            }
+                            return LiveActivityLocale.t("Needs your confirmation", "需要你确认", isChinese: isZh)
+                        }()
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(waitingHeader)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(LiveActivityPalette.warmAmber)
+                                    .lineLimit(1)
+                                Text("\(focusTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color.white.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if let cmd = context.state.pendingApprovalCommand, !cmd.isEmpty {
                                 Text(cmd)
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.white)
@@ -512,9 +504,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     }
                                     .buttonStyle(.plain)
                                 }
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 10) {
+                            } else {
                                 Text(context.state.localizedToolAction(isChinese: isZh))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.white.opacity(0.88))
@@ -531,7 +521,25 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
                         }
                     } else {
+                        let subtitle = context.state.portfolioSummaryLabel(isChinese: isZh)
+                            ?? "\(context.attributes.workspaceName) · \(context.attributes.hostName)"
                         VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(focusTitle)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(subtitle)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(
+                                        context.state.hasCompletedAndActiveBatch
+                                            ? LiveActivityPalette.emeraldDone.opacity(0.9)
+                                            : Color.white.opacity(0.6)
+                                    )
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
                             if let feedback = context.state.actionFeedback, !feedback.isEmpty {
                                 let isQueuedWarn = context.state.actionFeedbackIsError == true
                                 let feedbackTint = isQueuedWarn ? LiveActivityPalette.warmAmber : LiveActivityPalette.emeraldDone

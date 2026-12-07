@@ -2012,9 +2012,16 @@ extension AntigravityRPCClient {
         }
     }
 
-    /// Searches files in the active Desktop workspace via upstream `SearchFiles`,
-    /// falling back to Companion Bridge `SearchWorkspaceFiles` only when unimplemented.
-    /// Mirrors `AntigravityKmpRpcClient.searchWorkspaceFiles` 1:1 with capability negative caching.
+    private static let readDirIgnoredDirs: Set<String> = [
+        ".git", "node_modules", ".build", ".gradle", "build", "deriveddata",
+        ".venv", "__pycache__", "pods", "dist", "target", ".idea",
+        ".swiftpm", ".next", ".nuxt", "out", "vendor", ".cache"
+    ]
+
+    /// Searches files in the active Desktop workspace via upstream `SearchFiles`, falling back to
+    /// Companion Bridge `SearchWorkspaceFiles` and then upstream `LanguageServerService/ReadDir`
+    /// (bounded 2-level BFS + 60s cache) when unavailable (including Google Cloud Relay's Boq HTTP
+    /// 500 `[2,"Unknown Error."]` wrapper).
     public func searchWorkspaceFiles(
         query: String,
         workspaceUri: String? = nil,
@@ -2025,16 +2032,26 @@ extension AntigravityRPCClient {
         if cleanedWorkspace.hasPrefix("cloud://") {
             return .empty
         }
+        let clampedLimit = max(1, min(limit, 50))
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         let currentProfile = capabilityProfile(forHostKey: hostKey)
-        if currentProfile.isMethodKnownUnsupported("SearchFiles") && currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
+        if currentProfile.isMethodKnownUnsupported("SearchFiles")
+            && currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
+            if let fallbackItems = await searchWorkspaceFilesViaReadDir(
+                query: query,
+                workspaceUri: cleanedWorkspace,
+                limit: clampedLimit,
+                hostKey: hostKey,
+                instanceUuidOverride: instanceUuidOverride
+            ) {
+                return WorkspaceFileSearchResult(files: fallbackItems)
+            }
             return WorkspaceFileSearchResult(
                 files: [],
                 isHostUnsupported: true,
                 unsupportedMessage: currentProfile.userFacingUnsupportedMessage(for: .workspaceFileSearch)
             )
         }
-        let clampedLimit = max(1, min(limit, 50))
         var searchFilesBody: [String: JSONValue] = [
             "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
             "maxResults": .int(clampedLimit),
@@ -2050,18 +2067,7 @@ extension AntigravityRPCClient {
         }
         do {
             let res: [String: JSONValue]
-            do {
-                res = try await callUnaryJSON(
-                    method: "SearchFiles",
-                    body: searchFilesBody,
-                    instanceUuidOverride: instanceUuidOverride,
-                    allowCrossHostFailover: false,
-                    timeoutInterval: 4.0
-                )
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+            if currentProfile.isMethodKnownUnsupported("SearchFiles") {
                 res = try await callUnaryJSON(
                     method: "SearchWorkspaceFiles",
                     body: legacyBody,
@@ -2069,11 +2075,54 @@ extension AntigravityRPCClient {
                     allowCrossHostFailover: false,
                     timeoutInterval: 4.0
                 )
+            } else {
+                do {
+                    res = try await callUnaryJSON(
+                        method: "SearchFiles",
+                        body: searchFilesBody,
+                        instanceUuidOverride: instanceUuidOverride,
+                        allowCrossHostFailover: false,
+                        timeoutInterval: 4.0
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let searchFilesUnsupported = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
+                        || (channel == .cloudRelay
+                            && ProtocolCompatibilityEngine.isRelayUnknownMethodFallbackError(error))
+                    if !searchFilesUnsupported { throw error }
+                    mutateCapabilityProfile(for: instanceUuidOverride) { profile in
+                        profile.recordMethodUnsupported("SearchFiles")
+                    }
+                    res = try await callUnaryJSON(
+                        method: "SearchWorkspaceFiles",
+                        body: legacyBody,
+                        instanceUuidOverride: instanceUuidOverride,
+                        allowCrossHostFailover: false,
+                        timeoutInterval: 4.0
+                    )
+                }
             }
             let items = Self.parseSearchWorkspaceFilesResponse(res, workspaceUri: cleanedWorkspace)
             return WorkspaceFileSearchResult(files: items)
         } catch {
-            if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+            let isUnsupported = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
+                || (channel == .cloudRelay
+                    && ProtocolCompatibilityEngine.isRelayUnknownMethodFallbackError(error))
+            if isUnsupported {
+                mutateCapabilityProfile(for: instanceUuidOverride) { profile in
+                    profile.recordMethodUnsupported("SearchFiles")
+                    profile.recordMethodUnsupported("SearchWorkspaceFiles")
+                }
+                if let fallbackItems = await searchWorkspaceFilesViaReadDir(
+                    query: query,
+                    workspaceUri: cleanedWorkspace,
+                    limit: clampedLimit,
+                    hostKey: hostKey,
+                    instanceUuidOverride: instanceUuidOverride
+                ) {
+                    return WorkspaceFileSearchResult(files: fallbackItems)
+                }
                 let updatedProfile = capabilityProfile(forHostKey: hostKey)
                 return WorkspaceFileSearchResult(
                     files: [],
@@ -2085,8 +2134,173 @@ extension AntigravityRPCClient {
                 files: [],
                 isHostUnsupported: false,
                 unsupportedMessage: nil,
-                errorMessage: error.localizedDescription
+                errorMessage: ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             )
+        }
+    }
+
+    private func searchWorkspaceFilesViaReadDir(
+        query: String,
+        workspaceUri: String,
+        limit: Int,
+        hostKey: String,
+        instanceUuidOverride: String?
+    ) async -> [WorkspaceFileSearchItem]? {
+        let cleanedWs = workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedWs.isEmpty, !cleanedWs.hasPrefix("cloud://") else { return nil }
+        let profile = capabilityProfile(forHostKey: hostKey)
+        if profile.isMethodKnownUnsupported("ReadDir") {
+            return nil
+        }
+
+        let workspacePath = RemoteFolderPathUtils.fileUriToPath(cleanedWs)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/").inverted.union(.init(charactersIn: "")))
+            .isEmpty ? "" : {
+                var p = RemoteFolderPathUtils.fileUriToPath(cleanedWs)
+                while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+                return p
+            }()
+        guard !workspacePath.isEmpty else { return nil }
+
+        let cacheKey = "\(hostKey)|\(workspacePath.lowercased())"
+        let now = Date()
+        let allItems: [WorkspaceFileSearchItem]
+        if let cached = readDirWorkspaceFileCache[cacheKey], now.timeIntervalSince(cached.fetchedAt) < 60.0 {
+            allItems = cached.items
+        } else {
+            guard let rootEntries = await fetchReadDirMentionEntries(
+                dirPath: workspacePath,
+                workspaceRootPath: workspacePath,
+                instanceUuidOverride: instanceUuidOverride
+            ) else {
+                return nil
+            }
+            var seen = Set<String>()
+            var collected: [WorkspaceFileSearchItem] = []
+            for item in rootEntries {
+                if seen.insert(item.path.lowercased()).inserted {
+                    collected.append(item)
+                }
+            }
+            let subdirs = rootEntries.filter { item in
+                let trimmedName = item.displayName.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                return item.isDirectory
+                    && !item.displayName.hasPrefix(".")
+                    && !Self.readDirIgnoredDirs.contains(trimmedName)
+            }.prefix(6)
+            if !subdirs.isEmpty && collected.count < 250 {
+                let childBatches = await withTaskGroup(of: [WorkspaceFileSearchItem].self) { group in
+                    for dir in subdirs {
+                        var dirPath = RemoteFolderPathUtils.fileUriToPath(dir.uri)
+                        while dirPath.count > 1 && dirPath.hasSuffix("/") { dirPath.removeLast() }
+                        group.addTask { [dirPath] in
+                            await self.fetchReadDirMentionEntries(
+                                dirPath: dirPath,
+                                workspaceRootPath: workspacePath,
+                                instanceUuidOverride: instanceUuidOverride
+                            ) ?? []
+                        }
+                    }
+                    var batches: [[WorkspaceFileSearchItem]] = []
+                    for await batch in group {
+                        batches.append(batch)
+                    }
+                    return batches
+                }
+                for batch in childBatches {
+                    for item in batch {
+                        if collected.count >= 250 { break }
+                        if seen.insert(item.path.lowercased()).inserted {
+                            collected.append(item)
+                        }
+                    }
+                }
+            }
+            if readDirWorkspaceFileCache.count >= 24, let firstKey = readDirWorkspaceFileCache.keys.first {
+                readDirWorkspaceFileCache.removeValue(forKey: firstKey)
+            }
+            readDirWorkspaceFileCache[cacheKey] = ReadDirWorkspaceFileCacheEntry(items: collected, fetchedAt: Date())
+            allItems = collected
+        }
+
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty {
+            return Array(allItems.prefix(limit))
+        }
+        let ranked: [(Int, WorkspaceFileSearchItem)] = allItems.compactMap { item in
+            guard let rank = MentionAutocompleteEngine.matchRank(
+                queryLower: q,
+                title: item.displayName,
+                subtitle: item.path
+            ) else {
+                return nil
+            }
+            return (rank, item)
+        }.sorted { lhs, rhs in
+            if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+            if lhs.1.path.count != rhs.1.path.count { return lhs.1.path.count < rhs.1.path.count }
+            return lhs.1.path.localizedCaseInsensitiveCompare(rhs.1.path) == .orderedAscending
+        }
+        return Array(ranked.prefix(limit).map(\.1))
+    }
+
+    private func fetchReadDirMentionEntries(
+        dirPath: String,
+        workspaceRootPath: String,
+        instanceUuidOverride: String?
+    ) async -> [WorkspaceFileSearchItem]? {
+        let targetUuid = Self.nonEmptyString(instanceUuidOverride)
+        let requestUri = RemoteFolderPathUtils.pathToFileUri(dirPath)
+        guard let res = try? await callUnaryJSON(
+            method: "ReadDir",
+            body: [
+                "uri": .string(requestUri),
+                "userInitiated": .bool(true)
+            ],
+            instanceUuidOverride: targetUuid,
+            allowCrossHostFailover: false,
+            timeoutInterval: 4.0
+        ) else {
+            return nil
+        }
+        guard let entries = res["entries"]?.arrayValue else {
+            return nil
+        }
+        let rootPrefix = "\(workspaceRootPath)/"
+        let mapped: [WorkspaceFileSearchItem] = entries.compactMap { elem in
+            guard let obj = elem.objectValue,
+                  let entryUri = Self.nonEmptyString(obj["uri"]?.stringValue) else {
+                return nil
+            }
+            var entryPath = RemoteFolderPathUtils.fileUriToPath(entryUri)
+            while entryPath.count > 1 && entryPath.hasSuffix("/") { entryPath.removeLast() }
+            let entryName = RemoteFolderPathUtils.basename(of: entryUri)
+            guard !entryName.isEmpty, entryName != ".", entryName != "..", entryPath != dirPath else {
+                return nil
+            }
+            let isDir = Self.isDirectoryFileType(obj["fileType"] ?? obj["file_type"])
+            if isDir && Self.readDirIgnoredDirs.contains(entryName.lowercased()) {
+                return nil
+            }
+            let relBase = entryPath.hasPrefix(rootPrefix)
+                ? String(entryPath.dropFirst(rootPrefix.count))
+                : entryName
+            let relPath = isDir ? "\(relBase)/" : relBase
+            let displayName = isDir ? "\(entryName)/" : entryName
+            return WorkspaceFileSearchItem(
+                path: relPath,
+                displayName: displayName,
+                uri: entryUri,
+                isDirectory: isDir,
+                isRecent: false
+            )
+        }
+        return mapped.sorted { lhs, rhs in
+            let lHidden = lhs.displayName.hasPrefix(".")
+            let rHidden = rhs.displayName.hasPrefix(".")
+            if lHidden != rHidden { return !lHidden }
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
         }
     }
 

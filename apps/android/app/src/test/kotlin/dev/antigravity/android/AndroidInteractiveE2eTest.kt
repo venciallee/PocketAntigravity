@@ -4790,6 +4790,17 @@ class AndroidInteractiveE2eTest {
         assertEquals(2f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(1.0f, 4.0f), 0.01f)
         assertEquals(1.6f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(1.0f, 1.6f), 0.01f)
         assertEquals(1f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(2.0f, 4.0f), 0.01f)
+        assertEquals(
+            1.8f,
+            dev.antigravity.android.ui.pairing.computeSuggestedQrZoomRatio(1.8f, 1.0f, 1.0f, 4.0f)!!,
+            0.01f,
+        )
+        assertEquals(
+            2.5f,
+            dev.antigravity.android.ui.pairing.computeSuggestedQrZoomRatio(3.5f, 1.0f, 1.0f, 4.0f)!!,
+            0.01f,
+        )
+        assertNull(dev.antigravity.android.ui.pairing.computeSuggestedQrZoomRatio(1.05f, 1.0f, 1.0f, 4.0f))
         assertEquals("1x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(1.0f))
         assertEquals("1.5x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(1.5f))
         assertEquals("2x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(2.0f))
