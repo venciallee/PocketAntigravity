@@ -844,11 +844,22 @@ class AndroidInteractiveE2eTest {
             nightlyAfterRetry.recentRuns.first { it.id == "run-3" }.status,
         )
 
-        // Navigate to Edit screen (UE06C) and save
+        // Navigate to Edit screen (UE06C), verify Edit Automation title, read-only Trigger,
+        // and dynamic model menu (no hardcoded Flash Lite / Flash / Pro segments), then save
         composeRule.onNodeWithTag("btn-edit-automation").performClick()
+        composeRule.onNodeWithText("Edit Automation").assertIsDisplayed()
         composeRule.onNodeWithTag("input-edit-automation-name").assertIsDisplayed()
+        composeRule.onNodeWithTag("label-automation-trigger").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Flash Lite").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("picker-automation-model").performScrollTo().performClick()
+        composeRule.onNodeWithTag("model-option-default").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-option-MODEL_CLAUDE_5_5_OPUS_THINKING").performClick()
         composeRule.onNodeWithTag("btn-save-automation").performClick()
         composeRule.onNodeWithTag("btn-automation-run-now").assertIsDisplayed()
+        assertEquals(
+            "Claude Opus 5.5",
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.modelLabel,
+        )
     }
 
     @Test

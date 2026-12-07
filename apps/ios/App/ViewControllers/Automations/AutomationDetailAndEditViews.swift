@@ -522,7 +522,7 @@ public struct AutomationDetailView: View {
     }
 }
 
-/// State `UE06C_AUTOMATION_EDIT`: Edit Schedule & Prompt bottom sheet (`docs/ue/ios/ios-automation-edit.png`).
+/// State `UE06C_AUTOMATION_EDIT`: Edit Automation bottom sheet (`docs/ue/ios/ios-automation-edit.png`).
 public struct AutomationEditSheetView: View {
     @Bindable public var store: AntigravitySessionStore
     public var automationId: String?
@@ -531,15 +531,15 @@ public struct AutomationEditSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let repeatOptions = ["Every hour", "Every day", "Weekdays", "Every week"]
-    private let modelOptions = ["Flash Lite", "Flash", "Pro"]
+    private let isAlwaysOnAutomation: Bool
 
     @State private var nameText: String
     @State private var promptText: String
     @State private var selectedProjectSlug: String
-    @State private var isAlwaysOn: Bool
     @State private var selectedRepeat: String
     @State private var selectedTimeLabel: String
-    @State private var selectedModel: String
+    @State private var selectedModelArg: String?
+    @State private var selectedModelLabel: String
     @State private var isShowingDeleteConfirm: Bool = false
 
     public init(
@@ -559,7 +559,7 @@ public struct AutomationEditSheetView: View {
         let initialPrompt = target?.prompt
             ?? "Check go.mod for outdated or vulnerable modules. Open a PR for patch bumps only and summarize the rest."
         let initialProject = target?.projectSlug ?? "ledger-svc"
-        let initialAlwaysOn = (target?.section == .alwaysOn)
+        self.isAlwaysOnAutomation = (target?.section == .alwaysOn)
         let initialRepeat: String = {
             let raw = target?.repeatsLabel.lowercased() ?? "every day"
             if raw.contains("hour") { return "Every hour" }
@@ -569,15 +569,24 @@ public struct AutomationEditSheetView: View {
         }()
         let initialTime = target?.timeLabel.isEmpty == false ? (target?.timeLabel ?? "2:00 AM") : "2:00 AM"
         let normalizedTime = initialTime == "02:00" ? "2:00 AM" : initialTime
-        let initialModel = target?.modelLabel ?? "Flash"
+
+        let enabledModels = store.availableModels.filter { !$0.isDisabled }
+        let rawModelLabel = target?.modelLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matchedModel = enabledModels.first(where: {
+            $0.modelId.caseInsensitiveCompare(rawModelLabel) == .orderedSame
+                || $0.displayName.caseInsensitiveCompare(rawModelLabel) == .orderedSame
+                || $0.canonicalDisplayName.caseInsensitiveCompare(rawModelLabel) == .orderedSame
+        })
+        let initialModelArg: String? = matchedModel?.modelId
+        let initialModelLabel: String = matchedModel?.displayName ?? store.selectedModelConfig.displayName
 
         self._nameText = State(initialValue: initialName)
         self._promptText = State(initialValue: initialPrompt)
         self._selectedProjectSlug = State(initialValue: initialProject)
-        self._isAlwaysOn = State(initialValue: initialAlwaysOn)
         self._selectedRepeat = State(initialValue: initialRepeat)
         self._selectedTimeLabel = State(initialValue: normalizedTime)
-        self._selectedModel = State(initialValue: ["Flash Lite", "Flash", "Pro"].contains(initialModel) ? initialModel : "Flash")
+        self._selectedModelArg = State(initialValue: initialModelArg)
+        self._selectedModelLabel = State(initialValue: initialModelLabel)
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -604,12 +613,35 @@ public struct AutomationEditSheetView: View {
         return names.contains(selectedProjectSlug) ? names : ([selectedProjectSlug] + names)
     }
 
+    private var enabledModels: [CascadeModelConfig] {
+        store.availableModels.filter { !$0.isDisabled }
+    }
+
+    private var parsedHourMinute: (hour: Int, minute: Int) {
+        let trimmed = selectedTimeLabel.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isPM = trimmed.hasSuffix("PM")
+        let isAM = trimmed.hasSuffix("AM")
+        let numeric = trimmed
+            .replacingOccurrences(of: "AM", with: "")
+            .replacingOccurrences(of: "PM", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        let parts = numeric.split(separator: ":")
+        guard let rawHour = parts.first.flatMap({ Int($0) }) else { return (2, 0) }
+        let minute = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+        var hour = rawHour
+        if isPM && hour < 12 { hour += 12 }
+        if isAM && hour == 12 { hour = 0 }
+        return (min(max(hour, 0), 23), min(max(minute, 0), 59))
+    }
+
     private var cronForSelection: String {
+        let tzId = TimeZone.current.identifier
+        let (hour, minute) = parsedHourMinute
         switch selectedRepeat {
-        case "Every hour": return "0 * * * *"
-        case "Weekdays": return "0 2 * * 1-5"
-        case "Every week": return "0 9 * * 1"
-        default: return "0 2 * * *"
+        case "Every hour": return "CRON_TZ=\(tzId) \(minute) * * * *"
+        case "Weekdays": return "CRON_TZ=\(tzId) \(minute) \(hour) * * 1-5"
+        case "Every week": return "CRON_TZ=\(tzId) \(minute) \(hour) * * 1"
+        default: return "CRON_TZ=\(tzId) \(minute) \(hour) * * *"
         }
     }
 
@@ -622,7 +654,7 @@ public struct AutomationEditSheetView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 8)
 
-            // Header: Cancel | Edit Schedule & Prompt | Save
+            // Header: Cancel | Edit Automation | Save
             HStack {
                 Button {
                     closeSheet()
@@ -637,7 +669,7 @@ public struct AutomationEditSheetView: View {
 
                 Spacer()
 
-                Text(lang.t("Edit Schedule & Prompt", "编辑计划与提示词"))
+                Text(lang.t("Edit Automation", "编辑自动化"))
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.textPrimary)
 
@@ -703,7 +735,7 @@ public struct AutomationEditSheetView: View {
                             .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
                     )
 
-                    // Project & Trigger Card
+                    // Project & Read-Only Trigger Card
                     VStack(spacing: 0) {
                         HStack {
                             Text(lang.t("Project", "项目"))
@@ -746,22 +778,22 @@ public struct AutomationEditSheetView: View {
                                 .font(.system(size: 15.5, weight: .regular))
                                 .foregroundStyle(AntigravityTheme.textPrimary)
                             Spacer()
-                            HStack(spacing: 2) {
-                                triggerSegmentButton(title: lang.t("Schedule", "定时"), selected: !isAlwaysOn, testId: "segment-trigger-schedule") {
-                                    isAlwaysOn = false
-                                }
-                                triggerSegmentButton(title: lang.t("Always on", "常驻"), selected: isAlwaysOn, testId: "segment-trigger-always-on") {
-                                    isAlwaysOn = true
-                                }
+                            HStack(spacing: 6) {
+                                Image(systemName: isAlwaysOnAutomation ? "bolt.fill" : "clock")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                Text(
+                                    isAlwaysOnAutomation
+                                        ? lang.t("Always on", "常驻")
+                                        : lang.t("Scheduled", "定时执行")
+                                )
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
                             }
-                            .padding(3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(AntigravityTheme.surfaceCard)
-                            )
+                            .accessibilityIdentifier("label-automation-trigger")
                         }
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 52)
+                        .frame(minHeight: 48)
                     }
                     .background(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -772,83 +804,85 @@ public struct AutomationEditSheetView: View {
                             .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
                     )
 
-                    // REPEATS Pills
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(lang.t("REPEATS", "重复频率"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(AntigravityTheme.textMuted)
-                            .padding(.leading, 2)
+                    // REPEATS & Time (Scheduled automations only)
+                    if !isAlwaysOnAutomation {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(lang.t("REPEATS", "重复频率"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .tracking(0.8)
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                                .padding(.leading, 2)
 
-                        HStack(spacing: 6) {
-                            ForEach(repeatOptions, id: \.self) { opt in
-                                let isSelected = (selectedRepeat == opt)
-                                Button {
-                                    selectedRepeat = opt
-                                } label: {
-                                    Text(localizedRepeatLabel(opt))
-                                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.82)
-                                        .frame(maxWidth: .infinity, minHeight: 40)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(isSelected ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceElevated)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.cardBorder,
-                                                    lineWidth: isSelected ? 1.2 : 1
-                                                )
-                                        )
+                            HStack(spacing: 6) {
+                                ForEach(repeatOptions, id: \.self) { opt in
+                                    let isSelected = (selectedRepeat == opt)
+                                    Button {
+                                        selectedRepeat = opt
+                                    } label: {
+                                        Text(localizedRepeatLabel(opt))
+                                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.82)
+                                            .frame(maxWidth: .infinity, minHeight: 40)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .fill(isSelected ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceElevated)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.cardBorder,
+                                                        lineWidth: isSelected ? 1.2 : 1
+                                                    )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("repeat-pill-\(opt.lowercased().replacingOccurrences(of: " ", with: "-"))")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("repeat-pill-\(opt.lowercased().replacingOccurrences(of: " ", with: "-"))")
                             }
-                        }
 
-                        // Time Row
-                        HStack {
-                            Text(lang.t("Time", "时间"))
-                                .font(.system(size: 15.5, weight: .regular))
-                                .foregroundStyle(AntigravityTheme.textPrimary)
-                            Spacer()
-                            Menu {
-                                ForEach(["2:00 AM", "3:00 AM", "8:00 AM", "9:00 AM", "6:00 PM"], id: \.self) { t in
-                                    Button(t) { selectedTimeLabel = t }
-                                }
-                            } label: {
-                                Text(selectedTimeLabel)
-                                    .font(.system(size: 14.5, weight: .medium))
+                            // Time Row
+                            HStack {
+                                Text(lang.t("Time", "时间"))
+                                    .font(.system(size: 15.5, weight: .regular))
                                     .foregroundStyle(AntigravityTheme.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(AntigravityTheme.surfacePopover)
-                                    )
-                            }
-                            .accessibilityIdentifier("picker-automation-time")
+                                Spacer()
+                                Menu {
+                                    ForEach(["2:00 AM", "3:00 AM", "8:00 AM", "9:00 AM", "6:00 PM"], id: \.self) { t in
+                                        Button(t) { selectedTimeLabel = t }
+                                    }
+                                } label: {
+                                    Text(selectedTimeLabel)
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .foregroundStyle(AntigravityTheme.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(AntigravityTheme.surfacePopover)
+                                        )
+                                }
+                                .accessibilityIdentifier("picker-automation-time")
 
-                            Text("GMT+8:00")
-                                .font(.system(size: 13.5, weight: .regular))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                Text("GMT+8:00")
+                                    .font(.system(size: 13.5, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 50)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(AntigravityTheme.surfaceElevated)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                            )
                         }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 50)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(AntigravityTheme.surfaceElevated)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                        )
                     }
 
-                    // MODEL 3-Segment Picker
+                    // MODEL Dynamic Menu Picker (aligned with Create Automation)
                     VStack(alignment: .leading, spacing: 8) {
                         Text(lang.t("MODEL", "模型"))
                             .font(.system(size: 11.5, weight: .semibold))
@@ -856,30 +890,58 @@ public struct AutomationEditSheetView: View {
                             .foregroundStyle(AntigravityTheme.textMuted)
                             .padding(.leading, 2)
 
-                        HStack(spacing: 3) {
-                            ForEach(modelOptions, id: \.self) { model in
-                                let isSelected = (selectedModel == model)
+                        HStack {
+                            Text(lang.t("Model", "模型"))
+                                .font(.system(size: 15.5, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textPrimary)
+                            Spacer(minLength: 12)
+                            Menu {
                                 Button {
-                                    selectedModel = model
+                                    selectedModelArg = nil
+                                    selectedModelLabel = store.selectedModelConfig.displayName
                                 } label: {
-                                    Text(model)
-                                        .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                                        .frame(maxWidth: .infinity, minHeight: 38)
-                                        .background(
-                                            Group {
-                                                if isSelected {
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                                }
-                                            }
-                                        )
+                                    let defaultTitle = lang.t(
+                                        "\(store.selectedModelConfig.displayName) (Default)",
+                                        "\(store.selectedModelConfig.displayName)（默认）"
+                                    )
+                                    if selectedModelArg == nil {
+                                        Label(defaultTitle, systemImage: "checkmark")
+                                    } else {
+                                        Text(defaultTitle)
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("model-segment-\(model.lowercased().replacingOccurrences(of: " ", with: "-"))")
+                                Divider()
+                                ForEach(enabledModels) { model in
+                                    Button {
+                                        selectedModelArg = model.modelId
+                                        selectedModelLabel = model.displayName
+                                    } label: {
+                                        if selectedModelArg == model.modelId {
+                                            Label(model.displayName, systemImage: "checkmark")
+                                        } else {
+                                            Text(model.displayName)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(
+                                        selectedModelArg == nil
+                                            ? lang.t("\(selectedModelLabel) (Default)", "\(selectedModelLabel)（默认）")
+                                            : selectedModelLabel
+                                    )
+                                    .font(.system(size: 15, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.textSecondary)
+                                }
                             }
+                            .accessibilityIdentifier("picker-automation-model")
                         }
-                        .padding(4)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 50)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(AntigravityTheme.surfaceElevated)
@@ -942,31 +1004,6 @@ public struct AutomationEditSheetView: View {
         }
     }
 
-    private func triggerSegmentButton(
-        title: String,
-        selected: Bool,
-        testId: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 34)
-                .background(
-                    Group {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(AntigravityTheme.surfaceActiveTabSlot)
-                        }
-                    }
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(testId)
-    }
-
     private func saveChanges() {
         let id = targetAutomationId
         let repeatsCombined = "\(selectedRepeat) · \(selectedTimeLabel)"
@@ -977,13 +1014,12 @@ public struct AutomationEditSheetView: View {
                 prompt: promptText,
                 cronExpression: cronForSelection,
                 projectSlug: selectedProjectSlug,
-                modelArg: selectedModel
+                modelArg: selectedModelArg
             )
             if let idx = store.automations.firstIndex(where: { $0.id == id }) {
                 store.automations[idx].repeatsLabel = repeatsCombined
                 store.automations[idx].timeLabel = selectedTimeLabel
-                store.automations[idx].section = isAlwaysOn ? .alwaysOn : .scheduled
-                store.automations[idx].isScheduleBuiltin = !isAlwaysOn
+                store.automations[idx].modelLabel = selectedModelLabel
             }
             closeSheet()
         }
