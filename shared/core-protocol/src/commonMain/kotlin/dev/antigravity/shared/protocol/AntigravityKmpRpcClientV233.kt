@@ -1470,7 +1470,9 @@ internal object V233RpcPayloadCodec {
         }
 
     fun parseGitCommitResult(res: JsonObject, draft: GitCommitDraft): GitCommitResult {
-        val sha = nonEmpty(res.str("commitSha"))
+        val sha = nonEmpty(res.str("commitId"))
+            ?: nonEmpty(res.str("commit_id"))
+            ?: nonEmpty(res.str("commitSha"))
             ?: nonEmpty(res.str("commitHash"))
             ?: AntigravityKmpRpcClient.randomUuidV4().take(7)
         val message = nonEmpty(res.str("commitMessage"))
@@ -1879,22 +1881,23 @@ internal object V233RpcPayloadCodec {
         originInstanceUuid: String? = null,
         originHostName: String? = null,
     ): List<CascadeSummary> {
-        val list = res.arr("trajectories") ?: res.arr("results") ?: return emptyList()
+        val list = res.arr("results") ?: res.arr("trajectories") ?: return emptyList()
         return list.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val id = nonEmpty(obj.str("cascadeId")) ?: return@mapNotNull null
+            val id = nonEmpty(obj.str("cascadeId")) ?: nonEmpty(obj.str("cascade_id")) ?: return@mapNotNull null
             val title = nonEmpty(obj.str("title")) ?: return@mapNotNull null
             CascadeSummary(
                 cascadeId = id,
                 title = title,
-                projectSlug = nonEmpty(obj.str("projectSlug")) ?: "workspace",
-                workspaceUri = obj.str("workspaceUri") ?: "",
+                projectSlug = nonEmpty(obj.str("projectSlug")) ?: nonEmpty(obj.str("workspaceName")) ?: nonEmpty(obj.str("workspace_name")) ?: "workspace",
+                workspaceUri = obj.str("workspaceUri") ?: obj.str("workspace_uri") ?: "",
                 branchName = nonEmpty(obj.str("branchName")) ?: "main",
                 status = CortexStepStatus.fromJsonName(obj.str("status") ?: "DONE"),
                 stepCount = obj.int("stepCount") ?: 0,
                 updatedAtEpochMs = nowEpochMs,
                 relativeTimeLabel = nonEmpty(obj.str("relativeTimeLabel")) ?: "now",
                 statusSubtitle = nonEmpty(obj.str("snippet")) ?: nonEmpty(obj.str("statusSubtitle")) ?: "",
+                isArchived = obj.bool("archived") ?: false,
                 originInstanceUuid = originInstanceUuid,
                 originHostName = originHostName,
             )
@@ -2154,20 +2157,31 @@ internal object V233RpcPayloadCodec {
                     )
                 }
                 is JsonObject -> {
-                    val rawPath = nonEmpty(el.str("path"))
+                    val relMap = el.obj("workspaceUrisToRelativePaths") ?: el.obj("workspace_uris_to_relative_paths")
+                    val mappedRelPath = relMap?.let { map ->
+                        (if (workspaceUri.isNotBlank()) nonEmpty(map.str(workspaceUri)) else null)
+                            ?: map.values.firstNotNullOfOrNull { v -> nonEmpty((v as? JsonPrimitive)?.contentOrNull) }
+                    }
+                    val absUri = nonEmpty(el.str("absoluteUri")) ?: nonEmpty(el.str("absolute_uri"))
+                    val absPath = nonEmpty(el.str("absolutePathMigrateMeToUri")) ?: nonEmpty(el.str("absolute_path_migrate_me_to_uri"))
+                    val rawPath = mappedRelPath
+                        ?: nonEmpty(el.str("path"))
                         ?: nonEmpty(el.str("relativePath"))
                         ?: nonEmpty(el.str("filePath"))
                         ?: nonEmpty(el.str("uri"))
+                        ?: absPath
+                        ?: absUri?.removePrefix("file://")
                         ?: return
                     if (!seen.add(rawPath.lowercase())) return
-                    val isDir = el.bool("isDirectory") ?: el.bool("isDir") ?: rawPath.endsWith("/")
+                    val numFiles = el.int("numFiles") ?: el.int("num_files") ?: 0
+                    val isDir = el.bool("isDirectory") ?: el.bool("isDir") ?: (numFiles > 0 || rawPath.endsWith("/"))
                     val isRecent = forceRecent || (el.bool("isRecent") == true) || (el.bool("recentlyOpened") == true)
                     val trimmed = rawPath.trimEnd('/')
                     val displayName = nonEmpty(el.str("displayName"))
                         ?: nonEmpty(el.str("name"))
                         ?: if (isDir) "${trimmed.substringAfterLast('/')}/" else trimmed.substringAfterLast('/')
-                    val uri = nonEmpty(el.str("uri"))
-                        ?: nonEmpty(el.str("absoluteUri"))
+                    val uri = absUri
+                        ?: nonEmpty(el.str("uri"))
                         ?: if (rawPath.startsWith("file://") || rawPath.startsWith("cloud://")) {
                             rawPath
                         } else if (rawPath.startsWith("/")) {
@@ -2195,7 +2209,7 @@ internal object V233RpcPayloadCodec {
         if (recentArr != null) {
             for (el in recentArr) appendEntry(el, forceRecent = true)
         }
-        val filesArr = resp.arr("files") ?: resp.arr("items") ?: resp.arr("matches")
+        val filesArr = resp.arr("results") ?: resp.arr("files") ?: resp.arr("items") ?: resp.arr("matches")
         if (filesArr != null) {
             for (el in filesArr) appendEntry(el, forceRecent = false)
         }

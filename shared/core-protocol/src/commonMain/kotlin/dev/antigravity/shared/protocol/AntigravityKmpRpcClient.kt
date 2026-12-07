@@ -11571,11 +11571,33 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    private fun toFileUriForGit(filePath: String): String {
+        val trimmed = filePath.trim()
+        return if (trimmed.startsWith("file://", ignoreCase = true)) trimmed
+        else if (trimmed.startsWith("/")) "file://$trimmed"
+        else trimmed
+    }
+
     public suspend fun gitStageFile(
         cascadeId: String,
         filePath: String,
         instanceUuidOverride: String? = null,
     ) {
+        try {
+            callUnaryJson(
+                method = "GitStage",
+                body = buildJsonObject {
+                    put("conversationId", cascadeId)
+                    put("uris", buildJsonArray { add(JsonPrimitive(toFileUriForGit(filePath))) })
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "GitStageFile",
             body = buildJsonObject {
@@ -11591,6 +11613,21 @@ public class AntigravityKmpRpcClient(
         filePath: String,
         instanceUuidOverride: String? = null,
     ) {
+        try {
+            callUnaryJson(
+                method = "GitUnstage",
+                body = buildJsonObject {
+                    put("conversationId", cascadeId)
+                    put("uris", buildJsonArray { add(JsonPrimitive(toFileUriForGit(filePath))) })
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "GitUnstageFile",
             body = buildJsonObject {
@@ -11606,6 +11643,21 @@ public class AntigravityKmpRpcClient(
         filePath: String,
         instanceUuidOverride: String? = null,
     ) {
+        try {
+            callUnaryJson(
+                method = "GitDiscard",
+                body = buildJsonObject {
+                    put("conversationId", cascadeId)
+                    put("uris", buildJsonArray { add(JsonPrimitive(toFileUriForGit(filePath))) })
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "GitDiscardFile",
             body = buildJsonObject {
@@ -11624,6 +11676,7 @@ public class AntigravityKmpRpcClient(
         val res = callUnaryJson(
             method = "GitCommit",
             body = buildJsonObject {
+                put("conversationId", cascadeId)
                 put("cascadeId", cascadeId)
                 put("message", draft.message)
                 put("includeUnstaged", draft.includeUnstaged)
@@ -11642,6 +11695,7 @@ public class AntigravityKmpRpcClient(
         val res = callUnaryJson(
             method = "GitPush",
             body = buildJsonObject {
+                put("conversationId", cascadeId)
                 put("cascadeId", cascadeId)
                 put("branchName", branchName)
             },
@@ -11686,6 +11740,19 @@ public class AntigravityKmpRpcClient(
         subagentId: String,
         instanceUuidOverride: String? = null,
     ) {
+        val targetId = subagentId.trim().ifEmpty { cascadeId }
+        try {
+            callUnaryJson(
+                method = "ForceStopCascadeTree",
+                body = buildJsonObject { put("conversationId", targetId) },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "StopSubagent",
             body = buildJsonObject {
@@ -12624,6 +12691,21 @@ public class AntigravityKmpRpcClient(
         serverName: String,
         instanceUuidOverride: String? = null,
     ) {
+        try {
+            callUnaryJson(
+                method = "RefreshMcpServers",
+                body = buildJsonObject {
+                    put("serverName", serverName)
+                    put("shallow", false)
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "RestartMcpServer",
             body = buildJsonObject { put("serverName", serverName) },
@@ -12652,6 +12734,21 @@ public class AntigravityKmpRpcClient(
         pluginId: String,
         instanceUuidOverride: String? = null,
     ) {
+        try {
+            callUnaryJson(
+                method = "InstallCascadePlugin",
+                body = buildJsonObject {
+                    put("metadata", buildJsonObject { put("ideName", "antigravity") })
+                    put("pluginId", pluginId)
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+        }
         callUnaryJson(
             method = "InstallPlugin",
             body = buildJsonObject { put("pluginId", pluginId) },
@@ -12663,11 +12760,25 @@ public class AntigravityKmpRpcClient(
         query: String,
         instanceUuidOverride: String? = null,
     ): List<CascadeSummary> {
-        val res = callUnaryJson(
-            method = "SearchAllConversations",
-            body = buildJsonObject { put("query", query) },
-            instanceUuidOverride = instanceUuidOverride,
-        )
+        val res = try {
+            callUnaryJson(
+                method = "SearchConversations",
+                body = buildJsonObject {
+                    put("query", query)
+                    put("limit", 20)
+                },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+            callUnaryJson(
+                method = "SearchAllConversations",
+                body = buildJsonObject { put("query", query) },
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        }
         return V233RpcPayloadCodec.parseSearchConversations(
             res = res,
             nowEpochMs = currentTimeMillis(),
@@ -14992,27 +15103,48 @@ public class AntigravityKmpRpcClient(
             return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
         }
         val currentProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
-        if (currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles")) {
+        if (currentProfile.isMethodKnownUnsupported("SearchFiles") && currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles")) {
             return dev.antigravity.shared.model.WorkspaceFileSearchResult(
                 files = emptyList(),
                 isHostUnsupported = true,
                 unsupportedMessage = currentProfile.userFacingUnsupportedMessage(HostCapability.WORKSPACE_FILE_SEARCH),
             )
         }
-        val reqBody = buildJsonObject {
+        val clampedLimit = limit.coerceIn(1, 50)
+        val searchFilesBody = buildJsonObject {
             put("query", query.trim())
             if (cleanedWorkspace.isNotEmpty()) {
                 put("workspaceUri", cleanedWorkspace)
             }
-            put("limit", limit.coerceIn(1, 50))
+            put("maxResults", clampedLimit)
+            put("includeDirectories", true)
+        }
+        val legacyBody = buildJsonObject {
+            put("query", query.trim())
+            if (cleanedWorkspace.isNotEmpty()) {
+                put("workspaceUri", cleanedWorkspace)
+            }
+            put("limit", clampedLimit)
         }
         return try {
-            val res = callUnaryJson(
-                method = "SearchWorkspaceFiles",
-                body = reqBody,
-                instanceUuidOverride = instanceUuidOverride,
-                perCallTimeoutMs = 4_000L,
-            )
+            val res = try {
+                callUnaryJson(
+                    method = "SearchFiles",
+                    body = searchFilesBody,
+                    instanceUuidOverride = instanceUuidOverride,
+                    perCallTimeoutMs = 4_000L,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) throw e
+                callUnaryJson(
+                    method = "SearchWorkspaceFiles",
+                    body = legacyBody,
+                    instanceUuidOverride = instanceUuidOverride,
+                    perCallTimeoutMs = 4_000L,
+                )
+            }
             val items = V233RpcPayloadCodec.parseSearchWorkspaceFilesResponse(
                 resp = res,
                 workspaceUri = cleanedWorkspace,

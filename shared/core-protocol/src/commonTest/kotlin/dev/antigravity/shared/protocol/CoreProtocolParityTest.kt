@@ -1926,4 +1926,51 @@ class CoreProtocolParityTest {
         assertFalse("/swarm" in commands)
         assertFalse("/teamwork" in commands)
     }
+
+    @Test
+    fun parseUpstreamSearchFilesPathScopeItemAndSearchConversationsResults() {
+        val searchFilesResp = kotlinx.serialization.json.buildJsonObject {
+            put("results", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("absoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///workspace/app/src/Main.kt"))
+                    put("workspaceUrisToRelativePaths", kotlinx.serialization.json.buildJsonObject {
+                        put("file:///workspace/app", kotlinx.serialization.json.JsonPrimitive("src/Main.kt"))
+                    })
+                    put("numFiles", kotlinx.serialization.json.JsonPrimitive(0))
+                })
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("absoluteUri", kotlinx.serialization.json.JsonPrimitive("file:///workspace/app/src/ui"))
+                    put("workspaceUrisToRelativePaths", kotlinx.serialization.json.buildJsonObject {
+                        put("file:///workspace/app", kotlinx.serialization.json.JsonPrimitive("src/ui"))
+                    })
+                    put("numFiles", kotlinx.serialization.json.JsonPrimitive(4))
+                })
+            })
+        }
+        val files = V233RpcPayloadCodec.parseSearchWorkspaceFilesResponse(
+            resp = searchFilesResp,
+            workspaceUri = "file:///workspace/app",
+        )
+        assertEquals(2, files.size)
+        assertEquals("src/Main.kt", files[0].path)
+        assertFalse(files[0].isDirectory)
+        assertEquals("src/ui", files[1].path)
+        assertTrue(files[1].isDirectory)
+
+        val searchConvResp = kotlinx.serialization.json.buildJsonObject {
+            put("results", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.buildJsonObject {
+                    put("cascadeId", kotlinx.serialization.json.JsonPrimitive("cas-search-1"))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("Fix RPC alignment"))
+                    put("workspaceName", kotlinx.serialization.json.JsonPrimitive("PocketAntigravity"))
+                    put("snippet", kotlinx.serialization.json.JsonPrimitive("Aligned SearchConversations"))
+                    put("archived", kotlinx.serialization.json.JsonPrimitive(true))
+                })
+            })
+        }
+        val convs = V233RpcPayloadCodec.parseSearchConversations(searchConvResp)
+        assertEquals(1, convs.size)
+        assertEquals("PocketAntigravity", convs[0].projectSlug)
+        assertTrue(convs[0].isArchived)
+    }
 }

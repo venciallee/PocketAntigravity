@@ -171,7 +171,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             ]
         case .conversationAnnotations: return ["UpdateConversationAnnotations", "DeleteCascadeTrajectory"]
         case .turnDiff: return ["GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
-        case .gitVcs: return ["GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
+        case .gitVcs: return ["GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
         case .revertToStep: return ["RevertToCascadeStep", "GetRevertPreview"]
@@ -184,12 +184,12 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
                 "UpdatePermissionSettings",
                 "SetPermissionPreset"
             ]
-        case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
-        case .fullTextSearch: return ["SearchAllConversations"]
-        case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
+        case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin"]
+        case .fullTextSearch: return ["SearchConversations", "SearchAllConversations"]
+        case .backgroundTaskControl: return ["CancelBackgroundTask", "ForceStopCascadeTree", "StopSubagent"]
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
         case .analyticsFeedback: return ["RecordAnalyticsEvent"]
-        case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
+        case .workspaceFileSearch: return ["SearchFiles", "SearchWorkspaceFiles"]
         case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
         case .forkConversation: return ["ForkConversation"]
         case .slashCommands: return ["GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts"]
@@ -209,7 +209,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .conversationAnnotations
         case "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
             return .turnDiff
-        case "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
+        case "GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
             return .gitVcs
         case "GetConversationOverview":
             return .conversationOverview
@@ -224,17 +224,17 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
              "UpdatePermissionSettings",
              "SetPermissionPreset":
             return .permissionPreset
-        case "GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
+        case "GetAllPlugins", "GetCustomizationsCatalog", "RefreshMcpServers", "RestartMcpServer", "TogglePlugin", "InstallCascadePlugin", "InstallPlugin":
             return .customizationsCatalog
-        case "SearchAllConversations":
+        case "SearchConversations", "SearchAllConversations":
             return .fullTextSearch
-        case "CancelBackgroundTask", "StopSubagent":
+        case "CancelBackgroundTask", "ForceStopCascadeTree", "StopSubagent":
             return .backgroundTaskControl
         case "RequestAgentStatePageUpdate":
             return .agentStatePaging
         case "RecordAnalyticsEvent":
             return .analyticsFeedback
-        case "SearchWorkspaceFiles":
+        case "SearchFiles", "SearchWorkspaceFiles":
             return .workspaceFileSearch
         case "GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory":
             return .remoteDirectoryBrowser

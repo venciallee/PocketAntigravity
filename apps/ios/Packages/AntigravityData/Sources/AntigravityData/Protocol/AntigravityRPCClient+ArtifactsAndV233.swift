@@ -529,7 +529,28 @@ extension AntigravityRPCClient {
 
     // MARK: - Antigravity 2.0 (v2.33) Git VCS, Overview, Side Question, Permissions & Customizations RPCs
 
+    private static func toFileURIForGit(_ filePath: String) -> String {
+        let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("file://") { return trimmed }
+        if trimmed.hasPrefix("/") { return "file://\(trimmed)" }
+        return trimmed
+    }
+
     public func gitStageFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitStage",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitStageFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -537,6 +558,20 @@ extension AntigravityRPCClient {
     }
 
     public func gitUnstageFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitUnstage",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitUnstageFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -544,6 +579,20 @@ extension AntigravityRPCClient {
     }
 
     public func gitDiscardFile(cascadeId: String, filePath: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "GitDiscard",
+                body: [
+                    "conversationId": .string(cascadeId),
+                    "uris": .array([.string(Self.toFileURIForGit(filePath))])
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "GitDiscardFile",
             body: ["cascadeId": .string(cascadeId), "filePath": .string(filePath)]
@@ -554,6 +603,7 @@ extension AntigravityRPCClient {
         let res = try await callUnaryJSON(
             method: "GitCommit",
             body: [
+                "conversationId": .string(cascadeId),
                 "cascadeId": .string(cascadeId),
                 "message": .string(draft.message),
                 "includeUnstaged": .bool(draft.includeUnstaged),
@@ -561,7 +611,10 @@ extension AntigravityRPCClient {
             ]
         )
         return GitCommitResult(
-            commitSha: res["commitSha"]?.stringValue ?? String(UUID().uuidString.prefix(7)).lowercased(),
+            commitSha: Self.nonEmptyString(res["commitId"]?.stringValue)
+                ?? Self.nonEmptyString(res["commit_id"]?.stringValue)
+                ?? Self.nonEmptyString(res["commitSha"]?.stringValue)
+                ?? String(UUID().uuidString.prefix(7)).lowercased(),
             commitMessage: res["commitMessage"]?.stringValue ?? draft.message,
             branchName: res["branchName"]?.stringValue ?? "main",
             pushed: res["pushed"]?.boolValue ?? false
@@ -571,7 +624,11 @@ extension AntigravityRPCClient {
     public func gitPushBranch(cascadeId: String, branchName: String) async throws -> Bool {
         let res = try await callUnaryJSON(
             method: "GitPush",
-            body: ["cascadeId": .string(cascadeId), "branchName": .string(branchName)]
+            body: [
+                "conversationId": .string(cascadeId),
+                "cascadeId": .string(cascadeId),
+                "branchName": .string(branchName)
+            ]
         )
         return res["pushed"]?.boolValue ?? res["ok"]?.boolValue ?? true
     }
@@ -659,6 +716,18 @@ extension AntigravityRPCClient {
     }
 
     public func stopSubagent(cascadeId: String, subagentId: String) async throws {
+        let targetId = subagentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await callUnaryJSON(
+                method: "ForceStopCascadeTree",
+                body: ["conversationId": .string(targetId.isEmpty ? cascadeId : targetId)]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "StopSubagent",
             body: ["cascadeId": .string(cascadeId), "subagentId": .string(subagentId)]
@@ -1850,6 +1919,17 @@ extension AntigravityRPCClient {
     }
 
     public func restartMcpServer(serverName: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "RefreshMcpServers",
+                body: ["serverName": .string(serverName), "shallow": .bool(false)]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "RestartMcpServer",
             body: ["serverName": .string(serverName)]
@@ -1869,6 +1949,20 @@ extension AntigravityRPCClient {
     }
 
     public func installMarketplacePlugin(pluginId: String) async throws {
+        do {
+            _ = try await callUnaryJSON(
+                method: "InstallCascadePlugin",
+                body: [
+                    "metadata": .object(["ideName": .string("antigravity")]),
+                    "pluginId": .string(pluginId)
+                ]
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+        }
         _ = try await callUnaryJSON(
             method: "InstallPlugin",
             body: ["pluginId": .string(pluginId)]
@@ -1876,34 +1970,50 @@ extension AntigravityRPCClient {
     }
 
     public func searchAllConversations(query: String) async throws -> [CascadeSummary] {
-        let res = try await callUnaryJSON(
-            method: "SearchAllConversations",
-            body: ["query": .string(query)]
-        )
-        guard let list = res["trajectories"]?.arrayValue ?? res["results"]?.arrayValue else {
+        let res: [String: JSONValue]
+        do {
+            res = try await callUnaryJSON(
+                method: "SearchConversations",
+                body: ["query": .string(query), "limit": .int(20)]
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+            res = try await callUnaryJSON(
+                method: "SearchAllConversations",
+                body: ["query": .string(query)]
+            )
+        }
+        guard let list = res["results"]?.arrayValue ?? res["trajectories"]?.arrayValue else {
             return []
         }
         let now = Date()
         return list.compactMap { item -> CascadeSummary? in
             guard let obj = item.objectValue,
-                  let id = obj["cascadeId"]?.stringValue,
-                  let title = obj["title"]?.stringValue else { return nil }
+                  let id = Self.nonEmptyString(obj["cascadeId"]?.stringValue) ?? Self.nonEmptyString(obj["cascade_id"]?.stringValue),
+                  let title = Self.nonEmptyString(obj["title"]?.stringValue) else { return nil }
             return CascadeSummary(
                 cascadeId: id,
                 title: title,
-                projectSlug: obj["projectSlug"]?.stringValue ?? "workspace",
-                workspaceUri: obj["workspaceUri"]?.stringValue ?? "",
+                projectSlug: Self.nonEmptyString(obj["projectSlug"]?.stringValue)
+                    ?? Self.nonEmptyString(obj["workspaceName"]?.stringValue)
+                    ?? Self.nonEmptyString(obj["workspace_name"]?.stringValue)
+                    ?? "workspace",
+                workspaceUri: obj["workspaceUri"]?.stringValue ?? obj["workspace_uri"]?.stringValue ?? "",
                 branchName: obj["branchName"]?.stringValue ?? "main",
                 status: CortexStepStatus.from(jsonName: obj["status"]?.stringValue ?? "DONE"),
                 stepCount: obj["stepCount"]?.intValue ?? 0,
                 updatedAt: now,
                 relativeTimeLabel: obj["relativeTimeLabel"]?.stringValue ?? "now",
-                statusSubtitle: obj["snippet"]?.stringValue ?? obj["statusSubtitle"]?.stringValue ?? ""
+                statusSubtitle: obj["snippet"]?.stringValue ?? obj["statusSubtitle"]?.stringValue ?? "",
+                isArchived: obj["archived"]?.boolValue ?? false
             )
         }
     }
 
-    /// Searches files in the active Desktop workspace via `SearchWorkspaceFiles`.
+    /// Searches files in the active Desktop workspace via upstream `SearchFiles`,
+    /// falling back to Companion Bridge `SearchWorkspaceFiles` only when unimplemented.
     /// Mirrors `AntigravityKmpRpcClient.searchWorkspaceFiles` 1:1 with capability negative caching.
     public func searchWorkspaceFiles(
         query: String,
@@ -1917,28 +2027,49 @@ extension AntigravityRPCClient {
         }
         let hostKey = capabilityHostKey(for: instanceUuidOverride)
         let currentProfile = capabilityProfile(forHostKey: hostKey)
-        if currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
+        if currentProfile.isMethodKnownUnsupported("SearchFiles") && currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles") {
             return WorkspaceFileSearchResult(
                 files: [],
                 isHostUnsupported: true,
                 unsupportedMessage: currentProfile.userFacingUnsupportedMessage(for: .workspaceFileSearch)
             )
         }
-        var reqBody: [String: JSONValue] = [
+        let clampedLimit = max(1, min(limit, 50))
+        var searchFilesBody: [String: JSONValue] = [
             "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "limit": .int(max(1, min(limit, 50)))
+            "maxResults": .int(clampedLimit),
+            "includeDirectories": .bool(true)
+        ]
+        var legacyBody: [String: JSONValue] = [
+            "query": .string(query.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "limit": .int(clampedLimit)
         ]
         if !cleanedWorkspace.isEmpty {
-            reqBody["workspaceUri"] = .string(cleanedWorkspace)
+            searchFilesBody["workspaceUri"] = .string(cleanedWorkspace)
+            legacyBody["workspaceUri"] = .string(cleanedWorkspace)
         }
         do {
-            let res = try await callUnaryJSON(
-                method: "SearchWorkspaceFiles",
-                body: reqBody,
-                instanceUuidOverride: instanceUuidOverride,
-                allowCrossHostFailover: false,
-                timeoutInterval: 4.0
-            )
+            let res: [String: JSONValue]
+            do {
+                res = try await callUnaryJSON(
+                    method: "SearchFiles",
+                    body: searchFilesBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 4.0
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) { throw error }
+                res = try await callUnaryJSON(
+                    method: "SearchWorkspaceFiles",
+                    body: legacyBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 4.0
+                )
+            }
             let items = Self.parseSearchWorkspaceFilesResponse(res, workspaceUri: cleanedWorkspace)
             return WorkspaceFileSearchResult(files: items)
         } catch {
@@ -2001,12 +2132,26 @@ extension AntigravityRPCClient {
                 return
             }
             guard let obj = el.objectValue else { return }
-            guard let rawPath = nonEmptyString(obj["path"]?.stringValue)
+            let relMap = obj["workspaceUrisToRelativePaths"]?.objectValue ?? obj["workspace_uris_to_relative_paths"]?.objectValue
+            let mappedRelPath: String? = {
+                guard let relMap else { return nil }
+                if !workspaceUri.isEmpty, let matched = nonEmptyString(relMap[workspaceUri]?.stringValue) {
+                    return matched
+                }
+                return relMap.values.compactMap { nonEmptyString($0.stringValue) }.first
+            }()
+            let absUri = nonEmptyString(obj["absoluteUri"]?.stringValue) ?? nonEmptyString(obj["absolute_uri"]?.stringValue)
+            let absPath = nonEmptyString(obj["absolutePathMigrateMeToUri"]?.stringValue) ?? nonEmptyString(obj["absolute_path_migrate_me_to_uri"]?.stringValue)
+            guard let rawPath = mappedRelPath
+                ?? nonEmptyString(obj["path"]?.stringValue)
                 ?? nonEmptyString(obj["relativePath"]?.stringValue)
                 ?? nonEmptyString(obj["filePath"]?.stringValue)
-                ?? nonEmptyString(obj["uri"]?.stringValue) else { return }
+                ?? nonEmptyString(obj["uri"]?.stringValue)
+                ?? absPath
+                ?? absUri.map({ $0.hasPrefix("file://") ? String($0.dropFirst(7)) : $0 }) else { return }
             guard seen.insert(rawPath.lowercased()).inserted else { return }
-            let isDir = obj["isDirectory"]?.boolValue ?? obj["isDir"]?.boolValue ?? rawPath.hasSuffix("/")
+            let numFiles = obj["numFiles"]?.intValue ?? obj["num_files"]?.intValue ?? 0
+            let isDir = obj["isDirectory"]?.boolValue ?? obj["isDir"]?.boolValue ?? (numFiles > 0 || rawPath.hasSuffix("/"))
             let isRecent = forceRecent || (obj["isRecent"]?.boolValue == true) || (obj["recentlyOpened"]?.boolValue == true)
             let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let fallbackBase = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
@@ -2014,8 +2159,8 @@ extension AntigravityRPCClient {
             let displayName = nonEmptyString(obj["displayName"]?.stringValue)
                 ?? nonEmptyString(obj["name"]?.stringValue)
                 ?? (fallbackName.isEmpty ? rawPath : fallbackName)
-            let uri = nonEmptyString(obj["uri"]?.stringValue)
-                ?? nonEmptyString(obj["absoluteUri"]?.stringValue)
+            let uri = absUri
+                ?? nonEmptyString(obj["uri"]?.stringValue)
                 ?? resolveUri(for: rawPath)
             out.append(
                 WorkspaceFileSearchItem(
@@ -2035,7 +2180,8 @@ extension AntigravityRPCClient {
                 appendEntry(el, forceRecent: true)
             }
         }
-        if let filesArr = resp["files"]?.arrayValue
+        if let filesArr = resp["results"]?.arrayValue
+            ?? resp["files"]?.arrayValue
             ?? resp["items"]?.arrayValue
             ?? resp["matches"]?.arrayValue {
             for el in filesArr {

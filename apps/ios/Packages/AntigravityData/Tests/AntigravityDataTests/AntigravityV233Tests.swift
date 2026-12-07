@@ -3345,6 +3345,36 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertFalse(commands.contains("/swarm"))
         XCTAssertFalse(commands.contains("/teamwork"))
     }
+
+    func testParseUpstreamSearchFilesPathScopeItem() {
+        let searchFilesResp: [String: JSONValue] = [
+            "results": .array([
+                .object([
+                    "absoluteUri": .string("file:///workspace/app/Sources/App.swift"),
+                    "workspaceUrisToRelativePaths": .object([
+                        "file:///workspace/app": .string("Sources/App.swift")
+                    ]),
+                    "numFiles": .int(0)
+                ]),
+                .object([
+                    "absoluteUri": .string("file:///workspace/app/Sources/UI"),
+                    "workspaceUrisToRelativePaths": .object([
+                        "file:///workspace/app": .string("Sources/UI")
+                    ]),
+                    "numFiles": .int(3)
+                ])
+            ])
+        ]
+        let files = AntigravityRPCClient.parseSearchWorkspaceFilesResponse(
+            searchFilesResp,
+            workspaceUri: "file:///workspace/app"
+        )
+        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files[0].path, "Sources/App.swift")
+        XCTAssertFalse(files[0].isDirectory)
+        XCTAssertEqual(files[1].path, "Sources/UI")
+        XCTAssertTrue(files[1].isDirectory)
+    }
 }
 
 private final class PluginSyncMockURLProtocol: URLProtocol {
