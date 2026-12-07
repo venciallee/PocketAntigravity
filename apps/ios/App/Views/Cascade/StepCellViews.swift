@@ -1475,62 +1475,113 @@ private struct StepPlanChipButtonView: View {
     }
 }
 
-public struct CascadeEvidenceGroupCardView: View {
-    @Bindable public var store: AntigravitySessionStore
+/// Isolated 1 Hz leaf text view for live active work-group elapsed duration so timer ticks
+/// never invalidate parent timeline headers or sibling step rows, and run in O(1) time.
+private struct LiveWorkedDurationText: View {
+    let baseDurationSeconds: Int
+    let startedAt: Date?
+    let isAnimated: Bool
+
+    var body: some View {
+        if isAnimated, let startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                let delta = Int(context.date.timeIntervalSince(startedAt))
+                let seconds = (delta >= 0 && delta <= 86_400)
+                    ? max(baseDurationSeconds, delta)
+                    : baseDurationSeconds
+                Text(CascadeEvidenceGroupMetadata.formatWorkedDurationSeconds(seconds))
+                    .font(.system(size: 13, weight: .regular).monospacedDigit())
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+            }
+        } else {
+            Text(CascadeEvidenceGroupMetadata.formatWorkedDurationSeconds(baseDurationSeconds))
+                .font(.system(size: 13, weight: .regular).monospacedDigit())
+                .foregroundStyle(AntigravityTheme.inkMuted)
+        }
+    }
+}
+
+/// Pure value-type header for an evidence/work group rendered as its own top-level `LazyVStack` item.
+/// Conforms to `Equatable` (excluding callbacks) and never captures `@Bindable store` or the full
+/// `[CascadeStep]` array so scrolling and streaming never re-diff untouched group headers.
+public struct CascadeEvidenceGroupHeaderView: View, Equatable {
     public let groupId: String
-    public let steps: [CascadeStep]
+    public let stepCount: Int
+    public let hasActiveStep: Bool
     public let metadata: CascadeEvidenceGroupMetadata
+    public let isExpanded: Bool
+    public let isPlanExpanded: Bool
     public let isTrailingItem: Bool
+    public let isCascadeStreaming: Bool
+    public let shouldAnimateLive: Bool
+    public let lang: AppLanguage
+    public let onToggleExpanded: () -> Void
+    public let onTogglePlanExpanded: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    nonisolated public static func == (lhs: CascadeEvidenceGroupHeaderView, rhs: CascadeEvidenceGroupHeaderView) -> Bool {
+        lhs.groupId == rhs.groupId
+            && lhs.stepCount == rhs.stepCount
+            && lhs.hasActiveStep == rhs.hasActiveStep
+            && lhs.metadata == rhs.metadata
+            && lhs.isExpanded == rhs.isExpanded
+            && lhs.isPlanExpanded == rhs.isPlanExpanded
+            && lhs.isTrailingItem == rhs.isTrailingItem
+            && lhs.isCascadeStreaming == rhs.isCascadeStreaming
+            && lhs.shouldAnimateLive == rhs.shouldAnimateLive
+            && lhs.lang == rhs.lang
+    }
+
     public init(
-        store: AntigravitySessionStore,
         groupId: String,
-        steps: [CascadeStep],
-        metadata: CascadeEvidenceGroupMetadata = .empty,
-        isTrailingItem: Bool = true
+        stepCount: Int,
+        hasActiveStep: Bool,
+        metadata: CascadeEvidenceGroupMetadata,
+        isExpanded: Bool,
+        isPlanExpanded: Bool,
+        isTrailingItem: Bool,
+        isCascadeStreaming: Bool,
+        shouldAnimateLive: Bool,
+        lang: AppLanguage,
+        onToggleExpanded: @escaping () -> Void,
+        onTogglePlanExpanded: @escaping () -> Void
     ) {
-        self.store = store
         self.groupId = groupId
-        self.steps = steps
+        self.stepCount = stepCount
+        self.hasActiveStep = hasActiveStep
         self.metadata = metadata
+        self.isExpanded = isExpanded
+        self.isPlanExpanded = isPlanExpanded
         self.isTrailingItem = isTrailingItem
-    }
-
-    private var lang: AppLanguage { store.appearancePreferences.language }
-
-    private var shouldAnimateLive: Bool {
-        !store.isVerificationMode || store.isLiveBackendConnected
-    }
-
-    private var isExpanded: Bool {
-        store.expandedEvidenceGroupIds.contains(groupId)
-    }
-
-    private var isPlanExpanded: Bool {
-        store.expandedStepPlanGroupIds.contains(groupId)
+        self.isCascadeStreaming = isCascadeStreaming
+        self.shouldAnimateLive = shouldAnimateLive
+        self.lang = lang
+        self.onToggleExpanded = onToggleExpanded
+        self.onTogglePlanExpanded = onTogglePlanExpanded
     }
 
     private var isActivelyRunning: Bool {
-        isTrailingItem
-            && store.isCascadeStreaming
-            && shouldAnimateLive
-            && (metadata.hasActiveWork || steps.contains(where: { $0.status == .inProgress || $0.status == .pending }))
+        isTrailingItem && isCascadeStreaming && shouldAnimateLive && hasActiveStep
     }
 
     private var canExpandActions: Bool {
-        !steps.isEmpty
+        stepCount > 0
     }
 
-    private func liveElapsedLabel(now: Date) -> String {
-        let baseSec = steps.resolveWorkedDurationSeconds(metadata: metadata)
-        if let startedAt = metadata.startedAt, startedAt.timeIntervalSince1970 > 1_000_000_000 {
-            let delta = Int(now.timeIntervalSince(startedAt))
-            if delta >= 0 && delta <= 86_400 {
-                return steps.formatWorkedDuration(metadata: metadata, overrideSeconds: max(baseSec, delta))
+    private var baseDurationSeconds: Int {
+        max(1, metadata.cachedWorkedDurationSeconds ?? 1)
+    }
+
+    private func triggerToggleExpanded() {
+        // Skip spring layout interpolation when toggling large groups so inserting/removing
+        // dozens or hundreds of virtualized rows is instantaneous without a main-thread hitch.
+        if stepCount <= 24 && !reduceMotion {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                onToggleExpanded()
             }
+        } else {
+            onToggleExpanded()
         }
-        return steps.formatWorkedDuration(metadata: metadata)
     }
 
     public var body: some View {
@@ -1556,7 +1607,7 @@ public struct CascadeEvidenceGroupCardView: View {
                             lang: lang
                         ) {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                store.toggleStepPlanExpanded(groupId: groupId)
+                                onTogglePlanExpanded()
                             }
                         }
                     }
@@ -1566,182 +1617,6 @@ public struct CascadeEvidenceGroupCardView: View {
                 if let plan, isPlanExpanded {
                     StepPlanCardView(plan: plan, isLive: false, groupId: groupId)
                 }
-            }
-
-            if isExpanded && canExpandActions {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(steps) { step in
-                        if let ca = step.codeAction {
-                            Button {
-                                if ca.isArtifactFile {
-                                    let lower = ca.targetFileUri.lowercased()
-                                    if lower.contains("plan") && lower.hasSuffix(".md") {
-                                        store.currentRoute = .planReview
-                                    } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
-                                        store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
-                                    } else {
-                                        store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
-                                    }
-                                } else {
-                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
-                                }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    AntigravityFileIconView(
-                                        path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
-                                        size: 18
-                                    )
-                                    if ca.hasResolvedFilePath {
-                                        Text(ca.fileName)
-                                            .font(.system(size: 12.5, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkReading)
-                                            .lineLimit(1)
-                                    } else {
-                                        Text(lang.t("Edited file", "已编辑文件"))
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if ca.additions > 0 || ca.deletions > 0 {
-                                        HStack(spacing: 3) {
-                                            if ca.additions > 0 {
-                                                Text("+\(ca.additions)")
-                                                    .foregroundStyle(AntigravityTheme.statusDone)
-                                            }
-                                            if ca.deletions > 0 {
-                                                Text("-\(ca.deletions)")
-                                                    .foregroundStyle(AntigravityTheme.statusError)
-                                            }
-                                        }
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.inkMuted)
-                                }
-                                .frame(minHeight: 26)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        } else if let vf = step.viewFile {
-                            Button {
-                                store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    AntigravityFileIconView(
-                                        path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
-                                        isDirectory: step.type == .listDirectory,
-                                        size: 18
-                                    )
-                                    Text(vf.fileName)
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkReading)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text("L\(vf.startLine)–\(vf.endLine)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                }
-                                .frame(minHeight: 24)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        } else if let sc = step.search {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(sc.query)
-                                    .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(2)
-                                Spacer()
-                                if sc.matchCount > 0 {
-                                    Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                } else if step.status == .inProgress || step.status == .pending {
-                                    Text(step.status.localizedTitle(for: lang))
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                }
-                            }
-                            .frame(minHeight: 24)
-                        } else if let cmd = step.runCommand {
-                            let isCmdExpanded = store.expandedTerminalStepIds.contains(step.id)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        store.toggleTerminalOutputExpanded(stepId: step.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "terminal")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        Text(cmd.commandLine)
-                                            .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkReading)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if let code = cmd.exitCode {
-                                            Text(code == 0 ? "exit 0" : "exit \(code)")
-                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(code == 0 ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
-                                        }
-                                    }
-                                    .frame(minHeight: 24)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                if isCmdExpanded, let out = cmd.outputPreview, !out.isEmpty {
-                                    Text(out)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                        .padding(8)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(AntigravityTheme.surfaceCodeBlock)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }
-                            }
-                        } else if let summary = step.displayToolSummary, !summary.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(systemName: "wrench.and.screwdriver")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(summary)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(2)
-                                Spacer()
-                                if step.status == .inProgress || step.status == .pending {
-                                    Text(step.status.localizedTitle(for: lang))
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                }
-                            }
-                            .frame(minHeight: 24)
-                        } else if (step.isGenericToolStep || step.isUnrecognizedForwardStep)
-                                    && (step.status == .inProgress || step.status == .pending) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "wrench.and.screwdriver")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(lang.t("Running tool…", "正在执行工具…"))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                            .frame(minHeight: 24)
-                        }
-                    }
-                }
-                .padding(10)
-                .background(AntigravityTheme.surfaceCard.opacity(0.6))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
         .padding(.vertical, 2)
@@ -1763,17 +1638,11 @@ public struct CascadeEvidenceGroupCardView: View {
                 .foregroundStyle(AntigravityTheme.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if shouldAnimateLive && metadata.startedAt != nil {
-                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                    Text(liveElapsedLabel(now: context.date))
-                        .font(.system(size: 13, weight: .regular).monospacedDigit())
-                        .foregroundStyle(AntigravityTheme.inkMuted)
-                }
-            } else {
-                Text(steps.formatWorkedDuration(metadata: metadata))
-                    .font(.system(size: 13, weight: .regular).monospacedDigit())
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-            }
+            LiveWorkedDurationText(
+                baseDurationSeconds: baseDurationSeconds,
+                startedAt: metadata.startedAt,
+                isAnimated: shouldAnimateLive
+            )
             if canExpandActions {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -1785,11 +1654,7 @@ public struct CascadeEvidenceGroupCardView: View {
         .contentShape(Rectangle())
 
         if canExpandActions {
-            Button {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                    store.toggleEvidenceGroupExpanded(groupId: groupId)
-                }
-            } label: {
+            Button(action: triggerToggleExpanded) {
                 rowContent
             }
             .buttonStyle(.plain)
@@ -1802,7 +1667,7 @@ public struct CascadeEvidenceGroupCardView: View {
 
     @ViewBuilder
     private var completedSummaryButton: some View {
-        let duration = steps.formatWorkedDuration(metadata: metadata)
+        let duration = CascadeEvidenceGroupMetadata.formatWorkedDurationSeconds(baseDurationSeconds)
         let labelView = HStack(spacing: 5) {
             Text("Worked for \(duration)")
                 .font(.system(size: 13.5, weight: .regular))
@@ -1817,11 +1682,7 @@ public struct CascadeEvidenceGroupCardView: View {
         .contentShape(Rectangle())
 
         if canExpandActions {
-            Button {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                    store.toggleEvidenceGroupExpanded(groupId: groupId)
-                }
-            } label: {
+            Button(action: triggerToggleExpanded) {
                 labelView
             }
             .buttonStyle(.plain)
@@ -1829,6 +1690,350 @@ public struct CascadeEvidenceGroupCardView: View {
         } else {
             labelView
                 .accessibilityIdentifier("row-worked-for-\(groupId)")
+        }
+    }
+}
+
+/// Individual virtualized row inside an expanded evidence group, rendered directly as a top-level
+/// `LazyVStack` item so scrolling stays O(viewport) regardless of whether the group has 10 or 500 steps.
+public struct CascadeEvidenceStepRowView: View, Equatable {
+    private static let maxInlineTerminalOutputChars = 4_000
+    private static let maxInlineTerminalOutputLines = 40
+
+    public let step: CascadeStep
+    public let position: EvidenceRowPosition
+    public let isTerminalExpanded: Bool
+    public let lang: AppLanguage
+    public let onOpenCodeAction: (CodeActionPayload, Int) -> Void
+    public let onOpenViewFile: (ViewFilePayload, Int) -> Void
+    public let onToggleTerminalOutput: (String) -> Void
+
+    nonisolated public static func == (lhs: CascadeEvidenceStepRowView, rhs: CascadeEvidenceStepRowView) -> Bool {
+        lhs.step == rhs.step
+            && lhs.position == rhs.position
+            && lhs.isTerminalExpanded == rhs.isTerminalExpanded
+            && lhs.lang == rhs.lang
+    }
+
+    public init(
+        step: CascadeStep,
+        position: EvidenceRowPosition,
+        isTerminalExpanded: Bool,
+        lang: AppLanguage,
+        onOpenCodeAction: @escaping (CodeActionPayload, Int) -> Void,
+        onOpenViewFile: @escaping (ViewFilePayload, Int) -> Void,
+        onToggleTerminalOutput: @escaping (String) -> Void
+    ) {
+        self.step = step
+        self.position = position
+        self.isTerminalExpanded = isTerminalExpanded
+        self.lang = lang
+        self.onOpenCodeAction = onOpenCodeAction
+        self.onOpenViewFile = onOpenViewFile
+        self.onToggleTerminalOutput = onToggleTerminalOutput
+    }
+
+    private var topCornerRadius: CGFloat {
+        (position == .first || position == .only) ? 12 : 0
+    }
+
+    private var bottomCornerRadius: CGFloat {
+        (position == .last || position == .only) ? 12 : 0
+    }
+
+    private var topPadding: CGFloat {
+        (position == .first || position == .only) ? 10 : 3
+    }
+
+    private var bottomPadding: CGFloat {
+        (position == .last || position == .only) ? 10 : 3
+    }
+
+    private func boundedTerminalPreview(_ raw: String) -> String {
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+        var text = raw
+        var truncated = false
+        if lines.count > Self.maxInlineTerminalOutputLines {
+            text = lines.prefix(Self.maxInlineTerminalOutputLines).joined(separator: "\n")
+            truncated = true
+        }
+        if text.count > Self.maxInlineTerminalOutputChars {
+            text = String(text.prefix(Self.maxInlineTerminalOutputChars))
+            truncated = true
+        }
+        if truncated {
+            return text + "\n" + lang.t("… output truncated", "… 输出已截断")
+        }
+        return text
+    }
+
+    public var body: some View {
+        rowContent
+            .padding(.horizontal, 10)
+            .padding(.top, topPadding)
+            .padding(.bottom, bottomPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: topCornerRadius,
+                    bottomLeadingRadius: bottomCornerRadius,
+                    bottomTrailingRadius: bottomCornerRadius,
+                    topTrailingRadius: topCornerRadius,
+                    style: .continuous
+                )
+                .fill(AntigravityTheme.surfaceCard)
+            )
+    }
+
+    @ViewBuilder
+    private var rowContent: some View {
+        if let ca = step.codeAction {
+            Button {
+                onOpenCodeAction(ca, step.stepIndex)
+            } label: {
+                HStack(spacing: 8) {
+                    AntigravityFileIconView(
+                        path: ca.targetFileUri.isEmpty ? ca.fileName : ca.targetFileUri,
+                        size: 18
+                    )
+                    if ca.hasResolvedFilePath {
+                        Text(ca.fileName)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(1)
+                    } else {
+                        Text(lang.t("Edited file", "已编辑文件"))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if ca.additions > 0 || ca.deletions > 0 {
+                        HStack(spacing: 3) {
+                            if ca.additions > 0 {
+                                Text("+\(ca.additions)")
+                                    .foregroundStyle(AntigravityTheme.statusDone)
+                            }
+                            if ca.deletions > 0 {
+                                Text("-\(ca.deletions)")
+                                    .foregroundStyle(AntigravityTheme.statusError)
+                            }
+                        }
+                        .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+                .frame(minHeight: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if let vf = step.viewFile {
+            Button {
+                onOpenViewFile(vf, step.stepIndex)
+            } label: {
+                HStack(spacing: 8) {
+                    AntigravityFileIconView(
+                        path: vf.fileUri.isEmpty ? vf.fileName : vf.fileUri,
+                        isDirectory: step.type == .listDirectory,
+                        size: 18
+                    )
+                    Text(vf.fileName)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("L\(vf.startLine)–\(vf.endLine)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if let sc = step.search {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                Text(sc.query)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(2)
+                Spacer()
+                if sc.matchCount > 0 {
+                    Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                } else if step.status == .inProgress || step.status == .pending {
+                    Text(step.status.localizedTitle(for: lang))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                }
+            }
+            .frame(minHeight: 24)
+        } else if let cmd = step.runCommand {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        onToggleTerminalOutput(step.id)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        Text(cmd.commandLine)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(1)
+                        Spacer()
+                        if let code = cmd.exitCode {
+                            Text(code == 0 ? "exit 0" : "exit \(code)")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(code == 0 ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
+                        }
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isTerminalExpanded, let out = cmd.outputPreview, !out.isEmpty {
+                    Text(boundedTerminalPreview(out))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AntigravityTheme.surfaceCodeBlock)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+        } else if let summary = step.displayToolSummary, !summary.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                Text(summary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(2)
+                Spacer()
+                if step.status == .inProgress || step.status == .pending {
+                    Text(step.status.localizedTitle(for: lang))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                }
+            }
+            .frame(minHeight: 24)
+        } else if (step.isGenericToolStep || step.isUnrecognizedForwardStep)
+                    && (step.status == .inProgress || step.status == .pending) {
+            HStack(spacing: 8) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                Text(lang.t("Running tool…", "正在执行工具…"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .frame(minHeight: 24)
+        }
+    }
+}
+
+public struct CascadeEvidenceGroupCardView: View {
+    @Bindable public var store: AntigravitySessionStore
+    public let groupId: String
+    public let steps: [CascadeStep]
+    public let metadata: CascadeEvidenceGroupMetadata
+    public let isTrailingItem: Bool
+
+    public init(
+        store: AntigravitySessionStore,
+        groupId: String,
+        steps: [CascadeStep],
+        metadata: CascadeEvidenceGroupMetadata = .empty,
+        isTrailingItem: Bool = true
+    ) {
+        self.store = store
+        self.groupId = groupId
+        self.steps = steps
+        self.metadata = metadata
+        self.isTrailingItem = isTrailingItem
+    }
+
+    private var lang: AppLanguage { store.appearancePreferences.language }
+
+    private var shouldAnimateLive: Bool {
+        !store.isVerificationMode || store.isLiveBackendConnected
+    }
+
+    public var body: some View {
+        let visibleSteps = steps.filter(\.hasVisibleEvidenceRowContent)
+        let isExpanded = store.expandedEvidenceGroupIds.contains(groupId) && !visibleSteps.isEmpty
+        let resolvedMeta: CascadeEvidenceGroupMetadata = {
+            var m = metadata
+            if m.cachedWorkedDurationSeconds == nil {
+                m.cachedWorkedDurationSeconds = steps.resolveWorkedDurationSeconds(metadata: metadata)
+            }
+            return m
+        }()
+        let hasActiveStep = metadata.hasActiveWork
+            || steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+
+        VStack(alignment: .leading, spacing: 0) {
+            CascadeEvidenceGroupHeaderView(
+                groupId: groupId,
+                stepCount: visibleSteps.count,
+                hasActiveStep: hasActiveStep,
+                metadata: resolvedMeta,
+                isExpanded: isExpanded,
+                isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
+                isTrailingItem: isTrailingItem,
+                isCascadeStreaming: store.isCascadeStreaming,
+                shouldAnimateLive: shouldAnimateLive,
+                lang: lang,
+                onToggleExpanded: { store.toggleEvidenceGroupExpanded(groupId: groupId) },
+                onTogglePlanExpanded: { store.toggleStepPlanExpanded(groupId: groupId) }
+            )
+
+            if isExpanded {
+                ForEach(Array(visibleSteps.enumerated()), id: \.element.id) { idx, step in
+                    let pos: EvidenceRowPosition = visibleSteps.count == 1
+                        ? .only
+                        : (idx == 0 ? .first : (idx == visibleSteps.count - 1 ? .last : .middle))
+                    CascadeEvidenceStepRowView(
+                        step: step,
+                        position: pos,
+                        isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id),
+                        lang: lang,
+                        onOpenCodeAction: { ca, stepIdx in
+                            if ca.isArtifactFile {
+                                let lower = ca.targetFileUri.lowercased()
+                                if lower.contains("plan") && lower.hasSuffix(".md") {
+                                    store.currentRoute = .planReview
+                                } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
+                                    store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
+                                } else {
+                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                                }
+                            } else {
+                                store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                            }
+                        },
+                        onOpenViewFile: { vf, stepIdx in
+                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: stepIdx)
+                        },
+                        onToggleTerminalOutput: { stepId in
+                            store.toggleTerminalOutputExpanded(stepId: stepId)
+                        }
+                    )
+                    .padding(.top, idx == 0 ? 8 : 0)
+                }
+            }
         }
     }
 }

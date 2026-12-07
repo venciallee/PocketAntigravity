@@ -151,6 +151,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -213,6 +214,8 @@ import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.ApprovalDisplayFormatter
+import dev.antigravity.shared.model.CascadeTimelineRow
+import dev.antigravity.shared.model.EvidenceRowPosition
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.android.core.ui.motion.antigravityInteractiveScrollDismissIme
@@ -2643,7 +2646,15 @@ fun CascadeChatScreen(
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
-                val lastRenderedItemId = renderedItems.lastOrNull()?.id
+                val trailingDisplayItemId = displayItems.lastOrNull()?.id
+                val renderedRows = remember(renderedItems, chatState.expandedEvidenceGroupIds, trailingDisplayItemId) {
+                    CascadeTimelineRow.flatten(
+                        items = renderedItems,
+                        expandedEvidenceGroupIds = chatState.expandedEvidenceGroupIds,
+                        trailingDisplayItemId = trailingDisplayItemId,
+                    )
+                }
+                val firstRenderedRowId = renderedRows.firstOrNull()?.id
                 val lastItemShowsActiveProgress = renderedItems.lastOrNull()
                     ?.isActivelyShowingInlineProgress(
                         isTrailingItem = true,
@@ -2681,7 +2692,7 @@ fun CascadeChatScreen(
                 }
 
                 val latestScrollCounts = androidx.compose.runtime.rememberUpdatedState(
-                    Triple(renderedItems.size, hiddenPrefixCount, hasWorkingFooter),
+                    Triple(renderedRows.size, hiddenPrefixCount, hasWorkingFooter),
                 )
 
                 suspend fun snapListToBottom(
@@ -2818,7 +2829,16 @@ fun CascadeChatScreen(
                             currentHiddenPrefixCount = currentHidden,
                             pageSize = CHAT_TAIL_WINDOW_DEFAULT_PAGE_SIZE,
                         )
-                        val addedCount = (currentHidden - nextHidden).coerceAtLeast(0)
+                        val addedDisplayItems = if (nextHidden < currentHidden && currentHidden <= displayItems.size) {
+                            displayItems.subList(nextHidden, currentHidden)
+                        } else {
+                            emptyList()
+                        }
+                        val addedCount = CascadeTimelineRow.flatten(
+                            items = addedDisplayItems,
+                            expandedEvidenceGroupIds = chatState.expandedEvidenceGroupIds,
+                            trailingDisplayItemId = trailingDisplayItemId,
+                        ).size
                         val sentinelRemoved = nextHidden == 0
                         anchoredTopItemId = nextAnchorId
                         anchoredHiddenPrefixCount = nextHidden
@@ -2882,7 +2902,7 @@ fun CascadeChatScreen(
                         .antigravityInteractiveScrollDismissIme()
                         .testTag("chat-steps-list"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Top,
                 ) {
                     if (hiddenPrefixCount > 0) {
                         item(key = "chat-load-earlier-sentinel") {
@@ -2898,36 +2918,53 @@ fun CascadeChatScreen(
                         }
                     }
 
-                    val trailingDisplayItemId = displayItems.lastOrNull()?.id
                     items(
-                        items = renderedItems,
+                        items = renderedRows,
                         key = { it.id },
-                        contentType = { item ->
-                            when (item) {
-                                is CascadeDisplayItem.EvidenceGroup -> "evidence_group"
-                                is CascadeDisplayItem.Single -> item.step.type
+                        contentType = { row ->
+                            when (row) {
+                                is CascadeTimelineRow.EvidenceGroupHeader -> "evidence_group_header"
+                                is CascadeTimelineRow.EvidenceStepRow -> when {
+                                    row.step.codeAction != null -> "evidence_row_code"
+                                    row.step.viewFile != null -> "evidence_row_file"
+                                    row.step.search != null -> "evidence_row_search"
+                                    row.step.runCommand != null -> "evidence_row_cmd"
+                                    else -> "evidence_row_generic"
+                                }
+                                is CascadeTimelineRow.SingleStep -> row.step.type
                             }
                         },
-                    ) { item ->
-                        val isTrailingItem = item.id == trailingDisplayItemId
-                        when (item) {
-                            is CascadeDisplayItem.EvidenceGroup -> {
-                                EvidenceGroupCompactRow(
-                                    item = item,
-                                    expanded = item.id in chatState.expandedEvidenceGroupIds,
-                                    planExpanded = item.id in chatState.expandedStepPlanGroupIds,
-                                    isTrailingItem = isTrailingItem,
-                                    isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
-                                    isVerificationMode = coordinator.isVerificationMode,
-                                    onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
-                                    onTogglePlan = { coordinator.chatStore.toggleStepPlanExpanded(item.id) },
+                    ) { row ->
+                        val isFirstRow = row.id == firstRenderedRowId
+                        when (row) {
+                            is CascadeTimelineRow.EvidenceGroupHeader -> {
+                                val group = row.group
+                                Box(modifier = Modifier.padding(top = if (isFirstRow) 0.dp else 8.dp)) {
+                                    EvidenceGroupHeaderRow(
+                                        item = group,
+                                        expanded = row.isExpanded,
+                                        planExpanded = group.id in chatState.expandedStepPlanGroupIds,
+                                        isTrailingItem = row.isTrailingItem,
+                                        isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
+                                        isVerificationMode = coordinator.isVerificationMode,
+                                        onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(group.id) },
+                                        onTogglePlan = { coordinator.chatStore.toggleStepPlanExpanded(group.id) },
+                                    )
+                                }
+                            }
+
+                            is CascadeTimelineRow.EvidenceStepRow -> {
+                                EvidenceStepVirtualizedRow(
+                                    step = row.step,
+                                    position = row.position,
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenPlanReview = onOpenPlanReview,
                                 )
                             }
 
-                            is CascadeDisplayItem.Single -> {
-                                val step = item.step
+                            is CascadeTimelineRow.SingleStep -> {
+                                val step = row.step
+                                val isTrailingItem = row.isTrailingItem
                                 val matchedFailedSend: FailedSendRequest? = if (step.type == CortexStepType.USER_INPUT) {
                                     val failed = chatState.lastFailedSendByCascadeId[activeCascadeId]
                                     if (failed == null) {
@@ -2957,6 +2994,7 @@ fun CascadeChatScreen(
                                     } else {
                                         null
                                     }
+                                Box(modifier = Modifier.padding(top = if (isFirstRow) 0.dp else 8.dp)) {
                                 CascadeStepItemView(
                                     step = step,
                                     isThinkingExpanded = step.id in chatState.expandedThinkingStepIds,
@@ -3149,6 +3187,7 @@ fun CascadeChatScreen(
                                         }
                                     },
                                 )
+                                }
                             }
                         }
                     }
@@ -3158,6 +3197,7 @@ fun CascadeChatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(top = 8.dp)
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                                     .testTag("chat-subagent-blocked-header"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -3197,14 +3237,16 @@ fun CascadeChatScreen(
                         ) { subStep ->
                             val req = subStep.effectiveRequestedInteraction
                             if (req != null) {
-                                GenericFallbackInteractionCard(
-                                    step = subStep,
-                                    requested = req,
-                                    onResolve = { decision ->
-                                        dispatchWaitingInteractionDecision(step = subStep, decision = decision)
-                                    },
-                                    onRefresh = { onRetryLoadSteps() },
-                                )
+                                Box(modifier = Modifier.padding(top = 8.dp)) {
+                                    GenericFallbackInteractionCard(
+                                        step = subStep,
+                                        requested = req,
+                                        onResolve = { decision ->
+                                            dispatchWaitingInteractionDecision(step = subStep, decision = decision)
+                                        },
+                                        onRefresh = { onRetryLoadSteps() },
+                                    )
+                                }
                             }
                         }
                     }
@@ -3215,6 +3257,7 @@ fun CascadeChatScreen(
                                 text = tr("Working…", "处理中…"),
                                 animated = !coordinator.isVerificationMode,
                                 modifier = Modifier
+                                    .padding(top = if (renderedRows.isEmpty()) 0.dp else 8.dp)
                                     .padding(horizontal = 4.dp, vertical = 6.dp)
                                     .testTag("chat-inline-working-indicator"),
                             )
@@ -4821,8 +4864,72 @@ private fun StepPlanChipButton(
     }
 }
 
+private const val MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_CHARS = 4_000
+private const val MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_LINES = 40
+
+private fun boundInlineEvidenceTerminalOutput(raw: String, truncatedLabel: String): String {
+    var text = raw
+    var truncated = false
+    val lines = raw.split('\n')
+    if (lines.size > MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_LINES) {
+        text = lines.take(MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_LINES).joinToString("\n")
+        truncated = true
+    }
+    if (text.length > MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_CHARS) {
+        text = text.take(MAX_INLINE_EVIDENCE_TERMINAL_OUTPUT_CHARS)
+        truncated = true
+    }
+    return if (truncated) "$text\n$truncatedLabel" else text
+}
+
+/**
+ * Isolated 1 Hz leaf composable for live elapsed work duration so ticking never recomposes
+ * the surrounding header row, step plan card, or expanded evidence step rows.
+ */
 @Composable
-private fun EvidenceGroupCompactRow(
+private fun LiveWorkedDurationText(
+    groupId: String,
+    baseDurationSeconds: Int,
+    startedAtEpochMs: Long,
+    isAnimated: Boolean,
+    formatPrefix: String? = null,
+    formatSuffix: String? = null,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    var liveSeconds by remember(groupId, baseDurationSeconds) {
+        mutableIntStateOf(baseDurationSeconds)
+    }
+    LaunchedEffect(groupId, baseDurationSeconds, startedAtEpochMs, isAnimated) {
+        if (!isAnimated || startedAtEpochMs <= 1_000_000_000_000L) {
+            liveSeconds = baseDurationSeconds
+            return@LaunchedEffect
+        }
+        while (true) {
+            val delta = ((System.currentTimeMillis() - startedAtEpochMs) / 1000L).toInt()
+            liveSeconds = if (delta in 0..86_400) maxOf(baseDurationSeconds, delta) else baseDurationSeconds
+            delay(1_000L)
+        }
+    }
+    val formatted = CascadeDisplayItem.EvidenceGroup.formatDurationSeconds(liveSeconds)
+    val text = buildString {
+        if (formatPrefix != null) append(formatPrefix)
+        append(formatted)
+        if (formatSuffix != null) append(formatSuffix)
+    }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun EvidenceGroupHeaderRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
     planExpanded: Boolean = false,
@@ -4831,34 +4938,13 @@ private fun EvidenceGroupCompactRow(
     isVerificationMode: Boolean = false,
     onToggle: () -> Unit,
     onTogglePlan: () -> Unit = {},
-    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
-    onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val isRunning = isTrailingItem && isSessionStreaming && item.isRunningWork
     val canExpandActions = item.steps.isNotEmpty()
     val plan = item.stepPlan?.takeIf { it.steps.isNotEmpty() }
-
-    var liveTickSeconds by remember(item.id, isRunning) {
-        mutableIntStateOf(item.resolveWorkedDurationSeconds())
-    }
-    LaunchedEffect(item.id, isRunning, item.startedAtEpochMs, isVerificationMode) {
-        if (!isRunning || isVerificationMode || item.startedAtEpochMs <= 1_000_000_000_000L) {
-            liveTickSeconds = item.resolveWorkedDurationSeconds()
-            return@LaunchedEffect
-        }
-        while (true) {
-            val base = item.resolveWorkedDurationSeconds()
-            val delta = ((System.currentTimeMillis() - item.startedAtEpochMs) / 1000L).toInt()
-            liveTickSeconds = if (delta in 0..86_400) maxOf(base, delta) else base
-            delay(1_000L)
-        }
-    }
-
-    val durationLabel = if (isRunning) {
-        item.formatWorkedDuration(overrideSeconds = liveTickSeconds)
-    } else {
-        item.formatWorkedDuration()
+    val baseDurationSeconds = remember(item.id, item.cachedWorkedDurationSeconds, item.steps.size) {
+        item.resolveWorkedDurationSeconds()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4868,7 +4954,6 @@ private fun EvidenceGroupCompactRow(
                 StepPlanCard(plan = plan, isLive = !isVerificationMode, groupId = item.id)
             }
             val focusLabel = item.latestFocus?.trim()?.takeIf { it.isNotEmpty() }
-            val primaryLabel = focusLabel ?: tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4879,23 +4964,37 @@ private fun EvidenceGroupCompactRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = primaryLabel,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
                 if (focusLabel != null) {
                     Text(
-                        text = durationLabel,
+                        text = focusLabel,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    LiveWorkedDurationText(
+                        groupId = item.id,
+                        baseDurationSeconds = baseDurationSeconds,
+                        startedAtEpochMs = item.startedAtEpochMs,
+                        isAnimated = !isVerificationMode,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
                         ),
                         color = colors.inkMuted,
-                        maxLines = 1,
+                    )
+                } else {
+                    LiveWorkedDurationText(
+                        groupId = item.id,
+                        baseDurationSeconds = baseDurationSeconds,
+                        startedAtEpochMs = item.startedAtEpochMs,
+                        isAnimated = !isVerificationMode,
+                        formatPrefix = tr("Working · ", "正在处理 · "),
+                        formatSuffix = "…",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                        color = colors.inkSecondary,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 if (canExpandActions) {
@@ -4909,6 +5008,9 @@ private fun EvidenceGroupCompactRow(
             }
         } else {
             // Completed turn: single compact row (`Worked for X ›` + optional inline `◔ N/M steps` chip).
+            val durationLabel = remember(baseDurationSeconds) {
+                CascadeDisplayItem.EvidenceGroup.formatDurationSeconds(baseDurationSeconds)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -4955,264 +5057,325 @@ private fun EvidenceGroupCompactRow(
                 StepPlanCard(plan = plan, isLive = false, groupId = item.id)
             }
         }
+    }
+}
 
-        if (expanded && canExpandActions) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceSubtleBox,
-                border = BorderStroke(1.dp, colors.cardBorder),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+/**
+ * Individual viewport-virtualized step row inside an expanded evidence group, rendered directly
+ * as a top-level `LazyColumn` item with seamless grouped-card corners and borders.
+ */
+@Composable
+private fun EvidenceStepVirtualizedRow(
+    step: CascadeStep,
+    position: EvidenceRowPosition,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit,
+    onOpenPlanReview: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val isFirst = position == EvidenceRowPosition.FIRST || position == EvidenceRowPosition.ONLY
+    val isLast = position == EvidenceRowPosition.LAST || position == EvidenceRowPosition.ONLY
+    val topRadius = if (isFirst) 10.dp else 0.dp
+    val bottomRadius = if (isLast) 10.dp else 0.dp
+    val shape = RoundedCornerShape(
+        topStart = topRadius,
+        topEnd = topRadius,
+        bottomEnd = bottomRadius,
+        bottomStart = bottomRadius,
+    )
+    val borderColor = colors.cardBorder
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (isFirst) 8.dp else 0.dp)
+            .clip(shape)
+            .background(colors.surfaceSubtleBox)
+            .drawBehind {
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                // Side borders connect seamlessly across every row
+                drawLine(
+                    color = borderColor,
+                    start = Offset(half, 0f),
+                    end = Offset(half, size.height),
+                    strokeWidth = strokePx,
+                )
+                drawLine(
+                    color = borderColor,
+                    start = Offset(size.width - half, 0f),
+                    end = Offset(size.width - half, size.height),
+                    strokeWidth = strokePx,
+                )
+                if (isFirst) {
+                    drawLine(
+                        color = borderColor,
+                        start = Offset(0f, half),
+                        end = Offset(size.width, half),
+                        strokeWidth = strokePx,
+                    )
+                }
+                if (isLast) {
+                    drawLine(
+                        color = borderColor,
+                        start = Offset(0f, size.height - half),
+                        end = Offset(size.width, size.height - half),
+                        strokeWidth = strokePx,
+                    )
+                }
+            }
+            .padding(
+                start = 10.dp,
+                end = 10.dp,
+                top = if (isFirst) 6.dp else 2.dp,
+                bottom = if (isLast) 6.dp else 2.dp,
+            ),
+    ) {
+        val ev = step
+        val ca = ev.codeAction
+        val vf = ev.viewFile
+        when {
+            ca != null -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            val lower = ca.targetFileUri.lowercase()
+                            if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
+                                onOpenPlanReview()
+                            } else {
+                                onOpenFileDiff(ca.targetFileUri, ev.stepIndex)
+                            }
+                        }
+                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                        .testTag("evidence-code-action-${ev.stepIndex}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item.steps.forEach { ev ->
-                        val ca = ev.codeAction
-                        val vf = ev.viewFile
-                        when {
-                            ca != null -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            val lower = ca.targetFileUri.lowercase()
-                                            if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
-                                                onOpenPlanReview()
-                                            } else {
-                                                onOpenFileDiff(ca.targetFileUri, ev.stepIndex)
-                                            }
-                                        }
-                                        .padding(vertical = 3.dp, horizontal = 2.dp)
-                                        .testTag("evidence-code-action-${ev.stepIndex}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AntigravityFileIcon(
-                                        path = ca.targetFileUri.ifBlank { ca.fileName },
-                                        size = 18.dp,
-                                    )
-                                    Text(
-                                        text = if (ca.hasResolvedFilePath) ca.fileName else tr("Edited file", "已编辑文件"),
-                                        style = if (ca.hasResolvedFilePath) {
-                                            MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
-                                        } else {
-                                            MaterialTheme.typography.labelSmall
-                                        },
-                                        color = if (ca.hasResolvedFilePath) colors.inkReading else colors.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (ca.additions > 0 || ca.deletions > 0) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            if (ca.additions > 0) {
-                                                Text(
-                                                    text = "+${ca.additions}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = colors.statusDone,
-                                                )
-                                            }
-                                            if (ca.deletions > 0) {
-                                                Text(
-                                                    text = "-${ca.deletions}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = colors.statusError,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
-
-                            vf != null -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            onOpenFileDiff(vf.fileUri, ev.stepIndex)
-                                        }
-                                        .padding(vertical = 3.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AntigravityFileIcon(
-                                        path = vf.fileUri.ifBlank { vf.fileName },
-                                        isDirectory = ev.type == CortexStepType.LIST_DIRECTORY,
-                                        size = 18.dp,
-                                    )
-                                    Text(
-                                        text = vf.fileName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkReading,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = "L${vf.startLine}–${vf.endLine}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkSecondary,
-                                    )
-                                }
-                            }
-
-                            ev.search != null -> {
-                                val sc = requireNotNull(ev.search)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = sc.query,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkReading,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (sc.matchCount > 0) {
-                                        Text(
-                                            text = tr("${sc.matchCount} matches", "${sc.matchCount} 处匹配"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkSecondary,
-                                        )
-                                    } else if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
-                                        Text(
-                                            text = ev.status.displayBadgeText,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = colors.accentPeriwinkle,
-                                        )
-                                    }
-                                }
-                            }
-
-                            ev.runCommand != null -> {
-                                val cmd = requireNotNull(ev.runCommand)
-                                var outputExpanded by remember(ev.id) { mutableStateOf(false) }
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .then(
-                                                if (!cmd.outputPreview.isNullOrBlank()) {
-                                                    Modifier.clickable { outputExpanded = !outputExpanded }
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .padding(vertical = 3.dp, horizontal = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Terminal,
-                                            contentDescription = null,
-                                            tint = colors.accentPeriwinkle,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = cmd.commandLine,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = colors.inkReading,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        cmd.exitCode?.let { code ->
-                                            Text(
-                                                text = "exit $code",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = if (code == 0) colors.statusDone else colors.statusError,
-                                            )
-                                        }
-                                    }
-                                    if (outputExpanded && !cmd.outputPreview.isNullOrBlank()) {
-                                        Surface(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = colors.surfaceCodeBlock,
-                                        ) {
-                                            Text(
-                                                text = cmd.outputPreview.orEmpty(),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = colors.inkSecondary,
-                                                modifier = Modifier.padding(8.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            ev.isGenericToolStep || ev.isUnrecognizedForwardStep -> {
-                                val summary = ev.displayToolSummary
-                                    ?: tr("Running tool…", "正在执行工具…")
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Build,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = summary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkReading,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
-                                        Text(
-                                            text = ev.status.displayBadgeText,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = colors.accentPeriwinkle,
-                                        )
-                                    }
-                                }
-                            }
-
-                            else -> {
-                                val label = ev.runCommand?.let { cmd ->
-                                    ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                                } ?: ev.displayToolSummary
-                                    ?: tr("Tool action", "工具操作")
+                    AntigravityFileIcon(
+                        path = ca.targetFileUri.ifBlank { ca.fileName },
+                        size = 18.dp,
+                    )
+                    Text(
+                        text = if (ca.hasResolvedFilePath) ca.fileName else tr("Edited file", "已编辑文件"),
+                        style = if (ca.hasResolvedFilePath) {
+                            MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                        } else {
+                            MaterialTheme.typography.labelSmall
+                        },
+                        color = if (ca.hasResolvedFilePath) colors.inkReading else colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (ca.additions > 0 || ca.deletions > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            if (ca.additions > 0) {
                                 Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkSecondary,
+                                    text = "+${ca.additions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.statusDone,
+                                )
+                            }
+                            if (ca.deletions > 0) {
+                                Text(
+                                    text = "-${ca.deletions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.statusError,
                                 )
                             }
                         }
                     }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
                 }
+            }
+
+            vf != null -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            onOpenFileDiff(vf.fileUri, ev.stepIndex)
+                        }
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AntigravityFileIcon(
+                        path = vf.fileUri.ifBlank { vf.fileName },
+                        isDirectory = ev.type == CortexStepType.LIST_DIRECTORY,
+                        size = 18.dp,
+                    )
+                    Text(
+                        text = vf.fileName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "L${vf.startLine}–${vf.endLine}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+
+            ev.search != null -> {
+                val sc = requireNotNull(ev.search)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = sc.query,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.inkReading,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (sc.matchCount > 0) {
+                        Text(
+                            text = tr("${sc.matchCount} matches", "${sc.matchCount} 处匹配"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary,
+                        )
+                    } else if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                        Text(
+                            text = ev.status.displayBadgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = colors.accentPeriwinkle,
+                        )
+                    }
+                }
+            }
+
+            ev.runCommand != null -> {
+                val cmd = requireNotNull(ev.runCommand)
+                var outputExpanded by remember(ev.id) { mutableStateOf(false) }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .then(
+                                if (!cmd.outputPreview.isNullOrBlank()) {
+                                    Modifier.clickable { outputExpanded = !outputExpanded }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = cmd.commandLine,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        cmd.exitCode?.let { code ->
+                            Text(
+                                text = "exit $code",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = if (code == 0) colors.statusDone else colors.statusError,
+                            )
+                        }
+                    }
+                    if (outputExpanded && !cmd.outputPreview.isNullOrBlank()) {
+                        val truncatedLabel = tr("… output truncated", "… 输出已截断")
+                        val boundedOutput = remember(cmd.outputPreview, truncatedLabel) {
+                            boundInlineEvidenceTerminalOutput(cmd.outputPreview.orEmpty(), truncatedLabel)
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceCodeBlock,
+                        ) {
+                            Text(
+                                text = boundedOutput,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            ev.isGenericToolStep || ev.isUnrecognizedForwardStep -> {
+                val summary = ev.displayToolSummary
+                    ?: tr("Running tool…", "正在执行工具…")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Build,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkReading,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (ev.status == CortexStepStatus.IN_PROGRESS || ev.status == CortexStepStatus.PENDING) {
+                        Text(
+                            text = ev.status.displayBadgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = colors.accentPeriwinkle,
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                val label = ev.runCommand?.let { cmd ->
+                    ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
+                } ?: ev.displayToolSummary
+                    ?: tr("Tool action", "工具操作")
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkSecondary,
+                )
             }
         }
     }

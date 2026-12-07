@@ -38,15 +38,20 @@ public struct CascadeChatViewController: View {
         #if canImport(UIKit)
         weak var attachedScrollView: UIScrollView?
         #endif
+        var isUserScrolling: Bool = false
 
-        func cancelAllTasks() {
-            olderMessagesLoadTask?.cancel()
-            olderMessagesLoadTask = nil
+        func cancelAutoScrollSettle() {
             autoScrollSettleTask?.cancel()
             autoScrollSettleTask = nil
             isSettlingAutoScroll = false
             isForceSettlingAutoScroll = false
             settlingSnapCount = 0
+        }
+
+        func cancelAllTasks() {
+            olderMessagesLoadTask?.cancel()
+            olderMessagesLoadTask = nil
+            cancelAutoScrollSettle()
         }
 
         #if canImport(UIKit)
@@ -101,7 +106,6 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
     @State private var isContentOccludedBelowComposer: Bool = false
-    @State private var isUserScrolling: Bool = false
     @State private var scrollBookkeeping = ChatScrollBookkeeping()
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var isRenameAlertPresented: Bool = false
@@ -396,6 +400,11 @@ public struct CascadeChatViewController: View {
             if store.isCascadeStreaming && !lastItemShowsActiveProgress {
                 return "chat-inline-working-indicator"
             }
+            if case .evidenceGroup(let groupId, let steps, _) = lastItem,
+               store.expandedEvidenceGroupIds.contains(groupId),
+               let lastVisibleStep = steps.last(where: \.hasVisibleEvidenceRowContent) {
+                return "\(groupId)-step-\(lastVisibleStep.id)"
+            }
             return lastItem.id
         }
         if store.isCascadeStreaming {
@@ -453,7 +462,7 @@ public struct CascadeChatViewController: View {
             await Task.yield()
             if !Task.isCancelled,
                store.activeCascadeId == cascadeId,
-               !isUserScrolling,
+               !scrollBookkeeping.isUserScrolling,
                store.isAutoScrollPinnedToBottom,
                (isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
                 snapToBottomEdge(scrollProxy: scrollProxy)
@@ -471,7 +480,7 @@ public struct CascadeChatViewController: View {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
                       store.activeCascadeId == cascadeId,
-                      !isUserScrolling,
+                      !scrollBookkeeping.isUserScrolling,
                       store.isAutoScrollPinnedToBottom else {
                     break
                 }
@@ -496,7 +505,7 @@ public struct CascadeChatViewController: View {
             await Task.yield()
             if !Task.isCancelled,
                store.activeCascadeId == cascadeId,
-               !isUserScrolling,
+               !scrollBookkeeping.isUserScrolling,
                store.isAutoScrollPinnedToBottom,
                isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                 snapToBottomEdge(scrollProxy: scrollProxy)
@@ -616,7 +625,7 @@ public struct CascadeChatViewController: View {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
                       store.activeCascadeId == targetCascadeId,
-                      !isUserScrolling else { return }
+                      !scrollBookkeeping.isUserScrolling else { return }
                 if forceSettle {
                     #if canImport(UIKit)
                     scrollBookkeeping.haltScrollDeceleration()
@@ -667,6 +676,13 @@ public struct CascadeChatViewController: View {
         let renderedItems = hiddenPrefixCount > 0
             ? Array(allDisplayItems.dropFirst(hiddenPrefixCount))
             : allDisplayItems
+        let trailingDisplayItemId = allDisplayItems.last?.id
+        let renderedRows = CascadeTimelineRow.flatten(
+            items: renderedItems,
+            expandedEvidenceGroupIds: store.expandedEvidenceGroupIds,
+            trailingDisplayItemId: trailingDisplayItemId
+        )
+        let firstRenderedRowId = renderedRows.first?.id
         let pullToRefreshPolicy = currentPullToRefreshPolicy(hiddenPrefixCount: hiddenPrefixCount)
         let floatingPill = floatingHistoryLoadingPillState
 
@@ -721,7 +737,7 @@ public struct CascadeChatViewController: View {
                                     }
                                 } else {
                                     VStack(alignment: .leading, spacing: 0) {
-                                    LazyVStack(alignment: .leading, spacing: 9) {
+                                    LazyVStack(alignment: .leading, spacing: 0) {
                                         if hiddenPrefixCount > 0 {
                                             Button {
                                                 loadOlderMessages(
@@ -757,17 +773,16 @@ public struct CascadeChatViewController: View {
                                             }
                                         }
 
-                                        let trailingDisplayItemId = allDisplayItems.last?.id
                                         let lastItemShowsActiveProgress = renderedItems.last?.isActivelyShowingInlineProgress(
                                             isTrailingItem: renderedItems.last?.id == trailingDisplayItemId,
                                             isSessionStreaming: store.isCascadeStreaming
                                         ) ?? false
 
-                                        ForEach(renderedItems) { item in
-                                            let isTrailingItem = (item.id == trailingDisplayItemId)
+                                        ForEach(renderedRows) { row in
+                                            let isFirstRow = (row.id == firstRenderedRowId)
                                             Group {
-                                                switch item {
-                                                case .single(let step):
+                                                switch row {
+                                                case .singleStep(let step, let isTrailingItem):
                                                     CascadeStepCellView(
                                                         store: store,
                                                         step: step,
@@ -856,17 +871,67 @@ public struct CascadeChatViewController: View {
                                                                 }
                                                             }
                                                         }
-                                                case .evidenceGroup(let groupId, let groupedSteps, let metadata):
-                                                    CascadeEvidenceGroupCardView(
-                                                        store: store,
+                                                        .padding(.top, isFirstRow ? 0 : 9)
+                                                case .evidenceGroupHeader(
+                                                    let groupId,
+                                                    let stepCount,
+                                                    let hasActiveStep,
+                                                    let metadata,
+                                                    let isExpanded,
+                                                    let isTrailingItem
+                                                ):
+                                                    CascadeEvidenceGroupHeaderView(
                                                         groupId: groupId,
-                                                        steps: groupedSteps,
+                                                        stepCount: stepCount,
+                                                        hasActiveStep: hasActiveStep,
                                                         metadata: metadata,
-                                                        isTrailingItem: isTrailingItem
+                                                        isExpanded: isExpanded,
+                                                        isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
+                                                        isTrailingItem: isTrailingItem,
+                                                        isCascadeStreaming: store.isCascadeStreaming,
+                                                        shouldAnimateLive: shouldAnimateLive,
+                                                        lang: lang,
+                                                        onToggleExpanded: {
+                                                            store.toggleEvidenceGroupExpanded(groupId: groupId)
+                                                        },
+                                                        onTogglePlanExpanded: {
+                                                            store.toggleStepPlanExpanded(groupId: groupId)
+                                                        }
                                                     )
+                                                    .equatable()
+                                                    .padding(.top, isFirstRow ? 0 : 9)
+                                                case .evidenceStepRow(_, let step, let position):
+                                                    CascadeEvidenceStepRowView(
+                                                        step: step,
+                                                        position: position,
+                                                        isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id),
+                                                        lang: lang,
+                                                        onOpenCodeAction: { ca, stepIdx in
+                                                            if ca.isArtifactFile {
+                                                                let lower = ca.targetFileUri.lowercased()
+                                                                if lower.contains("plan") && lower.hasSuffix(".md") {
+                                                                    store.currentRoute = .planReview
+                                                                } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
+                                                                    store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
+                                                                } else {
+                                                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                                                                }
+                                                            } else {
+                                                                store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: stepIdx)
+                                                            }
+                                                        },
+                                                        onOpenViewFile: { vf, stepIdx in
+                                                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: stepIdx)
+                                                        },
+                                                        onToggleTerminalOutput: { stepId in
+                                                            store.toggleTerminalOutputExpanded(stepId: stepId)
+                                                        }
+                                                    )
+                                                    .equatable()
+                                                    .padding(.top, (position == .first || position == .only) ? 8 : 0)
                                                 }
                                             }
-                                            .id(item.id)
+                                            .id(row.id)
                                         }
 
                                         if store.isCascadeStreaming && !lastItemShowsActiveProgress {
@@ -876,6 +941,7 @@ public struct CascadeChatViewController: View {
                                             )
                                             .padding(.horizontal, 4)
                                             .padding(.vertical, 6)
+                                            .padding(.top, renderedRows.isEmpty ? 0 : 9)
                                             .id("chat-inline-working-indicator")
                                             .accessibilityIdentifier("chat-inline-working-indicator")
                                         }
@@ -921,7 +987,7 @@ public struct CascadeChatViewController: View {
                                                     }
                                                 }
                                             }
-                                            .padding(.top, 4)
+                                            .padding(.top, 13)
                                         }
 
                                     }
@@ -959,9 +1025,19 @@ public struct CascadeChatViewController: View {
                         .scrollDismissesKeyboard(.interactively)
                         .antigravityTrackBottomOcclusion(
                             isOccluded: $isContentOccludedBelowComposer,
-                            isUserScrolling: $isUserScrolling
+                            isUserScrolling: Binding(
+                                get: { scrollBookkeeping.isUserScrolling },
+                                set: { userDriving in
+                                    scrollBookkeeping.isUserScrolling = userDriving
+                                    if userDriving {
+                                        scrollBookkeeping.cancelAutoScrollSettle()
+                                    }
+                                }
+                            )
                         ) { isPinned in
-                            store.isAutoScrollPinnedToBottom = isPinned
+                            if store.isAutoScrollPinnedToBottom != isPinned {
+                                store.isAutoScrollPinnedToBottom = isPinned
+                            }
                         }
                         .onScrollGeometryChange(for: ChatScrollLayoutSnapshot.self) { geometry in
                             ChatScrollLayoutSnapshot(
@@ -977,7 +1053,7 @@ public struct CascadeChatViewController: View {
                             guard !isStaticESDDFixtureView,
                                   newSnapshot.containerHeight > 0,
                                   newSnapshot.contentHeight > 0,
-                                  !isUserScrolling,
+                                  !scrollBookkeeping.isUserScrolling,
                                   !isLoadingOlderMessages,
                                   store.isAutoScrollPinnedToBottom else { return }
 
@@ -1068,7 +1144,7 @@ public struct CascadeChatViewController: View {
                             lastTotalDisplayItemCount = allDisplayItems.count
 
                             guard !isStaticESDDFixtureView,
-                                  !isUserScrolling,
+                                  !scrollBookkeeping.isUserScrolling,
                                   store.isAutoScrollPinnedToBottom else { return }
 
                             if didBackfillHistoryPrepend {
@@ -1119,21 +1195,8 @@ public struct CascadeChatViewController: View {
                                 forceSettle: false
                             )
                         }
-                        .onChange(of: isUserScrolling) { _, userDriving in
-                            if userDriving {
-                                scrollBookkeeping.autoScrollSettleTask?.cancel()
-                                scrollBookkeeping.autoScrollSettleTask = nil
-                                scrollBookkeeping.isSettlingAutoScroll = false
-                                scrollBookkeeping.isForceSettlingAutoScroll = false
-                                scrollBookkeeping.settlingSnapCount = 0
-                            }
-                        }
                         .onDisappear {
-                            scrollBookkeeping.autoScrollSettleTask?.cancel()
-                            scrollBookkeeping.autoScrollSettleTask = nil
-                            scrollBookkeeping.isSettlingAutoScroll = false
-                            scrollBookkeeping.isForceSettlingAutoScroll = false
-                            scrollBookkeeping.settlingSnapCount = 0
+                            scrollBookkeeping.cancelAutoScrollSettle()
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
@@ -1502,7 +1565,7 @@ public struct CascadeChatViewController: View {
             scrollBookkeeping.cancelAllTasks()
             isLoadingOlderMessages = false
             isPullRefreshing = false
-            isUserScrolling = false
+            scrollBookkeeping.isUserScrolling = false
             store.isAutoScrollPinnedToBottom = true
             if windowStateCascadeId != store.activeCascadeId {
                 windowStateCascadeId = store.activeCascadeId
@@ -1564,7 +1627,7 @@ public struct CascadeChatViewController: View {
             hasSettledInitialScroll = false
             scrollBookkeeping.initialSettleSnapCount = 0
             scrollBookkeeping.latestScrollLayoutSnapshot = .empty
-            isUserScrolling = false
+            scrollBookkeeping.isUserScrolling = false
             store.stopLiveChatStream()
         }
         .sheet(item: $pendingRevertStep) { target in
@@ -2519,8 +2582,13 @@ public struct CascadeChatViewController: View {
             switch item {
             case .single(let step) where step.stepIndex == stepIndex:
                 return item.id
-            case .evidenceGroup(_, let grouped, _) where grouped.contains(where: { $0.stepIndex == stepIndex }):
-                return item.id
+            case .evidenceGroup(let groupId, let grouped, _):
+                if let matched = grouped.first(where: { $0.stepIndex == stepIndex }) {
+                    if store.expandedEvidenceGroupIds.contains(groupId) && matched.hasVisibleEvidenceRowContent {
+                        return "\(groupId)-step-\(matched.id)"
+                    }
+                    return groupId
+                }
             default:
                 continue
             }

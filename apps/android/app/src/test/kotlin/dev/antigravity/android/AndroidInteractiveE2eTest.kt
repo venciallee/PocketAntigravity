@@ -776,7 +776,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-generic-gate-100"))
         }
         composeRule.onNodeWithTag("card-generic-gate-100").assertIsDisplayed()
-        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-99-99").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-99").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Future upstream tool completed security audit across 4 targets.", useUnmergedTree = true).assertIsDisplayed()
 
@@ -2377,9 +2377,9 @@ class AndroidInteractiveE2eTest {
 
         // Active thinking-only step absorbs into a single live WorkGroup (zero standalone Thought row)
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-cas-rate-limiter-group-202-202"))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-cas-rate-limiter-group-202"))
         }
-        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-202-202", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("row-worked-for-cas-rate-limiter-group-202", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("row-thought-202", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("thought-body-202", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
@@ -2542,20 +2542,20 @@ class AndroidInteractiveE2eTest {
 
         // Completed Turn 1: ONE Worked for 39s row + collapsed 2/2 steps chip (card hidden until tapped)
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-$cid-group-2-4"))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-worked-for-$cid-group-1"))
         }
         composeRule.onNodeWithText("Worked for 39s", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("chip-step-plan-$cid-group-2-4", useUnmergedTree = true).assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("card-step-plan-$cid-group-2-4", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("chip-step-plan-$cid-group-1", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("card-step-plan-$cid-group-1", useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Tapping completed chip expands the TODO card inline; tapping again collapses it
-        composeRule.onNodeWithTag("chip-step-plan-$cid-group-2-4", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("chip-step-plan-$cid-group-1", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("card-step-plan-$cid-group-2-4", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("card-step-plan-$cid-group-1", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Diagnose conflict", useUnmergedTree = true).assertIsDisplayed()
 
         // Tapping Worked for 39s expands direct concrete actions only (Preview.kt + ./gradlew test, no Thought)
-        composeRule.onNodeWithTag("row-worked-for-$cid-group-2-4", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("row-worked-for-$cid-group-1", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Preview.kt", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("./gradlew test", useUnmergedTree = true).assertIsDisplayed()
@@ -2563,11 +2563,113 @@ class AndroidInteractiveE2eTest {
 
         // Active Turn 2: TODO card expanded inline by default above the live focus row
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-step-plan-$cid-group-8-9"))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("card-step-plan-$cid-group-8"))
         }
-        composeRule.onNodeWithTag("card-step-plan-$cid-group-8-9", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("card-step-plan-$cid-group-8", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Watch CI checks", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Watching CI checks on PR", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun testExpandedLargeEvidenceGroupVirtualizesRowsAndSurvivesStreamingAppend() {
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+            projectionStorage = dev.antigravity.shared.domain.InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-large-evidence-virtualized"
+        val initialSteps = buildList {
+            add(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Inspect all modules",
+                )
+            )
+            for (i in 1..100) {
+                add(
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = i,
+                        type = CortexStepType.VIEW_FILE,
+                        status = if (i == 100) CortexStepStatus.IN_PROGRESS else CortexStepStatus.DONE,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                            fileUri = "file:///Users/dev/demo/Module$i.kt",
+                            startLine = 1,
+                            endLine = 40,
+                        ),
+                    )
+                )
+            }
+        }
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Large Virtualized Evidence Group",
+                workspaceUri = "file:///Users/dev/demo",
+                status = CortexStepStatus.IN_PROGRESS,
+                stepCount = initialSteps.size,
+            )
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to initialSteps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, _ -> },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Expand the 100-step live work group
+        composeRule.onNodeWithTag("row-worked-for-$cid-group-1", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        // Virtualized LazyColumn should allow scrolling cleanly to the 100th row
+        composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Module100.kt"))
+        composeRule.onNodeWithText("Module100.kt", useUnmergedTree = true).assertIsDisplayed()
+
+        // Streaming append of step 101 must keep groupId invariant so expanded state is NOT collapsed
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 101,
+                    type = CortexStepType.VIEW_FILE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                        fileUri = "file:///Users/dev/demo/Module101.kt",
+                        startLine = 1,
+                        endLine = 55,
+                    ),
+                )
+            )
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Module101.kt"))
+        composeRule.onNodeWithText("Module101.kt", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

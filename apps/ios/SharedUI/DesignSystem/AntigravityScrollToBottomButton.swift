@@ -232,12 +232,17 @@ public struct AntigravityScrollToBottomButton: View {
 /// Tracks scroll geometry and scroll phase on a `ScrollView` to report whether content extends
 /// below the unobscured bottom edge (covered by a bottom input bar) without per-frame state churn.
 public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
+    @MainActor
+    private final class ScrollPhaseBox {
+        var isUserDrivingScroll: Bool = false
+    }
+
     public var threshold: CGFloat
     @Binding public var isOccluded: Bool
     public var isUserScrolling: Binding<Bool>?
     public var onUserScrollPinChange: ((Bool) -> Void)?
 
-    @State private var isUserDrivingScroll: Bool = false
+    @State private var phaseBox = ScrollPhaseBox()
 
     public init(
         threshold: CGFloat = AntigravityScrollOcclusionMetrics.defaultOcclusionThreshold,
@@ -258,7 +263,7 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
                     || newPhase == .interacting
                     || newPhase == .decelerating
                 let activeFingerTouch = newPhase == .tracking || newPhase == .interacting
-                isUserDrivingScroll = userDriven
+                phaseBox.isUserDrivingScroll = userDriven
                 if let isUserScrolling, isUserScrolling.wrappedValue != activeFingerTouch {
                     isUserScrolling.wrappedValue = activeFingerTouch
                 }
@@ -272,10 +277,12 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
                     threshold: threshold
                 )
             } action: { _, newlyOccluded in
-                isOccluded = newlyOccluded
+                if isOccluded != newlyOccluded {
+                    isOccluded = newlyOccluded
+                }
                 if !newlyOccluded {
                     onUserScrollPinChange?(true)
-                } else if isUserDrivingScroll {
+                } else if phaseBox.isUserDrivingScroll {
                     onUserScrollPinChange?(false)
                 }
             }
@@ -349,6 +356,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     var bottomAnchorId: AnchorID
     var tailItemId: AnchorID? = nil
     var isUserScrolling: Bool
+    var isUserScrollingProvider: (() -> Bool)? = nil
     var bottomPadding: CGFloat
     var systemImage: String
     var accessibilityLabel: String
@@ -422,7 +430,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
             let delaysMs = [40, 120, 240]
             for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, isUserScrollingProvider?() != true else {
                     return
                 }
                 if attempt > 0 && !liveIsVisible {
@@ -560,6 +568,7 @@ public extension View {
         bottomAnchorId: AnchorID,
         tailItemId: AnchorID? = nil,
         isUserScrolling: Bool = false,
+        isUserScrollingProvider: (() -> Bool)? = nil,
         bottomPadding: CGFloat = 12,
         systemImage: String = "arrow.down",
         accessibilityLabel: String = "Scroll to bottom",
@@ -574,6 +583,7 @@ public extension View {
                 bottomAnchorId: bottomAnchorId,
                 tailItemId: tailItemId,
                 isUserScrolling: isUserScrolling,
+                isUserScrollingProvider: isUserScrollingProvider,
                 bottomPadding: bottomPadding,
                 systemImage: systemImage,
                 accessibilityLabel: accessibilityLabel,
