@@ -93,6 +93,7 @@ jobs:
             verification/verify-live-rpc-flow.py \
             verification/verify-v233-capabilities.py \
             verification/verify_compat_guardrails.py \
+            verification/verify_ui_perf_guardrails.py \
             verification/verify_advisory_hygiene.py \
             verification/verify_doc_hygiene.py \
             verification/verify-compat-matrix.py \
@@ -110,6 +111,8 @@ jobs:
           else
             echo "[SKIP] Compatibility static guardrails skipped (Protocol/Models/Store/Bridge untouched)."
           fi
+          python3 verification/verify_ui_perf_guardrails.py --self-test
+          python3 verification/verify_ui_perf_guardrails.py
           python3 verification/verify_advisory_hygiene.py --self-test
           python3 verification/verify_advisory_hygiene.py || true
           python3 verification/verify_doc_hygiene.py --self-test

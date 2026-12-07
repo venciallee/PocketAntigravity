@@ -678,6 +678,20 @@ public enum ProtocolCompatibilityEngine: Sendable {
             || lower.contains("not implemented")
     }
 
+    /// Returns `true` when Google Cloud Relay (`ApiService/ProxyCommand`) wraps an unimplemented
+    /// optional Desktop RPC (such as `SearchWorkspaceFiles`) as Boq HTTP 500 `[2,"Unknown Error."]`.
+    public static func isRelayUnknownMethodFallbackError(_ error: Error) -> Bool {
+        guard case let AntigravityRPCError.httpError(code, body) = error, code == 500 else {
+            return false
+        }
+        let detail = unwrapErrorDetail(from: body, statusCode: 500).lowercased()
+        return detail.isEmpty
+            || detail == "unknown error."
+            || detail == "unknown error"
+            || detail == "unknown"
+            || detail.contains("unknown error")
+    }
+
     /// Strips any redundant leading `HTTP <code>: ` prefix (e.g. from KMP/SKIE error bridging).
     public static func stripRedundantHttpPrefix(from raw: String, statusCode: Int) -> String {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)

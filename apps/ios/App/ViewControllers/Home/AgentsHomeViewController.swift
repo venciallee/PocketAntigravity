@@ -26,6 +26,7 @@ public struct AgentsHomeViewController: View {
     private let initialShowGlobalSearch: Bool
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
+    @State private var pendingOpenConversationId: String? = nil
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String
     @State private var homeCanvasHeight: CGFloat = 480
@@ -540,14 +541,19 @@ public struct AgentsHomeViewController: View {
                 syncSelectedProjectWithLiveStore()
             }
         }
-        .sheet(item: $activeHomeSheet) { modal in
+        .sheet(item: $activeHomeSheet, onDismiss: {
+            if let cid = pendingOpenConversationId {
+                pendingOpenConversationId = nil
+                triggerOpenConversation(cid)
+            }
+        }) { modal in
             switch modal {
             case .globalSearch:
                 GlobalConversationSearchSheet(
                     store: store,
                     onSelectConversation: { cid in
+                        pendingOpenConversationId = cid
                         activeHomeSheet = nil
-                        triggerOpenConversation(cid)
                     },
                     onSelectProject: { slug in
                         activeHomeSheet = nil
@@ -612,8 +618,8 @@ public struct AgentsHomeViewController: View {
                     store: store,
                     waitingConversations: waitingApprovalConversations,
                     onSelectConversation: { cid in
+                        pendingOpenConversationId = cid
                         activeHomeSheet = nil
-                        triggerOpenConversation(cid)
                     },
                     onDismiss: {
                         activeHomeSheet = nil
@@ -3780,6 +3786,7 @@ private struct GlobalConversationSearchSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isSearchFieldFocused: Bool
     @State private var query: String = ""
+    @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
 
     private var lang: AppLanguage {
         store.appearancePreferences.language
@@ -3819,11 +3826,6 @@ private struct GlobalConversationSearchSheet: View {
                 dismissAccessibilityIdentifier: "btn-close-global-search",
                 onDismiss: onDismiss
             )
-            .onChange(of: query) { _, newValue in
-                if !store.isVerificationMode {
-                    Task { await store.runFullTextConversationSearch(newValue) }
-                }
-            }
             .padding(.horizontal, 16)
             .padding(.top, 20)
             .padding(.bottom, 12)
@@ -3872,6 +3874,13 @@ private struct GlobalConversationSearchSheet: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .antigravitySoftVerticalScrollEdges()
+                .onScrollPhaseChange { _, newPhase in
+                    preloadCoalescer.setScrolling(newPhase != .idle) { ids in
+                        for id in ids {
+                            store.requestPreloadForVisibleConversation(id)
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -3918,7 +3927,9 @@ private struct GlobalConversationSearchSheet: View {
             }
             .buttonStyle(.plain)
             .onAppear {
-                store.requestPreloadForVisibleConversation(summary.cascadeId)
+                preloadCoalescer.handleVisible(id: summary.cascadeId) { id in
+                    store.requestPreloadForVisibleConversation(id)
+                }
             }
 
             if showsDivider {
