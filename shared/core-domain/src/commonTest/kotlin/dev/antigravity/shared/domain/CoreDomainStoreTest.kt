@@ -6962,9 +6962,9 @@ class CoreDomainStoreTest {
             val sentPayload = capturedMutex.withLock { capturedSendPayloads.lastOrNull().orEmpty() }
             assertTrue("/plan /grill-me /go-testing Audit auth" in sentPayload)
             assertTrue("ratelimit.go" in sentPayload)
-            assertTrue("rule_mention" in sentPayload)
-            assertTrue("conversation_mention" in sentPayload)
-            assertTrue("plugin_mention" in sentPayload)
+            assertTrue("\"rule\":{" in sentPayload && "AGENTS.md" in sentPayload, "Expected typed rule mention in payload: $sentPayload")
+            assertTrue("\"conversation\":{" in sentPayload && "Auth Refactor" in sentPayload, "Expected typed conversation mention in payload: $sentPayload")
+            assertTrue("\"plugin\":{" in sentPayload && "GitHub" in sentPayload, "Expected typed plugin mention in payload: $sentPayload")
 
             // Sync trajectory steps from backend and verify ALL 4 mention kinds survive JSON decoding
             coordinator.forceSyncSteps("cas-live-combo")

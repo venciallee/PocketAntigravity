@@ -7170,8 +7170,8 @@ class AndroidInteractiveE2eTest {
             val firstPayload = sentPayloads.first()
             assertTrue("/plan audit auth" in firstPayload)
             assertTrue("ratelimit.go" in firstPayload)
-            assertTrue("rule_mention" in firstPayload)
-            assertTrue("conversation_mention" in firstPayload)
+            assertTrue("Expected typed rule mention in payload: $firstPayload", "\"rule\":{" in firstPayload && "AGENTS.md" in firstPayload)
+            assertTrue("Expected typed conversation mention in payload: $firstPayload", "\"conversation\":{" in firstPayload && "cas-prev-local" in firstPayload)
 
             // 4b. While `cas-live-mention-e2e` is actively streaming: attach a FOLDER mention (`@auth/`),
             // queue the follow-up mid-turn, then Steer it -> verifies FOLDER chip + queued strip + NEXT_INVOCATION wire payload
@@ -7286,8 +7286,8 @@ class AndroidInteractiveE2eTest {
             composeRule.waitUntil(timeoutMillis = 5_000L) { sentPayloads.size > sendsBeforeCloud }
             val cloudPayload = sentPayloads.last()
             assertTrue("cloud audit" in cloudPayload)
-            assertTrue("rule_mention" in cloudPayload)
-            assertTrue("conversation_mention" in cloudPayload)
+            assertTrue("Expected typed rule mention in payload: $cloudPayload", "\"rule\":{" in cloudPayload && "AGENTS.md" in cloudPayload)
+            assertTrue("Expected typed conversation mention in payload: $cloudPayload", "\"conversation\":{" in cloudPayload && "cas-prev-local" in cloudPayload)
             assertEquals("Cloud send with @rule and @conv must still make zero SearchWorkspaceFiles RPCs", hitsBeforeCloud, searchHits.get())
 
             // 7. Switching back to local conversation clears stale '@' draft; test transient HTTP 500 error banner BEFORE 404 negative-cache unsupported banner
@@ -8918,7 +8918,7 @@ class AndroidInteractiveE2eTest {
             assertTrue("Expected /browser prefix in payload: $sentJson", sentJson.contains("/browser Inspect staging"))
             assertTrue("Expected @file URI in payload: $sentJson", sentJson.contains("internal/middleware/ratelimit.go"))
             assertTrue("Expected @folder URI in payload: $sentJson", sentJson.contains("internal/middleware/"))
-            assertTrue("Expected typed conversation mention in payload: $sentJson", sentJson.contains("conversation_mention") && sentJson.contains("cas-existing-auth"))
+            assertTrue("Expected typed conversation mention in payload: $sentJson", sentJson.contains("\"conversation\":{") && sentJson.contains("cas-existing-auth"))
 
             // 8. Inside Chat: Drive stays hidden while Google Drive plugin is disabled on host
             composeRule.waitForIdle()
