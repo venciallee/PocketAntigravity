@@ -1750,6 +1750,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var copiedFeedbackTask: Task<Void, Never>? = nil
     @State private var stickyTracker = DrawerStickyTracker()
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
+    @State private var drawerOpenSideEffectTask: Task<Void, Never>? = nil
 
     private static let drawerContentCoordinateSpace = "drawer-scroll-content"
 
@@ -2640,7 +2641,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                             ? !sections.flat.isEmpty
                             : (!unpinnedProjects.isEmpty || !sections.recents.isEmpty))
 
-                    if store.isDrawerSyncing && !hasAnyVisibleDrawerContent && searchQuery.isEmpty {
+                    if !hasAnyVisibleDrawerContent && searchQuery.isEmpty && store.isDrawerSyncing {
                         VStack(spacing: 10) {
                             ProgressView()
                                 .tint(AntigravityTheme.accentPeriwinkle)
@@ -2850,25 +2851,24 @@ public struct AgentsSidebarDrawerPanelView: View {
             )
         }
         .onAppear {
-            store.scheduleConversationPreload()
             if isVisible {
-                Task {
-                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
-                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
-                }
+                scheduleDrawerOpenSideEffects(includeOfflineRecovery: store.isSidebarPresented)
             }
         }
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
-                store.scheduleConversationPreload()
-                store.triggerPassiveOfflineRecoveryIfNeeded()
-                Task {
-                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
-                    _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
-                }
+                scheduleDrawerOpenSideEffects(includeOfflineRecovery: true)
             } else {
+                drawerOpenSideEffectTask?.cancel()
+                drawerOpenSideEffectTask = nil
+                preloadCoalescer.reset()
                 stickyTracker.reset()
             }
+        }
+        .onDisappear {
+            drawerOpenSideEffectTask?.cancel()
+            drawerOpenSideEffectTask = nil
+            preloadCoalescer.reset()
         }
         .onChange(of: searchQuery) { _, _ in
             stickyTracker.reset()
@@ -2942,18 +2942,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .accessibilityIdentifier(isSticky ? "sticky-sidebar-section-projects" : "sidebar-section-projects")
 
-            if store.isDrawerSyncing {
-                HStack(spacing: 5) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(AntigravityTheme.textSecondary)
-                    Text(lang.t("Syncing", "同步中"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textMuted)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
-            }
+            DrawerSyncingBadgeView(store: store, isSticky: isSticky)
 
             Spacer()
 
@@ -3591,6 +3580,42 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
     }
 
+    /// Coalesces and defers drawer-open preloads & stale network refreshes past the ~280ms
+    /// slide-in spring so Frame 0–16 never compete with `scheduleConversationPreload()` or
+    /// mid-slide `summaries`/`isDrawerSyncing` invalidations (keeps verification mode synchronous).
+    private func scheduleDrawerOpenSideEffects(includeOfflineRecovery: Bool) {
+        drawerOpenSideEffectTask?.cancel()
+        if store.isVerificationMode {
+            store.scheduleConversationPreload()
+            if includeOfflineRecovery {
+                store.triggerPassiveOfflineRecoveryIfNeeded()
+            }
+            drawerOpenSideEffectTask = Task { @MainActor in
+                await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                guard !Task.isCancelled else { return }
+                _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+            }
+            return
+        }
+        preloadCoalescer.setPresentationSettling(true) { _ in }
+        drawerOpenSideEffectTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            preloadCoalescer.setPresentationSettling(false) { ids in
+                for id in ids {
+                    store.requestPreloadForVisibleConversation(id)
+                }
+            }
+            store.scheduleConversationPreload()
+            if includeOfflineRecovery {
+                store.triggerPassiveOfflineRecoveryIfNeeded()
+            }
+            await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+            guard !Task.isCancelled else { return }
+            _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+        }
+    }
+
     private func dismissDrawer() {
         if let onClose {
             onClose()
@@ -3598,6 +3623,28 @@ public struct AgentsSidebarDrawerPanelView: View {
             withAnimation(.spring(duration: 0.28, bounce: 0.0)) {
                 store.isSidebarPresented = false
             }
+        }
+    }
+}
+
+/// Leaf badge isolating `store.isDrawerSyncing` so sync-start/finish toggles never
+/// invalidate `AgentsSidebarDrawerPanelView.body` or recompute the full sidebar snapshot.
+private struct DrawerSyncingBadgeView: View {
+    @Bindable var store: AntigravitySessionStore
+    let isSticky: Bool
+
+    var body: some View {
+        if store.isDrawerSyncing {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(AntigravityTheme.textSecondary)
+                Text(store.appearancePreferences.language.t("Syncing", "同步中"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textMuted)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(isSticky ? "sticky-sidebar-syncing-indicator" : "sidebar-syncing-indicator")
         }
     }
 }
