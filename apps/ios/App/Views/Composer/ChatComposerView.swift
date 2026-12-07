@@ -420,10 +420,11 @@ public struct ChatComposerView: View {
                     }
                 }
 
-                // Workflow Command Pill (e.g. `⏱ automation` or `🌐 browser`)
+                // Workflow Command Pill (e.g. `/automation` or `/browser`)
                 if let rawWorkflow = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !rawWorkflow.isEmpty {
                     let workflowName = rawWorkflow.hasPrefix("/") ? String(rawWorkflow.dropFirst()) : rawWorkflow
+                    let workflowDisplay = "/\(workflowName)"
                     let workflowIcon: String = {
                         switch workflowName.lowercased() {
                         case "automation": return "clock"
@@ -435,23 +436,23 @@ public struct ChatComposerView: View {
                         Button {
                             store.composerWorkflowCommand = nil
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Image(systemName: workflowIcon)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(workflowName)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground)
+                                Text(workflowDisplay)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground)
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground.opacity(0.75))
                             }
                             .padding(.horizontal, 10)
                             .frame(height: 30)
-                            .background(AntigravityTheme.surfacePill)
+                            .background(PromptCapsuleColors.slashFill)
                             .overlay(
                                 Capsule()
-                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                    .strokeBorder(PromptCapsuleColors.slashBorder, lineWidth: 0.9)
                             )
                             .clipShape(Capsule())
                             .frame(minHeight: 36)
@@ -1061,10 +1062,10 @@ public struct ChatComposerView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer-image-chip-\(label)")
         } else {
-            textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
+            textAttachmentChipButton(label: label, chip: chip, isMedia: chip?.inlineBase64Data != nil)
         }
         #else
-        textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
+        textAttachmentChipButton(label: label, chip: chip, isMedia: chip?.inlineBase64Data != nil)
         #endif
     }
 
@@ -1080,37 +1081,49 @@ public struct ChatComposerView: View {
         imagePreviewPresentation = ImagePreviewPresentation(items: items, initialIndex: startIndex)
     }
 
-    private func textAttachmentChipButton(label: String, isMedia: Bool) -> some View {
-        Button {
+    private func textAttachmentChipButton(
+        label: String,
+        chip: ComposerAttachmentChip?,
+        isMedia: Bool
+    ) -> some View {
+        let parsedCapsule = chip.map { UserPromptCapsuleParser.fromComposerChip($0) }
+            ?? UserPromptCapsuleParser.classifyChip(label)
+        return Button {
             attachedChipLabels.removeAll { $0 == label }
             store.composerAttachments.removeAll { $0.label == label }
         } label: {
-            HStack(spacing: 6) {
+            Group {
                 if isMedia {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    HStack(spacing: 5) {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        Text(parsedCapsule.label)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(PromptCapsuleColors.mentionForeground)
+                            .lineLimit(1)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 9)
+                    .frame(height: 30)
+                    .background(PromptCapsuleColors.mentionFill)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(PromptCapsuleColors.mentionBorder, lineWidth: 0.9)
+                    )
+                    .clipShape(Capsule())
+                } else {
+                    PromptCapsulePillView(capsule: parsedCapsule, showRemoveIcon: true)
                 }
-                Text(label)
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineLimit(1)
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(AntigravityTheme.surfaceElevated)
-            .overlay(
-                Capsule()
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .clipShape(Capsule())
             .frame(minHeight: 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
         .accessibilityIdentifier(
             label.contains("ratelimit")
                 ? "composer-chip-ratelimit"

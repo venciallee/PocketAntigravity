@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,15 +42,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog
 import dev.antigravity.android.core.ui.components.ImagePreviewItem
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.UserPromptCapsuleParser
 import dev.antigravity.shared.model.InlineMediaBudget
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import java.io.ByteArrayOutputStream
@@ -489,46 +486,16 @@ fun ComposerAttachmentsStrip(
                 } else {
                     "composer-chip-${chip.id}"
                 }
-                Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    modifier = Modifier.testTag(chipTag),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (!chip.inlinePayload.isNullOrBlank()) {
-                            Icon(
-                                imageVector = Icons.Rounded.AttachFile,
-                                contentDescription = null,
-                                tint = colors.accentPeriwinkle,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        Text(
-                            text = chip.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                            ),
-                            color = colors.inkLabel,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Remove ${chip.label}",
-                            tint = colors.inkMuted,
-                            modifier = Modifier
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .clickable { onRemoveChip(chip.id) },
-                        )
-                    }
+                val parsedCapsule = remember(chip.id, chip.kind, chip.label) {
+                    UserPromptCapsuleParser.fromComposerChip(chip)
                 }
+                PromptCapsuleChip(
+                    capsule = parsedCapsule,
+                    isBinaryAttachment = !chip.inlinePayload.isNullOrBlank(),
+                    onRemove = { onRemoveChip(chip.id) },
+                    removeContentDescription = "Remove ${chip.label}",
+                    modifier = Modifier.testTag(chipTag),
+                )
             }
         }
 
