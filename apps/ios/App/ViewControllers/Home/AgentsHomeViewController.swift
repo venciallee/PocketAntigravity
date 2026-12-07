@@ -484,6 +484,7 @@ public struct AgentsHomeViewController: View {
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
+            .antigravityReadableContentWidth()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AntigravityTheme.canvasObsidian)

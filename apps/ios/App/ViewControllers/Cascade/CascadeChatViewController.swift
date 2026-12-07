@@ -748,6 +748,7 @@ public struct CascadeChatViewController: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
+                            .antigravityReadableContentWidth()
                             .background(
                                 ChatScrollViewPullToRefreshBridge(
                                     isEnabled: pullToRefreshPolicy.isRefreshControlEnabled
@@ -1046,6 +1047,7 @@ public struct CascadeChatViewController: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
+                            .antigravityReadableContentWidth()
                             .background(
                                 ChatScrollViewPullToRefreshBridge(
                                     isEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
@@ -1545,6 +1547,7 @@ public struct CascadeChatViewController: View {
                             .padding(.horizontal, 12)
                             .padding(.top, 6)
                             .padding(.bottom, 8)
+                            .antigravityReadableContentWidth()
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         } else {
                             // Docked Bottom Composer (isolated in child view so typing never invalidates the message list)
@@ -1562,6 +1565,7 @@ public struct CascadeChatViewController: View {
                                         .padding(.bottom, 2)
                                 }
                             }
+                            .antigravityReadableContentWidth()
                         }
                     }
 
@@ -1575,6 +1579,7 @@ public struct CascadeChatViewController: View {
                         lang: lang,
                         containerHeight: chatBodyHeight
                     )
+                    .antigravityReadableContentWidth()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in

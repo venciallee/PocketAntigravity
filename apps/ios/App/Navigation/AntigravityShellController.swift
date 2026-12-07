@@ -201,10 +201,13 @@ public struct AntigravityRootContainerView: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.antigravityDesignProfile) private var designProfile
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedTab: ShellTab
     @State private var activeModalSheet: ModalSheetDestination?
     @State private var isOnboardingModalPresented: Bool = false
     @State private var navigationPath: [ShellPushDestination] = []
+    @State private var splitColumnVisibility: NavigationSplitViewVisibility = .all
+    @State private var activeInspectorDestination: WorkbenchInspectorDestination? = nil
     @State private var settingsScannerTriggered: Bool = false
     @State private var drawerMotion = SidebarDrawerMotionState()
     @State private var shellWidth: CGFloat = 393.0
@@ -230,6 +233,15 @@ public struct AntigravityRootContainerView: View {
         case settings
         case planReview
         case turnDiffReview
+    }
+
+    private enum WorkbenchInspectorDestination: Equatable {
+        case planReview
+        case turnDiffReview
+    }
+
+    private var isExpandedWorkbench: Bool {
+        horizontalSizeClass == .regular && !store.isVerificationMode
     }
 
     public init(
@@ -311,105 +323,173 @@ public struct AntigravityRootContainerView: View {
         min(334.0, max(shellWidth, 320.0) * 0.83)
     }
 
-    @ViewBuilder
-    private var pairedShellView: some View {
-        ZStack(alignment: .leading) {
-            NavigationStack(path: $navigationPath) {
-                withInteractivePopGesture(
-                    tabRootContentView
-                        .toolbar(.hidden, for: .navigationBar)
-                )
-                .navigationDestination(for: ShellPushDestination.self) { destination in
-                    withInteractivePopGesture(
-                        pushedDestinationView(for: destination)
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationBarBackButtonHidden(true)
-                    )
+    private var inspectorPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { isExpandedWorkbench && activeInspectorDestination != nil },
+            set: { isPresented in
+                if !isPresented && activeInspectorDestination != nil {
+                    activeInspectorDestination = nil
+                    if store.activeRoute == .planReview || store.activeRoute == .turnDiffReview {
+                        store.activeRoute = .cascadeChat(store.activeCascadeId)
+                    }
                 }
             }
-            .modifier(
-                SidebarDrawerParallaxModifier(
-                    motion: drawerMotion,
-                    parallaxPt: designProfile.drawerBackgroundParallaxPt,
-                    layoutDirection: layoutDirection
-                )
-            )
-            .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        )
+    }
 
-            // Slide-over Left Sidebar Drawer (`UE01B`) — progress is isolated inside leaf
-            // views/modifiers so 60–120Hz interactive drags never re-evaluate the root shell,
-            // NavigationStack, or AgentsSidebarDrawerPanelView list body.
-            SidebarDrawerOverlayMountHost(
-                motion: drawerMotion,
-                isSidebarPresented: store.isSidebarPresented,
-                drawerWidth: drawerWidth,
-                layoutDirection: layoutDirection,
-                colorScheme: colorScheme,
-                designProfile: designProfile,
-                onTapScrim: {
+    @ViewBuilder
+    private var detailNavigationStack: some View {
+        NavigationStack(path: $navigationPath) {
+            withInteractivePopGesture(
+                tabRootContentView
+                    .toolbar(.hidden, for: .navigationBar)
+            )
+            .navigationDestination(for: ShellPushDestination.self) { destination in
+                withInteractivePopGesture(
+                    pushedDestinationView(for: destination)
+                        .toolbar(.hidden, for: .navigationBar)
+                        .navigationBarBackButtonHidden(true)
+                )
+            }
+        }
+        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private func sidebarPanelView(isDocked: Bool) -> some View {
+        AgentsSidebarDrawerPanelView(
+            store: store,
+            isVisible: true,
+            onClose: {
+                if isDocked {
+                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                        splitColumnVisibility = .detailOnly
+                    }
+                } else {
                     closeSidebarDrawer()
                 }
-            ) {
-                AgentsSidebarDrawerPanelView(
-                    store: store,
-                    isVisible: true,
-                    onClose: {
-                        closeSidebarDrawer()
-                    },
-                    onNewConversation: {
-                        store.discardPendingDraftConversation()
-                        store.discardUnsentEmptyLocalDrafts()
-                        closeSidebarDrawer()
-                        navigationPath.removeAll()
-                        selectedTab = .agents
-                        store.activeRoute = .tabRoot
-                    },
-                    onOpenAutomations: {
-                        store.discardPendingDraftConversation()
-                        store.discardUnsentEmptyLocalDrafts()
-                        closeSidebarDrawer()
-                        navigationPath.removeAll()
-                        selectedTab = .automations
-                        store.activeRoute = .tabRoot
-                    },
-                    onOpenCustomizations: {
-                        store.discardPendingDraftConversation()
-                        store.discardUnsentEmptyLocalDrafts()
-                        closeSidebarDrawer()
-                        store.openGlobalCustomizations()
-                    },
-                    onOpenSettings: {
-                        store.discardPendingDraftConversation()
-                        store.discardUnsentEmptyLocalDrafts()
-                        closeSidebarDrawer()
-                        store.activeRoute = .pairingSettings
-                    },
-                    onOpenDisplayOptions: {
-                        activeModalSheet = .displayOptions
-                    },
-                    onOpenNewProject: {
-                        activeModalSheet = .createProject
-                    },
-                    onSelectProject: { slug in
-                        closeSidebarDrawer()
-                        navigationPath.removeAll()
-                        selectedTab = .agents
-                        store.selectProject(slug)
-                    },
-                    onOpenProjectCustomizations: { slug in
-                        store.discardPendingDraftConversation()
-                        store.discardUnsentEmptyLocalDrafts()
-                        closeSidebarDrawer()
-                        store.openProjectCustomizations(projectId: slug)
-                    },
-                    onOpenConversation: { convId in
-                        closeSidebarDrawer()
-                        selectedTab = .agents
-                        openOrCreateConversation(convId, defaultProjectSlug: store.selectedProjectId)
-                    }
-                )
+            },
+            onNewConversation: {
+                store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                navigationPath.removeAll()
+                selectedTab = .agents
+                store.activeRoute = .tabRoot
+            },
+            onOpenAutomations: {
+                store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                navigationPath.removeAll()
+                selectedTab = .automations
+                store.activeRoute = .tabRoot
+            },
+            onOpenCustomizations: {
+                store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                store.openGlobalCustomizations()
+            },
+            onOpenSettings: {
+                store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                store.activeRoute = .pairingSettings
+            },
+            onOpenDisplayOptions: {
+                activeModalSheet = .displayOptions
+            },
+            onOpenNewProject: {
+                activeModalSheet = .createProject
+            },
+            onSelectProject: { slug in
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                navigationPath.removeAll()
+                selectedTab = .agents
+                store.selectProject(slug)
+            },
+            onOpenProjectCustomizations: { slug in
+                store.discardPendingDraftConversation()
+                store.discardUnsentEmptyLocalDrafts()
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                store.openProjectCustomizations(projectId: slug)
+            },
+            onOpenConversation: { convId in
+                if !isDocked { closeSidebarDrawer() }
+                activeInspectorDestination = nil
+                selectedTab = .agents
+                openOrCreateConversation(convId, defaultProjectSlug: store.selectedProjectId)
             }
-            .zIndex(50)
+        )
+    }
+
+    @ViewBuilder
+    private var workbenchInspectorContent: some View {
+        switch activeInspectorDestination {
+        case .planReview:
+            ImplementationPlanReviewViewController(store: store)
+        case .turnDiffReview:
+            TurnDiffReviewViewController(store: store)
+        case .none:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var pairedShellView: some View {
+        Group {
+            if isExpandedWorkbench {
+                NavigationSplitView(columnVisibility: $splitColumnVisibility) {
+                    sidebarPanelView(isDocked: true)
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 276)
+                        .toolbar(.hidden, for: .navigationBar)
+                } detail: {
+                    detailNavigationStack
+                        .inspector(isPresented: inspectorPresentedBinding) {
+                            workbenchInspectorContent
+                                .inspectorColumnWidth(min: 260, ideal: 300, max: 340)
+                                .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+                        }
+                }
+                .navigationSplitViewStyle(.balanced)
+                .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+            } else {
+                ZStack(alignment: .leading) {
+                    detailNavigationStack
+                        .modifier(
+                            SidebarDrawerParallaxModifier(
+                                motion: drawerMotion,
+                                parallaxPt: designProfile.drawerBackgroundParallaxPt,
+                                layoutDirection: layoutDirection
+                            )
+                        )
+
+                    // Slide-over Left Sidebar Drawer (`UE01B`) — progress is isolated inside leaf
+                    // views/modifiers so 60–120Hz interactive drags never re-evaluate the root shell,
+                    // NavigationStack, or AgentsSidebarDrawerPanelView list body.
+                    SidebarDrawerOverlayMountHost(
+                        motion: drawerMotion,
+                        isSidebarPresented: store.isSidebarPresented,
+                        drawerWidth: drawerWidth,
+                        layoutDirection: layoutDirection,
+                        colorScheme: colorScheme,
+                        designProfile: designProfile,
+                        onTapScrim: {
+                            closeSidebarDrawer()
+                        }
+                    ) {
+                        sidebarPanelView(isDocked: false)
+                    }
+                    .zIndex(50)
+                }
+            }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -422,8 +502,8 @@ public struct AntigravityRootContainerView: View {
             #if canImport(UIKit)
             SidebarDrawerGestureInstaller(
                 handler: sidebarGestureHandler,
-                isDrawerOpen: store.isSidebarPresented,
-                canOpenBySwipe: canOpenSidebarBySwipe,
+                isDrawerOpen: !isExpandedWorkbench && store.isSidebarPresented,
+                canOpenBySwipe: !isExpandedWorkbench && canOpenSidebarBySwipe,
                 currentProgress: { drawerMotion.isMounted ? drawerMotion.progress : 0.0 },
                 onDragBegan: { startProgress in
                     handleSidebarDragBegan(startProgress)
@@ -508,6 +588,31 @@ public struct AntigravityRootContainerView: View {
                 dismissKeyboard()
             }
             syncActiveRoute(from: newPath)
+        }
+        .onChange(of: horizontalSizeClass) { _, newClass in
+            let nowExpanded = (newClass == .regular && !store.isVerificationMode)
+            if nowExpanded {
+                closeSidebarDrawer(immediate: true)
+                if navigationPath.last == .planReview {
+                    navigationPath.removeLast()
+                    activeInspectorDestination = .planReview
+                } else if navigationPath.last == .turnDiffReview {
+                    navigationPath.removeLast()
+                    activeInspectorDestination = .turnDiffReview
+                }
+            } else if let pendingInspector = activeInspectorDestination {
+                activeInspectorDestination = nil
+                switch pendingInspector {
+                case .planReview:
+                    if navigationPath.last != .planReview {
+                        navigationPath.append(.planReview)
+                    }
+                case .turnDiffReview:
+                    if navigationPath.last != .turnDiffReview {
+                        navigationPath.append(.turnDiffReview)
+                    }
+                }
+            }
         }
         .background {
             Color.clear
@@ -674,6 +779,12 @@ public struct AntigravityRootContainerView: View {
 
     private func openSidebarDrawer() {
         dismissKeyboard()
+        if isExpandedWorkbench {
+            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                splitColumnVisibility = (splitColumnVisibility == .detailOnly) ? .all : .detailOnly
+            }
+            return
+        }
         drawerMotion.targetPresented = true
         if !store.isSidebarPresented {
             store.isSidebarPresented = true
@@ -961,10 +1072,12 @@ public struct AntigravityRootContainerView: View {
     private func syncNavigationPath(from newRoute: AntigravityNavigationRoute) {
         switch newRoute {
         case .tabRoot:
+            activeInspectorDestination = nil
             if !navigationPath.isEmpty {
                 navigationPath.removeAll()
             }
         case .pairingSettings:
+            activeInspectorDestination = nil
             if navigationPath.last == .settings {
                 return
             }
@@ -976,6 +1089,7 @@ public struct AntigravityRootContainerView: View {
                 navigationPath = [.settings]
             }
         case .cascadeChat:
+            activeInspectorDestination = nil
             if navigationPath.last == .cascadeChat {
                 return
             }
@@ -987,12 +1101,14 @@ public struct AntigravityRootContainerView: View {
                 navigationPath = [.cascadeChat]
             }
         case .automationDetail(let aid):
+            activeInspectorDestination = nil
             let target = ShellPushDestination.automationDetail(aid)
             if navigationPath.last == target {
                 return
             }
             navigationPath = [target]
         case .rulesAndSkills:
+            activeInspectorDestination = nil
             if navigationPath.last == .rulesAndSkills {
                 return
             }
@@ -1004,6 +1120,13 @@ public struct AntigravityRootContainerView: View {
                 navigationPath = [.rulesAndSkills]
             }
         case .planReview:
+            if isExpandedWorkbench {
+                if navigationPath.last != .cascadeChat {
+                    navigationPath = [.cascadeChat]
+                }
+                activeInspectorDestination = .planReview
+                return
+            }
             if navigationPath.last == .planReview {
                 return
             }
@@ -1015,6 +1138,13 @@ public struct AntigravityRootContainerView: View {
                 navigationPath = [.cascadeChat, .planReview]
             }
         case .turnDiffReview:
+            if isExpandedWorkbench {
+                if navigationPath.last != .cascadeChat {
+                    navigationPath = [.cascadeChat]
+                }
+                activeInspectorDestination = .turnDiffReview
+                return
+            }
             if navigationPath.last == .turnDiffReview {
                 return
             }
