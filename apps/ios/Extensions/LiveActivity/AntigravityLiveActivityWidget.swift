@@ -7,17 +7,14 @@ import ActivityKit
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
 
-// MARK: - Live Activity AppIntents (Face ID Biometric Approval, Deny & Stop)
+// MARK: - Live Activity AppIntents (Approve, Deny & Stop)
 
-/// AppIntent enabling Face ID-gated command approval directly from the Expanded Dynamic Island (`UE13`).
+/// AppIntent enabling command approval directly from the Expanded Dynamic Island (`UE13`).
 public struct ApproveWaitingStepIntent: AppIntent {
     public static let title: LocalizedStringResource = "Approve Waiting Step"
     public static let description = IntentDescription(
-        "Authenticates with Face ID (LAContext) and approves the waiting Antigravity command over Connect-RPC."
+        "Approves the waiting Antigravity command over Connect-RPC."
     )
 
     @Parameter(title: "Cascade ID")
@@ -37,17 +34,11 @@ public struct ApproveWaitingStepIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult {
-        let outcome = await LiveActivityBiometricGate.evaluate(
-            reason: "Approve terminal command execution on paired host"
-        )
-        guard outcome == .verified || outcome == .unavailable else {
-            return .result()
-        }
         await LiveActivityIntentDispatcher.dispatchApproval(
             cascadeId: cascadeId,
             stepIndex: stepIndex,
             approved: true,
-            faceIdVerified: outcome == .verified
+            faceIdVerified: false
         )
         return .result()
     }
@@ -186,34 +177,6 @@ private enum LiveActivityIntentDispatcher {
     }
 }
 
-private enum LiveActivityBiometricGate {
-    enum Outcome: Sendable {
-        case verified
-        case unavailable
-        case failedOrCancelled
-    }
-
-    static func evaluate(reason: String) async -> Outcome {
-        #if canImport(LocalAuthentication)
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
-            let context = LAContext()
-            var authError: NSError?
-            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
-                continuation.resume(returning: .unavailable)
-                return
-            }
-            context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
-                localizedReason: reason
-            ) { success, _ in
-                continuation.resume(returning: success ? .verified : .failedOrCancelled)
-            }
-        }
-        #else
-        return .unavailable
-        #endif
-    }
-}
 
 /// AppIntent rejecting a waiting step directly from the Expanded Dynamic Island (`UE13`).
 public struct DenyWaitingStepIntent: AppIntent {
@@ -302,6 +265,18 @@ private enum LiveActivityLocale {
     }
 }
 
+private enum DynamicIslandExpandedLayout {
+    static let leadingBadgeSize: CGFloat = 24
+    static let stackSpacing: CGFloat = 5
+    static let headerSpacing: CGFloat = 1
+    static let titleFontSize: CGFloat = 13
+    static let subtitleFontSize: CGFloat = 10.5
+    static let detailFontSize: CGFloat = 10.5
+    static let buttonFontSize: CGFloat = 12.5
+    static let compactButtonHeight: CGFloat = 30
+    static let singleButtonHeight: CGFloat = 32
+}
+
 #if canImport(WidgetKit) && canImport(ActivityKit)
 public struct AntigravityLiveActivityWidget: Widget {
     public init() {}
@@ -335,40 +310,48 @@ public struct AntigravityLiveActivityWidget: Widget {
                             ZStack {
                                 Circle()
                                     .fill(LiveActivityPalette.staleMuted.opacity(0.18))
-                                    .frame(width: 26, height: 26)
+                                    .frame(
+                                        width: DynamicIslandExpandedLayout.leadingBadgeSize,
+                                        height: DynamicIslandExpandedLayout.leadingBadgeSize
+                                    )
                                 AntigravityBrandCoreGlyph(
                                     tint: LiveActivityPalette.staleBrandInk,
-                                    size: 13
+                                    size: 12
                                 )
                             }
                         } else if context.state.phase == .waitingApproval {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(LiveActivityPalette.warmAmber.opacity(0.18))
-                                    .frame(width: 28, height: 28)
+                                    .frame(
+                                        width: DynamicIslandExpandedLayout.leadingBadgeSize,
+                                        height: DynamicIslandExpandedLayout.leadingBadgeSize
+                                    )
                                 Image(systemName: context.state.pendingApprovalCommand != nil ? "terminal" : "hand.raised.fill")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(LiveActivityPalette.warmAmber)
                             }
                         } else if context.state.phase == .completed {
                             ZStack {
                                 Circle()
                                     .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
-                                    .frame(width: 26, height: 26)
+                                    .frame(
+                                        width: DynamicIslandExpandedLayout.leadingBadgeSize,
+                                        height: DynamicIslandExpandedLayout.leadingBadgeSize
+                                    )
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(LiveActivityPalette.emeraldDone)
                             }
                         } else {
                             AntigravityProgressRingGlyph(
                                 progress: ringProgress,
                                 tint: runningTint,
-                                size: 26
+                                size: DynamicIslandExpandedLayout.leadingBadgeSize
                             )
                         }
                     }
                     .padding(.leading, 4)
-                    .padding(.top, 2)
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
@@ -403,15 +386,14 @@ public struct AntigravityLiveActivityWidget: Widget {
                         }
                     }
                     .padding(.trailing, 6)
-                    .padding(.top, 4)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
                     if isStale {
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: DynamicIslandExpandedLayout.headerSpacing) {
                                 Text(focusTitle)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: DynamicIslandExpandedLayout.titleFontSize, weight: .semibold))
                                     .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(1)
                                 Text(LiveActivityLocale.t(
@@ -419,7 +401,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     "后台未实时同步 · 远端任务不受影响",
                                     isChinese: isZh
                                 ))
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: DynamicIslandExpandedLayout.subtitleFontSize))
                                     .foregroundStyle(LiveActivityPalette.staleMuted)
                                     .lineLimit(1)
                             }
@@ -427,9 +409,9 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                             Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                 Text(LiveActivityLocale.t("Check Status", "查看最新状态", isChinese: isZh))
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.singleButtonHeight)
                                     .background(LiveActivityPalette.pillNeutral)
                                     .clipShape(Capsule())
                             }
@@ -449,14 +431,14 @@ public struct AntigravityLiveActivityWidget: Widget {
                             return LiveActivityLocale.t("Needs your confirmation", "需要你确认", isChinese: isZh)
                         }()
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: DynamicIslandExpandedLayout.stackSpacing) {
+                            VStack(alignment: .leading, spacing: DynamicIslandExpandedLayout.headerSpacing) {
                                 Text(waitingHeader)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: DynamicIslandExpandedLayout.titleFontSize, weight: .semibold))
                                     .foregroundStyle(LiveActivityPalette.warmAmber)
                                     .lineLimit(1)
                                 Text("\(focusTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: DynamicIslandExpandedLayout.subtitleFontSize))
                                     .foregroundStyle(Color.white.opacity(0.65))
                                     .lineLimit(1)
                             }
@@ -464,14 +446,14 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                             if let cmd = context.state.pendingApprovalCommand, !cmd.isEmpty {
                                 Text(cmd)
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(.system(size: DynamicIslandExpandedLayout.detailFontSize, design: .monospaced))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(LiveActivityPalette.codeBox)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                                 HStack(spacing: 8) {
                                     Button(intent: DenyWaitingStepIntent(
@@ -479,9 +461,9 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         stepIndex: context.state.currentStepIndex
                                     )) {
                                         Text(LiveActivityLocale.t("Deny", "拒绝", isChinese: isZh))
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                             .foregroundStyle(.white)
-                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.pillNeutral)
                                             .clipShape(Capsule())
                                     }
@@ -491,14 +473,14 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         cascadeId: focusCascadeId,
                                         stepIndex: context.state.currentStepIndex
                                     )) {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "faceid")
-                                                .font(.system(size: 13, weight: .semibold))
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11.5, weight: .bold))
                                             Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
-                                                .font(.system(size: 13, weight: .bold))
+                                                .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         }
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.compactButtonHeight)
                                         .background(LiveActivityPalette.warmAmber)
                                         .clipShape(Capsule())
                                     }
@@ -506,15 +488,15 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 }
                             } else {
                                 Text(context.state.localizedToolAction(isChinese: isZh))
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(.white.opacity(0.88))
-                                    .lineLimit(2)
+                                    .lineLimit(1)
 
                                 Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Review & Confirm", "进入确认", isChinese: isZh))
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.singleButtonHeight)
                                         .background(LiveActivityPalette.warmAmber)
                                         .clipShape(Capsule())
                                 }
@@ -523,14 +505,14 @@ public struct AntigravityLiveActivityWidget: Widget {
                     } else {
                         let subtitle = context.state.portfolioSummaryLabel(isChinese: isZh)
                             ?? "\(context.attributes.workspaceName) · \(context.attributes.hostName)"
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: DynamicIslandExpandedLayout.stackSpacing) {
+                            VStack(alignment: .leading, spacing: DynamicIslandExpandedLayout.headerSpacing) {
                                 Text(focusTitle)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: DynamicIslandExpandedLayout.titleFontSize, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                 Text(subtitle)
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: DynamicIslandExpandedLayout.subtitleFontSize))
                                     .foregroundStyle(
                                         context.state.hasCompletedAndActiveBatch
                                             ? LiveActivityPalette.emeraldDone.opacity(0.9)
@@ -540,55 +522,53 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                            if let feedback = context.state.actionFeedback, !feedback.isEmpty {
-                                let isQueuedWarn = context.state.actionFeedbackIsError == true
-                                let feedbackTint = isQueuedWarn ? LiveActivityPalette.warmAmber : LiveActivityPalette.emeraldDone
-                                HStack(spacing: 6) {
-                                    Image(systemName: isQueuedWarn ? "clock.arrow.circlepath" : "checkmark.circle.fill")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(feedback)
-                                        .font(.system(size: 12, weight: .semibold))
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let feedback = context.state.actionFeedback, !feedback.isEmpty {
+                                    let isQueuedWarn = context.state.actionFeedbackIsError == true
+                                    let feedbackTint = isQueuedWarn ? LiveActivityPalette.warmAmber : LiveActivityPalette.emeraldDone
+                                    HStack(spacing: 5) {
+                                        Image(systemName: isQueuedWarn ? "clock.arrow.circlepath" : "checkmark.circle.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(feedback)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(feedbackTint)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    Text(context.state.localizedToolAction(isChinese: isZh))
+                                        .font(.system(size: DynamicIslandExpandedLayout.detailFontSize, design: .monospaced))
+                                        .foregroundStyle(Color.white.opacity(0.8))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(feedbackTint)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(feedbackTint.opacity(0.16))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            } else {
-                                Text(context.state.localizedToolAction(isChinese: isZh))
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color.white.opacity(0.8))
-                                    .lineLimit(1)
-                            }
 
-                            if context.state.hasDeterminateProgress {
-                                HStack(spacing: 4) {
-                                    ForEach(0..<context.state.displaySegmentCount, id: \.self) { idx in
-                                        Capsule()
-                                            .fill(
-                                                idx < context.state.displayFilledSegments
-                                                    ? ((context.state.phase == .completed || context.state.hasCompletedAndActiveBatch)
-                                                        ? LiveActivityPalette.emeraldDone
-                                                        : LiveActivityPalette.periwinkle)
-                                                    : Color.white.opacity(0.16)
-                                            )
-                                            .frame(height: 3.5)
+                                if context.state.hasDeterminateProgress {
+                                    HStack(spacing: 4) {
+                                        ForEach(0..<context.state.displaySegmentCount, id: \.self) { idx in
+                                            Capsule()
+                                                .fill(
+                                                    idx < context.state.displayFilledSegments
+                                                        ? ((context.state.phase == .completed || context.state.hasCompletedAndActiveBatch)
+                                                            ? LiveActivityPalette.emeraldDone
+                                                            : LiveActivityPalette.periwinkle)
+                                                        : Color.white.opacity(0.16)
+                                                )
+                                                .frame(height: 3)
+                                        }
                                     }
+                                } else {
+                                    Capsule()
+                                        .fill(LiveActivityPalette.periwinkle.opacity(0.32))
+                                        .frame(height: 3)
                                 }
-                            } else {
-                                Capsule()
-                                    .fill(LiveActivityPalette.periwinkle.opacity(0.32))
-                                    .frame(height: 3.5)
                             }
 
                             if context.state.phase == .completed {
                                 Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Open Result", "查看结果", isChinese: isZh))
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.compactButtonHeight)
                                         .background(LiveActivityPalette.emeraldDone)
                                         .clipShape(Capsule())
                                 }
@@ -596,9 +576,9 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 HStack(spacing: 8) {
                                     Button(intent: StopCascadeTurnIntent(cascadeId: focusCascadeId)) {
                                         Text(LiveActivityLocale.t("Stop", "停止", isChinese: isZh))
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                             .foregroundStyle(.white)
-                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.pillNeutral)
                                             .clipShape(Capsule())
                                     }
@@ -606,9 +586,9 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                                     Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                         Text(LiveActivityLocale.t("Open", "进入", isChinese: isZh))
-                                            .font(.system(size: 13, weight: .bold))
+                                            .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .frame(maxWidth: .infinity, height: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.periwinkle)
                                             .clipShape(Capsule())
                                     }
@@ -923,30 +903,14 @@ public struct AntigravityLiveActivityView: View {
                 Spacer()
 
                 if state.phase == .waitingApproval && !effectiveStale {
-                    if state.pendingApprovalCommand != nil {
-                        Button(intent: ApproveWaitingStepIntent(
-                            cascadeId: focusCascadeId,
-                            stepIndex: state.currentStepIndex
-                        )) {
-                            Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(AntigravityTheme.statusWaiting)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                            Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(AntigravityTheme.statusWaiting)
-                                .clipShape(Capsule())
-                        }
+                    Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                        Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(AntigravityTheme.statusWaiting)
+                            .clipShape(Capsule())
                     }
                 }
             }
@@ -1465,11 +1429,11 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            authenticateShowcaseFaceID()
+                            isWaitingApproved = true
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "faceid")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11.5, weight: .bold))
                                 Text(isWaitingApproved ? "Allowed" : "Allow")
                                     .font(.system(size: 11.5, weight: .bold))
                             }
@@ -1533,7 +1497,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                         }
                         Spacer(minLength: 4)
                         Button {
-                            authenticateShowcaseFaceID()
+                            isWaitingApproved = true
                         } label: {
                             Text("Review")
                                 .font(.system(size: 11, weight: .bold))
@@ -1581,16 +1545,5 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                 .lineLimit(compactMode ? 1 : 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func authenticateShowcaseFaceID() {
-        Task {
-            let outcome = await LiveActivityBiometricGate.evaluate(
-                reason: "Approve terminal command execution"
-            )
-            if outcome == .verified || outcome == .unavailable {
-                isWaitingApproved = true
-            }
-        }
     }
 }

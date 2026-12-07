@@ -152,7 +152,16 @@ public struct AntigravityApp: App {
         // services slightly past Frame 0 so they never contend with initial launch or handshake start.
         let activeStore = store
         let appearanceOverride = launchAppearanceOverride
-        let isForegroundAtLaunch = (scenePhase == .active)
+        #if canImport(UIKit)
+        let isForegroundAtLaunch = (UIApplication.shared.applicationState != .background)
+        #else
+        let isForegroundAtLaunch = (scenePhase != .background)
+        #endif
+        // Set foreground state synchronously BEFORE disk hydration / network handshake fires
+        // `.onChange` bursts, preventing 20+ redundant ActivityKit updates on cold launch
+        // (even when SwiftUI's `scenePhase` is transiently `.inactive` on Frame 0).
+        activeStore.isAppInForeground = isForegroundAtLaunch
+        LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
         Task(priority: .utility) {
             await activeStore.loadPersistedV233Preferences()
             if let appearanceOverride {
@@ -160,8 +169,6 @@ public struct AntigravityApp: App {
             }
             try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
-            activeStore.isAppInForeground = isForegroundAtLaunch
-            LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }

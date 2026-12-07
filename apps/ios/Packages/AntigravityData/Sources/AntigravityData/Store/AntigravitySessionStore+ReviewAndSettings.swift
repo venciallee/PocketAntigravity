@@ -5,6 +5,25 @@ extension AntigravitySessionStore {
     // MARK: - Embed & Artifact Resource Resolution (`<agent-embed>`, `file:///` Images & HTML Widgets)
 
     public func harvestEmbedResources(from steps: [CascadeStep]) {
+        guard !steps.isEmpty else { return }
+        if !isVerificationMode && steps.count > 40 {
+            let snapshot = steps
+            Task { [weak self] in
+                let extracted = await Task.detached(priority: .utility) {
+                    SessionProjectionEngine.extractEmbedResources(from: snapshot)
+                }.value
+                guard !extracted.isEmpty else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    for res in extracted {
+                        if self.resolvedEmbedCache[res.normalizedPath]?.textContent != res.textContent {
+                            self.storeResolvedEmbedInCache(res)
+                        }
+                    }
+                }
+            }
+            return
+        }
         for step in steps {
             if let ca = step.codeAction, let content = ca.fileContent, !content.isEmpty {
                 let norm = ResolvedEmbedResource.normalizePath(ca.targetFileUri)

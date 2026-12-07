@@ -891,9 +891,22 @@ extension AntigravitySessionStore {
 
     public var displayItems: [CascadeDisplayItem] {
         let cid = activeCascadeId
-        let steps = stepsByCascadeId[cid] ?? []
+        _ = displayItemsRevisionByCascadeId[cid]
         if let cached = displayItemsCacheByCascadeId[cid] {
             return cached
+        }
+        let steps = stepsByCascadeId[cid] ?? []
+        guard !steps.isEmpty else { return [] }
+        if !isVerificationMode && steps.count > 40 {
+            if activeDisplayProjectionTasks[cid] == nil {
+                scheduleOffMainChatProjection(
+                    cascadeId: cid,
+                    steps: steps,
+                    includeEmbedHarvest: true,
+                    applyStepsToStore: false
+                )
+            }
+            return []
         }
         let built = CascadeDisplayItem.buildDisplayItems(from: CascadeStep.canonicalizeSteps(steps))
         displayItemsCacheByCascadeId[cid] = built
@@ -1668,7 +1681,9 @@ extension AntigravitySessionStore {
                 )
             }
         }
-        workspaces = keptWorkspaces
+        if keptWorkspaces != workspaces {
+            workspaces = keptWorkspaces
+        }
 
         let existingById = Dictionary(
             summaries.map { ($0.cascadeId, $0) },
@@ -1844,14 +1859,19 @@ extension AntigravitySessionStore {
             }
             return activeHost.hostname
         }()
-        projects = Self.reconcileLiveProjects(
+        let reconciledProjects = Self.reconcileLiveProjects(
             workspaces: workspaces,
             summaries: &mergedList,
             existingProjects: projects,
             hostName: reconcileDefaultHostName,
             cloudProjects: effectiveCloudProjects
         )
-        summaries = mergedList
+        if reconciledProjects != projects {
+            projects = reconciledProjects
+        }
+        if mergedList != summaries {
+            summaries = mergedList
+        }
 
         reconcileSelectedProjectForCurrentHostScope()
 
@@ -2249,7 +2269,16 @@ extension AntigravitySessionStore {
         if (stepsByCascadeId[cascadeId] ?? []).isEmpty,
            let peekedSteps = projectionStore.peekCachedSteps(cascadeId: cascadeId),
            !peekedSteps.isEmpty {
-            stepsByCascadeId[cascadeId] = peekedSteps
+            if !isVerificationMode && peekedSteps.count > 40 {
+                scheduleOffMainChatProjection(
+                    cascadeId: cascadeId,
+                    steps: peekedSteps,
+                    includeEmbedHarvest: true,
+                    applyStepsToStore: true
+                )
+            } else {
+                stepsByCascadeId[cascadeId] = peekedSteps
+            }
         }
         if didChangeCascade && !isVerificationMode {
             activeArtifacts = []
@@ -2284,8 +2313,19 @@ extension AntigravitySessionStore {
                 )
             }
         }
-        if let cachedSteps = stepsByCascadeId[cascadeId] {
-            harvestEmbedResources(from: cachedSteps)
+        if let cachedSteps = stepsByCascadeId[cascadeId], !cachedSteps.isEmpty {
+            if !isVerificationMode && cachedSteps.count > 40 {
+                if displayItemsCacheByCascadeId[cascadeId] == nil {
+                    scheduleOffMainChatProjection(
+                        cascadeId: cascadeId,
+                        steps: cachedSteps,
+                        includeEmbedHarvest: true,
+                        applyStepsToStore: false
+                    )
+                }
+            } else {
+                harvestEmbedResources(from: cachedSteps)
+            }
             if let latestCfgStep = cachedSteps.last(where: {
                 $0.type == .userInput && ($0.recordedExecutionMode != nil || $0.recordedModelId != nil)
             }) {

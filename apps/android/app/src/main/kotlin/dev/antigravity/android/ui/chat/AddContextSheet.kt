@@ -46,7 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
@@ -116,13 +118,15 @@ fun AddContextSheetScreen(
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val workspaceState by coordinator.workspaceStore.state.collectAsState()
-    val connectionState by coordinator.connectionState.collectAsState()
-    val syncState by coordinator.syncState.collectAsState()
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
-
-    val activeCascadeId = chatState.activeCascadeId
+    val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val activeCascadeId by remember(coordinator) {
+        coordinator.chatState.map { it.activeCascadeId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.chatState.value.activeCascadeId },
+    )
     val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
     val selectedNamedProject = if (dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(workspaceState.selectedProjectId)) {
         null

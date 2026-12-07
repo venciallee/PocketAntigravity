@@ -9938,47 +9938,121 @@ public class AntigravityKmpRpcClient(
                     ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
                     ComposerAttachmentChip.Kind.AUDIO_CLIP,
                     ComposerAttachmentChip.Kind.VIDEO_CLIP,
-                    ComposerAttachmentChip.Kind.PDF_DOCUMENT -> {
+                    ComposerAttachmentChip.Kind.PDF_DOCUMENT,
+                    ComposerAttachmentChip.Kind.FILE_MENTION -> {
                         add(buildJsonObject {
                             put("item", buildJsonObject {
                                 put("file", buildJsonObject {
                                     put("absoluteUri", uri)
-                                    put("label", chip.label)
                                 })
                             })
                         })
                     }
-                    ComposerAttachmentChip.Kind.DIFF_QUOTE -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("codeQuote", buildJsonObject {
-                                put("uri", uri)
-                                put("label", chip.label)
+                    ComposerAttachmentChip.Kind.FOLDER -> {
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("directory", buildJsonObject {
+                                    put("absoluteUri", uri)
+                                })
                             })
                         })
-                    })
+                    }
+                    ComposerAttachmentChip.Kind.RULE_MENTION -> {
+                        val ruleName = chip.label.trim().removePrefix("@rule:").removePrefix("@").trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("rule", buildJsonObject {
+                                    put("rulePath", uri)
+                                    if (ruleName.isNotEmpty()) put("ruleName", ruleName)
+                                })
+                            })
+                        })
+                    }
+                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION -> {
+                        val convTitle = chip.label.trim().removePrefix("@").trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("conversation", buildJsonObject {
+                                    put("id", uri)
+                                    if (convTitle.isNotEmpty()) put("title", convTitle)
+                                })
+                            })
+                        })
+                    }
+                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> {
+                        val displayName = chip.label.trim().removePrefix("@").trim()
+                        val pluginName = uri.removePrefix("plugin://").trim().ifEmpty { displayName }
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("plugin", buildJsonObject {
+                                    put("name", pluginName)
+                                    if (displayName.isNotEmpty()) put("displayName", displayName)
+                                    put("path", uri)
+                                })
+                            })
+                        })
+                    }
                     ComposerAttachmentChip.Kind.SKILL,
-                    ComposerAttachmentChip.Kind.WORKFLOW,
-                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION,
-                    ComposerAttachmentChip.Kind.RULE_MENTION,
-                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("mention", buildJsonObject {
-                                put("kind", chip.kind.name.lowercase())
-                                put("targetUri", uri)
-                                put("label", chip.label)
+                    ComposerAttachmentChip.Kind.WORKFLOW -> {
+                        val cmdName = chip.label.trim().removePrefix("/").removePrefix("@").trim()
+                        val cmdType = if (chip.kind == ComposerAttachmentChip.Kind.SKILL) {
+                            "SLASH_COMMAND_TYPE_SKILL"
+                        } else {
+                            "SLASH_COMMAND_TYPE_SYSTEM"
+                        }
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("slashCommand", buildJsonObject {
+                                    put("info", buildJsonObject {
+                                        put("name", cmdName.ifEmpty { uri })
+                                        put("type", cmdType)
+                                    })
+                                })
                             })
                         })
-                    })
-                    ComposerAttachmentChip.Kind.FILE_MENTION,
-                    ComposerAttachmentChip.Kind.FOLDER,
-                    ComposerAttachmentChip.Kind.TERMINAL_LOG -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("file", buildJsonObject {
-                                put("absoluteUri", uri)
-                                put("label", chip.label)
+                    }
+                    ComposerAttachmentChip.Kind.TERMINAL_LOG -> {
+                        val procId = uri.removePrefix("terminal://").trim()
+                        val termName = chip.label.trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("terminal", buildJsonObject {
+                                    if (procId.isNotEmpty()) put("processId", procId)
+                                    if (termName.isNotEmpty()) put("name", termName)
+                                })
                             })
                         })
-                    })
+                    }
+                    ComposerAttachmentChip.Kind.DIFF_QUOTE -> {
+                        val lineRangeRegex = Regex("""^(.*?)(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+))?)$""")
+                        val match = lineRangeRegex.matchEntire(uri)
+                        val baseUri = match?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: uri
+                        val startLine = (match?.groupValues?.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                            ?: match?.groupValues?.getOrNull(4)?.takeIf { it.isNotEmpty() })?.toIntOrNull()
+                        val endLine = (match?.groupValues?.getOrNull(3)?.takeIf { it.isNotEmpty() }
+                            ?: match?.groupValues?.getOrNull(5)?.takeIf { it.isNotEmpty() })?.toIntOrNull()
+                            ?: startLine
+                        if (baseUri.startsWith("file://") || baseUri.startsWith("/")) {
+                            add(buildJsonObject {
+                                put("item", buildJsonObject {
+                                    put("fileLineRange", buildJsonObject {
+                                        put("absoluteUri", baseUri)
+                                        if (startLine != null) put("startLine", startLine)
+                                        if (endLine != null) put("endLine", endLine)
+                                    })
+                                })
+                            })
+                        } else {
+                            add(buildJsonObject {
+                                put("item", buildJsonObject {
+                                    put("textBlock", buildJsonObject {
+                                        put("label", chip.label)
+                                        put("content", uri)
+                                    })
+                                })
+                            })
+                        }
+                    }
                 }
             }
         }
